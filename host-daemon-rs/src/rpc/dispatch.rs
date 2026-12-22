@@ -1549,79 +1549,56 @@ mod tests {
             _ => panic!("{method} was not routed to Antigravity"),
         };
         let thread = "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10";
-        assert_eq!(
-            owned("thread/start", json!({"provider": "antigravity"})),
-            AntigravityMethod::ThreadStart
-        );
-        assert_eq!(
-            owned("turn/start", json!({"threadId": thread})),
-            AntigravityMethod::TurnStart
-        );
-        assert_eq!(
-            owned("turn/interrupt", json!({"threadId": thread, "turnId": "t"})),
-            AntigravityMethod::TurnInterrupt
-        );
-        assert_eq!(
-            owned("antigravity/status", json!({})),
-            AntigravityMethod::Status
-        );
-        assert_eq!(
-            owned("antigravity/quota/refresh", json!({})),
-            AntigravityMethod::QuotaRefresh
-        );
-        assert_eq!(
-            owned("conversation/settings/update", json!({"threadId": thread})),
-            AntigravityMethod::UpdateSettings
-        );
-        assert_eq!(
-            owned(
-                "thread/name/set",
-                json!({"threadId": thread, "name": "Mine"})
+        for (method, params, expected) in [
+            (
+                "thread/start",
+                json!({"provider": "antigravity"}),
+                AntigravityMethod::ThreadStart,
             ),
-            AntigravityMethod::Rename
-        );
-        assert_eq!(
-            owned("turn/steer", json!({"threadId": thread})),
-            AntigravityMethod::TurnSteer
-        );
-        assert_eq!(
-            owned("conversation/title/regenerate", json!({"threadId": thread})),
-            AntigravityMethod::RegenerateTitle
-        );
-        assert_eq!(
-            owned("thread/compact/start", json!({"threadId": thread})),
-            AntigravityMethod::CompactStart
-        );
-        assert_eq!(
-            owned("thread/fork", json!({"threadId": thread})),
-            AntigravityMethod::ThreadFork
-        );
+            ("antigravity/status", json!({}), AntigravityMethod::Status),
+            (
+                "antigravity/quota/refresh",
+                json!({}),
+                AntigravityMethod::QuotaRefresh,
+            ),
+            (
+                "voice/session/start",
+                json!({"conversationThreadId": thread}),
+                AntigravityMethod::VoiceStart,
+            ),
+        ] {
+            assert_eq!(owned(method, params), expected, "{method}");
+        }
         for (method, expected) in [
-            ("changes/summary", AntigravityMethod::ChangesSummary),
-            ("changes/checkouts", AntigravityMethod::ChangesCheckouts),
-            ("changes/turn", AntigravityMethod::ChangesTurn),
+            ("turn/start", AntigravityMethod::TurnStart),
+            ("turn/interrupt", AntigravityMethod::TurnInterrupt),
+            ("turn/steer", AntigravityMethod::TurnSteer),
+            ("turn/inspect", AntigravityMethod::TurnInspect),
+            (
+                "conversation/settings/update",
+                AntigravityMethod::UpdateSettings,
+            ),
+            (
+                "conversation/title/regenerate",
+                AntigravityMethod::RegenerateTitle,
+            ),
+            ("conversation/agents/list", AntigravityMethod::Agents),
+            ("conversation/agents/read", AntigravityMethod::Agents),
+            ("conversation/agents/action", AntigravityMethod::Agents),
+            ("thread/name/set", AntigravityMethod::Rename),
+            ("thread/compact/start", AntigravityMethod::CompactStart),
+            ("thread/fork", AntigravityMethod::ThreadFork),
             ("thread/queue/add", AntigravityMethod::Queue),
             ("thread/queue/list", AntigravityMethod::Queue),
             ("thread/queue/start", AntigravityMethod::Queue),
             ("thread/queue/delete", AntigravityMethod::Queue),
-            ("conversation/agents/list", AntigravityMethod::Agents),
-            ("conversation/agents/read", AntigravityMethod::Agents),
-            ("conversation/agents/action", AntigravityMethod::Agents),
-            ("turn/inspect", AntigravityMethod::TurnInspect),
+            ("changes/summary", AntigravityMethod::ChangesSummary),
+            ("changes/checkouts", AntigravityMethod::ChangesCheckouts),
+            ("changes/turn", AntigravityMethod::ChangesTurn),
         ] {
-            assert_eq!(
-                owned(method, json!({"threadId":thread})),
-                expected,
-                "{method}"
-            );
+            let params = json!({"threadId": thread});
+            assert_eq!(owned(method, params), expected, "{method}");
         }
-        assert_eq!(
-            owned(
-                "voice/session/start",
-                json!({"conversationThreadId":thread})
-            ),
-            AntigravityMethod::VoiceStart
-        );
         for (method, params) in [
             (
                 "thread/start",

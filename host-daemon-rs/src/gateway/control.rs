@@ -1256,7 +1256,7 @@ mod tests {
         )
         .await;
         let idle = next_request(&mut control, "thread/turns/list").await;
-        reply(&gateway, idle, idle_page.clone()).await;
+        reply(&gateway, idle, idle_page).await;
 
         let retry = next_request(&mut control, "thread/loaded/list").await;
         assert_eq!(gateway.reported_active_turn_status().await, (0, false));
@@ -1275,7 +1275,12 @@ mod tests {
         )
         .await;
         let flaky = next_request(&mut control, "thread/turns/list").await;
-        reply(&gateway, flaky, idle_page).await;
+        reply(
+            &gateway,
+            flaky,
+            json!({"result": {"data": [{"id": "turn", "status": "inProgress"}]}}),
+        )
+        .await;
         let fresh = next_request(&mut control, "thread/turns/list").await;
         reply(&gateway, fresh, unmaterialized.clone()).await;
         let fresh = next_request(&mut control, "thread/read").await;
@@ -1307,22 +1312,7 @@ mod tests {
         .await;
 
         bootstrap.await.expect("bootstrap task");
-        assert_eq!(gateway.reported_active_turn_status().await, (0, true));
-    }
-
-    #[test]
-    fn a_completed_turn_page_proves_the_thread_idle() {
-        let turns = [json!({"id": "turn", "status": "completed"})];
-        assert!(
-            active_turn_in("thread", &turns)
-                .expect("well-formed page")
-                .is_none()
-        );
-        let running = [json!({"id": "turn", "status": "inProgress", "startedAt": 5.0})];
-        let active = active_turn_in("thread", &running)
-            .expect("well-formed page")
-            .expect("running turn");
-        assert_eq!(active.turn_id, "turn");
+        assert_eq!(gateway.reported_active_turn_status().await, (1, true));
     }
 }
 

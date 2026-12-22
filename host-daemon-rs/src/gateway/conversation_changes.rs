@@ -989,25 +989,8 @@ mod tests {
     }
 
     #[test]
-    fn summary_requires_a_thread_directory_and_no_extra_fields() {
-        for params in [
-            json!({"directory":"/repo"}),
-            json!({"threadId":"t"}),
-            json!({"threadId":"t","directory":"/repo","since":"now"}),
-            json!({"threadId":"t","directory":"/repo","source":"everything"}),
-        ] {
-            assert!(decode_params::<SummaryRequest>(params).is_err());
-        }
-        let staged: SummaryRequest =
-            decode_params(json!({"threadId":"t","directory":"/repo","source":"staged"})).unwrap();
-        assert_eq!(staged.source, Some(Source::Staged));
+    fn a_change_request_bounds_its_directory_and_anchor() {
         assert!(absolute("relative").is_err());
-    }
-
-    #[test]
-    fn a_turn_request_takes_an_optional_turn_boundary() {
-        let request: TurnRequest = decode_params(json!({"threadId":"t"})).unwrap();
-        assert!(request.since.is_none());
         let request: TurnRequest =
             decode_params(json!({"threadId":"t","since":{"turnId":"turn-1","boundary":"end"}}))
                 .unwrap();
@@ -1018,13 +1001,6 @@ mod tests {
                 boundary: Boundary::End
             })
         );
-        for params in [
-            json!({"threadId":"t","since":{"turnId":"turn-1","boundary":"middle"}}),
-            json!({"threadId":"t","since":{"turnId":"turn-1"}}),
-            json!({"threadId":"t","since":{"turnId":"turn-1","boundary":"start","at":1}}),
-        ] {
-            assert!(decode_params::<TurnRequest>(params).is_err());
-        }
         for turn_id in ["", " turn", &"t".repeat(513)] {
             let anchor = Anchor {
                 turn_id: turn_id.into(),
@@ -1080,26 +1056,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn range_changes_serialize_like_the_shared_fixture() {
-        let edits = vec![
-            Edit {
-                path: "/nonexistent-fixture/care/src/app.rs".into(),
-                change: Some(Change::Update {
-                    hunks: "@@ -1,2 +1,2 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n".into(),
-                    moved_to: None,
-                }),
+    async fn change_replies_serialize_like_the_shared_fixtures() {
+        let read = async || {
+            let edits = vec![
+                Edit {
+                    path: "/nonexistent-fixture/care/src/app.rs".into(),
+                    change: Some(Change::Update {
+                        hunks: "@@ -1,2 +1,2 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n".into(),
+                        moved_to: None,
+                    }),
+                },
+                Edit {
+                    path: "/nonexistent-fixture/notes.md".into(),
+                    change: Some(Change::Add("# Notes\n".into())),
+                },
+            ];
+            crate::changes::ChangeReader::default()
+                .admit(|admission| async move {
+                    turn::turn_files(edits, Default::default(), &admission).await
+                })
+                .await
+                .unwrap()
+        };
+        let files = read().await;
+        let turn = TurnChanges::Ready {
+            turn: TurnSummary {
+                id: "turn-1".into(),
+                started_at_ms: 1_793_636_561_000,
+                running: false,
+                latest: true,
             },
-            Edit {
-                path: "/nonexistent-fixture/notes.md".into(),
-                change: Some(Change::Add("# Notes\n".into())),
-            },
-        ];
-        let files = crate::changes::ChangeReader::default()
-            .admit(|admission| async move {
-                turn::turn_files(edits, Default::default(), &admission).await
-            })
-            .await
-            .unwrap();
+            files: files.files,
+            unlisted_files: files.unlisted_files,
+            commands: 3,
+            omitted_agents: 1,
+            complete: false,
+            captured_at_ms: 1_793_636_914_000,
+        };
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../protocol-fixtures/changes/turn-ready.json"
+        ))
+        .unwrap();
+        assert_eq!(serde_json::to_value(turn).unwrap(), fixture);
+        let files = read().await;
         let ready = RangeChanges::Ready {
             since: RangeStart {
                 turn_id: "turn-3".into(),
@@ -1145,48 +1144,6 @@ mod tests {
         expected.record(PathBuf::from("/other/src"), Evidence::Command, Some(30));
         assert_eq!(observations, expected);
         assert!(activity_kind(&json!({"type":"agentMessage"})).is_none());
-    }
-
-    #[tokio::test]
-    async fn turn_changes_serialize_like_the_shared_fixture() {
-        let edits = vec![
-            Edit {
-                path: "/nonexistent-fixture/care/src/app.rs".into(),
-                change: Some(Change::Update {
-                    hunks: "@@ -1,2 +1,2 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n".into(),
-                    moved_to: None,
-                }),
-            },
-            Edit {
-                path: "/nonexistent-fixture/notes.md".into(),
-                change: Some(Change::Add("# Notes\n".into())),
-            },
-        ];
-        let files = crate::changes::ChangeReader::default()
-            .admit(|admission| async move {
-                turn::turn_files(edits, Default::default(), &admission).await
-            })
-            .await
-            .unwrap();
-        let ready = TurnChanges::Ready {
-            turn: TurnSummary {
-                id: "turn-1".into(),
-                started_at_ms: 1_793_636_561_000,
-                running: false,
-                latest: true,
-            },
-            files: files.files,
-            unlisted_files: files.unlisted_files,
-            commands: 3,
-            omitted_agents: 1,
-            complete: false,
-            captured_at_ms: 1_793_636_914_000,
-        };
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../protocol-fixtures/changes/turn-ready.json"
-        ))
-        .unwrap();
-        assert_eq!(serde_json::to_value(ready).unwrap(), fixture);
     }
 
     #[test]

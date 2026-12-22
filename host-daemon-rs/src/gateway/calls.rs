@@ -625,17 +625,6 @@ impl Gateway {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) async fn seed_call_for_test(&self, record: CallRecord) {
-        self.calls
-            .update(move |store| {
-                store.records.push(record);
-                Ok(())
-            })
-            .await
-            .expect("seeding a call");
-    }
-
     pub(crate) async fn incoming_call_routing_id(&self) -> String {
         self.calls.state.lock().await.host_id.clone()
     }

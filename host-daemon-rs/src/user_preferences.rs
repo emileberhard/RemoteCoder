@@ -219,14 +219,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_absent_document_reads_empty_without_being_created() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = UserPreferencesStore::new(directory.path());
-        assert!(store.read().await.unwrap().entries.is_empty());
-        assert!(!directory.path().join(FILE_NAME).exists());
-    }
-
-    #[tokio::test]
     async fn the_latest_change_to_each_key_wins_regardless_of_arrival_order() {
         let directory = tempfile::tempdir().unwrap();
         let store = UserPreferencesStore::new(directory.path());

@@ -613,8 +613,6 @@ mod tests {
         root: &Path,
         source_version: &str,
     ) -> (RuntimePaths, StagedRuntime, RecoveryStore, PackageIdentity) {
-        let source = root.join("source");
-        write_test_package(&source, source_version, "exit 0");
         let paths = RuntimePaths {
             release: root.join("target"),
             staging: root.join("staging"),
@@ -624,6 +622,12 @@ mod tests {
             gateway_env: root.join("gateway.env"),
             previous_gateway_env: root.join("gateway.previous.env"),
         };
+        let source = if source_version == REQUIRED_CODEX_VERSION {
+            paths.release.clone()
+        } else {
+            root.join("source")
+        };
+        write_test_package(&source, source_version, "exit 0");
         std::os::unix::fs::symlink(&source, &paths.current).expect("source selected");
         std::fs::write(
             &paths.gateway_env,
@@ -662,44 +666,44 @@ mod tests {
     }
 
     #[test]
-    fn cross_version_activation_and_rollback_preserve_exact_work_and_source_package() {
-        let root = tempfile::tempdir().expect("isolated cutover");
-        let (paths, staged, store, source) = fixture(root.path(), "0.150.0-alpha.8");
-        let installed =
-            activate_staged_runtime(&store, "generation-1", &staged).expect("target activated");
-        assert_eq!(installed.phase, RecoveryPhase::RuntimeInstalled);
-        assert_eq!(installed.tasks[0].turn_id, "source-turn");
-        assert_eq!(
-            installed
-                .runtime_swap
+    fn activation_and_rollback_preserve_exact_work_and_source_package() {
+        for source_version in ["0.150.0-alpha.8", REQUIRED_CODEX_VERSION] {
+            let same_version = source_version == REQUIRED_CODEX_VERSION;
+            let root = tempfile::tempdir().expect("isolated cutover");
+            let (paths, staged, store, source) = fixture(root.path(), source_version);
+            let installed =
+                activate_staged_runtime(&store, "generation-1", &staged).expect("target activated");
+            assert_eq!(installed.phase, RecoveryPhase::RuntimeInstalled);
+            assert_eq!(installed.tasks[0].turn_id, "source-turn");
+            assert_eq!(
+                installed
+                    .runtime_swap
+                    .as_ref()
+                    .expect("rollback owner")
+                    .source_identity
+                    .as_ref(),
+                Some(&source)
+            );
+            let target = installed
+                .package_identity
                 .as_ref()
-                .expect("rollback owner")
-                .source_identity
-                .as_ref(),
-            Some(&source)
-        );
-        let target = installed
-            .package_identity
-            .as_ref()
-            .expect("target identity");
-        assert_eq!(target.version, REQUIRED_CODEX_VERSION);
-        target
-            .verify(&paths.current.join("bin/codex"))
-            .expect("target bytes");
-        assert!(source.verify(&paths.current.join("bin/codex")).is_err());
-        assert!(
-            !paths.previous_release.exists(),
-            "different source version stays in its own release"
-        );
-        let restored =
-            restore_previous_runtime(&store, "generation-1", &paths).expect("source restored");
-        source
-            .verify(&paths.current.join("bin/codex"))
-            .expect("exact source bytes");
-        assert_eq!(restored.package_identity.as_ref(), Some(&source));
-        assert_eq!(restored.tasks, installed.tasks);
-        assert!(restored.runtime_swap.is_none());
-        assert!(!paths.release.exists());
+                .expect("target identity");
+            assert_eq!(target.version, REQUIRED_CODEX_VERSION);
+            target
+                .verify(&paths.current.join("bin/codex"))
+                .expect("target bytes");
+            assert!(source.verify(&paths.current.join("bin/codex")).is_err());
+            assert_eq!(paths.previous_release.exists(), same_version);
+            let restored =
+                restore_previous_runtime(&store, "generation-1", &paths).expect("source restored");
+            source
+                .verify(&paths.current.join("bin/codex"))
+                .expect("exact source bytes");
+            assert_eq!(restored.package_identity.as_ref(), Some(&source));
+            assert_eq!(restored.tasks, installed.tasks);
+            assert!(restored.runtime_swap.is_none());
+            assert_eq!(paths.release.exists(), same_version);
+        }
     }
 
     #[test]
@@ -752,28 +756,6 @@ mod tests {
                     .expect("source restored");
             }
         }
-    }
-
-    #[test]
-    fn same_version_replacement_retains_rollback_owner_until_candidate_commit() {
-        let root = tempfile::tempdir().expect("isolated same-version cutover");
-        let (paths, staged, store, source) = fixture(root.path(), REQUIRED_CODEX_VERSION);
-        let installed =
-            activate_staged_runtime(&store, "generation-1", &staged).expect("same-version target");
-        assert!(installed.runtime_swap.is_some());
-        assert_eq!(
-            installed
-                .runtime_swap
-                .as_ref()
-                .expect("swap")
-                .source_identity
-                .as_ref(),
-            Some(&source)
-        );
-        let restored = restore_previous_runtime(&store, "generation-1", &paths)
-            .expect("same-version source restored");
-        assert_eq!(restored.package_identity, Some(source));
-        assert!(restored.runtime_swap.is_none());
     }
 
     #[tokio::test]

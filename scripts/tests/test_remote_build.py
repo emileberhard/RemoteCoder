@@ -414,7 +414,6 @@ class RemoteBuildTests(unittest.TestCase):
                     environment={
                         "RC_XCODE_DEVELOPER_DIR": "/synthetic/Xcode.app/Contents/Developer",
                         "RC_IOS_SIMULATOR": "synthetic-simulator",
-                        "RC_CLAUDE_MIGRATION_FIXTURE_HOME": "/tmp/claude-migration-fixture-synthetic",
                     },
                 )
 
@@ -448,10 +447,6 @@ class RemoteBuildTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         environment["RC_IOS_SIMULATOR"], "synthetic-simulator"
-                    )
-                    self.assertEqual(
-                        environment["RC_CLAUDE_MIGRATION_FIXTURE_HOME"],
-                        "/tmp/claude-migration-fixture-synthetic",
                     )
                     self.assertNotEqual(environment["ZDOTDIR"], inherited["ZDOTDIR"])
                     self.assertEqual(list(Path(environment["ZDOTDIR"]).iterdir()), [])

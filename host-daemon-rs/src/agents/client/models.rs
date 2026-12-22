@@ -302,23 +302,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn family_alias_uses_the_newest_numeric_version_and_family_effort() {
-        for input in ["codex-sol", "gpt-5-sol"] {
-            assert_eq!(
-                codex(input, None, None, &catalog()).unwrap(),
-                ExecutionSettings::Codex {
-                    model: "gpt-6.10-sol".into(),
-                    model_provider: "openai".into(),
-                    effort: "medium".into(),
-                    service_tier: None,
-                    cyber_access_program: None,
-                }
-            );
-        }
-        assert!(codex("codex-sol", Some("high"), None, &catalog()).is_err());
-    }
-
-    #[test]
     fn visible_exact_native_model_keeps_its_version_and_hidden_models_use_newest() {
         let mut models = catalog();
         models.extend(serde_json::from_value::<Vec<Model>>(serde_json::json!([
@@ -341,10 +324,17 @@ pub(super) mod tests {
         );
         for input in ["codex-sol", "gpt-5-sol", "gpt-5.6-sol"] {
             assert_eq!(
-                codex(input, None, None, &models).unwrap().model(),
-                "gpt-6.10-sol"
+                codex(input, None, None, &models).unwrap(),
+                ExecutionSettings::Codex {
+                    model: "gpt-6.10-sol".into(),
+                    model_provider: "openai".into(),
+                    effort: "medium".into(),
+                    service_tier: None,
+                    cyber_access_program: None,
+                }
             );
         }
+        assert!(codex("codex-sol", Some("high"), None, &models).is_err());
         models.push(serde_json::from_value(serde_json::json!({"id":"gpt-6.1-sol","model":"gpt-6.1-sol","modelProvider":"copilot","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"})).unwrap());
         assert!(codex("gpt-6.1-sol", None, None, &models).is_err());
         assert!(codex("codex-sol", None, None, &models).is_ok());
@@ -376,38 +366,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn an_exact_external_id_keeps_its_provider_unless_a_native_family_shares_it() {
-        let mut models = catalog();
-        models.extend(serde_json::from_value::<Vec<Model>>(serde_json::json!([
-            {"id":"gpt-6.1-nova","model":"gpt-6.1-nova","modelProvider":"relay","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"none"}],"defaultReasoningEffort":"none"},
-            {"id":"gpt-6.2-sol","model":"gpt-6.2-sol","modelProvider":"relay","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"none"}],"defaultReasoningEffort":"none"}
-        ])).unwrap());
-        assert_eq!(
-            codex("gpt-6.1-nova", None, None, &models).unwrap(),
-            ExecutionSettings::Codex {
-                model: "gpt-6.1-nova".into(),
-                model_provider: "relay".into(),
-                effort: "none".into(),
-                service_tier: None,
-                cyber_access_program: None,
-            }
-        );
-        assert!(codex("gpt-6.2-sol", None, None, &models).is_err());
-        assert!(codex("codex-sol", None, None, &models).is_ok());
-    }
-
-    #[test]
     fn external_selection_preserves_exact_provider_and_rejects_fast_mode() {
-        assert_eq!(
-            codex("external/model", None, None, &catalog()).unwrap(),
-            ExecutionSettings::Codex {
-                model: "external/model".into(),
-                model_provider: "relay".into(),
-                effort: "none".into(),
-                service_tier: None,
-                cyber_access_program: None,
-            }
-        );
+        let mut models = catalog();
+        models.push(serde_json::from_value(serde_json::json!({"id":"gpt-6.1-nova","model":"gpt-6.1-nova","modelProvider":"relay","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"none"}],"defaultReasoningEffort":"none"})).unwrap());
+        for id in ["external/model", "gpt-6.1-nova"] {
+            assert_eq!(
+                codex(id, None, None, &models).unwrap(),
+                ExecutionSettings::Codex {
+                    model: id.into(),
+                    model_provider: "relay".into(),
+                    effort: "none".into(),
+                    service_tier: None,
+                    cyber_access_program: None,
+                }
+            );
+        }
         assert!(codex("external/model", None, Some("fast"), &catalog()).is_err());
         assert!(codex("EXTERNAL/MODEL", None, None, &catalog()).is_err());
     }
@@ -426,15 +399,6 @@ pub(super) mod tests {
                 cyber_access_program: Some(CyberAccessProgram::DaybreakBlue),
             }
         );
-    }
-
-    #[test]
-    fn claude_catalog_entry_never_becomes_native_codex_execution() {
-        let models: Vec<Model> = serde_json::from_value(serde_json::json!([
-            {"id":"claude/opus","model":"opus","modelProvider":"claude","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"}
-        ])).unwrap();
-        assert!(codex("claude/opus", None, None, &models).is_err());
-        assert!(codex("copilot/gemini-4-argon", Some("high"), None, &catalog()).is_err());
     }
 
     #[test]
@@ -493,17 +457,20 @@ pub(super) mod tests {
             {"id":"copilot/missing-harness","model":"copilot/missing-harness","modelProvider":"copilot","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"},
             {"id":"copilot/unknown-harness","model":"copilot/unknown-harness","modelProvider":"copilot","agentProvider":"other","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"},
             {"id":"copilot/native-conflict","model":"opus","modelProvider":"copilot","agentProvider":"claude","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"},
+            {"id":"claude/opus","model":"opus","modelProvider":"claude","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"},
             {"id":"claude/invalid-provider","model":"claude/invalid-provider","modelProvider":"claude","agentProvider":"claude","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"}
         ])).unwrap();
         for id in [
             "copilot/missing-harness",
             "copilot/unknown-harness",
             "copilot/native-conflict",
+            "claude/opus",
             "claude/invalid-provider",
         ] {
             assert!(codex(id, Some("high"), None, &models).is_err(), "{id}");
             assert!(claude(id, Some("high"), None, &models).is_err(), "{id}");
         }
+        assert!(codex("copilot/gemini-4-argon", Some("high"), None, &catalog()).is_err());
         assert!(claude("external/model", None, None, &catalog()).is_err());
         assert!(claude("gpt-6.2-sol", None, None, &catalog()).is_err());
     }

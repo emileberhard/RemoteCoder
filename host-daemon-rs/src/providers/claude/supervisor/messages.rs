@@ -887,12 +887,8 @@ mod tests {
         }
 
         async fn initial_turn(&mut self) {
-            self.initial_turn_with("sonnet", "high").await;
-        }
-
-        async fn initial_turn_with(&mut self, model: &str, effort: &str) {
             self.agent
-                .start_turn(self.request("initial", model, effort))
+                .start_turn(self.request("initial", "sonnet", "high"))
                 .await
                 .unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
@@ -1277,105 +1273,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fast_mode_carries_over_only_to_the_same_model() {
-        let mut fixture = Fixture::new();
-        fixture.initial_turn().await;
-        fixture.expire().await;
-        fixture
-            .agent
-            .update_settings(
-                THREAD,
-                &ClaudeSelection {
-                    model: "opus".to_owned(),
-                    effort: Some("low".to_owned()),
-                    fast: true,
-                },
-            )
-            .await
-            .unwrap();
-        let same_model = fixture.agent.fast_mode(THREAD, "claude-opus-5-5").await;
-        let other_model = fixture.agent.fast_mode(THREAD, "sonnet").await;
-        fixture.agent.stop_all().await;
-        assert!(same_model);
-        assert!(!other_model);
-    }
-
-    #[tokio::test]
-    async fn expired_parent_resumes_exact_history_and_latest_settings() {
-        let mut fixture = Fixture::new();
-        fixture.initial_turn().await;
-        fixture.expire().await;
-        fixture
-            .agent
-            .update_settings(
-                THREAD,
-                &ClaudeSelection {
-                    model: "opus".to_owned(),
-                    effort: Some("low".to_owned()),
-                    fast: true,
-                },
-            )
-            .await
-            .unwrap();
-        let receipt = fixture
-            .agent
-            .deliver_parent_message(message("completion-one", "completed work"))
-            .await
-            .unwrap();
-        let received = fixture.received(2).await;
-        let launches = fixture.launches();
-        fixture.agent.stop_all().await;
-        assert_eq!(receipt["delivery"], "gateway-started");
-        assert_eq!(receipt["delivery_confirmed"], false);
-        assert_eq!(launches.len(), 2);
-        let args = launches[1]["argv"].as_array().unwrap();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == [json!("--resume"), json!(SESSION)])
-        );
-        assert!(!args.contains(&json!("--session-id")));
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == [json!("--model"), json!("opus")])
-        );
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == [json!("--effort"), json!("low")])
-        );
-        assert_eq!(launches[0]["fastMode"], false);
-        assert_eq!(launches[1]["fastMode"], true);
-        assert_eq!(launches[1]["cwd"], launches[0]["cwd"]);
-        assert!(launches[1]["context"].get("account").is_none());
-        assert_eq!(received[1]["message"]["content"], "completed work");
-        assert_eq!(received[1]["isSynthetic"], true);
-    }
-
-    #[tokio::test]
-    async fn side_question_answers_from_the_idle_runtime_without_opening_a_turn() {
+    async fn side_question_answers_during_a_running_turn_without_ending_it() {
         let mut fixture = Fixture::new();
         assert_eq!(
             fixture.agent.side_question(THREAD, "title?").await,
             Ok(None)
         );
         fixture.initial_turn().await;
-        let answer = fixture.agent.side_question(THREAD, "title?").await;
-        let controls = fixture.controls();
-        fixture.agent.stop_all().await;
-        assert_eq!(answer, Ok(Some("Answer to title?".to_owned())));
+        let idle_answer = fixture.agent.side_question(THREAD, "title?").await;
+        assert_eq!(idle_answer, Ok(Some("Answer to title?".to_owned())));
         assert_eq!(
-            controls.last(),
+            fixture.controls().last(),
             Some(&json!({"subtype":"side_question","question":"title?"}))
         );
         while let Ok(event) = fixture.events.try_recv() {
             let event = crate::test_support::claude_event(event);
             assert_ne!(event["method"], "turn/started", "{event}");
         }
-    }
-
-    #[tokio::test]
-    async fn side_question_answers_during_a_running_turn_without_ending_it() {
-        let mut fixture = Fixture::new();
-        fixture.initial_turn().await;
         fixture
             .agent
             .start_turn(fixture.request("keep working", "sonnet", "high"))
@@ -1697,49 +1611,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_history_and_interruption_reject_callbacks_without_spawning() {
-        let mut fixture = Fixture::new();
-        fixture.initial_turn().await;
-        fixture.expire().await;
-        fs::remove_file(&fixture.history).unwrap();
-        let missing = fixture
-            .agent
-            .deliver_parent_message(message("missing", "do not reconstruct"))
-            .await
-            .unwrap_err();
-        fs::write(&fixture.history, "{}\n").unwrap();
-        let running = fixture
-            .agent
-            .start_turn(fixture.request("keep working", "sonnet", "high"))
-            .await
-            .unwrap();
-        fixture
-            .agent
-            .interrupt(THREAD, &running, nothing_suspended)
-            .await
-            .unwrap();
-        let interrupted = fixture
-            .agent
-            .deliver_parent_message(message("stopped", "do not wake"))
-            .await
-            .unwrap_err();
-        let launches = fixture.launches();
-        fixture.agent.stop_all().await;
-        assert!(
-            missing.message.contains("is missing from"),
-            "{}",
-            missing.message
-        );
-        assert!(interrupted.message.contains("interrupted by the user"));
-        assert_eq!(launches.len(), 2);
-    }
-
-    #[tokio::test]
     async fn a_restarted_gateway_wakes_the_parent_with_its_recorded_selection_once_per_delivery_id()
     {
         let mut fixture = Fixture::new();
-        fixture.initial_turn_with("opus[1m]", "max").await;
+        fixture.initial_turn().await;
         fixture.expire().await;
+        fixture
+            .agent
+            .update_settings(
+                THREAD,
+                &ClaudeSelection {
+                    model: "opus[1m]".to_owned(),
+                    effort: Some("max".to_owned()),
+                    fast: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(fixture.agent.fast_mode(THREAD, "claude-opus-5-5").await);
+        assert!(!fixture.agent.fast_mode(THREAD, "sonnet").await);
         let (restarted, _restarted_events) = Fixture::agent(&fixture.root);
         let receipt = restarted
             .deliver_parent_message(message("child-done", "review finished"))
@@ -1756,6 +1646,7 @@ mod tests {
         again.stop_all().await;
 
         assert_eq!(receipt["delivery"], "gateway-started");
+        assert_eq!(receipt["delivery_confirmed"], false);
         assert_eq!(retried["duplicate"], true);
         assert_eq!(retried["delivery_state"], "recorded");
         assert_eq!(retried["turn_id"], receipt["turn_id"]);
@@ -1772,7 +1663,13 @@ mod tests {
                 "{pair:?} in {args:?}"
             );
         }
+        assert!(!args.contains(&json!("--session-id")));
+        assert_eq!(launches[0]["fastMode"], false);
+        assert_eq!(launches[1]["fastMode"], true);
         assert_eq!(launches[1]["cwd"], launches[0]["cwd"]);
+        assert!(launches[1]["context"].get("account").is_none());
+        assert_eq!(received[1]["message"]["content"], "review finished");
+        assert_eq!(received[1]["isSynthetic"], true);
         assert_eq!(
             received[1]["uuid"],
             json!(delivery_uuid(THREAD, "child-done"))

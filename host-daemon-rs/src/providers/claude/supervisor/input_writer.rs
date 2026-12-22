@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::warn;
 
-const INPUT_QUEUE_CAPACITY: usize = 16;
+pub(super) const INPUT_QUEUE_CAPACITY: usize = 16;
 
 const INPUT_STALL_LIMIT: Duration = Duration::from_secs(10);
 
@@ -135,19 +135,11 @@ struct Submission {
 pub(super) struct InputWriter {
     submissions: mpsc::Sender<Submission>,
     unconsumed: UnconsumedInputs,
-    stall_limit: Duration,
     _owner: Arc<DropGuard>,
 }
 
 impl InputWriter {
     pub(super) fn spawn<W>(writer: W) -> Self
-    where
-        W: AsyncWrite + Unpin + Send + 'static,
-    {
-        Self::spawn_with_stall_limit(writer, INPUT_STALL_LIMIT)
-    }
-
-    pub(super) fn spawn_with_stall_limit<W>(writer: W, stall_limit: Duration) -> Self
     where
         W: AsyncWrite + Unpin + Send + 'static,
     {
@@ -165,7 +157,6 @@ impl InputWriter {
         Self {
             submissions,
             unconsumed,
-            stall_limit,
             _owner: Arc::new(cancel.drop_guard()),
         }
     }
@@ -265,22 +256,15 @@ impl InputWriter {
     }
 
     pub(super) async fn reserve(&self) -> std::io::Result<InputSlot> {
-        let deadline = Instant::now() + self.stall_limit;
+        let deadline = Instant::now() + INPUT_STALL_LIMIT;
         let permit = tokio::time::timeout_at(deadline, self.submissions.clone().reserve_owned())
             .await
-            .map_err(|_| {
-                InputStalled {
-                    queued: false,
-                    limit: self.stall_limit,
-                }
-                .into_error()
-            })?
+            .map_err(|_| InputStalled { queued: false }.into_error())?
             .map_err(|_| writer_stopped())?;
         Ok(InputSlot {
             permit,
             unconsumed: self.unconsumed.clone(),
             deadline,
-            limit: self.stall_limit,
         })
     }
 }
@@ -289,7 +273,6 @@ pub(super) struct InputSlot {
     permit: mpsc::OwnedPermit<Submission>,
     unconsumed: UnconsumedInputs,
     deadline: Instant,
-    limit: Duration,
 }
 
 impl InputSlot {
@@ -311,7 +294,6 @@ impl InputSlot {
         Ok(PendingWrite {
             outcome,
             deadline: self.deadline,
-            limit: self.limit,
         })
     }
 }
@@ -319,20 +301,13 @@ impl InputSlot {
 pub(super) struct PendingWrite {
     outcome: oneshot::Receiver<std::io::Result<()>>,
     deadline: Instant,
-    limit: Duration,
 }
 
 impl PendingWrite {
     pub(super) async fn written(self) -> std::io::Result<()> {
         tokio::time::timeout_at(self.deadline, self.outcome)
             .await
-            .map_err(|_| {
-                InputStalled {
-                    queued: true,
-                    limit: self.limit,
-                }
-                .into_error()
-            })?
+            .map_err(|_| InputStalled { queued: true }.into_error())?
             .map_err(|_| writer_stopped())?
     }
 }
@@ -340,7 +315,6 @@ impl PendingWrite {
 #[derive(Debug)]
 struct InputStalled {
     queued: bool,
-    limit: Duration,
 }
 
 impl InputStalled {
@@ -351,7 +325,7 @@ impl InputStalled {
 
 impl std::fmt::Display for InputStalled {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let limit = self.limit.as_secs_f64();
+        let limit = INPUT_STALL_LIMIT.as_secs_f64();
         if self.queued {
             write!(
                 formatter,
@@ -554,6 +528,7 @@ mod capacity_tests {
             let prepared = InputWriter::prepare_input(&input).unwrap();
             let frame: Value = serde_json::from_slice(&prepared.raw).unwrap();
             assert_eq!(frame["uuid"], "exact-user");
+            assert!(frame.get("isSynthetic").is_none());
             let blocks = frame["message"]["content"].as_array().unwrap();
             assert_eq!(blocks[0], json!({"type":"text", "text":"My own words"}));
             assert_eq!(
@@ -586,19 +561,11 @@ mod capacity_tests {
     #[tokio::test]
     async fn input_frame_capacity_rejects_image_expansion_before_the_queue_and_keeps_writer_usable()
     {
-        let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO3A3ioAAAAASUVORK5CYII=";
-        let count = 200_000;
-        let item = json!({"type":"image","url":format!("data:image/png;base64,{data}")});
-        let inbound_bytes = (serde_json::to_vec(&item).unwrap().len() + 1) * count + 1024;
-        assert!(inbound_bytes < MAX_WEBSOCKET_BYTES);
         let input = ClaudeUserInput {
-            images: vec![
-                ClaudeImage {
-                    media_type: "image/png".into(),
-                    base64_data: data.into()
-                };
-                count
-            ],
+            images: vec![ClaudeImage {
+                media_type: "image/png".into(),
+                base64_data: "A".repeat(MAX_WEBSOCKET_BYTES - 64),
+            }],
             ..ClaudeUserInput::text("")
         };
         let writer = InputWriter::spawn(tokio::io::sink());

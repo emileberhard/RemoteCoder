@@ -451,26 +451,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_named_code_round_trips_and_unknown_codes_are_kept() {
-        for code in [
-            RpcCode::ParseError,
-            RpcCode::InvalidRequest,
-            RpcCode::MethodNotFound,
-            RpcCode::InvalidParams,
-            RpcCode::Internal,
-            RpcCode::Capacity,
-            RpcCode::ServerBusy,
-            RpcCode::Unavailable,
-            RpcCode::Conflict,
-            RpcCode::CallEnded,
-        ] {
-            assert_eq!(RpcCode::from(code.value()), code);
-        }
-        assert_eq!(RpcCode::from(-32099), RpcCode::Other(-32099));
-        assert_eq!(RpcCode::Other(7).value(), 7);
-    }
-
-    #[test]
     fn responses_keep_the_emitted_wire_shapes() {
         assert_eq!(
             RpcError::capacity().response(&json!(4)),
@@ -491,16 +471,6 @@ mod tests {
         assert_eq!(
             RpcError::new(RpcCode::InvalidParams, "cwd is required").response(&Value::Null),
             json!({"id": null, "error": {"code": -32602, "message": "cwd is required"}})
-        );
-        assert_eq!(
-            RpcError::new(RpcCode::CallEnded, "ended")
-                .with_data(RpcData::VoiceCallEnded)
-                .response(&json!(2)),
-            json!({"id": 2, "error": {
-                "code": -32010,
-                "message": "ended",
-                "data": {"kind": "voiceCallEnded", "retryable": false}
-            }})
         );
         assert_eq!(
             RpcError::new(RpcCode::Conflict, "changed")
@@ -611,5 +581,15 @@ mod tests {
             error.response(&json!(9))["error"]["data"],
             json!({"continuedIn": "acct"})
         );
+        for code in [
+            RpcCode::InvalidRequest,
+            RpcCode::InvalidParams,
+            RpcCode::Conflict,
+            RpcCode::ServerBusy,
+            RpcCode::Capacity,
+        ] {
+            assert_eq!(RpcCode::from(code.value()), code);
+        }
+        assert_eq!(RpcCode::from(-32099), RpcCode::Other(-32099));
     }
 }

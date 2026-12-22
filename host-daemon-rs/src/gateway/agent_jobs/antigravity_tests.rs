@@ -264,34 +264,6 @@ async fn a_job_runs_once_in_its_own_workspace_with_agent_tools() {
 }
 
 #[tokio::test]
-async fn an_unplanned_stop_ends_the_job_interrupted_without_resending_it() {
-    let host = Host::start().await;
-    let id = host.start_job("restart", "slow").await;
-    host.until(&id, |execution| {
-        matches!(execution, ExecutionState::Running { .. })
-    })
-    .await;
-    host.until_prompted(1).await;
-
-    let host = host.restart().await;
-    let terminal = host.terminal(&id).await;
-
-    assert_eq!(
-        terminal.outcome,
-        JobOutcome::Stopped {
-            effects: EffectEvidence::MayHaveRun
-        }
-    );
-    let ResultEvidence::Unavailable { reason } = &terminal.result else {
-        panic!("an interrupted job reported a result");
-    };
-    assert!(reason.contains("RemoteCoder stopped while this response was running"));
-    assert!(reason.contains("never sends an accepted prompt again"));
-    assert_eq!(host.acp("session/prompt").len(), 1);
-    host.gateway.stop().await.unwrap();
-}
-
-#[tokio::test]
 async fn planned_restart_retains_the_running_antigravity_job_binding() {
     let host = Host::start().await;
     let id = host.start_job("planned-restart", "slow").await;
@@ -348,58 +320,6 @@ async fn planned_restart_retains_the_running_antigravity_job_binding() {
 }
 
 #[tokio::test]
-async fn antigravity_job_message_steers_only_the_exact_turn_and_records_its_receipt() {
-    let host = Host::start().await;
-    let id = host.start_job("live-message", "steer hold").await;
-    let job = host
-        .until(&id, |state| matches!(state, ExecutionState::Running { .. }))
-        .await;
-    let binding = job.execution.binding().unwrap();
-    host.until_prompted(1).await;
-
-    let response = host
-        .gateway
-        .jobs
-        .gateway()
-        .unwrap()
-        .deliver_job_input(
-            &binding.conversation,
-            "delivery",
-            "steered prompt",
-            Some("wrong"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response["deliveryState"]["kind"], "blocked");
-    let gateway = host.gateway.jobs.gateway().unwrap();
-    let response = gateway
-        .deliver_job_input(
-            &binding.conversation,
-            "delivery",
-            "steered prompt",
-            Some(&binding.turn_id),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response["deliveryState"]["kind"], "accepted");
-    let terminal = host.terminal(&id).await;
-    assert_eq!(terminal.execution.as_ref(), Some(binding));
-    assert!(reply(&terminal).ends_with("steered reply"));
-    let retried = gateway
-        .deliver_job_input(
-            &binding.conversation,
-            "delivery",
-            "steered prompt",
-            Some(&binding.turn_id),
-        )
-        .await
-        .unwrap();
-    assert_eq!(retried["deliveryState"]["kind"], "recorded");
-    assert_eq!(host.acp("session/prompt").len(), 2);
-    host.gateway.stop().await.unwrap();
-}
-
-#[tokio::test]
 async fn a_turn_that_ended_before_running_was_saved_keeps_its_exact_turn() {
     let host = Host::start().await;
     let id = host.start_job("unsaved-running", "slow").await;
@@ -432,6 +352,11 @@ async fn a_turn_that_ended_before_running_was_saved_keeps_its_exact_turn() {
             effects: EffectEvidence::MayHaveRun
         }
     );
+    let ResultEvidence::Unavailable { reason } = &terminal.result else {
+        panic!("an interrupted job reported a result");
+    };
+    assert!(reason.contains("RemoteCoder stopped while this response was running"));
+    assert!(reason.contains("never sends an accepted prompt again"));
     assert_eq!(host.acp("session/prompt").len(), 1);
     host.gateway.stop().await.unwrap();
 }
@@ -643,12 +568,12 @@ async fn a_message_to_a_gemini_chat_starts_its_next_turn_once_or_steers_the_runn
         .unwrap();
     assert_eq!(read["thread"]["id"], thread);
     let conversation = gateway.agent_conversation(&thread).unwrap();
-    let redeliver = |id: &'static str, text: &'static str| {
+    let redeliver = |id: &'static str, text: &'static str, turn: Option<String>| {
         let gateway = std::sync::Arc::clone(&gateway);
         let conversation = conversation.clone();
         async move {
             let response = gateway
-                .deliver_job_input(&conversation, id, text, None)
+                .deliver_job_input(&conversation, id, text, turn.as_deref())
                 .await
                 .unwrap();
             response["deliveryState"]["kind"]
@@ -669,13 +594,38 @@ async fn a_message_to_a_gemini_chat_starts_its_next_turn_once_or_steers_the_runn
 
     assert_eq!(message("idle", "steer hold").await, "accepted");
     host.until_prompted(1).await;
-    assert_eq!(redeliver("idle", "steer hold").await, "recorded");
+    assert_eq!(redeliver("idle", "steer hold", None).await, "recorded");
+    let turn = provider.active_turn_id(&thread);
+    assert!(turn.is_some());
+    assert_eq!(
+        redeliver("running", "steered prompt", Some("wrong".into())).await,
+        "blocked"
+    );
     assert_eq!(message("running", "steered prompt").await, "accepted");
     until_idle().await;
-    assert_eq!(redeliver("idle", "steer hold").await, "recorded");
-    assert_eq!(redeliver("idle", "other text").await, "blocked");
-    assert_eq!(redeliver("running", "steered prompt").await, "recorded");
+    let read = provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    let turns = read["thread"]["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["id"].as_str(), turn.as_deref());
+    let answer = turns[0]["items"].as_array().unwrap().last().unwrap();
+    assert!(answer["text"].as_str().unwrap().ends_with("steered reply"));
+    assert_eq!(redeliver("idle", "steer hold", None).await, "recorded");
+    assert_eq!(redeliver("idle", "other text", None).await, "blocked");
+    assert_eq!(
+        redeliver("running", "steered prompt", turn).await,
+        "recorded"
+    );
     assert_eq!(host.acp("session/prompt").len(), 2);
+
+    assert_eq!(message("next", "steer hold").await, "accepted");
+    host.until_prompted(3).await;
+    let turn = provider.active_turn_id(&thread);
+    assert_eq!(redeliver("exact", "steered prompt", turn).await, "accepted");
+    until_idle().await;
+    assert_eq!(host.acp("session/prompt").len(), 4);
     queue.abort();
     host.gateway.stop().await.unwrap();
 }

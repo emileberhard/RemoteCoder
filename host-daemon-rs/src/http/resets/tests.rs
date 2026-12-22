@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixture_router;
 use serde_json::Value;
 
 async fn wire(response: Response) -> Value {
@@ -8,181 +9,117 @@ async fn wire(response: Response) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+async fn redeem_codex(router: &Router, reset: &str) -> Result<Redemption> {
+    let key = "e1741c43-3d9a-4448-9f4a-3c7e5906e852".to_owned();
+    redeem(
+        router,
+        "codex",
+        "workspace-a",
+        reset.into(),
+        key.try_into().unwrap(),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn reset_redemption_errors_distinguish_uncertainty_credentials_and_availability() {
-    for (failure, status, code) in [
+    let refused = |status, code: &str| RouterError::Refused {
+        status,
+        code: code.into(),
+    };
+    for (failures, status, code) in [
         (
-            RouterError::Refused {
-                status: 503,
-                code: "reset_scope_insufficient".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
+            vec![
+                refused(503, "reset_scope_insufficient"),
+                refused(503, "reset_credential_rejected"),
+                refused(503, "codex_credential_unavailable"),
+                refused(503, "reset_credential_missing"),
+                refused(503, "reauthorization_required"),
+            ],
+            503,
             "reset_credential_unavailable",
         ),
         (
-            RouterError::Refused {
-                status: 503,
-                code: "reset_credential_rejected".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
-            "reset_credential_unavailable",
-        ),
-        (
-            RouterError::Refused {
-                status: 503,
-                code: "codex_credential_unavailable".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
-            "reset_credential_unavailable",
-        ),
-        (
-            RouterError::Refused {
-                status: 503,
-                code: "reset_state_unavailable".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
+            vec![
+                refused(503, "reset_state_unavailable"),
+                refused(503, "account_store_unavailable"),
+                refused(503, "upstream_unavailable"),
+            ],
+            503,
             "router_retry_later",
         ),
         (
-            RouterError::Refused {
-                status: 503,
-                code: "account_store_unavailable".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
-            "router_retry_later",
-        ),
-        (
-            RouterError::Refused {
-                status: 503,
-                code: "upstream_unavailable".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
-            "router_retry_later",
-        ),
-        (
-            RouterError::Refused {
-                status: 409,
-                code: "redeem_in_progress".into(),
-            },
-            StatusCode::CONFLICT,
-            "redeem_in_progress",
-        ),
-        (
-            RouterError::Refused {
-                status: 504,
-                code: "redeem_unconfirmed".into(),
-            },
-            StatusCode::GATEWAY_TIMEOUT,
+            vec![
+                refused(504, "redeem_unconfirmed"),
+                refused(504, "other_timeout"),
+                refused(502, "router_request_refused"),
+            ],
+            504,
             "redeem_unconfirmed",
         ),
         (
-            RouterError::RequestFailed,
-            StatusCode::BAD_GATEWAY,
+            vec![RouterError::RequestFailed, RouterError::InvalidResponse],
+            502,
             "router_request_refused",
         ),
         (
-            RouterError::InvalidResponse,
-            StatusCode::BAD_GATEWAY,
-            "router_request_refused",
-        ),
-        (
-            RouterError::Refused {
-                status: 503,
-                code: "reset_credential_missing".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
-            "reset_credential_unavailable",
-        ),
-        (
-            RouterError::Refused {
-                status: 503,
-                code: "reauthorization_required".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
-            "reset_credential_unavailable",
-        ),
-        (
-            RouterError::Refused {
-                status: 403,
-                code: "insufficient_scope".into(),
-            },
-            StatusCode::BAD_GATEWAY,
+            vec![refused(403, "insufficient_scope")],
+            502,
             "router_unauthorized",
         ),
         (
-            RouterError::KeyUnavailable,
-            StatusCode::SERVICE_UNAVAILABLE,
+            vec![RouterError::KeyUnavailable],
+            503,
             "router_key_unavailable",
         ),
         (
-            RouterError::TransportUnavailable,
-            StatusCode::SERVICE_UNAVAILABLE,
+            vec![RouterError::TransportUnavailable],
+            503,
             "router_unavailable",
         ),
         (
-            RouterError::Refused {
-                status: 404,
-                code: "account_not_found".into(),
-            },
-            StatusCode::NOT_FOUND,
+            vec![refused(404, "account_not_found")],
+            404,
             "account_not_found",
         ),
         (
-            RouterError::Refused {
-                status: 409,
-                code: "redeem_unconfirmed_pending".into(),
-            },
-            StatusCode::CONFLICT,
+            vec![refused(409, "redeem_in_progress")],
+            409,
+            "redeem_in_progress",
+        ),
+        (
+            vec![refused(409, "redeem_unconfirmed_pending")],
+            409,
             "redeem_unconfirmed_pending",
         ),
         (
-            RouterError::Refused {
-                status: 503,
-                code: "router_stopping".into(),
-            },
-            StatusCode::SERVICE_UNAVAILABLE,
+            vec![refused(503, "router_stopping")],
+            503,
             "router_stopping",
         ),
-        (
-            RouterError::Refused {
-                status: 504,
-                code: "other_timeout".into(),
-            },
-            StatusCode::GATEWAY_TIMEOUT,
-            "redeem_unconfirmed",
-        ),
-        (
-            RouterError::Refused {
-                status: 502,
-                code: "router_request_refused".into(),
-            },
-            StatusCode::GATEWAY_TIMEOUT,
-            "redeem_unconfirmed",
-        ),
     ] {
-        let response = response(Err(failure.into()));
-        assert_eq!(response.status(), status);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        let value = wire(response).await;
-        assert_eq!(value["error"]["code"], code);
-        if code == "router_unauthorized" {
-            assert!(
-                value["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("accounts:redeem")
-            );
+        for failure in failures {
+            let label = failure.to_string();
+            let response = response(Err(failure.into()));
+            assert_eq!(response.status().as_u16(), status, "{label}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let value = wire(response).await;
+            assert_eq!(value["error"]["code"], code, "{label}");
+            if code == "router_unauthorized" {
+                assert!(
+                    value["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("accounts:redeem")
+                );
+            }
         }
     }
 }
 
 #[tokio::test]
 async fn reset_redemption_preserves_the_attempt_and_maps_all_outcomes() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = requests.clone();
     let backend = axum::Router::new().route(
@@ -199,10 +136,7 @@ async fn reset_redemption_preserves_the_attempt_and_maps_all_outcomes() {
         ),
     );
     let (address, server) = crate::test_support::serve(backend).await;
-    let router = Router::new(Some(
-        crate::providers::router::RouterConfig::local_for_test(address, key),
-    ))
-    .unwrap();
+    let router = fixture_router(directory.path(), address);
     for (provider_outcome, app_outcome) in [
         ("reset", "reset"),
         ("already_redeemed", "alreadyRedeemed"),
@@ -236,37 +170,22 @@ async fn reset_redemption_preserves_the_attempt_and_maps_all_outcomes() {
 
 #[tokio::test]
 async fn reset_redemption_deadline_exceeds_the_ordinary_router_budget() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let backend = axum::Router::new().route(
         "/accounts/resets/redeem",
         axum::routing::post(|| async {
-            tokio::time::sleep(
+            tokio::time::pause();
+            tokio::time::advance(
                 crate::providers::router::ROUTER_BUDGET + std::time::Duration::from_secs(1),
             )
             .await;
+            tokio::time::resume();
             Json(json!({"outcome":"reset","reason":null}))
         }),
     );
     let (address, server) = crate::test_support::serve(backend).await;
-    let router = Router::new(Some(
-        crate::providers::router::RouterConfig::local_for_test(address, key),
-    ))
-    .unwrap();
-    let result = redeem(
-        &router,
-        "codex",
-        "workspace-a",
-        "offer".into(),
-        "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-            .to_owned()
-            .try_into()
-            .unwrap(),
-    )
-    .await;
+    let router = fixture_router(directory.path(), address);
+    let result = redeem_codex(&router, "offer").await;
     assert_eq!(
         wire(response(result)).await,
         json!({"outcome":"reset","reason":null})
@@ -276,11 +195,7 @@ async fn reset_redemption_deadline_exceeds_the_ordinary_router_budget() {
 
 #[tokio::test]
 async fn reset_transport_checks_error_status_before_json_and_marks_only_uncertain_submissions() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let backend = axum::Router::new().route(
         "/accounts/resets/redeem",
         axum::routing::post(|Json(body): Json<Value>| async move {
@@ -305,10 +220,7 @@ async fn reset_transport_checks_error_status_before_json_and_marks_only_uncertai
         }),
     );
     let (address, server) = crate::test_support::serve(backend).await;
-    let router = Router::new(Some(
-        crate::providers::router::RouterConfig::local_for_test(address, key.clone()),
-    ))
-    .unwrap();
+    let router = fixture_router(directory.path(), address);
     for (id, expected) in [
         ("non-json-error", "redeem_unconfirmed"),
         ("unknown-error", "router_request_refused"),
@@ -318,17 +230,7 @@ async fn reset_transport_checks_error_status_before_json_and_marks_only_uncertai
         ("oversized-error", "redeem_unconfirmed"),
         ("oversized-success", "redeem_unconfirmed"),
     ] {
-        let result = redeem(
-            &router,
-            "codex",
-            "workspace-a",
-            id.into(),
-            "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-                .to_owned()
-                .try_into()
-                .unwrap(),
-        )
-        .await;
+        let result = redeem_codex(&router, id).await;
         assert_eq!(
             unconfirmed(result.as_ref().err().unwrap()),
             expected == "redeem_unconfirmed"
@@ -341,20 +243,12 @@ async fn reset_transport_checks_error_status_before_json_and_marks_only_uncertai
     }
     server.abort();
     let router = Router::new(Some(
-        crate::providers::router::RouterConfig::unreachable_for_test(key),
+        crate::providers::router::RouterConfig::unreachable_for_test(
+            directory.path().join("router-key"),
+        ),
     ))
     .unwrap();
-    let result = redeem(
-        &router,
-        "codex",
-        "workspace-a",
-        "offer".into(),
-        "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-            .to_owned()
-            .try_into()
-            .unwrap(),
-    )
-    .await;
+    let result = redeem_codex(&router, "offer").await;
     assert_eq!(
         wire(response(result)).await["error"]["code"],
         "router_unavailable"
@@ -363,17 +257,10 @@ async fn reset_transport_checks_error_status_before_json_and_marks_only_uncertai
 
 #[tokio::test]
 async fn reset_truncated_error_bodies_preserve_the_status_submission_contract() {
-    use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let router = Router::new(Some(
-        crate::providers::router::RouterConfig::local_for_test(listener.local_addr().unwrap(), key),
-    ))
-    .unwrap();
+    let router = fixture_router(directory.path(), listener.local_addr().unwrap());
     let statuses = [400, 409, 503, 504, 500, 502, 302];
     let server = tokio::spawn(async move {
         for status in statuses {
@@ -391,17 +278,7 @@ async fn reset_truncated_error_bodies_preserve_the_status_submission_contract() 
         }
     });
     for status in statuses {
-        let result = redeem(
-            &router,
-            "codex",
-            "workspace-a",
-            "offer".into(),
-            "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-                .to_owned()
-                .try_into()
-                .unwrap(),
-        )
-        .await;
+        let result = redeem_codex(&router, "offer").await;
         let response = response(result);
         let (gateway_status, code) = if [400, 409, 503].contains(&status) {
             (StatusCode::BAD_GATEWAY, "router_request_refused")
@@ -416,17 +293,10 @@ async fn reset_truncated_error_bodies_preserve_the_status_submission_contract() 
 
 #[tokio::test]
 async fn reset_connection_loss_after_submission_is_unconfirmed_but_reads_stay_neutral() {
-    use std::os::unix::fs::PermissionsExt;
     use tokio::io::AsyncReadExt;
     let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let router = Router::new(Some(
-        crate::providers::router::RouterConfig::local_for_test(listener.local_addr().unwrap(), key),
-    ))
-    .unwrap();
+    let router = fixture_router(directory.path(), listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         for _ in 0..2 {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -434,17 +304,7 @@ async fn reset_connection_loss_after_submission_is_unconfirmed_but_reads_stay_ne
             assert!(socket.read(&mut buffer).await.unwrap() > 0);
         }
     });
-    let result = redeem(
-        &router,
-        "codex",
-        "workspace-a",
-        "offer".into(),
-        "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-            .to_owned()
-            .try_into()
-            .unwrap(),
-    )
-    .await;
+    let result = redeem_codex(&router, "offer").await;
     assert_eq!(
         wire(response(result)).await["error"]["code"],
         "redeem_unconfirmed"

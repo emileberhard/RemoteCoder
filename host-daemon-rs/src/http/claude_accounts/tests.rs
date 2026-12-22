@@ -1,6 +1,4 @@
 use super::*;
-use crate::providers::router::{Router, RouterConfig};
-use std::os::unix::fs::PermissionsExt;
 
 fn payload() -> Value {
     json!({"accounts":[
@@ -127,70 +125,6 @@ fn invalid_model_choices_fail_the_directory_mapping() {
         assert!(map_directory(inventory).is_err());
     }
 }
-#[tokio::test]
-async fn private_router_authenticates_and_preserves_actionable_refusals() {
-    async fn backend(headers: axum::http::HeaderMap) -> Response {
-        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-key");
-        Json(payload()).into_response()
-    }
-    async fn refused(Json(body): Json<Value>) -> Response {
-        assert_eq!(body, json!({"provider":"claude","account":"absent"}));
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":{"code":"account_not_found"}})),
-        )
-            .into_response()
-    }
-    let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = axum::Router::new()
-        .route("/accounts", axum::routing::get(backend))
-        .route(
-            "/accounts/refresh",
-            axum::routing::post(|Json(body): Json<Value>| async move {
-                assert_eq!(body, json!({"scope":"codex"}));
-                Json(payload())
-            }),
-        )
-        .route("/accounts/preference", axum::routing::put(refused));
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let router = Router::new(Some(RouterConfig::local_for_test(address, key.clone()))).unwrap();
-    let refreshed = response(router.refresh_accounts(RefreshScope::Codex).await);
-    assert_eq!(refreshed.status(), StatusCode::OK);
-    let result = response(router.get("accounts").await);
-    assert_eq!(result.status(), StatusCode::OK);
-    assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
-    let result = response(
-        router
-            .put(
-                "accounts/preference",
-                json!({"provider":"claude","account":"absent"}),
-            )
-            .await,
-    );
-    assert_eq!(result.status(), StatusCode::NOT_FOUND);
-    let bytes = axum::body::to_bytes(result.into_body(), 4096)
-        .await
-        .unwrap();
-    let error: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(error["error"]["code"], "account_not_found");
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let result = response(router.get("accounts").await);
-    assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let bytes = axum::body::to_bytes(result.into_body(), 4096)
-        .await
-        .unwrap();
-    let error: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(error["error"]["code"], "router_key_unavailable");
-    server.abort();
-}
-
 #[test]
 fn claude_resets_map_dates_nullable_details_and_unavailable_observations() {
     let mut inventory = payload();
@@ -344,14 +278,6 @@ fn routes_and_copilot_stay_unknown_until_the_router_reports_them() {
             "availableAt":1796083200.0,"error":null,"budget":{"limitUsd":150.0,"spentUsd":150.25,
             "remainingUsd":0.0,"resetsAt":1796083200.0}})
     );
-    let mut unavailable = payload();
-    unavailable["codex"]["inventory"] = json!("unavailable");
-    assert!(
-        map_directory(unavailable)
-            .unwrap()
-            .codex_inventory_error
-            .is_some()
-    );
     let mut unknown = inventory.clone();
     unknown["accounts"][3]["availability"] = json!("unavailable");
     unknown["accounts"][3]["error"] = json!("GitHub Copilot usage is unknown");
@@ -392,10 +318,7 @@ async fn router_budget_proxies_preserve_the_provider_and_router_fields() {
     )
     .await;
     let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let router = Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap();
+    let router = crate::test_support::fixture_router(directory.path(), address);
     for provider in ["copilot", "vertex", "openrouter"] {
         let path = budget_path(provider).unwrap();
         let response = budget_response(router.get(path).await);

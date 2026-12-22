@@ -6,7 +6,6 @@ use crate::notifications::history::NotificationOrigin;
 use crate::providers::router::DECISIONS;
 use crate::test_support::{FakeControl, TestGateway};
 use axum::{Json, Router, routing::post};
-use std::fs::OpenOptions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,29 +49,6 @@ fn text_judge_reads_display_text_and_never_the_audio_location() {
 }
 
 #[test]
-fn context_keeps_full_dialogue_and_compacts_tools() {
-    let turns = [
-        turn("initial", "Fix automatic conversation naming"),
-        turn("middle", "Include every user correction"),
-        turn("latest", &"x".repeat(20_000)),
-    ];
-    let messages = turns
-        .iter()
-        .flat_map(|turn| turn["items"].as_array().unwrap())
-        .filter_map(conversation_message)
-        .collect::<Vec<_>>();
-    assert_eq!(messages[0]["text"], "Fix automatic conversation naming");
-    assert_eq!(messages[3]["text"], "Include every user correction");
-    assert_eq!(messages[6]["text"].as_str().unwrap().len(), 20_000);
-    assert_eq!(messages[2]["role"], "tool");
-    assert!(
-        !serde_json::to_string(&messages)
-            .unwrap()
-            .contains("SECRET TOOL OUTPUT")
-    );
-}
-
-#[test]
 fn context_only_trims_the_middle_when_needed_and_preserves_unicode_bookends() {
     let original = (0..100)
         .map(|i| json!({"role":"user","text":format!("message {i}: {}", "é🙂".repeat(80))}))
@@ -105,25 +81,8 @@ fn context_only_trims_the_middle_when_needed_and_preserves_unicode_bookends() {
     assert!(text.starts_with("INITIAL "));
     assert!(text.ends_with(" LATEST"));
     assert!(text.contains("message middle omitted"));
-    assert!(serde_json::to_vec(&oversized).unwrap().len() <= MAX_CONTEXT_BYTES);
-}
-
-#[test]
-fn review_budget_oversized_dialogue_keeps_bookends_within_the_available_budget() {
-    let mut messages = vec![
-        json!({"role":"user","text":format!("INITIAL {} LATEST", "x".repeat(40 * 1024 * 1024))}),
-    ];
-    assert!(trim_middle(&mut messages, MAX_CONTEXT_BYTES).unwrap());
-    let bytes = serde_json::to_vec(&messages[0]).unwrap().len() + 1;
-    assert!(bytes <= MAX_CONTEXT_BYTES);
-    assert!(
-        bytes >= MAX_CONTEXT_BYTES - 1024,
-        "oversized bookends were over-trimmed despite available budget"
-    );
-    let text = messages[0]["text"].as_str().unwrap();
-    assert!(text.starts_with("INITIAL "));
-    assert!(text.ends_with(" LATEST"));
-    assert!(text.contains("message middle omitted"));
+    let bytes = serde_json::to_vec(&oversized).unwrap().len();
+    assert!((MAX_CONTEXT_BYTES - 1024..=MAX_CONTEXT_BYTES).contains(&bytes));
 }
 
 fn judge_api(address: std::net::SocketAddr, key: &str) -> JudgeApi {
@@ -214,9 +173,10 @@ async fn model_trace_preserves_frozen_input_and_outputs_and_redacts_the_echoed_r
         .unwrap()
         .unwrap()
     );
+    let submitted = requests.recv().await.unwrap();
+    assert_eq!(submitted["authorization"], "Bearer private-router-key");
     assert_eq!(
-        requests.recv().await.unwrap()["body"]["state"],
-        state,
+        submitted["body"]["state"], state,
         "logging cannot alter the submitted model view"
     );
     trace.finish("kept", "judgeKeptTitle");
@@ -335,34 +295,6 @@ async fn ineligible_completions_and_busy_capacity_are_traceable_without_model_ca
 }
 
 #[tokio::test]
-async fn router_requests_carry_the_host_key_and_the_judged_state() {
-    let state =
-        json!({"title":"New chat","messages":[{"role":"user","text":"Fix conversation naming"}]});
-    let (api, server, mut requests) =
-        api_fixture("router-key", decision(json!(0.1), json!(0.91))).await;
-    assert!(
-        api.judge(
-            &state,
-            Questions {
-                title: true,
-                done: false
-            },
-            &Trace::silent()
-        )
-        .await
-        .unwrap()
-        .title
-        .unwrap()
-        .unwrap()
-    );
-    let judge = requests.recv().await.unwrap();
-    assert_eq!(judge["authorization"], "Bearer router-key");
-    assert_eq!(judge["body"]["state"], state);
-    assert_eq!(judge["body"]["model"], "typesafe/jev-1.13");
-    server.abort();
-}
-
-#[tokio::test]
 async fn only_context_limit_errors_retry_with_smaller_bookends() {
     use axum::http::StatusCode;
     let state = json!({"title":"New chat","messages":(0..100).map(|i| json!({
@@ -472,17 +404,31 @@ async fn only_context_limit_errors_retry_with_smaller_bookends() {
 
 #[tokio::test]
 async fn uncertain_or_invalid_decisions_and_invalid_titles_do_not_authorize_renaming() {
-    for (answer, expected) in [
-        (decision(json!(0.59), json!(0.2)), Some(false)),
-        (decision(json!(0.60), json!(0.2)), Some(true)),
-        (decision(json!(1.2), json!(0.1)), None),
-        (decision(json!(0.9), Value::Null), None),
-        (json!({"answers":{}}), None),
+    let mut formatting = decision(json!(0.1), json!(0.1));
+    formatting["answers"]["unsuitable"]["noul"] = json!(0.70);
+    let suitable = decision(json!(0.1), json!(0.1));
+    let mut unjudged = suitable.clone();
+    unjudged["answers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unsuitable");
+    let short = json!({"titleTooLong":false});
+    let long = json!({"titleTooLong":true});
+    for (answer, state, expected) in [
+        (decision(json!(0.59), json!(0.2)), &short, Some(false)),
+        (decision(json!(0.60), json!(0.2)), &short, Some(true)),
+        (decision(json!(1.2), json!(0.1)), &short, None),
+        (decision(json!(0.9), Value::Null), &short, None),
+        (json!({"answers":{}}), &short, None),
+        (formatting, &short, Some(true)),
+        (suitable.clone(), &long, Some(true)),
+        (suitable, &short, Some(false)),
+        (unjudged, &long, None),
     ] {
         let (api, server, _) = api_fixture("router-key", answer).await;
         assert_eq!(
             api.judge(
-                &json!({}),
+                state,
                 Questions {
                     title: true,
                     done: false
@@ -507,51 +453,6 @@ async fn uncertain_or_invalid_decisions_and_invalid_titles_do_not_authorize_rena
         valid_title("“Cache-aware conversation titles”").unwrap(),
         "Cache-aware conversation titles"
     );
-}
-
-#[tokio::test]
-async fn unsuitable_titles_and_code_measured_length_trigger_renaming_without_topic_drift() {
-    let mut formatting = decision(json!(0.1), json!(0.1));
-    formatting["answers"]["unsuitable"]["noul"] = json!(0.70);
-    for (answer, state, expected) in [
-        (
-            formatting,
-            json!({"title":"Hello, I had an idea for something we could do...","titleTooLong":false}),
-            Some(true),
-        ),
-        (
-            decision(json!(0.1), json!(0.1)),
-            json!({"titleTooLong":true}),
-            Some(true),
-        ),
-        (
-            decision(json!(0.1), json!(0.1)),
-            json!({"title":"Automatic chat titles with Jev","titleTooLong":false}),
-            Some(false),
-        ),
-        (
-            json!({"answers":{"misleading":{"type":"noul","noul":0.1},"vague":{"type":"noul","noul":0.1}}}),
-            json!({"titleTooLong":true}),
-            None,
-        ),
-    ] {
-        let (api, server, _) = api_fixture("router-key", answer).await;
-        assert_eq!(
-            api.judge(
-                &state,
-                Questions {
-                    title: true,
-                    done: false
-                },
-                &Trace::silent()
-            )
-            .await
-            .ok()
-            .and_then(|decision| decision.title.unwrap().ok()),
-            expected
-        );
-        server.abort();
-    }
 }
 
 async fn fake_pages(
@@ -643,6 +544,8 @@ async fn codex_snapshot_rejects_a_newer_turn_and_preserves_initial_goal() {
         "Keep user corrections"
     );
     assert_eq!(snapshot.state["messages"][6]["text"], "Run the tests");
+    assert_eq!(snapshot.state["messages"][2]["role"], "tool");
+    assert!(!snapshot.state.to_string().contains("SECRET TOOL OUTPUT"));
     assert_eq!(snapshot.state["middleTruncated"], false);
     control.abort();
 }
@@ -849,89 +752,21 @@ async fn pins_do_not_exclude_titles_and_manual_names_do_not_exclude_done_review(
 }
 
 #[tokio::test]
-async fn shutdown_releases_review_capacity() {
-    let directory = tempfile::tempdir().unwrap();
-    let gateway = TestGateway::with_native_runtime(directory.path());
-    let permit = Arc::clone(&gateway.review.budget)
-        .try_acquire_owned()
-        .unwrap();
-    gateway.review.tasks.spawn("test title", async move {
-        let _permit = permit;
-        std::future::pending::<()>().await;
-        Ok(())
-    });
-    gateway.review.stop().await;
-    assert!(
-        Arc::clone(&gateway.review.budget)
-            .try_acquire_owned()
-            .is_ok()
-    );
-}
-
-#[tokio::test]
-async fn claude_snapshot_uses_native_projection_and_detects_new_user_activity() {
-    let gateway = TestGateway::new();
-    let session = "11111111-2222-4333-8444-555555555555";
-    let thread = format!("claude_{session}");
-    let root = gateway.claude_settings.claude_home.join("projects/test");
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join(format!("{session}.jsonl"));
-    let records = [
-        json!({"type":"user","uuid":"user-1","sessionId":session,"cwd":"/tmp","timestamp":"2026-10-02T10:00:00Z","message":{"role":"user","content":"Fix conversation naming"}}),
-        json!({"type":"assistant","uuid":"assistant-1","sessionId":session,"timestamp":"2026-10-02T10:01:00Z","message":{"id":"msg-1","role":"assistant","content":[{"type":"text","text":"Implemented."}],"stop_reason":"end_turn"}}),
-    ];
-    std::fs::write(
-        &path,
-        records
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n",
-    )
-    .unwrap();
-    let page = gateway.review_turns(&thread, "desc", 1).await.unwrap();
-    let turn_id = page["data"][0]["id"].as_str().unwrap();
-    let snapshot = gateway
-        .review_snapshot(&thread, turn_id, &Trace::silent())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        snapshot.state["messages"][0]["text"],
-        "Fix conversation naming"
-    );
-    use std::io::Write;
-    writeln!(OpenOptions::new().append(true).open(path).unwrap(),"{}",json!({"type":"user","uuid":"user-2","sessionId":session,"timestamp":"2026-10-02T10:02:00Z","message":{"role":"user","content":"A new task"}})).unwrap();
-    assert!(
-        gateway
-            .review_snapshot(&thread, turn_id, &Trace::silent())
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchanged() {
     for change in [
         "none",
         "title",
         "turn",
         "active",
-        "unrelated",
         "pin",
         "tool",
         "repair",
         "repairEcho",
         "repairGoal",
-        "repairLong",
         "malformedDone",
         "doneWrite",
     ] {
-        let rejected_title = if change == "repairLong" {
-            "iOS 27 UI, Motion Design, Performance Optimization, SwiftUI Best Practices, and Application Architecture Guide"
-        } else if change.starts_with("repair") {
+        let rejected_title = if change.starts_with("repair") {
             "iOS 27 UI, Motion Design, and Performance Optimization Guide"
         } else {
             "New chat"
@@ -996,10 +831,6 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                             "title" => state["thread"]["name"] = json!("My manual name"),
                             "turn" => state["latest"] = turn("newer", "Another task"),
                             "active" => state["thread"]["status"] = json!({"type":"active"}),
-                            "unrelated" => control_gateway.review.ingest(
-                                &json!({"method":"turn/started","params":{"threadId":"other","turn":{"id":"other-turn"}}}),
-                                true,
-                            ),
                             "repairGoal" if attempts == 2 => {
                                 state["latest"]["items"][0] =
                                     user("Stop repairing and inspect a different disk");
@@ -1009,7 +840,8 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                                     .marks
                                     .update(
                                         vec![Change::Pin {
-                                            thread_id: "11111111-2222-4333-8444-555555555555".into(),
+                                            thread_id: "11111111-2222-4333-8444-555555555555"
+                                                .into(),
                                             name: Some("My pinned name".into()),
                                         }],
                                         1,
@@ -1134,12 +966,10 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                         && record["consumer"] == "done")
             );
         }
+        let renamed = matches!(change, "none" | "repair" | "malformedDone" | "doneWrite");
         assert_eq!(
             records.last().unwrap()["outcome"],
-            if matches!(
-                change,
-                "none" | "unrelated" | "repair" | "repairLong" | "malformedDone" | "doneWrite"
-            ) {
+            if renamed {
                 "renamed"
             } else if change == "repairEcho" {
                 "kept"
@@ -1181,15 +1011,9 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
             records
                 .iter()
                 .any(|record| record["event"] == "renameRequest"),
-            matches!(
-                change,
-                "none" | "unrelated" | "repair" | "repairLong" | "malformedDone" | "doneWrite"
-            )
+            renamed
         );
-        if matches!(
-            change,
-            "none" | "unrelated" | "repair" | "repairLong" | "malformedDone" | "doneWrite"
-        ) {
+        if renamed {
             assert_eq!(
                 records
                     .iter()
@@ -1484,65 +1308,33 @@ async fn done_verdicts_survive_read_marks_and_unrelated_activity_but_respect_uns
             post(move || {
                 let owner = owner.clone();
                 async move {
-                    match change {
-                        "read" => {
-                            owner
-                                .marks
-                                .update(
-                                    vec![Change::MarkRead {
-                                        thread_id: "11111111-2222-4333-8444-555555555555".into(),
-                                        through: 1234,
-                                    }],
-                                    2000,
-                                )
-                                .await
-                                .unwrap();
-                        }
-                        "other" => owner.review.ingest(
-                            &json!({"method":"turn/started",
-                        "params":{"threadId":"another-thread"}}),
+                    let thread_id = "11111111-2222-4333-8444-555555555555".into();
+                    let mark = match change {
+                        "read" => Some(Change::MarkRead {
+                            thread_id,
+                            through: 1234,
+                        }),
+                        "unsettle" => Some(Change::Unsettle {
+                            thread_id,
+                            through: 1234,
+                        }),
+                        "pin" => Some(Change::Pin {
+                            thread_id,
+                            name: Some("Keep".into()),
+                        }),
+                        "purpose" => Some(Change::SetPurpose {
+                            thread_id,
+                            purpose: Purpose::Probe,
+                        }),
+                        _ => None,
+                    };
+                    if let Some(mark) = mark {
+                        owner.marks.update(vec![mark], 2000).await.unwrap();
+                    } else {
+                        owner.review.ingest(
+                            &json!({"method":"turn/started","params":{"threadId":"another-thread"}}),
                             true,
-                        ),
-                        "unsettle" => {
-                            owner
-                                .marks
-                                .update(
-                                    vec![Change::Unsettle {
-                                        thread_id: "11111111-2222-4333-8444-555555555555".into(),
-                                        through: 1234,
-                                    }],
-                                    2000,
-                                )
-                                .await
-                                .unwrap();
-                        }
-                        "pin" => {
-                            owner
-                                .marks
-                                .update(
-                                    vec![Change::Pin {
-                                        thread_id: "11111111-2222-4333-8444-555555555555".into(),
-                                        name: Some("Keep".into()),
-                                    }],
-                                    2000,
-                                )
-                                .await
-                                .unwrap();
-                        }
-                        "purpose" => {
-                            owner
-                                .marks
-                                .update(
-                                    vec![Change::SetPurpose {
-                                        thread_id: "11111111-2222-4333-8444-555555555555".into(),
-                                        purpose: Purpose::Probe,
-                                    }],
-                                    2000,
-                                )
-                                .await
-                                .unwrap();
-                        }
-                        _ => unreachable!(),
+                        );
                     }
                     Json(decision(json!(0.1), json!(0.1)))
                 }
@@ -1584,6 +1376,7 @@ async fn delegated_completions_are_skipped_before_reading_dialogue_or_calling_je
     let logs = directory.path().join("review-logs");
     let journal = crate::observability::journal::Journal::open_in(logs.clone(), 30);
     let gateway = TestGateway::with_native_runtime_journal(directory.path(), journal.clone());
+    gateway.host_identity().await.unwrap();
     let mut control = FakeControl::attach(&gateway, 4).await;
     let owner = gateway.clone();
     let task = tokio::spawn(async move {

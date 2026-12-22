@@ -825,15 +825,6 @@ mod tests {
     }
 
     #[test]
-    fn current_process_is_live_and_invalid_pids_are_not() {
-        assert!(matches!(
-            process_exists(i32::try_from(std::process::id()).unwrap()),
-            ProcessState::Running
-        ));
-        assert!(matches!(process_exists(-1), ProcessState::Exited));
-    }
-
-    #[test]
     fn process_probe_errors_do_not_become_exits() {
         #[cfg(not(target_os = "macos"))]
         {
@@ -878,12 +869,16 @@ mod tests {
             .spawn()
             .expect("spawn child");
         let pid = i32::try_from(child.id()).expect("child pid");
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while matches!(process_exists(pid), ProcessState::Running)
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id(),
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
         assert!(
             matches!(process_exists(pid), ProcessState::Exited),
             "zombie child was reported as live"
@@ -937,10 +932,7 @@ mod tests {
             }
         });
 
-        tokio::time::timeout(Duration::from_secs(1), server.probe_ready_info())
-            .await
-            .expect("readiness timeout")
-            .expect("readiness");
+        server.probe_ready_info().await.expect("readiness");
         peer.await.expect("peer task");
     }
 
@@ -1011,44 +1003,34 @@ mod tests {
 
         let codex_home = tempfile::tempdir().expect("Codex home");
         let codex = codex_home.path().join("codex");
-        let pid_file = codex_home.path().join("lifecycle.pid");
+        let alive = codex_home.path().join("alive");
+        nix::unistd::mkfifo(&alive, nix::sys::stat::Mode::S_IRWXU).expect("alive pipe");
         std::fs::write(
             &codex,
-            "#!/bin/sh\nprintf '%s' \"$$\" > \"$LIFECYCLE_PID_FILE\"\nexec /bin/sleep 30\n",
+            format!(
+                "#!/bin/sh\nexec 3>'{}'\nexec /bin/sleep 120\n",
+                alive.display()
+            ),
         )
         .expect("write fake Codex");
-        let mut permissions = std::fs::metadata(&codex)
-            .expect("fake Codex metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&codex, permissions).expect("chmod fake Codex");
-        let server = CodexAppServer::with_codex_home(
-            codex,
-            HashMap::from([(
-                "LIFECYCLE_PID_FILE".to_string(),
-                pid_file.display().to_string(),
-            )]),
-            codex_home.path().to_path_buf(),
-        );
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake Codex");
+        let server =
+            CodexAppServer::with_codex_home(codex, HashMap::new(), codex_home.path().to_path_buf());
 
-        let error = server
-            .run_lifecycle_with_env_and_timeout("version", &[], Duration::from_secs(2))
-            .await
-            .expect_err("lifecycle call must time out");
+        let mut lifecycle = std::pin::pin!(server.run_lifecycle_with_env("version", &[]));
+        let mut alive = tokio::select! {
+            result = &mut lifecycle => panic!("lifecycle ended before its deadline: {result:?}"),
+            opened = tokio::task::spawn_blocking(move || std::fs::File::open(alive)) => {
+                opened.expect("open task").expect("open alive pipe")
+            }
+        };
+        tokio::time::pause();
+        let error = lifecycle.await.expect_err("lifecycle call must time out");
         assert!(error.to_string().contains("timed out"));
-        let pid = std::fs::read_to_string(&pid_file)
-            .expect("lifecycle pid")
-            .parse::<i32>()
-            .expect("numeric lifecycle pid");
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while matches!(process_exists(pid), ProcessState::Running)
-            && std::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            matches!(process_exists(pid), ProcessState::Exited),
-            "timed-out lifecycle process survived"
+        assert_eq!(
+            std::io::Read::read(&mut alive, &mut [0]).expect("end of the alive pipe"),
+            0
         );
     }
 

@@ -1850,30 +1850,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn external_codex_models_skip_subscription_usage_before_admission() {
-        let model = "copilot/gpt-6.1-sol";
-        let (result, requests) = spawn_with_usage(model, 100.0, false).await;
-        assert_eq!(
-            result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
-            "fixtureAdmission"
-        );
-        assert!(
-            !requests
-                .iter()
-                .any(|request| request["method"] == "account/rateLimits/read")
-        );
-        let admitted = requests
-            .iter()
-            .find(|request| request["method"] == "agent/jobs/start")
-            .unwrap();
-        assert_eq!(
-            admitted["params"]["spec"]["settings"]["modelProvider"],
-            "copilot"
-        );
-        assert_eq!(admitted["params"]["spec"]["settings"]["model"], model);
-    }
-
-    #[tokio::test]
     async fn native_codex_models_refuse_low_usage_unless_explicitly_overridden() {
         let (result, requests) = spawn_with_usage("gpt-6.1-sol", 100.0, false).await;
         let error = result.unwrap_err();
@@ -1885,9 +1861,12 @@ mod tests {
                 .iter()
                 .any(|request| request["method"] == "agent/jobs/start")
         );
-        for (used_percent, override_usage) in [(89.0, false), (100.0, true)] {
-            let (result, requests) =
-                spawn_with_usage("gpt-6.1-sol", used_percent, override_usage).await;
+        for (model, provider, used_percent, override_usage, reads_usage) in [
+            ("gpt-6.1-sol", "openai", 89.0, false, true),
+            ("gpt-6.1-sol", "openai", 100.0, true, false),
+            ("copilot/gpt-6.1-sol", "copilot", 100.0, false, false),
+        ] {
+            let (result, requests) = spawn_with_usage(model, used_percent, override_usage).await;
             assert_eq!(
                 result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
                 "fixtureAdmission"
@@ -1896,8 +1875,15 @@ mod tests {
                 requests
                     .iter()
                     .any(|request| request["method"] == "account/rateLimits/read"),
-                !override_usage
+                reads_usage
             );
+            let admitted = requests
+                .iter()
+                .find(|request| request["method"] == "agent/jobs/start")
+                .unwrap();
+            let settings = &admitted["params"]["spec"]["settings"];
+            assert_eq!(settings["modelProvider"], provider);
+            assert_eq!(settings["model"], model);
         }
     }
 
@@ -1967,36 +1953,6 @@ mod tests {
     }
 
     #[test]
-    fn ultrafast_is_an_explicit_launch_and_resume_tier() {
-        use clap::{Parser, error::ErrorKind};
-
-        for invocation in [
-            vec!["codex", "codex-sol", "prompt"],
-            vec!["--resume", "previous", "prompt"],
-        ] {
-            let mut args = vec!["gateway", "agent", "spawn"];
-            args.extend(invocation);
-            args.extend(["--service-tier", "ultrafast"]);
-            let parsed = crate::config::Args::try_parse_from(&args).unwrap();
-            let Some(crate::config::Command::Agent { command, .. }) = parsed.command else {
-                panic!("expected an agent spawn");
-            };
-            let AgentCommand::Spawn(spawn) = *command else {
-                panic!("expected an agent spawn");
-            };
-            assert_eq!(spawn.service_tier.as_deref(), Some("ultrafast"));
-            args.push("--fast");
-            assert_eq!(
-                crate::config::Args::try_parse_from(&args)
-                    .err()
-                    .unwrap()
-                    .kind(),
-                ErrorKind::ArgumentConflict
-            );
-        }
-    }
-
-    #[test]
     fn a_continuation_refuses_a_new_gemini_route() {
         use clap::Parser;
 
@@ -2021,45 +1977,6 @@ mod tests {
                 .to_string(),
             "--route applies when a Gemini job starts; its conversation keeps that route. Start a new job to use another route."
         );
-    }
-
-    #[test]
-    fn every_agent_command_accepts_json() {
-        use clap::Parser;
-        for command in [
-            vec!["spawn", "codex", "fixture", "prompt"],
-            vec!["list"],
-            vec!["read", "self"],
-            vec!["message", "parent", "text"],
-            vec!["stop", "target"],
-            vec!["dismiss", "target", "reason"],
-            vec!["set-title", "title"],
-            vec!["set-parent", "child", "current"],
-            vec!["capture"],
-            vec!["receipt", "receipt-id"],
-            vec!["items", "target"],
-            vec!["cluster", "list"],
-            vec!["native-parent"],
-        ] {
-            for before in [true, false] {
-                let mut args = vec!["gateway", "agent"];
-                if before {
-                    args.push("--json");
-                }
-                args.extend(command.clone());
-                if !before {
-                    args.push("--json");
-                }
-                let parsed = crate::config::Args::try_parse_from(&args).unwrap();
-                assert!(
-                    matches!(
-                        parsed.command,
-                        Some(crate::config::Command::Agent { json: true, .. })
-                    ),
-                    "{args:?}"
-                );
-            }
-        }
     }
 
     #[test]

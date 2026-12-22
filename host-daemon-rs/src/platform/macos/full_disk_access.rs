@@ -53,6 +53,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_readable_database_is_granted_and_a_missing_one_is_unknown() {
+        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let database = home.path().join("TCC.db");
         let missing = probe(&database, true).await;
@@ -65,14 +66,6 @@ mod tests {
             serde_json::to_value(&granted).unwrap(),
             serde_json::json!({"required": false, "state": "granted"})
         );
-    }
-
-    #[tokio::test]
-    async fn an_unreadable_database_is_denied() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let database = home.path().join("TCC.db");
-        std::fs::write(&database, b"").unwrap();
         std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o000)).unwrap();
         assert_eq!(probe(&database, true).await.state, FullDiskAccess::Denied);
     }

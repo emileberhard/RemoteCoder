@@ -476,38 +476,44 @@ async fn continuation_order_uses_identity_chain_instead_of_wall_clock() {
     let store = open_store(directory.path().into()).await.unwrap();
     let original = job(6);
     store.admit(original.clone()).await.unwrap();
-    store
-        .advance(
-            original.job_id.clone(),
-            0,
-            ExecutionState::Terminal {
-                terminal: Terminal {
-                    at_ms: Some(101),
-                    execution: None,
-                    git: GitSnapshot::Unknown {
-                        reason: "not a Git checkout".into(),
-                    },
-                    outcome: JobOutcome::Completed,
-                    result: ResultEvidence::Available {
-                        result: JobResult {
-                            text: "fixture".into(),
-                            truncated: false,
-                        },
-                    },
-                    completion: Completion::NotRequired,
-                    cleanup: crate::agents::jobs::model::CleanupState::Complete,
+    let finished = ExecutionState::Terminal {
+        terminal: Terminal {
+            at_ms: Some(101),
+            execution: None,
+            git: GitSnapshot::Unknown {
+                reason: "not a Git checkout".into(),
+            },
+            outcome: JobOutcome::Completed,
+            result: ResultEvidence::Available {
+                result: JobResult {
+                    text: "fixture".into(),
+                    truncated: false,
                 },
             },
-            101,
-        )
+            completion: Completion::NotRequired,
+            cleanup: crate::agents::jobs::model::CleanupState::Complete,
+        },
+    };
+    store
+        .advance(original.job_id.clone(), 0, finished.clone(), 101)
         .await
         .unwrap();
     let mut next = job(7);
     next.agent_id = original.agent_id.clone();
-    next.previous_job_id = Some(original.job_id);
+    next.previous_job_id = Some(original.job_id.clone());
     next.admission_origin = None;
     next.created_at_ms = Some(90);
     let (admitted, _) = store.admit(next).await.unwrap();
+    store
+        .advance(admitted.job_id.clone(), 0, finished, 102)
+        .await
+        .unwrap();
+    let mut stale = job(8);
+    stale.agent_id = original.agent_id.clone();
+    stale.previous_job_id = Some(original.job_id);
+    stale.admission_origin = None;
+    let error = store.admit(stale).await.unwrap_err();
+    assert!(error.to_string().contains("superseded job"), "{error:#}");
     assert_eq!(
         store.agent(original.agent_id).await.unwrap().latest_job_id,
         Some(admitted.job_id)
@@ -717,6 +723,13 @@ async fn explicit_continuation_preserves_imported_unknown_outcome_and_origin() {
     )
     .unwrap();
     let store = open_store(directory.path().into()).await.unwrap();
+    assert!(
+        !store
+            .pending_ids()
+            .await
+            .unwrap()
+            .contains(&imported.job_id)
+    );
     let mut continuation = job(82);
     continuation.agent_id = imported.agent_id.clone();
     continuation.previous_job_id = Some(imported.job_id.clone());
@@ -1063,77 +1076,6 @@ async fn provider_retries_retain_exact_bindings_due_time_and_budget_across_resta
             .len(),
         5
     );
-    let final_binding = current.execution.binding().cloned();
-    let completed = store
-        .advance(
-            current.job_id.clone(),
-            current.revision,
-            ExecutionState::Terminal {
-                terminal: Terminal {
-                    at_ms: Some(2_003),
-                    execution: final_binding,
-                    git: GitSnapshot::Unknown {
-                        reason: "fixture".into(),
-                    },
-                    outcome: JobOutcome::Completed,
-                    result: ResultEvidence::Available {
-                        result: JobResult {
-                            text: "completed once".into(),
-                            truncated: false,
-                        },
-                    },
-                    completion: Completion::NotRequired,
-                    cleanup: CleanupState::Complete,
-                },
-            },
-            2_003,
-        )
-        .await
-        .unwrap();
-    assert!(
-        matches!(completed.execution, ExecutionState::Terminal { terminal } if terminal.outcome == JobOutcome::Completed)
-    );
-}
-
-#[tokio::test]
-async fn stop_during_provider_backoff_survives_restart_and_blocks_successor_dispatch() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = open_store(directory.path().into()).await.unwrap();
-    let current = running_retry_fixture(&store, 42).await;
-    let waiting = store
-        .schedule_provider_retry(
-            current.job_id.clone(),
-            current.revision,
-            current.execution.binding().unwrap().clone(),
-            "overloaded".into(),
-            2_000,
-            1_000,
-        )
-        .await
-        .unwrap();
-    store
-        .request_stop(waiting.job_id.clone(), "stop-during-backoff".into(), 1_001)
-        .await
-        .unwrap();
-    drop(store);
-    let store = open_store(directory.path().into()).await.unwrap();
-    let stopped = store.read(waiting.job_id).await.unwrap();
-    assert!(
-        store
-            .advance(
-                stopped.job_id.clone(),
-                stopped.revision,
-                ExecutionState::Dispatching {
-                    conversation: conversation(),
-                    input_id: stopped.current_input_id(),
-                },
-                2_001
-            )
-            .await
-            .is_err()
-    );
-    assert!(matches!(stopped.stop, StopState::Requested { .. }));
-    assert_eq!(stopped.provider_retries.len(), 1);
 }
 
 #[tokio::test]
@@ -1311,7 +1253,7 @@ async fn cluster_job_suffix_range_preserves_ambiguity_after_reload() {
 #[tokio::test]
 async fn stop_waits_for_a_dispatch_reservation_and_then_fences_dispatch() {
     let directory = tempfile::tempdir().unwrap();
-    let store = std::sync::Arc::new(open_store(directory.path().into()).await.unwrap());
+    let store = open_store(directory.path().into()).await.unwrap();
     let gemini = ConversationIdentity {
         provider: Provider::Antigravity,
         ..conversation()
@@ -1351,39 +1293,28 @@ async fn stop_waits_for_a_dispatch_reservation_and_then_fences_dispatch() {
         .await
         .unwrap()
         .expect("an unchanged job is admitted for dispatch");
-    let mut local = tokio::spawn({
-        let (store, id) = (store.clone(), id.clone());
-        async move {
-            store
-                .request_stop(id, "stop-during-reservation".into(), 103)
-                .await
-        }
+    let local = store.request_stop(id.clone(), "stop-during-reservation".into(), 103);
+    let peer = store.cancel_remote(crate::wire::cluster::CancelFence {
+        protocol: crate::wire::cluster::PROTOCOL,
+        host: "remote-host".into(),
+        membership: "member-a".into(),
+        job_id: id.clone(),
+        at: 104,
     });
-    let mut peer = tokio::spawn({
-        let (store, id) = (store.clone(), id.clone());
-        async move {
-            store
-                .cancel_remote(crate::wire::cluster::CancelFence {
-                    protocol: crate::wire::cluster::PROTOCOL,
-                    host: "remote-host".into(),
-                    membership: "member-a".into(),
-                    job_id: id,
-                    at: 104,
-                })
-                .await
-        }
-    });
-    let held = std::time::Duration::from_millis(200);
-    assert!(tokio::time::timeout(held, &mut local).await.is_err());
-    assert!(tokio::time::timeout(held, &mut peer).await.is_err());
+    tokio::pin!(local, peer);
+    assert!(futures_util::poll!(&mut local).is_pending());
+    assert!(futures_util::poll!(&mut peer).is_pending());
     assert_eq!(
         store.read(id.clone()).await.unwrap().stop,
         StopState::NotRequested
     );
+    assert!(futures_util::poll!(&mut local).is_pending());
+    assert!(futures_util::poll!(&mut peer).is_pending());
 
     drop(reservation);
-    local.await.unwrap().unwrap();
-    peer.await.unwrap().unwrap();
+    let (local, peer) = tokio::join!(local, peer);
+    local.unwrap();
+    peer.unwrap();
     let stopped = store.read(id.clone()).await.unwrap();
     assert!(matches!(stopped.stop, StopState::Requested { .. }));
     for revision in [dispatching.revision, stopped.revision] {

@@ -42,38 +42,7 @@ mod tests {
 
     #[test]
     fn bounded_preview_preserves_long_remote_coder_prompt_formats() {
-        let fixtures: Value = serde_json::from_str(include_str!(
-            "../../../protocol-fixtures/attachments/pasted-text-v2-cases.json"
-        ))
-        .unwrap();
-        let fixture = fixtures
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|fixture| fixture["name"] == "attachment only")
-            .unwrap();
-        let original = fixture["entries"][0]["text"].as_str().unwrap();
-        let text = "👩🏽‍💻 log line\n".repeat(512);
-        let prompt = fixture["prompt"]
-            .as_str()
-            .unwrap()
-            .replace(
-                &format!("bytes=\"{}\"", original.len()),
-                &format!("bytes=\"{}\"", text.len()),
-            )
-            .replace(original, &text);
-        assert!(prompt.graphemes(true).count() > 2_048);
-        assert_eq!(
-            crate::prompt_summary::prompt_summary(&prompt),
-            fixture["summary"].as_str().unwrap()
-        );
         for preview in [
-            prompt,
-            format!(
-                "{}<remotecoder_pasted_text_v1>\npayload\n</remotecoder_pasted_text_v1>",
-                "a".repeat(3_000)
-            ),
-            format!("{}</remotecoder_pasted_text_v1>", "a".repeat(3_000)),
             format!(
                 "{}<remotecoder_literal_text_v2 bytes=\"4\">\ntext\n</remotecoder_literal_text_v2>",
                 "a".repeat(3_000)

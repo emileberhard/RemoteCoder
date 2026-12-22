@@ -119,22 +119,14 @@ mod tests {
         let context = render(
             "fd14af47-366b-4f45-8daf-727c5c63dc44",
             &hosts,
-            "claude_90844658-0988-4192-9b49-2ab519893480",
+            "claude:parent:agent&x",
         );
         assert!(context.contains(
             "Host ids: emils-mac-mini (this host) fd14af47-366b-4f45-8daf-727c5c63dc44; emils-linux 3de6e02c-3956-44d5-adc5-dbab4de7b8ab."
         ));
         assert!(context.ends_with(
-            "\nThis conversation: remotecoder://chat/conversation?host=fd14af47-366b-4f45-8daf-727c5c63dc44&thread=claude_90844658-0988-4192-9b49-2ab519893480"
+            "\nThis conversation: remotecoder://chat/conversation?host=fd14af47-366b-4f45-8daf-727c5c63dc44&thread=claude%3Aparent%3Aagent%26x"
         ));
-    }
-
-    #[test]
-    fn a_thread_id_is_query_encoded() {
-        assert_eq!(
-            conversation_url("host", "claude:parent:agent&x"),
-            "remotecoder://chat/conversation?host=host&thread=claude%3Aparent%3Aagent%26x"
-        );
     }
 
     #[test]

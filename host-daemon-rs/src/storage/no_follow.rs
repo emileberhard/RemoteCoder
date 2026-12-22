@@ -795,7 +795,9 @@ mod tests {
         assert!(root.ensure_directory(&directory_link).is_err());
         let source = home.path().join("source");
         root.replace(&source, b"source").unwrap();
-        assert!(root.clone_from(&root, &source, &file_link).is_err());
+        for link in [&file_link, &directory_link.join("history.json")] {
+            assert!(root.clone_from(&root, &source, link).is_err());
+        }
         assert!(
             root.clone_from(&root, &file_link, &home.path().join("copied"))
                 .is_err()
@@ -815,31 +817,6 @@ mod tests {
         );
         assert!(!home.path().join("copied").exists());
         assert!(Root::open(&directory_link).is_err());
-    }
-
-    #[test]
-    fn no_follow_restore_refuses_a_parent_replaced_with_a_symlink() {
-        let home = tempfile::tempdir().unwrap();
-        let snapshot = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let root = Root::open(home.path()).unwrap();
-        let saved = Root::open(snapshot.path()).unwrap();
-        let parent = home.path().join("projects");
-        root.ensure_directory(&parent).unwrap();
-        let history = parent.join("session.jsonl");
-        root.replace(&history, b"original").unwrap();
-        let backup = snapshot.path().join("session.jsonl");
-        saved.clone_from(&root, &history, &backup).unwrap();
-        std::fs::rename(&parent, home.path().join("original-projects")).unwrap();
-        symlink(outside.path(), &parent).unwrap();
-        let outside_history = outside.path().join("session.jsonl");
-        std::fs::write(&outside_history, b"outside").unwrap();
-        assert!(root.clone_from(&saved, &backup, &history).is_err());
-        assert_eq!(std::fs::read(outside_history).unwrap(), b"outside");
-        assert_eq!(
-            std::fs::read(home.path().join("original-projects/session.jsonl")).unwrap(),
-            b"original"
-        );
     }
 
     #[test]

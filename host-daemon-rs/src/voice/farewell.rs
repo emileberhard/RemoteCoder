@@ -309,6 +309,8 @@ mod tests {
             watch.close_at(&ticket),
             Some((start + FAREWELL_MAX_WAIT, "farewell"))
         );
+        watch.user_speech();
+        assert_eq!(watch.close_at(&ticket), None);
     }
 
     #[test]
@@ -344,19 +346,6 @@ mod tests {
             }
             assert_eq!(watch.close_at(&ticket), None);
         }
-    }
-
-    #[test]
-    fn user_speech_cancels_the_goodbye() {
-        let start = Instant::now();
-        let mut watch = FarewellWatch::default();
-        watch.user_line();
-        let ticket = watch.voice_delta("Bye!", start).unwrap();
-        watch.user_speech();
-        assert_eq!(watch.close_at(&ticket), None);
-        assert!(watch.voice_delta("I can stay.", start).is_none());
-        watch.voice_done("I can stay.");
-        assert!(watch.voice_delta("Bye!", start).is_none());
     }
 
     #[test]

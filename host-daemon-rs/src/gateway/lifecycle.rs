@@ -599,31 +599,6 @@ mod tests {
             .mark_active(&turn_key(thread_id), 0.0, None, Some(1));
     }
 
-    #[test]
-    fn only_possible_codex_work_requires_the_codex_handoff() {
-        let mut core = GatewayCoreState {
-            app_server_inventory_bootstrapped: true,
-            ..GatewayCoreState::default()
-        };
-        assert!(!codex_work_may_be_active(&core));
-
-        mark_active(&mut core, "claude_a");
-        assert!(!codex_work_may_be_active(&core));
-
-        mark_active(&mut core, "codex-a");
-        assert!(codex_work_may_be_active(&core));
-
-        core.turns.mark_inactive(&turn_key("claude_a"));
-        core.turns.mark_inactive(&turn_key("codex-a"));
-        core.app_server_inventory_bootstrapped = false;
-        assert!(codex_work_may_be_active(&core));
-
-        core.app_server_inventory_bootstrapped = true;
-        core.app_server_inventory_unresolved_threads
-            .insert("codex-b".to_owned());
-        assert!(codex_work_may_be_active(&core));
-    }
-
     #[tokio::test]
     async fn a_sigterm_without_a_prepared_handoff_suspends_possible_codex_work() {
         let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
@@ -640,8 +615,33 @@ mod tests {
             Some(directory.path().join("recovery.json")),
             None,
         );
-        gateway.core.lock().await.app_server_inventory_bootstrapped = true;
+        assert_eq!(
+            gateway.codex_restart_decision().await,
+            CodexRestart::Suspend
+        );
+        {
+            let mut core = gateway.core.lock().await;
+            core.app_server_inventory_bootstrapped = true;
+            mark_active(&mut core, "claude_a");
+        }
         assert_eq!(gateway.codex_restart_decision().await, CodexRestart::Idle);
+
+        gateway
+            .core
+            .lock()
+            .await
+            .app_server_inventory_unresolved_threads
+            .insert("codex-b".to_owned());
+        assert_eq!(
+            gateway.codex_restart_decision().await,
+            CodexRestart::Suspend
+        );
+        gateway
+            .core
+            .lock()
+            .await
+            .app_server_inventory_unresolved_threads
+            .clear();
 
         mark_active(&mut *gateway.core.lock().await, "codex-a");
         assert_eq!(
@@ -682,16 +682,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_interruptions_during_shutdown_or_an_account_change_skip_the_completion_push() {
-        let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-        let gateway = crate::test_support::TestGateway::with_settings(
-            Arc::new(CodexAppServer::new(
-                PathBuf::from("/bin/true"),
-                HashMap::new(),
-            )),
-            claude_test.settings.clone(),
-            Arc::new(claude_test),
-        );
+    async fn only_interruptions_during_shutdown_skip_the_completion_push() {
+        let gateway = crate::test_support::TestGateway::new();
         let completion = |status: &str| {
             json!({
                 "method": "turn/completed",
@@ -776,13 +768,11 @@ mod tests {
             compactions.push(gateway.admission.admit_compaction(thread).unwrap());
         }
         gateway.spawn_claude_restart_recovery(HashMap::new()).await;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while agent.queue_deferral(OTHER).is_none() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        let draining = Arc::clone(&agent);
+        crate::test_support::wait_until("the other conversation's queue to drain", move || {
+            draining.queue_deferral(OTHER).is_some()
         })
-        .await
-        .expect("another conversation's queue drains while recovery waits");
+        .await;
         assert!(
             gateway
                 .claude_restart

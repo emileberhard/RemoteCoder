@@ -252,36 +252,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn imported_unknown_execution_remains_inert() {
-        let gateway = TestGateway::new();
-        let mut control = FakeControl::attach(&gateway, 1).await.requests;
-        let mut job = super::super::store_tests::job(201);
-        job.source = JobSource::Imported;
-        job.spec = SpecEvidence::Unknown {
-            reason: "historical policy absent".into(),
-        };
-        job.execution = ExecutionState::Unknown {
-            conversation: None,
-            binding: None,
-            reason: "historical execution absent".into(),
-        };
-        let root = gateway.jobs.root.clone().unwrap().join("jobs");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join(format!("{}.json", job.job_id.as_str())),
-            serde_json::to_vec(&job).unwrap(),
-        )
-        .unwrap();
-        let store = gateway.jobs.store().await.unwrap();
-        assert!(!store.pending_ids().await.unwrap().contains(&job.job_id));
-        assert_eq!(store.read(job.job_id.clone()).await.unwrap(), job);
-        assert!(matches!(
-            control.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
-    }
-
-    #[tokio::test]
     async fn native_finalization_uses_job_completion_without_provider_cleanup() {
         let gateway = TestGateway::new();
         for provider in [Provider::Codex, Provider::Claude] {

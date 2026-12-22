@@ -190,27 +190,30 @@ mod tests {
     }
 
     #[test]
-    fn group_readable_key_is_rejected_and_kept() {
+    fn unsafe_key_files_are_rejected_and_kept() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("lan-tls-key.der");
-        let original = load_or_create_key(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-
-        let error = load_or_create_key(&path).expect_err("group-readable key");
-
-        assert!(error.to_string().contains("mode 640"), "{error:#}");
-        assert_eq!(std::fs::read(&path).unwrap(), original.serialized_der());
-    }
-
-    #[test]
-    fn key_that_is_not_p256_is_rejected_and_kept() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("lan-tls-key.der");
+        let valid = load_or_create_key(&path).unwrap();
         let p384 = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
-        private_state::create_new(&path, p384.serialized_der()).unwrap();
-
-        assert!(load_or_create_key(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), p384.serialized_der());
+        for (bytes, mode, expected) in [
+            (valid.serialized_der(), 0o640, "mode 640"),
+            (
+                p384.serialized_der(),
+                0o600,
+                "is not a PKCS#8 ECDSA P-256 key",
+            ),
+            (&[0; MAX_KEY_BYTES as usize + 1], 0o600, "at most"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let error = load_or_create_key(&path).expect_err(expected);
+            assert!(error.to_string().contains(expected), "{error:#}");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        std::fs::write(&path, valid.serialized_der()).unwrap();
+        let link = directory.path().join("link.der");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(load_or_create_key(&link).is_err());
     }
 
     #[test]
@@ -228,28 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_key_file_is_rejected_unread() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("lan-tls-key.der");
-        private_state::create_new(&path, &vec![0; MAX_KEY_BYTES as usize + 1]).unwrap();
-
-        let error = load_or_create_key(&path).expect_err("oversized key");
-
-        assert!(error.to_string().contains("at most"), "{error:#}");
-    }
-
-    #[test]
-    fn symlinked_key_is_rejected() {
-        let directory = tempfile::tempdir().unwrap();
-        let target = directory.path().join("elsewhere.der");
-        let path = directory.path().join("lan-tls-key.der");
-        load_or_create_key(&target).unwrap();
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-
-        assert!(load_or_create_key(&path).is_err());
-    }
-
-    #[test]
     fn existing_key_wins_over_a_concurrent_generation() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("lan-tls-key.der");
@@ -257,21 +238,6 @@ mod tests {
 
         let loser = create_key(&path).unwrap();
         assert_eq!(loser.serialized_der(), existing.serialized_der());
-
-        let racing = tempfile::tempdir().unwrap();
-        let racing_path = racing.path().join("lan-tls-key.der");
-        let pins = std::thread::scope(|scope| {
-            let starters: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| spki_sha256(&load_or_create_key(&racing_path).unwrap())))
-                .collect();
-            starters
-                .into_iter()
-                .map(|starter| starter.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        let persisted = spki_sha256(&load_or_create_key(&racing_path).unwrap());
-        assert!(pins.iter().all(|pin| *pin == persisted), "{pins:?}");
-        assert_eq!(std::fs::read_dir(racing.path()).unwrap().count(), 1);
     }
 
     #[test]

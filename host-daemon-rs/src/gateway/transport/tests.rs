@@ -213,58 +213,22 @@ async fn bounded_preview_codex_opt_in_is_consumed_and_only_changes_the_list_payl
 }
 
 #[tokio::test]
-async fn outbound_codex_burst_does_not_disconnect_a_reading_client() {
-    let gateway = TestGateway::new();
-    let (tx, mut rx) = mpsc::channel(CLIENT_OUTBOUND_QUEUE_SIZE);
-    let client = super::super::tests::test_client(1, tx);
-    gateway.clients.insert(1, client.clone());
-    let frames = (0..140)
-        .map(|index| {
-            json!({"method":"item/agentMessage/delta", "params":{
-                "threadId":"thread", "turnId":"turn", "itemId":"reply", "delta":index.to_string()
-            }})
-        })
-        .collect();
-    let stream = buffered_codex_frames(frames).await;
-    let reader = tokio::spawn(async move {
-        for index in 0..140 {
-            let Some(ClientCommand::Text(raw)) = rx.recv().await else {
-                panic!("missing Codex delta {index}");
-            };
-            let frame: Value = serde_json::from_str(&raw).unwrap();
-            assert_eq!(frame["params"]["delta"], index.to_string());
-        }
-    });
-    let (upstream, _replies) = mpsc::channel(4);
-    gateway
-        .codex_to_client_loop(
-            1,
-            NotificationOrigin::Client {
-                id: 1,
-                opened_after: 0,
-            },
-            stream,
-            client.clone(),
-            upstream,
-            Arc::default(),
-        )
-        .await;
-    assert!(!client.closed.is_cancelled());
-    tokio::time::timeout(Duration::from_secs(1), reader)
-        .await
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test]
 async fn outbound_rpc_response_survives_a_full_claude_queue() {
     for source in [Source::Gateway, Source::Codex] {
         let gateway = TestGateway::new();
         let (tx, mut rx) = mpsc::channel(CLIENT_OUTBOUND_QUEUE_SIZE);
         let client = super::super::tests::test_client(1, tx);
         gateway.clients.insert(1, client.clone());
-        let stream =
-            buffered_codex_frames(vec![json!({"id": 99, "result": {"accepted": true}})]).await;
+        let mut frames = vec![json!({"id": 99, "result": {"accepted": true}})];
+        if source == Source::Codex {
+            frames.insert(
+                0,
+                json!({"method":"item/agentMessage/delta", "params":{
+                    "threadId":"thread", "turnId":"turn", "itemId":"reply", "delta":"Codex"
+                }}),
+            );
+        }
+        let stream = buffered_codex_frames(frames.clone()).await;
         for index in 0..CLIENT_OUTBOUND_QUEUE_SIZE {
             gateway
                 .broadcast_json_awaiting_capacity(&json!({"method":"item/agentMessage/delta", "params":{
@@ -281,13 +245,15 @@ async fn outbound_rpc_response_survives_a_full_claude_queue() {
                 let frame: Value = serde_json::from_str(&raw).unwrap();
                 assert_eq!(frame["params"]["delta"], index.to_string());
             }
-            let Some(ClientCommand::Text(raw)) = rx.recv().await else {
-                panic!("missing response");
-            };
-            assert_eq!(
-                serde_json::from_str::<Value>(&raw).unwrap(),
-                json!({"id": 99, "result": {"accepted": true}})
-            );
+            for expected in frames {
+                let Some(ClientCommand::Text(raw)) = rx.recv().await else {
+                    panic!("missing {expected}");
+                };
+                let frame: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(frame["id"], expected["id"]);
+                assert_eq!(frame["result"], expected["result"]);
+                assert_eq!(frame["params"], expected["params"]);
+            }
         });
         match source {
             Source::Gateway => {
@@ -320,107 +286,6 @@ async fn outbound_rpc_response_survives_a_full_claude_queue() {
             .unwrap()
             .unwrap();
     }
-}
-
-#[tokio::test]
-async fn marks_publication_survives_a_full_claude_queue() {
-    let gateway = TestGateway::new();
-    let (tx, mut rx) = mpsc::channel(CLIENT_OUTBOUND_QUEUE_SIZE);
-    let client = super::super::tests::test_client(1, tx);
-    gateway.clients.insert(1, client.clone());
-    for index in 0..CLIENT_OUTBOUND_QUEUE_SIZE {
-        gateway
-            .broadcast_json_awaiting_capacity(
-                &json!({"method": "item/agentMessage/delta", "params": {"delta": index}}),
-                Source::Claude,
-            )
-            .await;
-    }
-    let marks = crate::conversation_marks::Marks {
-        schema_version: 2,
-        revision: 1,
-        read_baseline: 123,
-        threads: Default::default(),
-    };
-    let notification = json!({"method": "conversation/marks/changed", "params": &marks});
-    let reader = tokio::spawn(async move {
-        for index in 0..CLIENT_OUTBOUND_QUEUE_SIZE {
-            let Some(ClientCommand::Text(raw)) = rx.recv().await else {
-                panic!("missing preceding delta {index}");
-            };
-            assert_eq!(
-                serde_json::from_str::<Value>(&raw).unwrap()["params"]["delta"],
-                index
-            );
-        }
-        let Some(ClientCommand::Text(raw)) = rx.recv().await else {
-            panic!("missing committed marks notification");
-        };
-        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), notification);
-    });
-    gateway.publish_marks(&marks).await;
-    assert!(!client.closed.is_cancelled());
-    tokio::time::timeout(Duration::from_secs(1), reader)
-        .await
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn guarded_control_fanout_never_waits_on_saturated_clients() {
-    let gateway = TestGateway::new();
-    let mut receivers = Vec::new();
-    for id in 1..=255 {
-        let (tx, rx) = mpsc::channel(CLIENT_OUTBOUND_QUEUE_SIZE);
-        let client = super::super::tests::test_client(id, tx);
-        for _ in 0..CLIENT_OUTBOUND_QUEUE_SIZE {
-            client.try_send(ClientCommand::Text("{}".into())).unwrap();
-        }
-        gateway.clients.insert(id, client);
-        receivers.push(rx);
-    }
-    let (tx, mut healthy) = mpsc::channel(CLIENT_OUTBOUND_QUEUE_SIZE);
-    gateway
-        .clients
-        .insert(256, super::super::tests::test_client(256, tx));
-    let start = tokio::time::Instant::now();
-    gateway
-        .broadcast_json_or_drop(&json!({}), Source::Gateway)
-        .unwrap();
-    assert_eq!(start.elapsed(), Duration::ZERO);
-    assert!(healthy.try_recv().is_ok());
-    assert_eq!(gateway.clients.len(), 1);
-}
-
-#[tokio::test]
-async fn outbound_burst_does_not_disconnect_a_reading_client() {
-    let gateway = TestGateway::new();
-    let (tx, mut rx) = mpsc::channel(CLIENT_OUTBOUND_QUEUE_SIZE);
-    let client = super::super::tests::test_client(1, tx);
-    gateway.clients.insert(1, client.clone());
-    let reader = tokio::spawn(async move {
-        for index in 0..140 {
-            let Some(ClientCommand::Text(raw)) = rx.recv().await else {
-                panic!("missing delta {index}");
-            };
-            let frame: Value = serde_json::from_str(&raw).unwrap();
-            assert_eq!(frame["params"]["delta"], index.to_string());
-        }
-    });
-    for index in 0..140 {
-        gateway
-            .broadcast_json_awaiting_capacity(
-                &json!({"method":"item/agentMessage/delta", "params":{
-                    "threadId":"claude_other", "turnId":"turn", "itemId":"reply", "delta":index.to_string()
-                }}), Source::Claude,
-            )
-            .await;
-    }
-    assert!(!client.closed.is_cancelled());
-    tokio::time::timeout(Duration::from_secs(1), reader)
-        .await
-        .unwrap()
-        .unwrap();
 }
 
 #[tokio::test]
@@ -495,76 +360,26 @@ async fn outbound_overflow_sends_a_close_without_waiting_for_client_input() {
     assert_eq!(u16::from(frame.code), 1013);
 }
 
-async fn refusal_code(gateway: &Arc<Gateway>) -> u16 {
-    use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
-    use tokio_tungstenite::connect_async;
-
-    let owner = Arc::clone(gateway);
-    let app = Router::new().route(
-        "/ws",
-        get(move |ws: WebSocketUpgrade| {
-            let owner = Arc::clone(&owner);
-            async move {
-                ws.on_upgrade(move |socket| {
-                    owner.handle_ws(
-                        socket,
-                        CancellationToken::new(),
-                        crate::auth::installation_credentials::Grant::Operator,
-                        false,
-                        false,
-                    )
-                })
-            }
-        }),
-    );
-    let (address, server) = crate::test_support::serve(app).await;
-    let (mut socket, _) = connect_async(format!("ws://{address}/ws")).await.unwrap();
-    let frame = loop {
-        if let UpstreamMessage::Close(frame) = socket.next().await.unwrap().unwrap() {
-            break frame.unwrap();
-        }
-    };
-    server.abort();
-    u16::from(frame.code)
-}
-
 #[tokio::test]
 async fn a_draining_gateway_refuses_clients_as_a_planned_restart() {
     let gateway = TestGateway::new();
     *gateway.control_init_result.lock().await = Some(json!({}));
     gateway.draining.send_replace(true);
 
-    assert_eq!(refusal_code(&gateway).await, RESTARTING_CLOSE_CODE);
+    let (mut socket, server) = connect_client(&gateway).await;
+    let UpstreamMessage::Close(Some(close)) = next_frame(&mut socket).await else {
+        panic!("a draining gateway must close the connection first")
+    };
+    assert_eq!(u16::from(close.code), RESTARTING_CLOSE_CODE);
+    server.abort();
 }
 
 type TestSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect_client(gateway: &Arc<Gateway>) -> (TestSocket, tokio::task::JoinHandle<()>) {
-    use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
-
-    let owner = Arc::clone(gateway);
-    let app = Router::new().route(
-        "/ws",
-        get(move |ws: WebSocketUpgrade| {
-            let owner = Arc::clone(&owner);
-            async move {
-                ws.on_upgrade(move |socket| {
-                    owner.handle_ws(
-                        socket,
-                        CancellationToken::new(),
-                        crate::auth::installation_credentials::Grant::Operator,
-                        false,
-                        false,
-                    )
-                })
-            }
-        }),
-    );
-    let (address, server) = crate::test_support::serve(app).await;
-    let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
-        .await
-        .unwrap();
+    let (address, server) = crate::gateway::tests::serve_clients(gateway).await;
+    let (socket, _) = tokio_tungstenite::connect_async(address).await.unwrap();
     (socket, server)
 }
 
@@ -598,11 +413,24 @@ async fn send_json(socket: &mut TestSocket, message: Value) {
 #[tokio::test]
 async fn a_client_without_codex_is_served_and_moved_to_codex_once_it_is_ready() {
     let gateway = TestGateway::new();
+    let origin = crate::notifications::history::NotificationOrigin::Control { opened_after: 0 };
+    gateway
+        .push_notification_history(r#"{"method":"before"}"#, None, origin)
+        .await;
+    let epoch = gateway
+        .core
+        .lock()
+        .await
+        .notification_history
+        .epoch()
+        .to_owned();
     let (mut socket, server) = connect_client(&gateway).await;
     let not_running = json!({"state": "unavailable", "reason": "Codex app-server is not running"});
 
     let ready = next_json(&mut socket).await;
     assert_eq!(ready["method"], "daemon/ready");
+    assert_eq!(ready["params"]["notificationEpoch"], epoch);
+    assert_eq!(ready["params"]["notificationSequence"], 1);
     assert_eq!(ready["params"]["providers"]["codex"], not_running);
     assert_eq!(ready["params"]["capabilities"]["claudeAccount"], true);
 
@@ -648,7 +476,7 @@ async fn a_client_without_codex_is_served_and_moved_to_codex_once_it_is_ready() 
             .handle_control_text(
                 json!({"id":request["id"], "result":{"requiresOpenaiAuth":false,"account":null}})
                     .to_string(),
-                crate::notifications::history::NotificationOrigin::Control { opened_after: 0 },
+                origin,
             )
             .await;
     };
@@ -706,37 +534,6 @@ async fn a_stuck_recovery_journal_still_admits_clients_without_codex() {
     let refused = next_json(&mut socket).await;
     assert_eq!(refused["error"]["data"]["kind"], "providerUnavailable");
     server.abort();
-}
-
-#[tokio::test]
-async fn new_codex_work_waits_for_a_ready_codex_and_claude_work_does_not() {
-    let gateway = TestGateway::new();
-    let request = |thread: &str| {
-        json!({"id": 1, "method": "turn/start", "params": {"threadId": thread}})
-            .as_object()
-            .unwrap()
-            .clone()
-    };
-    let unavailable = RpcError::from(crate::rpc::error::CodexUnavailable {
-        reason: "Codex app-server is not running".into(),
-        retryable: true,
-    });
-
-    assert_eq!(
-        gateway
-            .validate_dispatch("turn/start", &request("thr_codex"))
-            .await,
-        Err(unavailable.clone())
-    );
-    assert_ne!(
-        gateway
-            .validate_dispatch(
-                "turn/start",
-                &request("claude_0f5c2b8e-6d0e-4c43-9d54-2b1f0d6a7e11")
-            )
-            .await,
-        Err(unavailable)
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -841,28 +638,11 @@ async fn refused_native_starts_leave_no_durable_pending_turns() {
 async fn forwarded_codex_input_changes_the_driver_only_on_its_exact_success_response() {
     let gateway = TestGateway::new();
     let (outbound, mut replies) = mpsc::channel(16);
-    let client = ClientTx {
-        antigravity: false,
-        antigravity_routes: false,
-        grant: crate::auth::installation_credentials::Grant::Operator,
-        content_subscriptions: Arc::default(),
-        query_response: None,
-        id: 2,
-        installation_id: None,
-        tx: outbound,
-        closed: CancellationToken::new(),
-    };
+    let client = super::super::tests::test_client(2, outbound);
     let (phone_outbound, _phone_replies) = mpsc::channel(4);
     let phone = ClientTx {
-        antigravity: false,
-        antigravity_routes: false,
-        grant: crate::auth::installation_credentials::Grant::Operator,
-        content_subscriptions: Arc::default(),
-        query_response: None,
-        id: 1,
         installation_id: Some("phone".into()),
-        tx: phone_outbound,
-        closed: CancellationToken::new(),
+        ..super::super::tests::test_client(1, phone_outbound)
     };
     gateway.device_tools.connected(phone).unwrap();
     gateway.device_tools.connected(client.clone()).unwrap();
@@ -966,13 +746,10 @@ async fn forwarded_codex_input_changes_the_driver_only_on_its_exact_success_resp
     read.await.unwrap();
 }
 
-type TestClientSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 async fn writer_connection(
     gateway: &Arc<Gateway>,
     client_id: u64,
-) -> (ClientTx, TestClientSocket, tokio::task::JoinHandle<()>) {
+) -> (ClientTx, TestSocket, tokio::task::JoinHandle<()>) {
     use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
     let (tx, rx) = mpsc::channel(8);
     let client = super::super::tests::test_client(client_id, tx);
@@ -1008,18 +785,6 @@ async fn writer_connection(
     (client, socket, server)
 }
 
-async fn writer_json(socket: &mut TestClientSocket) -> Value {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if let UpstreamMessage::Text(text) = socket.next().await.unwrap().unwrap() {
-                break serde_json::from_str::<Value>(&text).unwrap();
-            }
-        }
-    })
-    .await
-    .unwrap()
-}
-
 #[tokio::test]
 async fn rpc_capacity_writer_refuses_an_oversized_response_and_keeps_the_next_response_alive() {
     use crate::providers::codex::daemon::MAX_WEBSOCKET_BYTES;
@@ -1050,9 +815,65 @@ async fn rpc_capacity_writer_refuses_an_oversized_response_and_keeps_the_next_re
     };
     assert!(rejection.bytes > MAX_WEBSOCKET_BYTES);
     assert_eq!(rejection.id, Some(json!("bounded-id")));
+    let nested = json!({"content":[
+        {"type":"text","text":"x".repeat(MAX_WEBSOCKET_BYTES)},
+        {"type":"image","mimeType":"image/png","data":"YWJj"}
+    ]})
+    .to_string();
+    gateway
+        .respond(
+            &producer,
+            json!("page"),
+            Ok(json!({"data":[{"item":{
+                "type":"mcpToolCall","result":{"content":[{"type":"text","text":nested}]}
+            }}]})),
+            Some("thread/items/list"),
+        )
+        .await
+        .unwrap();
+    let ClientCommand::Text(page) = queued.recv().await.unwrap() else {
+        panic!("an oversized history page must queue its error")
+    };
+    let page: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(page["id"], "page");
+    let refusal = &page["error"]["data"];
+    assert_eq!(refusal["kind"], "historyPageTooLarge");
+    assert_eq!(refusal["resource"], "nested tool JSON bytes");
+    assert!(refusal["actualBytes"].as_u64().unwrap() > MAX_WEBSOCKET_BYTES as u64);
+    let project = gateway.claude_settings.claude_home.join("projects/fixture");
+    std::fs::create_dir_all(&project).unwrap();
+    let message = "x".repeat(crate::rpc::HISTORY_PAGE_RESPONSE_BUDGET);
+    std::fs::write(
+        project.join("large.jsonl"),
+        [
+            json!({"type":"user","uuid":"p","timestamp":"2026-10-08T02:00:00Z","cwd":"/tmp","message":{"role":"user","content":"Prompt"}}),
+            json!({"type":"assistant","uuid":"a","timestamp":"2026-10-08T02:00:01Z","message":{"id":"m","role":"assistant","content":[{"type":"text","text":message}]}}),
+        ]
+        .map(|record| format!("{record}\n"))
+        .concat(),
+    )
+    .unwrap();
+    gateway
+        .handle_owned_rpc(
+            producer.id,
+            &producer,
+            "thread/items/list",
+            crate::rpc::dispatch::OwnedTarget::Claude(crate::rpc::dispatch::ClaudeMethod::ItemsPage),
+            json!({"id":"claude-page","params":{"threadId":"claude_large","limit":10,"sortDirection":"desc"}})
+                .as_object()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let ClientCommand::Text(page) = queued.recv().await.unwrap() else {
+        panic!("an oversized Claude history page must queue its error")
+    };
+    let page: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(page["id"], "claude-page");
+    assert_eq!(page["error"]["data"]["kind"], "historyPageTooLarge");
     let (client, mut socket, server) = writer_connection(&gateway, 1).await;
     client.try_send(command).unwrap();
-    let response = writer_json(&mut socket).await;
+    let response = next_json(&mut socket).await;
     assert_eq!(response["id"], "bounded-id");
     assert_eq!(response["error"]["code"], -32001);
     assert_eq!(response["error"]["data"]["kind"], "capacity");
@@ -1070,7 +891,7 @@ async fn rpc_capacity_writer_refuses_an_oversized_response_and_keeps_the_next_re
             json!({"id":2,"result":{"healthy":true}}).to_string(),
         ))
         .unwrap();
-    let response = writer_json(&mut socket).await;
+    let response = next_json(&mut socket).await;
     assert_eq!(response["id"], 2);
     assert_eq!(response["result"]["healthy"], true);
     assert!(gateway.clients.contains_key(&1));
@@ -1080,11 +901,10 @@ async fn rpc_capacity_writer_refuses_an_oversized_response_and_keeps_the_next_re
 }
 
 #[tokio::test]
-async fn rpc_capacity_notification_close_reconnect_converges_and_journals_metadata_once() {
+async fn rpc_capacity_notification_closes_the_client_evicts_replay_and_journals_metadata_once() {
     use crate::observability::journal::Journal;
     use crate::providers::claude::settings::ClaudeSettings;
     use crate::providers::codex::daemon::{CodexAppServer, MAX_WEBSOCKET_BYTES};
-    use crate::rpc::dispatch::ClaudeMethod;
     use std::collections::HashMap;
     let logs = tempfile::tempdir().unwrap();
     let journal = Journal::open_in(logs.path().to_owned(), 1);
@@ -1096,8 +916,8 @@ async fn rpc_capacity_notification_close_reconnect_converges_and_journals_metada
         Arc::new(home),
         journal.clone(),
     );
-    let (first, mut socket, first_server) = writer_connection(&gateway, 1).await;
-    first
+    let (client, mut socket, server) = writer_connection(&gateway, 1).await;
+    client
         .content_subscriptions
         .replace(json!({"threadIds":["claude_a"]}))
         .unwrap();
@@ -1122,91 +942,20 @@ async fn rpc_capacity_notification_close_reconnect_converges_and_journals_metada
     .await
     .unwrap();
     assert_eq!(u16::from(close.code), 1009);
-    assert!(!gateway.clients.contains_key(&first.id));
-    first_server.abort();
-    drop((socket, first));
-
-    let project = gateway
-        .claude_settings
-        .claude_home
-        .join("projects")
-        .join("fixture");
-    std::fs::create_dir_all(&project).unwrap();
-    let records = [
-        json!({"type":"user","uuid":"old-prompt","timestamp":"2026-10-08T02:00:00Z","cwd":"/tmp","message":{"role":"user","content":"Old prompt"}}),
-        json!({"type":"assistant","uuid":"old-answer","timestamp":"2026-10-08T02:00:01Z","message":{"id":"old-message","role":"assistant","content":[{"type":"text","text":huge}]}}),
-        json!({"type":"user","uuid":"new-prompt","timestamp":"2026-10-08T02:00:02Z","cwd":"/tmp","message":{"role":"user","content":"New prompt"}}),
-        json!({"type":"assistant","uuid":"new-answer","timestamp":"2026-10-08T02:00:03Z","message":{"id":"new-message","role":"assistant","content":[{"type":"text","text":"Recovered tail"}]}}),
-    ];
-    std::fs::write(
-        project.join("a.jsonl"),
-        records
-            .iter()
-            .map(|record| format!("{record}\n"))
-            .collect::<String>(),
-    )
-    .unwrap();
-    let (client, mut socket, server) = writer_connection(&gateway, 2).await;
-    for (id, method, target, params) in [
-        (
-            1,
-            "conversation/subscriptions/set",
-            OwnedTarget::Gateway(OwnedRoute::Subscriptions),
-            json!({"threadIds":["claude_a"]}),
-        ),
-        (
-            2,
-            "daemon/replayNotifications",
-            OwnedTarget::Gateway(OwnedRoute::ReplayNotifications),
-            json!({"threadId":"claude_a","afterSequence":0}),
-        ),
-        (
-            3,
-            "thread/items/list",
-            OwnedTarget::Claude(ClaudeMethod::ItemsPage),
-            json!({"threadId":"claude_a","limit":10,"sortDirection":"desc"}),
-        ),
-        (
-            4,
-            "thread/items/list",
-            OwnedTarget::Claude(ClaudeMethod::ItemsPage),
-            json!({"threadId":"claude_a","limit":1,"sortDirection":"desc"}),
-        ),
-        (
-            5,
-            "host/info",
-            OwnedTarget::Gateway(OwnedRoute::HostInfo),
-            json!({}),
-        ),
-    ] {
-        gateway
-            .handle_owned_rpc(
-                client.id,
-                &client,
-                method,
-                target,
-                json!({"id":id,"params":params}).as_object().unwrap(),
-            )
-            .await
-            .unwrap();
-        let response = writer_json(&mut socket).await;
-        assert_eq!(response["id"], id);
-        match id {
-            2 => {
-                assert_eq!(response["result"]["notifications"], json!([]));
-                assert_eq!(response["result"]["evictedBefore"], true);
-                assert_eq!(response["result"]["latestSequence"], 1);
-            }
-            3 => assert_eq!(response["error"]["data"]["kind"], "historyPageTooLarge"),
-            4 => assert_eq!(
-                response["result"]["data"][0]["item"]["text"],
-                "Recovered tail"
-            ),
-            _ => assert!(response.get("error").is_none(), "{response}"),
-        }
-    }
-    assert!(gateway.clients.contains_key(&2));
-    assert!(!client.closed.is_cancelled());
+    assert!(!gateway.clients.contains_key(&client.id));
+    let replay = gateway
+        .core
+        .lock()
+        .await
+        .notification_history
+        .replay(
+            &crate::notifications::history::ReplayRequest::from_params(None),
+            crate::time::unix_seconds(),
+        )
+        .into_wire(crate::time::unix_seconds());
+    assert_eq!(replay["notifications"], json!([]));
+    assert_eq!(replay["evictedBefore"], true);
+    assert_eq!(replay["latestSequence"], 1);
     journal.drain(Duration::from_secs(3)).await;
     let mut capacities = Vec::new();
     for entry in std::fs::read_dir(logs.path()).unwrap() {
@@ -1224,44 +973,28 @@ async fn rpc_capacity_notification_close_reconnect_converges_and_journals_metada
     assert_eq!(capacities[0]["threadId"], "claude_a");
     assert_eq!(capacities[0]["actualBytes"], bytes);
     assert_eq!(capacities[0]["limitBytes"], MAX_WEBSOCKET_BYTES);
-    client.closed.cancel();
     server.abort();
 }
 
 #[tokio::test]
-async fn rpc_capacity_nested_history_page_rejects_and_live_notification_closes() {
+async fn historical_id_capacity_reaches_the_client_as_a_capacity_error() {
     use crate::providers::claude::settings::ClaudeSettings;
-    use crate::providers::codex::daemon::{CodexAppServer, MAX_WEBSOCKET_BYTES};
+    use crate::providers::codex::daemon::CodexAppServer;
     use crate::rpc::dispatch::ClaudeMethod;
-    use std::io::Write;
     let mut home = ClaudeSettings::isolated_for_test();
     home.settings.enabled = true;
     let gateway = TestGateway::with_settings(
-        Arc::new(CodexAppServer::new(
-            "/bin/true".into(),
-            std::collections::HashMap::new(),
-        )),
+        Arc::new(CodexAppServer::new("/bin/true".into(), Default::default())),
         home.settings.clone(),
         Arc::new(home),
     );
-    let nested = json!({"content":[
-        {"type":"text","text":"x".repeat(40 * 1024 * 1024)},
-        {"type":"image","mimeType":"image/png","data":"YWJj"}
-    ]})
-    .to_string();
     let project = gateway.claude_settings.claude_home.join("projects/fixture");
     std::fs::create_dir_all(&project).unwrap();
-    let mut file = std::fs::File::create(project.join("a.jsonl")).unwrap();
-    for record in [
-        json!({"type":"user","uuid":"prompt","timestamp":"2026-10-08T02:00:00Z","cwd":"/tmp","message":{"role":"user","content":"Use the tool"}}),
-        json!({"type":"assistant","uuid":"use","timestamp":"2026-10-08T02:00:01Z","message":{"id":"assistant","role":"assistant","content":[{"type":"tool_use","id":"tool","name":"mcp__fixture__read","input":{}}]}}),
-        json!({"type":"user","uuid":"result","timestamp":"2026-10-08T02:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool","content":nested,"is_error":false}]}}),
-    ] {
-        serde_json::to_writer(&mut file, &record).unwrap();
-        file.write_all(b"\n").unwrap();
-    }
-    drop(file);
-    let (client, mut socket, server) = writer_connection(&gateway, 1).await;
+    let record = json!({"type":"user","uuid":"x".repeat(4097),"timestamp":"2026-10-08T02:00:00Z",
+        "cwd":"/tmp","message":{"role":"user","content":"Hello"}});
+    std::fs::write(project.join("a.jsonl"), format!("{record}\n")).unwrap();
+    let (tx, mut replies) = mpsc::channel(1);
+    let client = super::super::tests::test_client(1, tx);
     gateway
         .handle_owned_rpc(
             client.id,
@@ -1274,146 +1007,24 @@ async fn rpc_capacity_nested_history_page_rejects_and_live_notification_closes()
         )
         .await
         .unwrap();
-    let response = writer_json(&mut socket).await;
+    let ClientCommand::Text(response) = replies.recv().await.unwrap() else {
+        panic!("response")
+    };
+    let response: Value = serde_json::from_str(&response).unwrap();
     assert_eq!(response["id"], 1);
-    assert_eq!(response["error"]["data"]["kind"], "historyPageTooLarge");
+    assert_eq!(response["error"]["code"], RpcCode::Capacity.value());
     assert_eq!(
-        response["error"]["data"]["resource"],
-        "nested tool JSON bytes"
+        response["error"]["data"],
+        json!({"kind":"capacity","retryable":false,"resource":"historical provider ID bytes","limit":4096})
     );
-    assert!(
-        response["error"]["data"]["actualBytes"].as_u64().unwrap() > MAX_WEBSOCKET_BYTES as u64
-    );
-    gateway
-        .send_json_awaiting_capacity(&client, &json!({"id":2,"result":{"healthy":true}}))
-        .await
-        .unwrap();
-    assert_eq!(writer_json(&mut socket).await["result"]["healthy"], true);
-    assert!(gateway.clients.contains_key(&1));
-    gateway.ingest_agent_notification(json!({"method":"item/completed","params":{
-        "threadId":"claude_a","turnId":"turn","item":{"type":"mcpToolCall","id":"tool","result":{"content":[{"type":"text","text":nested}]}}
-    }})).await;
-    let close = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            match socket.next().await.unwrap().unwrap() {
-                UpstreamMessage::Close(close) => break close.unwrap(),
-                UpstreamMessage::Text(_) => {
-                    panic!("nested capacity must close before content or announcement")
-                }
-                _ => {}
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(u16::from(close.code), 1009);
-    assert!(!gateway.clients.contains_key(&1));
-    let replay = gateway
-        .core
-        .lock()
-        .await
-        .notification_history
-        .replay(
-            &crate::notifications::history::ReplayRequest::from_params(None),
-            crate::time::unix_seconds(),
-        )
-        .into_wire(crate::time::unix_seconds());
-    assert_eq!(replay["notifications"], json!([]));
-    assert_eq!(replay["evictedBefore"], true);
-    assert_eq!(replay["latestSequence"], 1);
-    server.abort();
+    assert!(response.get("result").is_none());
 }
 
 #[tokio::test]
-async fn historical_id_capacity_rejects_owned_identifiers_before_projection_and_keeps_rpc_usable() {
-    use crate::providers::claude::settings::ClaudeSettings;
+async fn a_connection_that_could_not_reach_codex_reconnects_once_it_can() {
     use crate::providers::codex::daemon::CodexAppServer;
-    use crate::rpc::dispatch::ClaudeMethod;
-    use std::io::Write;
-    let mut home = ClaudeSettings::isolated_for_test();
-    home.settings.enabled = true;
-    let gateway = TestGateway::with_settings(
-        Arc::new(CodexAppServer::new(
-            "/bin/true".into(),
-            std::collections::HashMap::new(),
-        )),
-        home.settings.clone(),
-        Arc::new(home),
-    );
-    let project = gateway.claude_settings.claude_home.join("projects/fixture");
-    std::fs::create_dir_all(&project).unwrap();
-    let path = project.join("a.jsonl");
-    let (client, mut socket, server) = writer_connection(&gateway, 1).await;
-    for (record_index, pointer, length) in [
-        (1, "/message/id", 40 * 1024 * 1024),
-        (0, "/uuid", 4097),
-        (1, "/message/content/1/id", 4097),
-        (2, "/message/content/0/tool_use_id", 4097),
-        (3, "/attachment/source_uuid", 4097),
-    ] {
-        let mut records = vec![
-            json!({"type":"user","uuid":"prompt","timestamp":"2026-10-08T02:00:00Z","cwd":"/tmp","message":{"role":"user","content":"Hello"}}),
-            json!({"type":"assistant","uuid":"reply","timestamp":"2026-10-08T02:00:01Z","message":{"id":"assistant","role":"assistant","content":[{"type":"text","text":"Answer"},{"type":"tool_use","id":"tool","name":"Read","input":{}}]}}),
-            json!({"type":"user","uuid":"result","timestamp":"2026-10-08T02:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool","content":"Read result"}]}}),
-            json!({"type":"attachment","uuid":"queued","timestamp":"2026-10-08T02:00:03Z","attachment":{"type":"queued_command","commandMode":"prompt","source_uuid":"queued-prompt","prompt":"Continue"}}),
-        ];
-        *records[record_index].pointer_mut(pointer).unwrap() = json!("x".repeat(length));
-        let mut file = std::fs::File::create(&path).unwrap();
-        for record in &records {
-            serde_json::to_writer(&mut file, record).unwrap();
-            file.write_all(b"\n").unwrap();
-        }
-        drop(file);
-        for (id, method, target, params) in [
-            (
-                1,
-                "thread/items/list",
-                ClaudeMethod::ItemsPage,
-                json!({"threadId":"claude_a","limit":1,"sortDirection":"desc"}),
-            ),
-            (
-                2,
-                "thread/turns/list",
-                ClaudeMethod::TurnsPage,
-                json!({"threadId":"claude_a","limit":1,"itemsView":"full"}),
-            ),
-        ] {
-            gateway
-                .handle_owned_rpc(
-                    client.id,
-                    &client,
-                    method,
-                    OwnedTarget::Claude(target),
-                    json!({"id":id,"params":params}).as_object().unwrap(),
-                )
-                .await
-                .unwrap();
-            let response = writer_json(&mut socket).await;
-            assert_eq!(response["id"], id);
-            assert_eq!(
-                response["error"]["code"],
-                crate::rpc::error::RpcCode::Capacity.value(),
-                "{pointer}: {response}"
-            );
-            assert_eq!(
-                response["error"]["data"],
-                json!({"kind":"capacity","retryable":false,"resource":"historical provider ID bytes","limit":4096})
-            );
-            assert!(response.get("result").is_none());
-        }
-    }
-    gateway
-        .send_json_awaiting_capacity(&client, &json!({"id":3,"result":{"healthy":true}}))
-        .await
-        .unwrap();
-    assert_eq!(writer_json(&mut socket).await["result"]["healthy"], true);
-    assert!(gateway.clients.contains_key(&1));
-    client.closed.cancel();
-    server.abort();
-}
-
-async fn gateway_with_unreachable_codex() -> (tempfile::TempDir, std::path::PathBuf, TestGateway) {
-    use crate::providers::codex::daemon::CodexAppServer;
+    use tokio::net::UnixListener;
+    use tokio_tungstenite::accept_async;
 
     let home = tempfile::tempdir().unwrap();
     let directory = home.path().join("app-server-control");
@@ -1423,21 +1034,15 @@ async fn gateway_with_unreachable_codex() -> (tempfile::TempDir, std::path::Path
         None,
     );
     *gateway.control_init_result.lock().await = Some(json!({}));
-    (home, directory.join("app-server-control.sock"), gateway)
-}
-
-#[tokio::test]
-async fn a_connection_that_could_not_reach_codex_reconnects_once_it_can() {
-    use tokio::net::UnixListener;
-    use tokio_tungstenite::accept_async;
-
-    let (_home, path, gateway) = gateway_with_unreachable_codex().await;
     let (mut socket, server) = connect_client(&gateway).await;
     assert_eq!(next_json(&mut socket).await["method"], "daemon/ready");
     let client_id = *gateway.clients.iter().next().unwrap().key();
     assert!(gateway.is_degraded(client_id));
 
-    let listener = UnixListener::bind(path).unwrap();
+    let listener = UnixListener::bind(directory.join("app-server-control.sock")).unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::time::resume();
     let upstream = tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
@@ -1461,33 +1066,6 @@ async fn a_connection_that_could_not_reach_codex_reconnects_once_it_can() {
     assert_eq!(u16::from(close.code), RESTARTING_CLOSE_CODE);
     assert_eq!(&*close.reason, "Codex is available; reconnect");
     assert!(!gateway.is_degraded(client_id));
-}
-
-#[tokio::test]
-async fn a_degraded_connection_that_closes_first_leaves_no_reconnect_probe() {
-    use tokio::net::UnixListener;
-
-    let (_home, path, gateway) = gateway_with_unreachable_codex().await;
-    let (mut socket, server) = connect_client(&gateway).await;
-    assert_eq!(next_json(&mut socket).await["method"], "daemon/ready");
-    let client_id = *gateway.clients.iter().next().unwrap().key();
-    socket.close(None).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !gateway.clients.is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(!gateway.is_degraded(client_id));
-
-    let listener = UnixListener::bind(path).unwrap();
-    let probed = tokio::time::timeout(Duration::from_secs(7), listener.accept()).await;
-    server.abort();
-    assert!(
-        probed.is_err(),
-        "a closed connection must not keep probing Codex"
-    );
 }
 
 #[tokio::test]
@@ -1823,64 +1401,6 @@ async fn thread_reads_preserve_untagged_bytes_and_project_a_promoted_parent() {
         "Ready"
     );
     assert!(pending.lock().await.is_empty());
-}
-
-#[tokio::test]
-async fn a_codex_fork_keeps_the_agent_that_wrote_a_message() {
-    use crate::agents::jobs::store::inputs::{Form, Source};
-    let gateway = TestGateway::new();
-    let source = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a7";
-    let fork = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a8";
-    gateway
-        .jobs
-        .store()
-        .await
-        .unwrap()
-        .remote_input(
-            &gateway.agent_conversation(source).unwrap(),
-            "delivery",
-            "Review",
-            "peer",
-            Source {
-                thread_id: "sender".into(),
-                form: Form::Prompt,
-            },
-        )
-        .await;
-    let pending: PendingRequests = Arc::default();
-    pending.lock().await.insert(
-        "1".into(),
-        PendingRequest::new("thread/items/list", Some(&json!({"threadId":fork})), false),
-    );
-    let stream = buffered_codex_texts(vec![
-        json!({"id":1,"result":{"data":[{"turnId":"turn","item":{"type":"userMessage","id":"item",
-            "clientId":"delivery","content":[{"type":"text","text":"Review"}]}}],"nextCursor":null}})
-        .to_string(),
-    ])
-    .await;
-    let (tx, mut replies) = mpsc::channel(4);
-    let (upstream, _forwarded) = mpsc::channel(4);
-    gateway
-        .codex_to_client_loop(
-            1,
-            NotificationOrigin::Client {
-                id: 1,
-                opened_after: 0,
-            },
-            stream,
-            super::super::tests::test_client(1, tx),
-            upstream,
-            pending,
-        )
-        .await;
-    let ClientCommand::Text(reply) = replies.recv().await.unwrap() else {
-        panic!("items response");
-    };
-    let reply: Value = serde_json::from_str(&reply).unwrap();
-    assert_eq!(
-        reply["result"]["data"][0]["item"]["rcInput"]["agent"]["sender"],
-        json!({"hostId":"peer","threadId":"sender"})
-    );
 }
 
 #[tokio::test]

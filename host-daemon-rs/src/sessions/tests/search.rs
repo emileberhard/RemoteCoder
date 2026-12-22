@@ -16,9 +16,15 @@ fn conversation_search(
         let mut db = store.writer().unwrap();
         while crate::sessions::index::rebuild_one(&mut db).unwrap() {}
     }
-    let control = crate::sessions::store::ReadControl::new(
-        Instant::now() + crate::sessions::conversations::DEADLINE,
-    );
+    indexed_conversations(store, query, limit)
+}
+
+fn indexed_conversations(
+    store: &Store,
+    query: &str,
+    limit: usize,
+) -> crate::sessions::conversations::Response {
+    let control = read_control();
     let mut db = store.reader().unwrap();
     db.interrupt_on(control.clone()).unwrap();
     crate::sessions::conversations::search(
@@ -31,6 +37,12 @@ fn conversation_search(
         &Default::default(),
     )
     .unwrap()
+}
+
+fn read_control() -> Arc<crate::sessions::store::ReadControl> {
+    crate::sessions::store::ReadControl::new(
+        Instant::now() + crate::sessions::conversations::DEADLINE,
+    )
 }
 
 fn conversation_item(
@@ -76,9 +88,7 @@ fn sessions_conversation_hit_destination_matches_catalog_locate() -> Result<()> 
     ] {
         let conversation = &result.conversations[0];
         let hit = conversation.hit.as_ref().unwrap();
-        let control = crate::sessions::store::ReadControl::new(
-            Instant::now() + crate::sessions::conversations::DEADLINE,
-        );
+        let control = read_control();
         let located = crate::sessions::locate::item(
             &f.store.reader()?,
             &crate::sessions::locate::Request {
@@ -257,13 +267,7 @@ fn sessions_conversations_share_document_and_hit_kinds() -> Result<()> {
             .conversations
             .is_empty()
     );
-    assert_eq!(
-        search(&f.store, "toolonlyfixture")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "toolonlyfixture"), 1);
     {
         let db = f.store.writer()?;
         db.execute(
@@ -299,6 +303,11 @@ fn sessions_conversations_bound_hits_and_exclude_folder_only_matches() {
         for id in 0..=crate::sessions::conversations::TERM_WINDOW {
             conversation_item(&db, &root, id, "needle", "assistant", None);
         }
+        db.execute(
+            "UPDATE coverage SET stale_reason='incomplete_evidence',complete_through=NULL",
+            [],
+        )
+        .unwrap();
     }
     let result = conversation_search(&f.store, "needle", 30, Default::default());
     assert!(!result.truncated);
@@ -316,48 +325,6 @@ fn sessions_conversations_bound_hits_and_exclude_folder_only_matches() {
 }
 
 #[test]
-fn sessions_conversations_truncation_reports_backfill_instead_of_result_windows() -> Result<()> {
-    let f = fixture();
-    for number in 0..130 {
-        write(
-            &f.claude.with_file_name(format!("window-{number}.jsonl")),
-            &[json!({"type":"user","uuid":format!("prompt-{number}"),
-                "message":{"role":"user","content":format!("CommonWindowNeedle {}",if number==0 {"RareWindowNeedle"} else {""})}})],
-        );
-    }
-    scan(&f);
-    f.store.writer()?.execute(
-        "UPDATE coverage SET stale_reason='incomplete_evidence',complete_through=NULL",
-        [],
-    )?;
-    for query in ["CommonWindowNeedle", "RareWindowNeedle"] {
-        let result = conversation_search(&f.store, query, 30, Default::default());
-        assert!(!result.truncated);
-        assert!(!result.conversations.is_empty());
-    }
-    f.store
-        .writer()?
-        .execute("UPDATE meta SET value='old' WHERE key='search_version'", [])?;
-    crate::sessions::index::open(&*f.store.writer()?)?;
-    for query in ["CommonWindowNeedle", "RareWindowNeedle"] {
-        let control = crate::sessions::store::ReadControl::new(
-            Instant::now() + crate::sessions::conversations::DEADLINE,
-        );
-        let result = crate::sessions::conversations::search(
-            &f.store.reader()?,
-            &crate::sessions::conversations::Request {
-                query: query.into(),
-                limit: 30,
-            },
-            &control,
-            &Default::default(),
-        )?;
-        assert!(result.truncated);
-    }
-    Ok(())
-}
-
-#[test]
 fn sessions_conversations_rebuild_indexes_from_rows_and_report_pending_work() {
     let f = fixture();
     scan(&f);
@@ -366,13 +333,6 @@ fn sessions_conversations_rebuild_indexes_from_rows_and_report_pending_work() {
         let db = f.store.writer().unwrap();
         conversation_item(&db, &root, 999, "PreciseIdentifier", "assistant", None);
     }
-    let request = crate::sessions::conversations::Request {
-        query: "PreciseIdentifier".into(),
-        limit: 30,
-    };
-    let control = crate::sessions::store::ReadControl::new(
-        Instant::now() + crate::sessions::conversations::DEADLINE,
-    );
     assert_eq!(
         conversation_search(&f.store, "PreciseIdentifier", 30, Default::default()).conversations[0]
             .session_key,
@@ -384,16 +344,7 @@ fn sessions_conversations_rebuild_indexes_from_rows_and_report_pending_work() {
             .unwrap();
         crate::sessions::index::open(&db).unwrap();
     }
-    assert!(
-        crate::sessions::conversations::search(
-            &f.store.reader().unwrap(),
-            &request,
-            &control,
-            &Default::default()
-        )
-        .unwrap()
-        .truncated
-    );
+    assert!(indexed_conversations(&f.store, "PreciseIdentifier", 30).truncated);
     assert_eq!(
         conversation_search(&f.store, "PreciseIdentifier", 30, Default::default()).conversations[0]
             .session_key,
@@ -421,15 +372,7 @@ fn sessions_conversations_store_open_leaves_derived_upgrades_to_worker() -> Resu
         |r| r.get(0),
     )?;
     assert_eq!(version, "old");
-    let request = crate::sessions::conversations::Request {
-        query: "fixture".into(),
-        limit: 30,
-    };
-    let control = crate::sessions::store::ReadControl::new(
-        Instant::now() + crate::sessions::conversations::DEADLINE,
-    );
-    let response =
-        crate::sessions::conversations::search(&db, &request, &control, &Default::default())?;
+    let response = indexed_conversations(&reopened, "fixture", 30);
     assert!(response.truncated);
     assert!(response.conversations.is_empty());
     assert!(
@@ -454,22 +397,7 @@ fn sessions_conversations_defer_expensive_refreshes_without_marking_partial() ->
     let stopped = AtomicBool::new(false);
     let next = crate::sessions::index::drain(&mut db, &stopped, &mut |_| Ok(()))?;
     assert!(next.is_some_and(|next| next > Instant::now()));
-    let query = |term: &str| {
-        let request = crate::sessions::conversations::Request {
-            query: term.into(),
-            limit: 30,
-        };
-        let control = crate::sessions::store::ReadControl::new(
-            Instant::now() + crate::sessions::conversations::DEADLINE,
-        );
-        crate::sessions::conversations::search(
-            &f.store.reader()?,
-            &request,
-            &control,
-            &Default::default(),
-        )
-    };
-    let pending = query("DeferredIdentifier")?;
+    let pending = indexed_conversations(&f.store, "DeferredIdentifier", 30);
     assert!(!pending.truncated);
     assert!(pending.conversations.is_empty());
     db.execute(
@@ -478,7 +406,7 @@ fn sessions_conversations_defer_expensive_refreshes_without_marking_partial() ->
     )?;
     assert!(crate::sessions::index::drain(&mut db, &stopped, &mut |_| Ok(()))?.is_none());
     assert_eq!(
-        query("DeferredIdentifier")?.conversations[0].session_key,
+        indexed_conversations(&f.store, "DeferredIdentifier", 30).conversations[0].session_key,
         root
     );
     Ok(())
@@ -502,11 +430,12 @@ fn sessions_conversations_cap_both_document_text_columns() -> Result<()> {
                 None,
             );
             let newest = format!("Newest{kind}Anchor ");
+            let filler = format!("{} ", "x".repeat(63));
             conversation_item(
                 &db,
                 &root,
                 offset + 1,
-                &format!("{newest}{}", "cd ".repeat((cap - newest.len() - 16) / 3)),
+                &format!("{newest}{}", filler.repeat((cap - newest.len() - 16) / 64)),
                 kind,
                 None,
             );
@@ -830,9 +759,7 @@ fn sessions_conversations_select_codex_user_evidence_by_source_shape() -> Result
         }
         if shape == "paginated" {
             let item: String = f.store.reader()?.query_row("SELECT item_key FROM item WHERE session_key=?1 AND kind='user' ORDER BY seq LIMIT 1",[&key],|r|r.get(0))?;
-            let control = crate::sessions::store::ReadControl::new(
-                Instant::now() + crate::sessions::conversations::DEADLINE,
-            );
+            let control = read_control();
             let located = crate::sessions::locate::item(
                 &f.store.reader()?,
                 &crate::sessions::locate::Request { item_key: item },
@@ -964,87 +891,41 @@ fn sessions_native_titles_resume_after_complete_lines_and_replay_a_rewrite() -> 
 }
 
 #[test]
-#[ignore]
-fn sessions_rebuild_search_corpus() -> Result<()> {
-    let manifest = PathBuf::from(std::env::var("RC_SESSIONS_MEASURE_ORIGINS")?);
-    let origins: Vec<Origin> = serde_json::from_slice(&std::fs::read(&manifest)?)?;
-    let root = manifest.parent().unwrap();
-    anyhow::ensure!(
-        origins.iter().all(|o| o.local_home.starts_with(root)),
-        "measurement requires copied inputs beside the manifest"
-    );
-    let path = PathBuf::from(std::env::var("RC_SESSIONS_MEASURE_DB")?);
-    anyhow::ensure!(
-        path.starts_with(root),
-        "measurement database must be beside the manifest"
-    );
-    let store = Store::open(path, crate::sessions::storage::Capacity::Host)?;
-    let started = Instant::now();
-    let outcome = ingest::scan(&store, &origins, &AtomicBool::new(false))?;
-    {
-        let db = store.writer()?;
-        crate::sessions::metadata::titles(&db, &origins)?;
-    }
-    {
-        let mut db = store.writer()?;
-        while crate::sessions::index::rebuild_one(&mut db)? {}
-        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    }
-    let report = json!({"seconds":started.elapsed().as_secs_f64(),"outcome":outcome,"databaseBytes":store.path.metadata()?.len()});
-    std::fs::write(
-        std::env::var("RC_SESSIONS_MEASURE_REPORT")?,
-        serde_json::to_vec_pretty(&report)?,
-    )?;
-    println!("{report}");
-    Ok(())
-}
-
-#[test]
 fn sessions_conversations_excerpt_keeps_the_match_on_character_boundaries() {
     let f = fixture();
     scan(&f);
     let key = crate::sessions::session_key(&f.origins[0], "codex-root");
-    {
-        let db = f.store.writer().unwrap();
-        conversation_item(
-            &db,
-            &key,
+    for (id, text, query, expected) in [
+        (
             444,
-            &format!("{} Malmö {}", "🦀".repeat(300), "å".repeat(300)),
-            "assistant",
-            None,
-        );
-    }
-    let result = conversation_search(&f.store, "malmo", 1, Default::default());
-    let excerpt = &result.conversations[0].hit.as_ref().unwrap().excerpt;
-    assert!(excerpt.contains("Malmö"));
-    assert!(excerpt.chars().count() <= 240);
-}
-
-#[test]
-fn sessions_conversations_excerpt_finds_a_deep_prefix() {
-    let f = fixture();
-    scan(&f);
-    let key = crate::sessions::session_key(&f.origins[0], "codex-root");
-    {
-        let db = f.store.writer().unwrap();
-        conversation_item(
-            &db,
-            &key,
+            format!("{} Malmö {}", "🦀".repeat(300), "å".repeat(300)),
+            "malmo",
+            "Malmö",
+        ),
+        (
             445,
-            &format!(
+            format!(
                 "{} DeepMalmöFlickering {}",
                 "ordinary ".repeat(12000),
                 "tail ".repeat(100)
             ),
+            "deepmalmoflick",
+            "DeepMalmöFlickering",
+        ),
+    ] {
+        conversation_item(
+            &f.store.writer().unwrap(),
+            &key,
+            id,
+            &text,
             "assistant",
             None,
         );
+        let result = conversation_search(&f.store, query, 1, Default::default());
+        let excerpt = &result.conversations[0].hit.as_ref().unwrap().excerpt;
+        assert!(excerpt.contains(expected));
+        assert!(excerpt.chars().count() <= 240);
     }
-    let result = conversation_search(&f.store, "deepmalmoflick", 1, Default::default());
-    let excerpt = &result.conversations[0].hit.as_ref().unwrap().excerpt;
-    assert!(excerpt.contains("DeepMalmöFlickering"));
-    assert!(excerpt.chars().count() <= 240);
 }
 
 #[test]
@@ -1084,9 +965,7 @@ fn sessions_locate_preserves_native_turn_and_checks_exact_source() -> Result<()>
     let db = f.store.reader()?;
     let key: String = db.query_row("SELECT item_key FROM item WHERE kind='tool_result' AND session_key LIKE '%codex-root' LIMIT 1", [], |r| r.get(0))?;
     let request = crate::sessions::locate::Request { item_key: key };
-    let control = crate::sessions::store::ReadControl::new(
-        Instant::now() + crate::sessions::conversations::DEADLINE,
-    );
+    let control = read_control();
     let item = crate::sessions::locate::item(&db, &request, &control)?;
     assert_eq!(item.response.thread_id, "codex-root");
     assert_eq!(item.response.turn_id.as_deref(), Some("turn-1"));
