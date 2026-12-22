@@ -106,7 +106,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '4'
       CARGO_INCREMENTAL: '0'
-      RUST_TEST_THREADS: '12'
+      NEXTEST_TEST_THREADS: '12'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - *checkout
@@ -116,6 +116,10 @@ jobs:
           /usr/bin/time -p /usr/bin/git --version
           /usr/bin/time -p /usr/bin/python3 -c 'import json, pathlib'
       - run: rustup show
+      - &nextest
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: nextest@0.9.154
       - name: Build the tests while tmux installs for the agent client tests
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -123,9 +127,9 @@ jobs:
         run: |
           { brew list tmux >/dev/null 2>&1 || brew install tmux; } >"$RUNNER_TEMP/tmux.log" 2>&1 &
           tmux_install=$!
-          cargo test --manifest-path host-daemon-rs/Cargo.toml --locked --no-run
+          cargo nextest run --manifest-path host-daemon-rs/Cargo.toml --locked --no-run
           wait "$tmux_install" || { cat "$RUNNER_TEMP/tmux.log"; exit 1; }
-      - run: cargo test --manifest-path host-daemon-rs/Cargo.toml --locked
+      - run: cargo nextest run --manifest-path host-daemon-rs/Cargo.toml --locked
       - &write-pass
         name: Record checked commit
         id: proof
@@ -168,7 +172,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '4'
       CARGO_INCREMENTAL: '0'
-      RUST_TEST_THREADS: '4'
+      NEXTEST_TEST_THREADS: '4'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - *checkout
@@ -192,6 +196,7 @@ jobs:
       - name: Verify relay systemd unit
         run: RC_RELAY_REQUIRE_SYSTEMD=1 python3 -m unittest scripts.tests.test_relay_systemd -v
       - run: rustup show
+      - *nextest
       - run: python3 scripts/gateway-check.py cargo
       - *write-pass
       - *publish-pass
@@ -230,6 +235,8 @@ jobs:
           version: '0.13.6'
       - run: python3 scripts/core-test.py
       - run: just scripts-test-local
+      - run: just dev-tools-test-local
+      - run: just gateway-script-check
       - *write-pass
       - *publish-pass
 
@@ -282,6 +289,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
+      - run: bun test dev-tools/tests/isolated-probes.test.mjs
       - run: bun install --frozen-lockfile
         working-directory: web-client
       - run: bun run typecheck

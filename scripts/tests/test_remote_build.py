@@ -133,13 +133,12 @@ class RemoteBuildTests(unittest.TestCase):
                   patch.object(module.build_hosts, "load", return_value={}),
                   patch.object(module.build_hosts, "MAC_GUI_HOST", "laptop"),
                   patch.object(module.build_hosts, "MAC_BENCH_HOST", "bench")):
-                for kind in ("ios-install", "ios-build", "verify", "verify-all", "gateway", "core-test"):
+                for kind in ("ios-install", "ios-build", "verify", "gateway", "core-test"):
                     self.assertEqual(module.selected_build_host(kind, {}), "fixture-builder")
                 self.assertEqual(module.selected_build_host("mac-install", {}), "laptop")
                 self.assertEqual(module.selected_build_host("mac-bench", {}), "bench")
                 explicit = {"RC_IOS_BUILD_HOST": "fixture-phone-builder", "RC_GATEWAY_BUILD_HOST": "fixture-other"}
                 self.assertEqual(module.selected_build_host("ios-install", explicit), "fixture-phone-builder")
-                self.assertEqual(module.selected_build_host("verify-all", explicit), "fixture-phone-builder")
                 self.assertEqual(module.selected_build_host("verify", explicit), "fixture-other")
                 self.assertEqual(module.selected_build_host("mac-install", explicit), "fixture-other")
 
@@ -796,13 +795,12 @@ class RemoteBuildTests(unittest.TestCase):
              ["./scripts/install-mac", "--bench", "--lab-config", "/tmp/private-lab/config.json"]),
             ("tools-test", [], ["just", "tools-test-local"]),
             ("verify", [], ["just", "verify-local"]),
-            ("verify-all", [], ["just", "verify-all-local"]),
         ):
             with self.subTest(kind=kind, arguments=arguments):
                 self.assertEqual(module.build_command(kind, arguments), command)
         self.assertEqual(
             module.SIMULATOR_KINDS,
-            {"ios-simulator-test", "ios-ui-test", "verify-all"},
+            {"ios-simulator-test", "ios-ui-test"},
         )
 
     def test_fingerprint_checks_file_contents_and_symlink_target(self):

@@ -351,13 +351,13 @@ field name. Signing and distribution secrets stay outside Git.
 ## Build and release ownership
 
 Plain `just` lists commands. `just install-dev`, `just gateway-candidate`,
-`just core-test`, `just gateway-check`, `just gateway-test <filter>`, `just test`,
-`just verify` and `just verify-all` snapshot source for the configured builder,
+`just core-test`, `just gateway-check`, `just gateway-test <filter>`, `just test`
+and `just verify` snapshot source for the configured builder,
 `scripts/build-host`, which defaults to the local machine. `just install-mac`
 uses the configured GUI host and `mac-bench` the configured bench host: each
 builds on the host it installs on.
 There is no implicit fallback after a builder fails. `RC_IOS_BUILD_HOST` (iOS
-kinds, `verify-all`) or `RC_GATEWAY_BUILD_HOST` (the other kinds) set to `local` or a
+kinds) or `RC_GATEWAY_BUILD_HOST` (the other kinds) set to `local` or a
 host, such as `<gui-test-host>`, selects a builder through the same worker, capacity and
 source-ownership checks. `just ios-device-build` prepares a device artifact
 without contacting the phone.
@@ -422,7 +422,8 @@ Bazel server, keeps the descriptors but not the leases. Two build-capacity slots
 each build host; each build uses the host's compiler parallelism, so a lone
 build is never held to a share of it. Worker environments preserve configured
 `EMIL_BUILD_JOBS` and `CARGO_BUILD_JOBS` limits. `scripts/gateway-check.py` defaults
-`RUST_TEST_THREADS` to four for that gate, and `just codex-fork-run` defaults
+`NEXTEST_TEST_THREADS` to four for that gate, `host-daemon-rs/.config/nextest.toml`
+ends any Rust test that runs for 60 seconds, and `just codex-fork-run` defaults
 `NEXTEST_TEST_THREADS` to the host's `EMIL_BUILD_JOBS` (four when unset); the host
 environment does not limit other Rust tests. CI, agent and Terminal builds all use normal scheduling.
 The operator owns runner scheduling and any shared sccache server; the build
@@ -432,8 +433,8 @@ RemoteCoder-deploy repository's AGENTS.md. Simulator/background builds
 use slot 1, leaving slot 0 available to interactive work. Source leases are
 acquired before capacity, so a queued writer cannot reserve an idle compiler
 slot. The root `AGENTS.md` owns which gate covers what (`just test`,
-`just verify`, `just verify-all`). Fresh xUnit and xcresult reports must verify at least one executed case; a filter typo or unreadable
-report cannot pass. Simulator test recipes and `verify-all` create and dispose
+`just verify`). Fresh xUnit and xcresult reports must verify at least one executed case; a filter typo or unreadable
+report cannot pass. Simulator test recipes create and dispose
 of simulators; an explicitly selected simulator stays caller-owned. A separate physical-device lease covers
 install, version/build readback and launch. A successful build is not an install
 receipt, and a successful install is not a launch receipt.
