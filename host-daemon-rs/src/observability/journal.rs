@@ -22,8 +22,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-#[cfg(test)]
-mod harness;
 mod payload;
 mod turn_log;
 mod turn_record;
@@ -552,9 +550,28 @@ pub(crate) fn now_rfc3339_millis() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::harness::{read_lines, temp_dir};
     use super::*;
     use tokio_util::sync::CancellationToken;
+
+    pub(super) fn recorded_lines(dir: &Path) -> Vec<Value> {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("journal directory")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "jsonl")
+            })
+            .collect();
+        paths.sort();
+        let content: String = paths
+            .iter()
+            .map(|path| std::fs::read_to_string(path).expect("journal file"))
+            .collect();
+        content
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid json"))
+            .collect()
+    }
 
     #[test]
     fn timestamps_render_as_rfc3339_with_millis() {
@@ -570,15 +587,14 @@ mod tests {
 
     #[test]
     fn the_byte_cap_evicts_oldest_days_and_never_today() {
-        let dir = temp_dir("cap");
-        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = tempfile::tempdir().expect("temp dir");
         for (offset, name, size) in [
             (1, "gateway-20261028.jsonl", 3),
             (2, "gateway-20261029.jsonl", 3),
             (3, "gateway-20261030.jsonl", 5),
             (0, "codex-gateway.2026-10-01.log", 50),
         ] {
-            let path = dir.join(name);
+            let path = dir.path().join(name);
             std::fs::write(&path, vec![b'x'; size]).expect("write");
             std::fs::File::open(&path)
                 .expect("open")
@@ -586,7 +602,7 @@ mod tests {
                 .expect("mtime");
         }
         let remaining = || {
-            let mut names: Vec<String> = std::fs::read_dir(&dir)
+            let mut names: Vec<String> = std::fs::read_dir(dir.path())
                 .expect("read dir")
                 .flatten()
                 .map(|entry| entry.file_name().to_string_lossy().to_string())
@@ -595,7 +611,7 @@ mod tests {
             names
         };
 
-        let outcome = enforce_journal_cap(&dir, 20_261_030, 9);
+        let outcome = enforce_journal_cap(dir.path(), 20_261_030, 9);
         assert_eq!((outcome.files, outcome.retained_bytes), (1, Some(8)));
         assert_eq!(outcome.event(), "cap_evicted");
         assert_eq!(
@@ -607,20 +623,18 @@ mod tests {
             ]
         );
 
-        let outcome = enforce_journal_cap(&dir, 20_261_030, 4);
+        let outcome = enforce_journal_cap(dir.path(), 20_261_030, 4);
         assert_eq!((outcome.files, outcome.retained_bytes), (1, Some(5)));
         assert_eq!(outcome.event(), "cap_unmet");
         assert_eq!(
             remaining(),
             vec!["codex-gateway.2026-10-01.log", "gateway-20261030.jsonl"]
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn the_retention_sweep_keeps_exactly_the_window() {
-        let dir = temp_dir("sweep");
-        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = tempfile::tempdir().expect("temp dir");
         // 2026-08-21 minus 30 days is 2026-07-22: the boundary file stays.
         for name in [
             "gateway-20260721.jsonl",
@@ -628,12 +642,12 @@ mod tests {
             "gateway-20260821.jsonl",
             "codex-gateway.2026-07-01.log",
         ] {
-            std::fs::write(dir.join(name), "{}\n").expect("write");
+            std::fs::write(dir.path().join(name), "{}\n").expect("write");
         }
 
-        sweep_retention(&dir, 20_260_821, 30);
+        sweep_retention(dir.path(), 20_260_821, 30);
 
-        let mut remaining: Vec<String> = std::fs::read_dir(&dir)
+        let mut remaining: Vec<String> = std::fs::read_dir(dir.path())
             .expect("read dir")
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().to_string())
@@ -647,7 +661,6 @@ mod tests {
                 "gateway-20260821.jsonl",
             ]
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -670,11 +683,7 @@ mod tests {
             json!({"traceId":"oversized","body":"b".repeat(MAX_REVIEW_RECORD_BYTES + 1)}),
         );
         journal.drain(Duration::from_secs(5)).await;
-        let lines: Vec<Value> = std::fs::read_to_string(&path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let lines = recorded_lines(dir.path());
         assert_eq!(lines[0]["kind"], "review");
         assert_eq!(
             lines[0]["body"], body,
@@ -692,8 +701,8 @@ mod tests {
 
     #[tokio::test]
     async fn notifications_and_rpc_pairs_are_recorded_with_identity() {
-        let dir = temp_dir("records");
-        let journal = Journal::open_in(dir.clone(), 30);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let journal = Journal::open_in(dir.path().to_owned(), 30);
 
         journal.rpc_request(
             7,
@@ -701,6 +710,7 @@ mod tests {
                 r#"{"id":11,"method":"turn/start","params":{"threadId":"claude-session-1"}}"#,
             ),
         );
+        journal.client_event(7, "disconnect", None, 1);
         journal.rpc_response(
             Some(7),
             &Arc::from(r#"{"id":11,"result":{"turnId":"turn-3"}}"#),
@@ -717,10 +727,8 @@ mod tests {
             "outbound queue full",
             &Arc::from(r#"{"method":"item/updated","params":{"threadId":"t","turnId":"turn-3"}}"#),
         );
-        journal.client_event(9, "disconnect", None, 1);
-
-        let path = dir.join(journal_file_name(civil_day(unix_seconds())));
-        let lines = read_lines(&path, 5).await;
+        journal.drain(Duration::from_secs(5)).await;
+        let lines = recorded_lines(dir.path());
 
         assert_eq!(lines[0]["kind"], "rpc");
         assert_eq!(lines[0]["direction"], "request");
@@ -732,67 +740,43 @@ mod tests {
             "claude-session-1"
         );
 
-        assert_eq!(lines[1]["direction"], "response");
-        assert_eq!(lines[1]["ok"], json!(true));
-        assert_eq!(
-            lines[1]["method"], "turn/start",
-            "responses inherit their request's method"
-        );
-        assert!(lines[1]["elapsedMs"].as_f64().is_some());
+        assert_eq!(lines[1]["kind"], "client");
+        assert_eq!(lines[1]["event"], "disconnect");
+        assert!(lines[1]["ts"].as_str().expect("ts").ends_with('Z'));
 
-        assert_eq!(lines[2]["kind"], "notify");
-        assert_eq!(lines[2]["source"], "claude");
-        assert_eq!(lines[2]["clients"], 2);
-        assert_eq!(lines[2]["turnId"], "turn-3");
-
-        assert_eq!(lines[3]["kind"], "deliver_drop");
-        assert_eq!(lines[3]["clientId"], 9);
-        assert_eq!(lines[3]["method"], "item/updated");
-        assert!(lines[3].get("payload").is_none(), "drops carry no payload");
-
-        assert_eq!(lines[4]["kind"], "client");
-        assert_eq!(lines[4]["event"], "disconnect");
-        assert!(lines[4]["ts"].as_str().expect("ts").ends_with('Z'));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn a_response_arriving_after_disconnect_still_names_its_method() {
-        let dir = temp_dir("late-response");
-        let journal = Journal::open_in(dir.clone(), 30);
-
-        journal.rpc_request(
-            21,
-            &Arc::from(r#"{"id":62,"method":"claude/status","params":{}}"#),
-        );
-        journal.client_event(21, "disconnect", None, 0);
-        journal.rpc_response(Some(21), &Arc::from(r#"{"id":62,"result":{"ok":false}}"#));
-
-        let path = dir.join(journal_file_name(civil_day(unix_seconds())));
-        let lines = read_lines(&path, 3).await;
         assert_eq!(lines[2]["direction"], "response");
+        assert_eq!(lines[2]["ok"], json!(true));
         assert_eq!(
-            lines[2]["method"], "claude/status",
-            "slow RPCs routinely outlive their socket; the pending entry must survive disconnect"
+            lines[2]["method"], "turn/start",
+            "a response names its request's method even after its client disconnected"
         );
         assert!(lines[2]["elapsedMs"].as_f64().is_some());
-        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(lines[3]["kind"], "notify");
+        assert_eq!(lines[3]["source"], "claude");
+        assert_eq!(lines[3]["clients"], 2);
+        assert_eq!(lines[3]["turnId"], "turn-3");
+
+        assert_eq!(lines[4]["kind"], "deliver_drop");
+        assert_eq!(lines[4]["clientId"], 9);
+        assert_eq!(lines[4]["method"], "item/updated");
+        assert!(lines[4].get("payload").is_none(), "drops carry no payload");
     }
 
     #[tokio::test]
     async fn an_oversized_record_keeps_its_envelope_and_stubs_the_bulk() {
-        let dir = temp_dir("oversized");
-        let journal = Journal::open_in(dir.clone(), 30);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let journal = Journal::open_in(dir.path().to_owned(), 30);
 
         // Thousands of small strings: no single string crosses the per-string
         // limit, but the record as a whole is far over the ceiling.
-        let messages: Vec<Value> = (0..12_000).map(|i| json!({"t": format!("m{i}")})).collect();
+        let messages = vec!["m".repeat(100); 1_000];
         let response = json!({"id": 30, "result": {"messages": messages}}).to_string();
         assert!(response.len() > MAX_RECORD_BYTES);
         journal.rpc_response(Some(13), &Arc::from(response.as_str()));
 
-        let path = dir.join(journal_file_name(civil_day(unix_seconds())));
-        let lines = read_lines(&path, 1).await;
+        journal.drain(Duration::from_secs(5)).await;
+        let lines = recorded_lines(dir.path());
         assert_eq!(lines[0]["payload"]["id"], 30, "the envelope survives");
         assert_eq!(lines[0]["payload"]["result"]["_elided"], json!(true));
         assert!(
@@ -801,14 +785,13 @@ mod tests {
                 .expect("bytes")
                 > 64 * 1024
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_codex_turn_delivered_to_two_clients_leaves_one_turn_record() {
-        let dir = temp_dir("codex-turn-record");
-        let turn_dir = dir.join("turns");
-        let journal = Journal::open_gateway(dir.join("journal"), turn_dir.clone(), 30);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let turn_dir = dir.path().join("turns");
+        let journal = Journal::open_gateway(dir.path().join("journal"), turn_dir.clone(), 30);
         let frames = [
             r#"{"method":"turn/started","params":{"threadId":"codex-thread","turn":{"id":"turn-1","status":"inProgress"}}}"#,
             r#"{"method":"item/completed","params":{"threadId":"codex-thread","turnId":"turn-1","item":{"id":"item-1","type":"commandExecution","command":"ls"}}}"#,
@@ -829,27 +812,16 @@ mod tests {
 
         journal.drain(Duration::from_secs(5)).await;
 
-        let records: Vec<Value> = std::fs::read_dir(&turn_dir)
-            .expect("turn directory")
-            .flat_map(|entry| {
-                let content = std::fs::read_to_string(entry.expect("entry").path()).expect("file");
-                content
-                    .lines()
-                    .map(|line| serde_json::from_str(line).expect("record"))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let records = recorded_lines(&turn_dir);
         assert_eq!(records.len(), 1, "{records:?}");
         assert_eq!(records[0]["provider"], "codex");
         assert_eq!(records[0]["threadId"], "codex-thread");
         assert_eq!(records[0]["toolCalls"], 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_stalled_writer_holds_at_most_the_byte_budget() {
-        let dir = temp_dir("byte-budget");
-        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = tempfile::tempdir().expect("temp dir");
         let (tx, rx) = mpsc::channel::<Admitted>(CHANNEL_CAPACITY);
         let journal = Journal {
             tx: Some(tx),
@@ -873,16 +845,18 @@ mod tests {
             MAX_QUEUED_BYTES
         );
 
-        tokio::spawn(run_writer(
+        let queued_bytes = Arc::clone(&journal.queued_bytes);
+        let writer = Writer::new(dir.path().to_owned(), 30);
+        let writing = run_writer(
             rx,
-            Writer::new(dir.clone(), 30),
+            writer,
             Arc::clone(&journal.dropped),
-            Arc::clone(&journal.queued_bytes),
+            Arc::clone(&queued_bytes),
             CancellationToken::new(),
-        ));
-        let path = dir.join(journal_file_name(civil_day(unix_seconds())));
-        read_lines(&path, accepted + 1).await;
-        assert_eq!(journal.queued_bytes.load(Ordering::Relaxed), 0);
-        let _ = std::fs::remove_dir_all(&dir);
+        );
+        drop(journal);
+        writing.await;
+        assert_eq!(recorded_lines(dir.path()).len(), accepted + 1);
+        assert_eq!(queued_bytes.load(Ordering::Relaxed), 0);
     }
 }

@@ -255,21 +255,13 @@ mod tests {
     #[test]
     fn records_carry_the_correlation_envelope() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = day_file_path(dir.path());
-        let journal = DesktopJournal {
-            file: open_day_file(&path, 30),
-            path: Some(path),
-            invocation: "abcd1234".to_string(),
-            operation: "launch",
-            trigger: "periodic".to_string(),
-            started: std::time::Instant::now(),
-        };
+        let journal = DesktopJournal::in_dir(dir.path(), "launch", "periodic");
         journal.event("desktop/decision", json!({ "reason": "healthy" }));
 
         let records = journal.records();
         assert_eq!(records.len(), 1);
         let record = &records[0];
-        assert_eq!(record["invocation"], "abcd1234");
+        assert_eq!(record["invocation"], journal.invocation);
         assert_eq!(record["operation"], "launch");
         assert_eq!(record["trigger"], "periodic");
         assert_eq!(record["event"], "desktop/decision");
