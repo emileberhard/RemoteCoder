@@ -619,6 +619,13 @@ async fn a_message_to_a_gemini_chat_starts_its_next_turn_once_or_steers_the_runn
         "recorded"
     );
     assert_eq!(host.acp("session/prompt").len(), 2);
+
+    assert_eq!(message("next", "steer hold").await, "accepted");
+    host.until_prompted(3).await;
+    let turn = provider.active_turn_id(&thread);
+    assert_eq!(redeliver("exact", "steered prompt", turn).await, "accepted");
+    until_idle().await;
+    assert_eq!(host.acp("session/prompt").len(), 4);
     queue.abort();
     host.gateway.stop().await.unwrap();
 }

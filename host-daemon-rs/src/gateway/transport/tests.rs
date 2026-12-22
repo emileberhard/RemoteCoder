@@ -840,6 +840,37 @@ async fn rpc_capacity_writer_refuses_an_oversized_response_and_keeps_the_next_re
     assert_eq!(refusal["kind"], "historyPageTooLarge");
     assert_eq!(refusal["resource"], "nested tool JSON bytes");
     assert!(refusal["actualBytes"].as_u64().unwrap() > MAX_WEBSOCKET_BYTES as u64);
+    let project = gateway.claude_settings.claude_home.join("projects/fixture");
+    std::fs::create_dir_all(&project).unwrap();
+    let message = "x".repeat(crate::rpc::HISTORY_PAGE_RESPONSE_BUDGET);
+    std::fs::write(
+        project.join("large.jsonl"),
+        [
+            json!({"type":"user","uuid":"p","timestamp":"2026-10-08T02:00:00Z","cwd":"/tmp","message":{"role":"user","content":"Prompt"}}),
+            json!({"type":"assistant","uuid":"a","timestamp":"2026-10-08T02:00:01Z","message":{"id":"m","role":"assistant","content":[{"type":"text","text":message}]}}),
+        ]
+        .map(|record| format!("{record}\n"))
+        .concat(),
+    )
+    .unwrap();
+    gateway
+        .handle_owned_rpc(
+            producer.id,
+            &producer,
+            "thread/items/list",
+            crate::rpc::dispatch::OwnedTarget::Claude(crate::rpc::dispatch::ClaudeMethod::ItemsPage),
+            json!({"id":"claude-page","params":{"threadId":"claude_large","limit":10,"sortDirection":"desc"}})
+                .as_object()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let ClientCommand::Text(page) = queued.recv().await.unwrap() else {
+        panic!("an oversized Claude history page must queue its error")
+    };
+    let page: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(page["id"], "claude-page");
+    assert_eq!(page["error"]["data"]["kind"], "historyPageTooLarge");
     let (client, mut socket, server) = writer_connection(&gateway, 1).await;
     client.try_send(command).unwrap();
     let response = next_json(&mut socket).await;

@@ -406,6 +406,38 @@ async fn finished_message_admits_one_exact_continuation_and_duplicate_keeps_its_
 }
 
 #[tokio::test]
+async fn a_refused_continuation_leaves_a_blocked_receipt() {
+    let gateway = TestGateway::new();
+    let previous = finished_job(&gateway).await;
+    let response = gateway
+        .agent_jobs_rpc(
+            "agent/jobs/message",
+            request(
+                MessageTarget::Job {
+                    job_id: previous.clone(),
+                },
+                "finished-source",
+                "More work",
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response["deliveryState"]["kind"], "blocked", "{response}");
+    assert_eq!(
+        gateway
+            .agent_jobs_rpc(
+                "agent/messages/read",
+                json!({"deliveryId":"finished-source"}),
+            )
+            .await
+            .unwrap(),
+        response
+    );
+    let agent = gateway.jobs.read(&previous).await.unwrap().agent.unwrap();
+    assert_eq!(agent.latest_job_id, Some(previous));
+}
+
+#[tokio::test]
 async fn registered_conversation_resolves_without_reading_a_missing_transcript() {
     let gateway = TestGateway::new();
     let id = finished_job(&gateway).await;

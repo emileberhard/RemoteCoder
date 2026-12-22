@@ -2528,6 +2528,7 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
         .unwrap()
         .expect("a steer admitted before closing is delivered");
     let captured = capture.await.unwrap();
+    assert!(!agent.restart_capture_overdue.is_cancelled());
     let Err(TurnControlError::Failed(refused)) = agent
         .steer("claude_a", "claude-turn-1", &ClaudeUserInput::text("late"))
         .await

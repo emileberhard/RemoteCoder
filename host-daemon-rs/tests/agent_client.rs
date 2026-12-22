@@ -530,6 +530,21 @@ async fn agent_client_resume_agent_id_continues_latest_but_explicit_stale_jobs_s
             json!({"result":{"stopped":true}})
         })
         .await;
+        respond(&listener, |request| {
+            assert_eq!(request["method"], "agent/cluster/resolve");
+            json!({"result":{"ownerHostId":"fixture-host","jobId":latest,"agentId":first,"local":true}})
+        })
+        .await;
+        respond(&listener, |request| {
+            assert_eq!(request["method"], "agent/jobs/message");
+            assert_eq!(
+                request["params"]["target"],
+                json!({"kind":"selector","selector":latest})
+            );
+            assert_eq!(request["params"]["caller"], json!({"kind":"operator"}));
+            json!({"result":{"deliveryId":"local-message","deliveryState":{"kind":"accepted","receipt":"fixture"}}})
+        })
+        .await;
     });
     for target in [first, stale] {
         let output = agent(root.path())
@@ -567,5 +582,18 @@ async fn agent_client_resume_agent_id_continues_latest_but_explicit_stale_jobs_s
     assert!(output.stderr.is_empty());
     let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(receipt["stopped"], true);
+    let output = agent(root.path())
+        .args([
+            "message",
+            latest,
+            "Local message",
+            "--operator",
+            "--delivery-id",
+            "local-message",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
     server.await.unwrap();
 }

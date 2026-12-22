@@ -338,6 +338,53 @@ mod tests {
     use crate::providers::antigravity::tests::{Harness, wait_for_delta};
 
     #[tokio::test]
+    async fn a_job_turn_stays_running_until_its_slot_retires() {
+        let mut harness = Harness::start("normal").await;
+        let provider = Arc::clone(&harness.provider);
+        let thread = Antigravity::job_thread_id("agent-antigravity-held");
+        assert!(
+            provider
+                .open_job_thread(&thread, &harness.root, None, "gemini-4-neon", None, None)
+                .await
+                .is_ok()
+        );
+        let Ok(turn) = provider
+            .dispatch_job(
+                &thread,
+                "input-1",
+                "held",
+                ("gemini-4-neon", None),
+                SessionContext::default(),
+                harness.root.join("caller.sock"),
+            )
+            .await
+        else {
+            panic!("the job prompt was refused");
+        };
+        wait_for_delta(&mut harness, &turn).await;
+        let held = provider.admission.lock().await;
+        std::fs::write(harness.root.join("release"), "").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while provider.load(&thread).await.unwrap().turns[0].status == TurnStatus::InProgress {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the turn's ending was never saved");
+        assert!(matches!(
+            provider.inspect_job(&thread, "input-1").await,
+            Ok(JobTurn::Running { .. })
+        ));
+        drop(held);
+        harness.until_completed().await;
+        assert!(matches!(
+            provider.inspect_job(&thread, "input-1").await,
+            Ok(JobTurn::Completed { .. })
+        ));
+        provider.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn a_job_whose_ending_cannot_be_saved_reads_failed() {
         let mut harness = Harness::start("normal").await;
         let provider = Arc::clone(&harness.provider);

@@ -241,6 +241,12 @@ async fn command_output_and_diagnostics_are_bounded() {
     assert!(error.to_string().contains("incomplete coverage"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_hung_command_times_out() {
+    let error = output(shell("sleep 300")).await.unwrap_err();
+    assert!(error.to_string().contains("timed out"));
+}
+
 #[tokio::test]
 async fn a_failed_command_takes_its_descendants_with_it() {
     let dir = tempfile::tempdir().unwrap();

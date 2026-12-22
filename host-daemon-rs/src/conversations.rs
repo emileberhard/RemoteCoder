@@ -450,6 +450,15 @@ mod tests {
             store.read(Some(revision.clone())).await.unwrap(),
             Snapshot::Unchanged { revision }
         );
+
+        let mut same_revisions = load(&path).unwrap();
+        let record = same_revisions.records.get_mut("high").unwrap();
+        record.selection.model_id = "restored".into();
+        fs::write(&path, serde_json::to_vec(&same_revisions).unwrap()).unwrap();
+        assert!(matches!(
+            store.read(Some(before_fork)).await.unwrap(),
+            Snapshot::Full { .. }
+        ));
     }
 
     #[tokio::test]

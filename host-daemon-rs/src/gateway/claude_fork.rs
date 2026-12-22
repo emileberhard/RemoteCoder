@@ -917,6 +917,7 @@ for line in sys.stdin:
                 json!({"threadId": SOURCE_THREAD, "includeTurns": true}),
             )
             .await;
+        let listed = fixture.turns(SOURCE_THREAD).await;
         fixture.agent.stop_all().await;
 
         let (fork, session) = forked_session(&response);
@@ -939,6 +940,7 @@ for line in sys.stdin:
             ]
         );
         assert!(fixture.pending_note(&fork).contains("partway"));
+        assert_eq!(listed[2], json!([running, "inProgress", true]));
         assert_eq!(still_running.as_deref(), Some(running.as_str()));
         let source = &read["result"]["thread"];
         assert_eq!(source["status"]["type"], "active", "{read}");

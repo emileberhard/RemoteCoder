@@ -1665,6 +1665,7 @@ async fn an_item_boundary_that_cannot_be_cut_cleanly_is_refused() {
         {"type":"text","text":"shared"},
         {"type":"tool_use","id":"t4","name":"Bash","input":{"command":"true"}}]}}));
     records.push(json!({"type":"user","uuid":"r4","timestamp":"2026-08-16T13:36:22.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t4","content":"ok"}]}}));
+    records.push(json!({"type":"assistant","uuid":"a9","timestamp":"2026-08-16T13:36:22.500Z","message":{"id":"m6","role":"assistant","content":[{"type":"tool_use","id":"t5","name":"Bash","input":{"command":"sleep 600"}}]}}));
     records.push(json!({"type":"assistant","uuid":"a8","timestamp":"2026-08-16T13:36:23.000Z","message":{"id":"m5","role":"assistant","content":[{"type":"text","text":"three"}]}}));
     let store = Store::new(home.path().to_path_buf());
     for (turn, items) in [
@@ -1698,6 +1699,7 @@ async fn an_item_boundary_that_cannot_be_cut_cleanly_is_refused() {
         item_boundary("turn-2", "m1#0"),
         item_boundary("turn-1", "rs-1"),
         item_boundary("turn-3", "m4#0"),
+        item_boundary("turn-3", "t5"),
         item_boundary("turn-z", "m1#0"),
     ] {
         assert!(

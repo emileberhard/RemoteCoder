@@ -1376,6 +1376,7 @@ async fn delegated_completions_are_skipped_before_reading_dialogue_or_calling_je
     let logs = directory.path().join("review-logs");
     let journal = crate::observability::journal::Journal::open_in(logs.clone(), 30);
     let gateway = TestGateway::with_native_runtime_journal(directory.path(), journal.clone());
+    gateway.host_identity().await.unwrap();
     let mut control = FakeControl::attach(&gateway, 4).await;
     let owner = gateway.clone();
     let task = tokio::spawn(async move {

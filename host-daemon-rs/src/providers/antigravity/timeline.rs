@@ -916,8 +916,19 @@ mod tests {
         let mut turn = scratch_turn();
         turn.steps = serde_json::from_value(json!([{"id":"filler","startedAtMs":0,"completedAtMs":1,
             "kind":{"type":"tool","callId":"filler","tool":"lookup","status":"completed"},
-            "toolDetails":{"arguments":{},"edit":false,"added":false,"output":"x".repeat(super::super::store::STEP_BUDGET_BYTES - (64 << 10))}}]))
+            "toolDetails":{"arguments":{},"edit":false,"added":false,"output":"x".repeat(super::super::store::STEP_BUDGET_BYTES - (320 << 10))}}]))
         .unwrap();
+        for index in 0..600 {
+            tool_update(
+                "thread",
+                Path::new("/"),
+                &mut turn,
+                &json!({"sessionUpdate":"tool_call","toolCallId":format!("small-{index}"),"name":"lookup","status":"completed"}),
+                ToolResult::default(),
+                1,
+            );
+        }
+        assert_eq!(turn.steps.len(), 601);
         let data = "z".repeat(512);
         let mut args = serde_json::Map::new();
         for index in 0..10 {
@@ -953,7 +964,7 @@ mod tests {
             .iter()
             .filter(|step| matches!(step.kind, StepKind::Tool { .. }))
             .count()
-            - 1;
+            - 601;
         assert!(shown > 0 && shown < count);
         assert_eq!(turn.hidden_steps, Some((count - shown) as u64));
         assert_eq!(
