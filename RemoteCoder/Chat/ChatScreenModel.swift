@@ -1455,10 +1455,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         var failure: (any Error)?
         do {
             try await session.restore()
-            if previousOwner !== session, target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id) {
-                await target.replayOpenedGatewayTurn(threadID: thread.id, owner: session)
-                try checkResumeLoad(loadID, threadID: thread.id)
-            }
             await publish(await session.snapshot())
             try checkResumeLoad(loadID, threadID: thread.id)
             let location = try await loadOpeningHistory(thread, session: session, retained: previousOwner === session,
@@ -1511,6 +1507,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             }
         }
         try checkResumeLoad(loadID, threadID: thread.id)
+        if !retained, target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id) {
+            await target.replayOpenedGatewayTurn(threadID: thread.id, owner: session)
+            try checkResumeLoad(loadID, threadID: thread.id)
+        }
         let observed = target.conversationWarmer.observation(threadID: thread.id, revision: thread.updatedAt)
         let read = await session.beginHistoryRead()
         try checkResumeLoad(loadID, threadID: thread.id)
@@ -2259,7 +2259,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     private func knownSettings(of thread: ConversationHeader) -> RecentConversationCache.Settings? {
-        if let selection = (target.switchDirectory.header(for: thread.id) ?? thread.switching)?.selection {
+        if let selection = target.switchDirectory.header(for: thread.id)?.selection {
             return settings(for: selection)
         }
         guard let modelID = thread.model,

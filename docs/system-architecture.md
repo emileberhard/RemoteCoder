@@ -1357,7 +1357,8 @@ turn still running.
 Restarting the notification pump revokes prefix authority for incomplete items
 on retained owners too, because the missed deltas are not replayable.
 Claude openings explicitly request active-turn replay for lifecycle and completed
-snapshots; a live-prefix checkpoint requires the separate gateway contract.
+snapshots, after the saved copy is on screen: nothing that waits for the gateway
+runs before it. A live-prefix checkpoint requires the separate gateway contract.
 
 One ordered notification pump (`GatewayEventPump`) routes live and replay events into that owner.
 Live turn events go from the off-main pump straight to an existing session, and only
