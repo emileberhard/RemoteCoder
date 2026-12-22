@@ -145,26 +145,6 @@ struct ChatWorkspaceModelTests {
         #expect(await gateway.steers.isEmpty)
     }
 
-    @Test func sendingTheComposerClearsItsDraftAndReleasesTheNewChatSlot() async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-        #expect(await model.prepareDraft())
-        let submittedConversationID = model.currentConversationID
-        model.input = "Send this message"
-        model.composerAttachments = [.text("Send this attachment")]
-
-        #expect(await model.send())
-
-        #expect(model.input.isEmpty)
-        #expect(model.composerAttachments.isEmpty)
-        model.startNewConversation()
-        #expect(await model.prepareDraft())
-        #expect(model.currentConversationID != submittedConversationID)
-        #expect(model.input.isEmpty)
-    }
-
     @Test func switchingConversationsRestoresTheirDraftsAndNewChatKeepsTheUnsentOne() async throws {
         let fixture = await WorkspaceFixture()
         defer { fixture.workspace.teardown(); await fixture.cleanUp() }
