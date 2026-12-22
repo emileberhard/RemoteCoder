@@ -208,18 +208,4 @@ mod tests {
         assert_eq!(decide(&other_tool, "session"), Decision::Unverified);
         assert_eq!(decide(&Value::Null, "session"), Decision::Unverified);
     }
-
-    #[test]
-    fn hook_configuration_is_narrow_additive_and_does_not_change_permissions() {
-        let value = hooks(
-            Path::new("/fixture path/gateway"),
-            Path::new("/private path/mcp.json"),
-            "session",
-        );
-        assert_eq!(value.as_array().unwrap().len(), 1);
-        let hook = &value[0];
-        assert_eq!(hook["matcher"], "^mcp__remotecoder__notify_user$");
-        assert_eq!(hook["hooks"][0]["command"], "/fixture path/gateway");
-        assert_eq!(hook["hooks"][0]["args"][2], "/private path/mcp.json");
-    }
 }

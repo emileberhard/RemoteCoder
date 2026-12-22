@@ -693,10 +693,8 @@ mod tests {
 
         store.write(&journal).unwrap();
 
-        let file_mode = std::fs::metadata(root.path().join("state").join(FILE_NAME))
-            .unwrap()
-            .permissions()
-            .mode();
+        let path = root.path().join("state").join(FILE_NAME);
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode();
         let directory_mode = std::fs::metadata(root.path().join("state"))
             .unwrap()
             .permissions()
@@ -704,26 +702,10 @@ mod tests {
         assert_eq!(file_mode & 0o777, 0o600);
         assert_eq!(directory_mode & 0o777, 0o700);
         assert_eq!(store.load().unwrap(), Some(journal));
-    }
 
-    #[test]
-    fn a_readable_journal_is_rejected_rather_than_trusted() {
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::beside(&root.path().join("active-codex-turns.json"));
-        let journal = Journal::capture(None, vec![item("a", ItemStatus::Captured)], None).unwrap();
-        store.write(&journal).unwrap();
-        std::fs::set_permissions(
-            root.path().join(FILE_NAME),
-            std::fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
-
-        let error = store.load().unwrap_err();
-
-        assert!(
-            error.to_string().contains("private regular file"),
-            "{error}"
-        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = store.load().unwrap_err().to_string();
+        assert!(error.contains("private regular file"), "{error}");
     }
 
     #[test]

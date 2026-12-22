@@ -220,17 +220,12 @@ mod tests {
                 }},
             ])
         );
-    }
 
-    #[test]
-    fn an_image_without_a_caption_omits_the_empty_text_block() {
         let input = json!([image_item("data:image/png;base64,QUJD")]);
-        let parsed = ClaudeUserInput::from_input_items(Some(&input)).expect("parses");
-
-        assert!(!parsed.is_empty());
-        let blocks = serde_json::to_value(parsed.content()).unwrap();
-        let blocks = blocks.as_array().expect("array");
-        assert_eq!(blocks.len(), 1);
+        let captionless = ClaudeUserInput::from_input_items(Some(&input)).expect("parses");
+        assert!(!captionless.is_empty());
+        let blocks = serde_json::to_value(captionless.content()).unwrap();
+        assert_eq!(blocks.as_array().expect("array").len(), 1);
         assert_eq!(blocks[0]["type"], json!("image"));
     }
 

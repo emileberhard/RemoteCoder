@@ -561,6 +561,45 @@ mod tests {
     use super::*;
     use crate::providers::claude::restart::test_support::{SESSION, StubClaude, THREAD};
 
+    fn journal_with(stub: &StubClaude, item: restart::Item) -> Store {
+        let store = Store::beside(&stub.turn_state_path());
+        store
+            .write(&restart::Journal::capture(None, vec![item], None).unwrap())
+            .unwrap();
+        store
+    }
+
+    fn driver(store: Store, alert: RestartAlert) -> ClaudeRestartDriver {
+        ClaudeRestartDriver::new(
+            Some(store),
+            Arc::new(ConversationAdmission::default()),
+            Journal::disabled(),
+            alert,
+        )
+    }
+
+    fn replacement(stub: &StubClaude) -> Arc<ClaudeSupervisor> {
+        let (sender, _) = tokio::sync::mpsc::channel(16);
+        ClaudeSupervisor::new(
+            stub.settings.clone(),
+            sender,
+            Journal::disabled(),
+            crate::agents::mcp::McpTokens::default(),
+        )
+    }
+
+    async fn recover_without_launching(
+        stub: &StubClaude,
+        driver: &ClaudeRestartDriver,
+        replacement: Arc<ClaudeSupervisor>,
+        unstopped: &HashMap<String, String>,
+    ) {
+        let (_listening, ready) = watch::channel(true);
+        driver.recover(Some(replacement), ready, unstopped).await;
+        assert!(!driver.has_pending().await.unwrap());
+        assert!(stub.log("launches.jsonl").is_empty());
+    }
+
     #[tokio::test]
     async fn replayed_dispatch_preserves_the_saved_resolution_after_a_crash() {
         for saved in [
@@ -602,85 +641,37 @@ mod tests {
             stub.write_history(SESSION, &format!("{}\n", json!({
                 "type":"user", "uuid":item.recovery_id, "message":{"role":"user", "content":item.notice()}
             })));
-            let store = Store::beside(&stub.turn_state_path());
-            store
-                .write(&restart::Journal::capture(None, vec![item], None).unwrap())
-                .unwrap();
-            let driver = ClaudeRestartDriver::new(
-                Some(store.clone()),
-                Arc::new(ConversationAdmission::default()),
-                Journal::disabled(),
-                Arc::new(|_, _| Box::pin(async {})),
-            );
-            let (sender, _events) = tokio::sync::mpsc::channel(16);
-            let replacement = ClaudeSupervisor::new(
-                stub.settings.clone(),
-                sender,
-                Journal::disabled(),
-                crate::agents::mcp::McpTokens::default(),
-            );
+            let store = journal_with(&stub, item);
+            let driver = driver(store.clone(), Arc::new(|_, _| Box::pin(async {})));
+            let replacement = replacement(&stub);
             // A second restart carries the unacknowledged dispatch into a new journal.
             driver.capture_and_suspend(&replacement).await.unwrap();
-            let (_listening, ready) = watch::channel(true);
-            driver
-                .recover(Some(replacement.clone()), ready, &HashMap::new())
-                .await;
+            recover_without_launching(&stub, &driver, replacement.clone(), &HashMap::new()).await;
             let retained = replacement
                 .turn_record(THREAD, "claude-turn-1")
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(json!(retained.recovery), json!(saved));
-            assert!(!driver.has_pending().await.unwrap());
             assert!(store.load().unwrap().is_none());
-            assert!(stub.log("launches.jsonl").is_empty());
         }
     }
 
     #[tokio::test]
     async fn an_unapplied_job_stop_fails_its_item_without_resuming_it() {
         let stub = StubClaude::new();
-        let store = Store::beside(&stub.turn_state_path());
-        store
-            .write(
-                &restart::Journal::capture(
-                    None,
-                    vec![stub.item(SESSION, ItemStatus::Captured)],
-                    None,
-                )
-                .unwrap(),
-            )
-            .unwrap();
+        let store = journal_with(&stub, stub.item(SESSION, ItemStatus::Captured));
         let alerts = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let driver = ClaudeRestartDriver::new(
-            Some(store),
-            Arc::new(ConversationAdmission::default()),
-            Journal::disabled(),
-            {
-                let alerts = Arc::clone(&alerts);
-                Arc::new(move |thread_id, body| {
-                    alerts.lock().unwrap().push((thread_id, body));
-                    Box::pin(async {})
-                })
-            },
+        let sent = Arc::clone(&alerts);
+        let driver = driver(
+            store,
+            Arc::new(move |thread_id, body| {
+                sent.lock().unwrap().push((thread_id, body));
+                Box::pin(async {})
+            }),
         );
-        let (sender, _events) = tokio::sync::mpsc::channel(16);
-        let replacement = ClaudeSupervisor::new(
-            stub.settings.clone(),
-            sender,
-            Journal::disabled(),
-            crate::agents::mcp::McpTokens::default(),
-        );
-        let (_listening, ready) = watch::channel(true);
-        driver
-            .recover(
-                Some(replacement),
-                ready,
-                &HashMap::from([(THREAD.to_owned(), "provider refused".to_owned())]),
-            )
-            .await;
-        assert!(!driver.has_pending().await.unwrap());
-        assert!(stub.log("launches.jsonl").is_empty());
+        let unstopped = HashMap::from([(THREAD.to_owned(), "provider refused".to_owned())]);
+        recover_without_launching(&stub, &driver, replacement(&stub), &unstopped).await;
         let alerts = alerts.lock().unwrap();
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].0, THREAD);
@@ -710,29 +701,11 @@ mod tests {
             SESSION,
             &format!("{}\n", json!({"type":"user", "uuid":item.recovery_id})),
         );
-        let store = Store::beside(&stub.turn_state_path());
-        store
-            .write(&restart::Journal::capture(None, vec![item], None).unwrap())
-            .unwrap();
-        let driver = ClaudeRestartDriver::new(
-            Some(store),
-            Arc::new(ConversationAdmission::default()),
-            Journal::disabled(),
+        let driver = driver(
+            journal_with(&stub, item),
             Arc::new(|_, _| Box::pin(async {})),
         );
-        let (sender, _events) = tokio::sync::mpsc::channel(16);
-        let replacement = ClaudeSupervisor::new(
-            stub.settings.clone(),
-            sender,
-            Journal::disabled(),
-            crate::agents::mcp::McpTokens::default(),
-        );
-        let (_listening, ready) = watch::channel(true);
-        driver
-            .recover(Some(replacement), ready, &HashMap::new())
-            .await;
-        assert!(!driver.has_pending().await.unwrap());
-        assert!(stub.log("launches.jsonl").is_empty());
+        recover_without_launching(&stub, &driver, replacement(&stub), &HashMap::new()).await;
     }
 
     #[test]
