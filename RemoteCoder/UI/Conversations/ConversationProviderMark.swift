@@ -12,6 +12,7 @@ struct ConversationProviderMark: View {
 
 struct ConversationProviderPicker: View {
     let address: ConversationAddress
+    let provider: AgentProvider
     let directory: RouterAccountDirectory
     let save: (String?) async throws -> Void
     @Environment(\.dismiss) private var dismiss
@@ -23,12 +24,12 @@ struct ConversationProviderPicker: View {
             List {
                 if let snapshot = directory.conversationProviders[address.hostID] {
                     let selected = snapshot.selection(for: address.threadID)
-                    let isGemini = AgentProvider.provider(forThreadID: address.threadID) == .antigravity
+                    let options = snapshot.options(for: provider)
                     choice("Use Default", route: nil, selected: selected)
-                    ForEach(snapshot.options(for: address.threadID)) { route in
-                        choice(route.name, route: route.id, selected: selected, details: route.details(showsGeminiUsage: isGemini && route.id == "subscription"))
+                    ForEach(options) { route in
+                        choice(route.name, route: route.id, selected: selected, details: route.details(showsGeminiUsage: provider == .antigravity && route.id == "subscription"))
                     }
-                    if case .select(let route)? = selected, !snapshot.options(for: address.threadID).contains(where: { $0.id == route }) {
+                    if case .select(let route)? = selected, !options.contains(where: { $0.id == route }) {
                         Label("\(route) (unavailable)", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.secondary)
                     }

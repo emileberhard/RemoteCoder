@@ -307,7 +307,7 @@ test("picking another harness on a switched chat saves the revisioned selection 
   expect(saves[0]).toMatchObject({
     threadId: "claude_switched",
     expectedRevision: 4,
-    selection: { provider: "claude", model: "sonnet", route: null, serviceTier: null, summary: null },
+    selection: { provider: "claude", model: "sonnet", serviceTier: null, summary: null },
   });
   expect(typeof saves[0]?.requestId).toBe("string");
   expect(harness.calls.some((call) => call.method === "conversation/input/submit")).toBe(false);

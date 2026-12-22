@@ -646,7 +646,7 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         let page = GatewayHistoryService.ConversationSnapshot.fixture(wire: wire)
         var header = page.header
         header.switching = .init(threadId: "thread", cwd: nil, revision: 2,
-            selection: .init(provider: .claude, model: "opus", effort: nil, route: nil, serviceTier: nil, summary: nil),
+            selection: .init(provider: .claude, model: "opus", effort: nil, serviceTier: nil, summary: nil),
             observationMode: .gateway, switched: true, actions: [], active: nil, switchDisabledReason: nil, inputHold: nil)
         state.merge(.init(header: header, window: page.window, update: page.update, fetchedAt: page.fetchedAt, source: .gateway))
         #expect(ConversationProjection.project(state).messages.map(\.text) == ids)

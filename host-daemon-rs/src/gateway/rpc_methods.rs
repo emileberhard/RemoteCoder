@@ -605,7 +605,8 @@ impl Gateway {
             .map_err(|error| RpcError::new(RpcCode::InvalidParams, error.to_string()))?;
         let route = settings.route.clone();
         if let Some(route) = &route {
-            super::conversation_routes::set(self, &settings.thread_id, route.clone()).await?;
+            self.set_conversation_route(&settings.thread_id, route.clone())
+                .await?;
         }
         let mut result = if settings.model.is_empty() {
             json!({"status": "applied"})

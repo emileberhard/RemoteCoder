@@ -3,8 +3,9 @@
 llm-router owns Claude and Codex conversation provider overrides. The gateway
 validates each write, scopes Codex settings to its native installation and
 projects the Claude thread into the authenticated runtime request. Antigravity
-owns Gemini route overrides in its thread store. Keep one durable copy and
-preserve the exact identity across compaction and recovery.
+owns Gemini route overrides in its thread store. A switched chat's saved
+selection owns its override and is applied to those stores before each start.
+Preserve the exact identity across compaction and recovery.
 
 Maintainers: configured hosts, devices and private operational prerequisites live
 in the [private operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md).

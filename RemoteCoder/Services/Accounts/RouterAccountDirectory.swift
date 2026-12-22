@@ -88,9 +88,7 @@ final class RouterAccountDirectory {
     }
 
     func setConversationProvider(_ route: String?, for address: ConversationAddress, gateway: GatewayClient) async throws {
-        guard let client = clients[address.hostID],
-              let current = conversationProviders[address.hostID],
-              route.map({ id in current.options(for: address.threadID).contains { $0.id == id } }) ?? true else {
+        guard let client = clients[address.hostID] else {
             throw AccountServiceError.rejected("This provider is unavailable for the conversation.")
         }
         guard providerWrites.insert(address.hostID).inserted else {

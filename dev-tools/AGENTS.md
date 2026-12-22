@@ -26,6 +26,15 @@ resolve a native alias and reconnect after a restart. The probe checks the publi
 history, exact inspection, replay, queued messages, steering, both handoff directions and the exact form each harness receives. It restarts both processes with an unused Codex destination for each of the claimed and sending states in the isolated store, then verifies a fresh destination. It also simulates an unconfirmed route write before a safe retry. It retains a failed fixture for diagnosis.
 No installed gateway, scheduler or account is used.
 
+## Existing chat model probe
+
+`bun dev-tools/probes/existing-chat-models.mjs <candidate> <matched-runtime-package> <claude-executable>`
+uses absolute paths, isolated homes and a loopback model in place of an external
+provider. In one gateway it moves a Claude chat to the external model and back,
+changes the effort in a chat started on that model, and checks that a chat keeps,
+shows and clears its pinned inference provider across changes and messages. It
+retains a failed fixture for diagnosis.
+
 ## Credential sync probe
 
 `bun dev-tools/probes/credential-sync.mjs <candidate>` enrolls a source and two

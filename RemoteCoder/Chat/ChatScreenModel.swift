@@ -2300,10 +2300,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let threadID = header.threadId
         guard activeSessionID == threadID, pendingSettings[threadID] == nil else { return }
         let selection = header.selection
-        let route = ThreadModelProvider(selection.route, provider: selection.provider)
-        guard let option = target.modelCatalog.option(id: selection.model, provider: selection.provider, modelProvider: route,
+        guard let option = target.modelCatalog.option(id: selection.model, provider: selection.provider, modelProvider: nil,
                                                       effort: selection.effort, reportedSpeed: selection.speed) else { return }
-        activeModelProvider = route
+        activeModelProvider = nil
         pickerSelection.observe(model: option, reasoning: selection.reasoning, speedState: .selection(selection.speed))
         refreshReasoningVisibility()
     }
@@ -2375,7 +2374,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             guard let effort = active.effort else { return model }
             return "\(model) · \(ReasoningEffort(rawValue: effort)?.label ?? effort)"
         }
-        return ModelSwitchingPresentation(provider: header.selection.provider, route: header.selection.route,
+        let selection = header.selection
+        let saved = target.modelCatalog.option(id: selection.model, provider: selection.provider, modelProvider: nil,
+                                               effort: nil, reportedSpeed: nil)
+        return ModelSwitchingPresentation(provider: selection.provider, modelProvider: saved?.modelProvider?.id,
                                           disabledReason: header.switchDisabledReason, runningModel: running)
     }
 
@@ -2389,7 +2391,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     var providerNotice: String? {
-        if activeSessionID != nil, let notice = activeModelProvider?.notice { return notice }
+        if let threadID = activeSessionID {
+            let modelProvider = target.switchDirectory.header(for: threadID) == nil ? activeModelProvider
+                : selectedModel?.modelProvider.map { ThreadModelProvider.external(id: $0.id) }
+            if let notice = modelProvider?.notice { return notice }
+        }
         guard let health = target.providerHealth, let model = selectedModel else { return nil }
         guard activeSessionID == nil else { return health.warning(for: model, isNewChat: false) }
         if case .resolvedDefault(nil) = newChatModelSource, let preferred = target.modelCatalog.preferredProvider,
@@ -2764,8 +2770,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 }
                 if pendingSettings[threadID] == settings {
                     pendingSettings.removeValue(forKey: threadID)
-                    pendingSelectionSaves[threadID] = nil
+                    let refusedSelection = pendingSelectionSaves.removeValue(forKey: threadID) != nil
                     pendingSelectionModels[threadID] = nil
+                    if refusedSelection, let header = target.switchDirectory.header(for: threadID) { adoptSwitchHeader(header) }
                 }
             }
         }

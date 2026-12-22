@@ -57,9 +57,14 @@ struct ConversationProviderChoicesTests {
         #expect(retained.routeName(for: .historyFixture(id: "codex_pinned")) == "ChatGPT subscription")
         var switched = ConversationHeader.historyFixture(id: "claude_pinned")
         #expect(retained.offersChoice(for: switched))
-        let header = #"{"threadId":"claude_pinned","cwd":"/tmp","revision":2,"observationMode":"gateway","switched":true,"actions":["switch"],"selection":{"provider":"codex","model":"gpt","effort":"high","route":null,"serviceTier":null,"summary":null}}"#
-        switched.switching = try JSONDecoder().decode(ConversationSwitchHeader.self, from: Data(header.utf8))
-        #expect(!retained.offersChoice(for: switched))
+        for (actions, offers) in [(#"["switch"]"#, false), (#"["switch","route"]"#, true)] {
+            let header = #"{"threadId":"claude_pinned","cwd":"/tmp","revision":2,"observationMode":"gateway","switched":true,"actions":\#(actions),"selection":{"provider":"codex","model":"gpt","effort":"high","serviceTier":null,"summary":null}}"#
+            switched.switching = try JSONDecoder().decode(ConversationSwitchHeader.self, from: Data(header.utf8))
+            #expect(retained.offersChoice(for: switched) == offers)
+        }
+        var rerouted = retained
+        rerouted.recordRoute("chatgpt", for: "claude_pinned")
+        #expect(rerouted.routeName(for: switched) == "ChatGPT subscription")
         #expect(retained.selection(for: "claude_default") == .useDefault)
         #expect(retained.selection(for: "antigravity_pinned") == .select("openrouter"))
         #expect(retained.options(for: .antigravity).map(\.id) == ["subscription"])

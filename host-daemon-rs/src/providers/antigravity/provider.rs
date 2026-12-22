@@ -618,6 +618,10 @@ impl Antigravity {
         }
     }
 
+    pub(crate) fn thread_route(&self, thread: &str) -> Option<String> {
+        self.store.routes().remove(thread)
+    }
+
     fn subscription_name(&self) -> String {
         self.catalog
             .lock()

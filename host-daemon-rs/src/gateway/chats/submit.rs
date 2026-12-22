@@ -1501,7 +1501,7 @@ impl Gateway {
                 .map(|_| ())
                 .map_err(|error| format!("routeUnavailable: {}", error.message));
         }
-        if route.is_none() && self.inference_router.get().is_none() {
+        if route.is_none() && !self.routes_conversations() {
             return Ok(());
         }
         let matches = |snapshot: &Value| {

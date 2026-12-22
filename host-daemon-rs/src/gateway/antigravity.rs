@@ -491,7 +491,8 @@ async fn antigravity_rpc(
             }
             let route = settings.route.clone();
             if let Some(route) = &route {
-                super::conversation_routes::set(gateway, &settings.thread_id, route.clone())
+                gateway
+                    .set_conversation_route(&settings.thread_id, route.clone())
                     .await?;
             }
             let mut result = if settings.model.is_empty() {

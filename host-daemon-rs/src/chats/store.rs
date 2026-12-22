@@ -336,6 +336,32 @@ impl ChatStore {
         .await
     }
 
+    pub(crate) async fn set_route(&self, chat: &str, route: Option<String>) -> Result<()> {
+        let chat = chat.to_owned();
+        self.run(move |db| {
+            let changed = db.execute(
+                "UPDATE chats SET selection=json_set(selection,'$.route',?2),updated_at=?3
+                 WHERE id=?1 AND selection IS NOT NULL",
+                params![chat, route, now()],
+            )?;
+            anyhow::ensure!(changed == 1, "the conversation has no saved selection");
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn routes(&self) -> Result<Vec<(String, Option<String>)>> {
+        self.run(|db| {
+            let mut statement = db.prepare(
+                "SELECT id,json_extract(selection,'$.route') FROM chats WHERE switched=1 AND selection IS NOT NULL",
+            )?;
+            Ok(statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     pub(crate) async fn native_settings_changed(&self, chat: &str) -> Result<bool> {
         let chat = chat.to_owned();
         self.run(move |db| Ok(db.execute(
