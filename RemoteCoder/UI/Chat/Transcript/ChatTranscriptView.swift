@@ -8,7 +8,6 @@ import SwiftUI
 struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
     #if os(macOS)
     private let isEmpty: Bool
-    @State private var bottomBarHeight: CGFloat = 0
     #else
     private let conversation: ConversationAddress?
     private let visit: TranscriptReadingPosition
@@ -16,7 +15,7 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
     private let renderedMessages: RenderedMessageStore
     #endif
     @State private var sheets = TranscriptSheets()
-    private let content: (TranscriptSheets, Binding<CGFloat>) -> TranscriptContentView<QuestionContent, BottomBar>
+    private let content: (TranscriptSheets) -> TranscriptContentView<QuestionContent, BottomBar>
 
     init(conversation: ConversationAddress?, items: [ChatStreamItem], readingPosition: TranscriptReadingPosition, rowPresentations: TranscriptRowPresentations, readingScope: UUID, retainedSurfaces: TranscriptSurfaceRetention.Scope?, renderedMessages: RenderedMessageStore,
          forkBoundaries: [UUID: ForkBoundary], editBases: [UUID: MessageEditBase], scrollToRow: TranscriptRowRequest?,
@@ -35,7 +34,7 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
         self.items = items
         self.renderedMessages = renderedMessages
         #endif
-        content = { sheets, bottomBarHeight in
+        content = { sheets in
             TranscriptContentView(items: items, readingPosition: readingPosition, rowPresentations: rowPresentations,
                 readingScope: readingScope, retainedSurfaces: retainedSurfaces, renderedMessages: renderedMessages,
                 forkBoundaries: forkBoundaries, editBases: editBases, scrollToRow: scrollToRow, onFork: onFork,
@@ -43,7 +42,7 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
                 onRefreshCompaction: onRefreshCompaction, onBackgroundTap: onBackgroundTap,
                 historyEdgeStatus: historyEdgeStatus, canPrefetchOlderHistory: canPrefetchOlderHistory,
                 canLoadHistory: canLoadHistory, onLoadHistory: onLoadHistory, onShowLatest: onShowLatest, onFirstContent: onFirstContent,
-                bottomBar: bottomBar, sheets: sheets, bottomBarHeight: bottomBarHeight)
+                bottomBar: bottomBar, sheets: sheets)
         }
     }
 
@@ -51,15 +50,13 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
         ZStack {
             #if os(iOS)
             TranscriptColumnWidthReporter()
-            TranscriptPager(conversation: conversation, visit: visit, items: items, renderedMessages: renderedMessages) { [sheets] in
-                content(sheets, $0)
-            }
-            .ignoresSafeArea()
+            TranscriptPager(conversation: conversation, visit: visit, items: items, renderedMessages: renderedMessages,
+                            content: TranscriptPageContent { [sheets, content] in content(sheets) })
             #else
             if isEmpty {
                 Color.clear.contentShape(Rectangle())
             } else {
-                content(sheets, $bottomBarHeight)
+                content(sheets)
             }
             #endif
         }
@@ -173,7 +170,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     let onFirstContent: () -> Void
     @State private var visibleHeight: CGFloat = 0
     let bottomBar: BottomBar?
-    @Binding private var bottomBarHeight: CGFloat
+    @InterfaceScaledMetric(relativeTo: .footnote) private var bottomBarHeight = StatusPillMetrics.rowHeight
 
     #if os(macOS)
     @State private var nativePresentation: TranscriptNativePresentation
@@ -211,7 +208,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
          canPrefetchOlderHistory: Bool, canLoadHistory: Bool,
          onLoadHistory: @escaping @MainActor (HistoryEdge.Kind) -> Task<Void, Never>?,
          onShowLatest: @escaping @MainActor () -> Void, onFirstContent: @escaping () -> Void, bottomBar: BottomBar?,
-         sheets: TranscriptSheets, bottomBarHeight: Binding<CGFloat>) {
+         sheets: TranscriptSheets) {
         self.items = items
         self.readingPosition = readingPosition
         self.rowPresentations = rowPresentations
@@ -237,7 +234,6 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         self.onFirstContent = onFirstContent
         self.bottomBar = bottomBar
         self.sheets = sheets
-        _bottomBarHeight = bottomBarHeight
         #if os(macOS)
         let saved = retainedSurfaces?.surface(for: readingPosition) as? AppKitTranscriptContainer
         saved?.presentation.restoreFollowing(readingPosition.isFollowingLatest)
@@ -350,7 +346,6 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 
     @ViewBuilder
     private func transcriptSurface(_ rows: [TranscriptRow]) -> some View {
-        let reservedBottom = bottomBar == nil ? 0 : bottomBarHeight
         #if os(macOS)
         let actions = nativePresentation.actions
         let _ = actions.bind(openAttachment: { [sheets] in sheets.attachment = $0 },
@@ -366,7 +361,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }, onFork: onFork, onEditAsFork: onEditAsFork, countChanges: countChanges?.select, deliveryActions: deliveryActions,
             refreshCompaction: onRefreshCompaction)
         AppKitTranscriptScrollView(presentation: nativePresentation, retention: retainedSurfaces, readingPosition: readingPosition, rowPresentations: rowPresentations, readingScope: readingScope,
-            rows: rows.map(rowInputs), renderedMessages: renderedMessages, reservedBottom: reservedBottom,
+            rows: rows.map(rowInputs), renderedMessages: renderedMessages, reservedBottom: bottomBarHeight,
             isFollowingLatest: { follow.isFollowingLatest },
             onEvent: nativeEvent,
             onNavigate: { navigation in
@@ -382,7 +377,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }
         #else
         ScrollView {
-            transcriptRows(rows, reservedBottom: reservedBottom)
+            transcriptRows(rows)
                 .modifier(TranscriptDecorationAnimations(follow: follow, latestRowID: rows.last?.id, expandedTimelineIDs: expandedTimelineIDs))
                 .transcriptPerfFeature("scrollTargets") { $0.scrollTargetLayout() }
                 .background(alignment: .top) {
@@ -563,7 +558,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
 
     #if os(iOS)
-    private func transcriptRows(_ rows: [TranscriptRow], reservedBottom: CGFloat) -> some View {
+    private func transcriptRows(_ rows: [TranscriptRow]) -> some View {
         let latestRowID = rows.last?.id
         return TranscriptLayout {
             ForEach(rows) { row in
@@ -579,7 +574,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }
             // The final clear row is the stable jump-to-bottom target.
             Color.clear
-                .frame(height: 20 + reservedBottom)
+                .frame(height: 20 + bottomBarHeight)
                 .id(TranscriptAnchor.bottom)
         }
     }
@@ -589,13 +584,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         ZStack {
             if let bottomBar {
                 bottomBar
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { _, height in
-                        bottomBarHeight = height
-                    }
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
             }
         }
-        .animation(.smooth, value: bottomBar != nil)
+        .animation(AppControlMotion.move, value: bottomBar != nil)
     }
 
     #if os(iOS)
@@ -1086,7 +1078,7 @@ private struct ScrollToBottomButton: View {
         }
         .padding(.trailing, 16)
         .padding(.bottom, 8)
-        .animation(.smooth(duration: 0.25), value: visibility.isFarFromLatest)
+        .animation(AppControlMotion.move, value: visibility.isFarFromLatest)
     }
 }
 
@@ -1195,8 +1187,8 @@ private struct TranscriptDecorationAnimations: ViewModifier {
         let animates = energyPolicy.animatesDecorations(sceneActive: scenePhase == .active,
             visible: surfaceVisibility.isVisible, reduceMotion: reduceMotion)
         content
-            .animation(follow.isFollowingLatest && animates ? .smooth(duration: 0.25) : nil, value: latestRowID)
-            .animation(animates ? .smooth(duration: 0.3) : nil, value: expandedTimelineIDs)
+            .animation(follow.isFollowingLatest && animates ? AppControlMotion.move : nil, value: latestRowID)
+            .animation(animates ? AppControlMotion.move : nil, value: expandedTimelineIDs)
     }
 }
 

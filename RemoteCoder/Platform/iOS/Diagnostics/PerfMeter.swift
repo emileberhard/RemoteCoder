@@ -10,7 +10,7 @@ final class PerfMeter {
         let detail: String?
         let startSeconds: Double
         let endSeconds: Double
-        let respondMs: Double
+        let respondMs: Double?
         let contentMs: Double?
         let settleMs: Double
         let quiet: Bool
@@ -94,8 +94,8 @@ final class PerfMeter {
                  act: () async throws -> Void) async throws -> Sample {
         watchFrames()
         _ = await loop.quiet(for: .milliseconds(300), limit: .seconds(4))
-        loop.reset()
-        return try await sample(step, detail: detail, from: try reading(), startedAt: PerfMainLoop.now(), quiet: quiet, limit: limit, act: act)
+        let before = try reading()
+        return try await sample(step, detail: detail, from: before, startedAt: loop.reset(), quiet: quiet, limit: limit, act: act)
     }
 
     func rest(_ duration: Duration, limit: Duration) async -> Bool { await loop.quiet(for: duration, limit: limit) }
@@ -111,8 +111,8 @@ final class PerfMeter {
         let blocks = loop.blocks
         let tree = Self.tree(window())
         return Sample(step: step, detail: detail, startSeconds: Double(startedAt) / 1e9, endSeconds: Double(ended) / 1e9,
-            respondMs: Self.milliseconds((loop.firstFrameAt ?? ended) - startedAt), contentMs: loop.stamp.map { Self.milliseconds($0 - startedAt) },
-            settleMs: Self.milliseconds(ended - min(startedAt, ended)), quiet: settled,
+            respondMs: loop.firstFrameAt.map { Self.milliseconds($0 - startedAt) }, contentMs: loop.stamp.map { Self.milliseconds($0 - startedAt) },
+            settleMs: Self.milliseconds(ended - startedAt), quiet: settled,
             mainMegaInstructions: Double(after.mainInstructions - before.mainInstructions) / 1e6,
             mainMs: Self.milliseconds(after.mainNanoseconds - before.mainNanoseconds),
             processMegaInstructions: Double(after.processInstructions - before.processInstructions) / 1e6,
@@ -190,14 +190,16 @@ private final class PerfMainLoop {
         }
     }
 
-    func reset() {
+    func reset() -> UInt64 {
+        let now = Self.now()
         blocks.removeAll(keepingCapacity: true)
-        busySince = Self.now()
+        busySince = now
         stamp = nil
         firstFrameAt = nil
         frames = 0
         lateNanoseconds = 0
-        lastBusyAt = Self.now()
+        lastBusyAt = now
+        return now
     }
 
     func stampNextFrame() { if stamp == nil { stampsNextFrame = true } }

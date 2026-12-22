@@ -320,7 +320,10 @@ receipt shape, and note what each leaves behind:
   caching is observed without a pass/fail threshold.
   It removes its gateway, daemon and private homes and retains a content-safe
   receipt under `/tmp/steer-fork-evidence-*`. Never route it to production.
-- `e2e-reads` is read-only. `e2e-fork-live` and `e2e-claude-fork-live` also fork
+- `e2e-reads` is read-only and gates a deploy, so it fails on wrong, missing or
+  unanswered reads, never on a slow one. It prints each read's latency; the
+  gateway journal's `elapsedMs` is the latency record.
+- `e2e-fork-live` and `e2e-claude-fork-live` also fork
   through an item of a finished and of a running turn, leaving their source and
   four forks in history. The Codex `e2e-thread-name-live` probe thread
   is archived; the Claude session stays in history like the other Claude probes.

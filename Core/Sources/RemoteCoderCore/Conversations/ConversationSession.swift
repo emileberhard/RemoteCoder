@@ -912,6 +912,11 @@ actor ConversationSessions {
         return failures
     }
 
+    func retire() async {
+        await flush()
+        await checkpoints.retire()
+    }
+
     func invalidate(threadID: String) async {
         guard let id = byThread[threadID] else { return }
         await releases[id]?.value

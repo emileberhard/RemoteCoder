@@ -54,8 +54,8 @@ struct ConversationHistoryView: View {
             }
             .chatRenamePrompt($renamingChat, workspace: workspace)
             .modifier(WindowActivations(count: $windowActivations))
-            .task(id: Arrangement(isVisible: isVisible, windowActivations: windowActivations)) {
-                guard isVisible else { capturedWindowActivation = nil; return }
+            .task(id: Arrangement(isVisible: isArranging, windowActivations: windowActivations)) {
+                guard isArranging else { capturedWindowActivation = nil; return }
                 let activation = windowActivations
                 pending = nil
                 isInteracting = false
@@ -64,9 +64,10 @@ struct ConversationHistoryView: View {
                     return workspace.arrangeSidebar(by: current, at: .now, in: window)
                 }) {
                     guard !Task.isCancelled else { return }
+                    let isOpening = capturedWindowActivation == nil
                     if capturedWindowActivation != activation { capturedWindowActivation = activation }
                     if arranged.admittedLayout != history.layout { history.layout = arranged.admittedLayout }
-                    receive(arranged.snapshot)
+                    receive(arranged.snapshot, animated: !isOpening)
                 }
             }
             .task(id: canSearch) {
@@ -98,6 +99,7 @@ struct ConversationHistoryView: View {
     }
 
     private var isVisible: Bool { isUncovered && cover.showsHistory }
+    private var isArranging: Bool { isUncovered && cover.drawer.isOpen }
 
     private var canSearch: Bool {
         isVisible && scenePhase != .background
@@ -121,14 +123,14 @@ struct ConversationHistoryView: View {
         #endif
     }
 
-    private func receive(_ snapshot: ConversationSidebarSnapshot) {
+    private func receive(_ snapshot: ConversationSidebarSnapshot, animated: Bool = true) {
         guard snapshot != history.snapshot else { pending = nil; return }
         if isInteracting, let sidebar = history.snapshot, sidebar.items.map(\.id) != snapshot.items.map(\.id) {
             pending = snapshot
             apply(snapshot.heldInLayout(of: sidebar), animated: true)
         } else {
             pending = nil
-            apply(snapshot, animated: true)
+            apply(snapshot, animated: animated)
         }
     }
 
@@ -162,7 +164,7 @@ struct ConversationHistoryView: View {
         }
         let id = UUID()
         animationID = id
-        withAnimation(.smooth(duration: 0.35)) {
+        withAnimation(AppControlMotion.move) {
             rising = ConversationSidebarItem.risingRowIDs(from: previous, to: snapshot.items)
             history.snapshot = snapshot
         } completion: {
@@ -178,7 +180,7 @@ struct ConversationHistoryView: View {
     }
 
     private var presented: ConversationSidebarSnapshot? {
-        history.snapshot ?? (isVisible ? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window) : nil)
+        history.snapshot ?? (isArranging ? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window) : nil)
     }
 
     private var actions: ConversationHistoryActions {

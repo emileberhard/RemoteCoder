@@ -337,9 +337,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func beginNewChat() {
-        withAnimation(.spring(duration: 0.25, bounce: 0)) {
-            messages.removeAll()
-        }
+        messages.removeAll()
         activeConversation = nil
         setActiveSessionID(nil)
         htmlVisualPreparation.cancelDemand()
@@ -1409,7 +1407,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         activeConversation = thread
         setActiveSessionID(thread.id)
         adoptModelProvider(thread.modelProvider, threadID: thread.id)
-        showRecentSettings(threadID: thread.id)
+        showKnownSettings(of: thread)
         if transcriptIdentity != identity { showTranscript(identity: identity, threadID: thread.id) }
         searchFindRequest = nil
         if pendingTranscriptRequest?.highlighted == true { pendingTranscriptRequest = nil }
@@ -2140,6 +2138,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var areConversationSettingsReady: Bool { pickerSelection.isReady }
 
+    var showsConversationSettings: Bool { pickerSelection.isShown }
+
     var pendingSettings: [String: ConversationSettingsUpdate] = [:]
 
     private var settingsDeferredUntilTurn: [String: String] = [:]
@@ -2227,13 +2227,35 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             threadID: threadID)
     }
 
-    func showRecentSettings(threadID: String) {
-        guard let settings = target.recentConversations.settings(threadID: threadID) else {
+    func showKnownSettings(of thread: ConversationHeader) {
+        if let settings = target.recentConversations.settings(threadID: thread.id) {
+            pickerSelection.showRecent(model: settings.model, reasoning: settings.reasoning, fastMode: settings.speedState)
+        } else {
             pickerSelection.beginLoading()
-            return
+            guard let known = knownSettings(of: thread) else { return }
+            pickerSelection.showUnconfirmed(model: known.model, reasoning: known.reasoning, fastMode: known.speedState)
         }
-        pickerSelection.showRecent(model: settings.model, reasoning: settings.reasoning, fastMode: settings.speedState)
         refreshReasoningVisibility()
+    }
+
+    private func knownSettings(of thread: ConversationHeader) -> RecentConversationCache.Settings? {
+        if let selection = (target.switchDirectory.header(for: thread.id) ?? thread.switching)?.selection {
+            return settings(for: selection)
+        }
+        guard let modelID = thread.model,
+              let model = modelOption(id: modelID, threadID: thread.id, effort: thread.reasoningEffort?.rawValue,
+                                      reportedSpeed: thread.extra?.speedSelection) else { return nil }
+        let reasoning = thread.reasoningEffort.flatMap { ReasoningEffort(rawValue: $0.rawValue) }
+            .map(ReasoningSelection.effort) ?? .automatic
+        return .init(model: model, reasoning: reasoning, speedState: .readback(thread.extra?.speedSelection, remembered: nil))
+    }
+
+    private func settings(for selection: ConversationSwitchHeader.Selection) -> RecentConversationCache.Settings? {
+        guard let model = target.modelCatalog.option(id: selection.model, provider: selection.provider,
+                                                     modelProvider: ThreadModelProvider(selection.route, provider: selection.provider),
+                                                     effort: selection.effort, reportedSpeed: selection.speed) else { return nil }
+        let reasoning = selection.effort.flatMap(ReasoningEffort.init(rawValue:)).map(ReasoningSelection.effort) ?? .automatic
+        return .init(model: model, reasoning: reasoning, speedState: .selection(selection.speed))
     }
 
     func restoreConversationSettings(_ thread: ConversationHeader, loadID: UUID, revision: UInt64) async -> ConversationHeader? {
@@ -2241,7 +2263,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard isCurrent() else { return nil }
         defer {
             if isCurrent() {
-                pickerSelection.failIfLoading("Could not load this conversation’s model settings. Reopen the conversation to retry.")
+                pickerSelection.failUnlessConfirmed("Could not load this conversation’s model settings. Reopen the conversation to retry.")
                 refreshReasoningVisibility()
             }
         }
@@ -2287,13 +2309,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     func adoptSwitchHeader(_ header: ConversationSwitchHeader) {
         let threadID = header.threadId
         guard activeSessionID == threadID, pendingSettings[threadID] == nil else { return }
-        let selection = header.selection
-        let route = ThreadModelProvider(selection.route, provider: selection.provider)
-        guard let option = target.modelCatalog.option(id: selection.model, provider: selection.provider, modelProvider: route,
-                                                      effort: selection.effort, reportedSpeed: selection.speed) else { return }
-        activeModelProvider = route
-        let reasoning = selection.effort.flatMap(ReasoningEffort.init(rawValue:)).map(ReasoningSelection.effort) ?? .automatic
-        pickerSelection.observe(model: option, reasoning: reasoning, speedState: .selection(selection.speed))
+        guard let settings = settings(for: header.selection) else { return }
+        activeModelProvider = ThreadModelProvider(header.selection.route, provider: header.selection.provider)
+        pickerSelection.observe(model: settings.model, reasoning: settings.reasoning, speedState: settings.speedState)
         refreshReasoningVisibility()
     }
 
@@ -2401,6 +2419,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func applyModelCatalog(for provider: AgentProvider, visibilityBefore: ModelVisibility) {
+        if isLoadingConversationSettings, let thread = activeConversation, thread.id == activeSessionID {
+            showKnownSettings(of: thread)
+            return
+        }
         if activeSessionID == nil, case .resolvedDefault(nil) = newChatModelSource {
             refreshNewChatDefaults()
             return

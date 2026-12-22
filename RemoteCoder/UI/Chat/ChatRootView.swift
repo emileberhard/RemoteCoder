@@ -36,7 +36,9 @@ struct ChatRootView: View {
                 } else if let failure, failure.target == window?.selectedTarget {
                     draftFailureNotice(failure)
                 } else if workspace.selectedHost != nil {
-                    ProgressView("Loading workspace…")
+                    LateContent { ProgressView("Loading workspace…") }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background { ThemedAppBackground() }
                 } else {
                     GatewayHostsSettings(settings: workspace.settings, workspace: workspace) { hosts in
                         NavigationStack {
@@ -352,7 +354,8 @@ private struct ChatScreen: View {
         #endif
         #if RC_PERF_HARNESS
         .background {
-            PerformanceReplaySidebarPublisher(window: window, isOpen: { window.drawer.isOpen }, toggle: toggleHistory, select: { selectConversation($0) })
+            PerformanceReplaySidebarPublisher(window: window, isPersistent: usesPersistentSidebar, isOpen: { window.drawer.isOpen },
+                                              toggle: toggleHistory, select: { selectConversation($0) }, startNewChat: startNewChat(onHostID:))
         }
         #endif
         return surface
@@ -458,13 +461,26 @@ private struct ChatScreen: View {
     private func openNewChatWithKeyboard() -> ChatScreenModel? {
         dismissNewChatOverlays()
         guard let destination = workspace.startNewConversation(onHostID: screen.hostID, in: window) else { return nil }
+        requestKeyboard(for: destination)
+        return destination
+    }
 
+    private func askSearch() {
+        let query = window.search.query
+        let outcome = workspace.switchToNewConversation(onHostID: screen.hostID, in: window) { destination in
+            requestKeyboard(for: destination)
+            destination.askConversationSearch(query)
+        }
+        guard outcome != .refusedWhileDictating else { return presentDictationRefusal() }
+        dismissNewChatOverlays()
+    }
+
+    private func requestKeyboard(for destination: ChatScreenModel) {
         // If we were in voice mode, give the cover a moment to dismiss before focusing.
         window.requestComposerFocus(for: destination) {
             guard !blocksComposerFocus else { return }
             inputFocused = true
         }
-        return destination
     }
 
     #if os(iOS)
@@ -565,7 +581,9 @@ private struct ChatScreen: View {
                 }
             }
         }
+        .modifier(ConversationSwitchMotion(screen: screen))
         #if os(iOS)
+        .environment(\.transcriptCrossfade, window.crossfade)
         .onChange(of: screen.viewer.presented?.id) { _, visual in
             guard visual != nil else { return }
             dismissComposerFocus()
@@ -768,10 +786,7 @@ private struct ChatScreen: View {
             focusComposer: { inputFocused = true },
             selectConversation: { selectConversation($0, feedback: $1) },
             selectSearchResult: selectSearchResult,
-            askSearch: {
-                let query = window.search.query
-                openNewChatWithKeyboard()?.askConversationSearch(query)
-            },
+            askSearch: askSearch,
             openDraft: openUnsentDraft,
             startNewChat: startNewChat(onHostID:),
             showSettings: openSettingsFromDrawer,
@@ -1067,5 +1082,21 @@ private struct ConversationAgentsProbe: View {
                 agents.observeChildren(screen.currentConversationChildren)
                 await agents.refreshIfNeeded()
             }
+    }
+}
+
+private struct ConversationSwitchMotion: ViewModifier {
+    private struct Visit: Equatable {
+        let conversation: ObjectIdentifier
+        let isLoading: Bool
+    }
+
+    let screen: ChatScreenModel
+
+    func body(content: Content) -> some View {
+        let visit = Visit(conversation: ObjectIdentifier(screen.transcriptReadingPosition), isLoading: screen.loadingTranscriptID != nil)
+        content
+            .transaction(value: visit) { $0.disablesAnimations = true }
+            .transaction { if visit.isLoading { $0.disablesAnimations = true } }
     }
 }

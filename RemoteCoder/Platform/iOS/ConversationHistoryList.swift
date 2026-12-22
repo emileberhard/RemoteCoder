@@ -75,9 +75,11 @@ struct ConversationHistoryList: View, Equatable {
                     draftsSection(drafts, above: items.first)
                 }
                 if items.isEmpty, isAnyHostLoading {
-                    ProgressView("Loading history…")
-                        .padding(20)
-                        .appContentSurface(.standard, in: .rect(cornerRadius: 18))
+                    LateContent {
+                        ProgressView("Loading history…")
+                            .padding(20)
+                            .appContentSurface(.standard, in: .rect(cornerRadius: 18))
+                    }
                 } else if items.isEmpty, snapshot?.hostStates.contains(where: { $0.canLoadMore || $0.hasDiscardedHeaders || !$0.unloadedPins.isEmpty }) == true {
                     emptyCard(systemImage: "clock.arrow.circlepath", title: "More history not loaded")
                 } else if items.isEmpty, snapshot != nil {

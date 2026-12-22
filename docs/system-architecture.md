@@ -273,7 +273,8 @@ visible scrolls on its first touch, including during the drawer's own settle.
 Rows keep their standard buttons, context menus and accessibility actions at all
 times; a tap during drawer motion selects normally. UIKit hit-tests a sliding
 panel where it will rest, so the container sends a touch during a slide to the
-panel drawn under it.
+panel drawn under it. A closing chat takes touches once it is within 8 points of
+rest; until then it absorbs them, so a second tap cannot land on a moving control.
 
 Dragging moves the progress 1:1 with the finger, and grabbing the drawer during
 a settle continues from its drawn position. On release, the resting side comes
@@ -965,7 +966,12 @@ hides the draft at once and deletes it after the drawer's undo window, so a
 draft survives if the app dies first; it is refused while that target
 dictates, and edits that arrive after the deletion are dropped rather than
 saved again. `LaunchRestore` records the shown draft
-like a conversation, and the primary window reopens it on launch. Once its
+like a conversation, and the primary window reopens it on launch. A conversation's
+header is saved with the record each time the scene leaves the foreground, so the
+first frame of a launch shows that chat without reading the saved list. That needs
+the workspace's models at construction: they exist at once when every configured
+host is listed in `accounts.retirement.settled-hosts.v1`, which a retirement
+migration without issues writes, and after the migration otherwise. Once its
 message is durably submitted, the draft follows the local conversation and
 then its server thread and drops its setup. A fork point stays until the
 thread exists, so the next send after a failed fork forks again rather than
@@ -1524,8 +1530,11 @@ keeps it; layout changes do not change follow mode. No single automatic update
 mounts the whole transcript. An explicit row request prioritizes its own target
 and waits for its current measurement before positioning.
 The transcript owns viewport and bottom-bar heights. A new transcript identity
-replaces the content instantly on both platforms: on iOS a crossfade kept both
-transcripts animating on the main thread while the drawer closed over them.
+replaces the content instantly on the Mac. On iOS `TranscriptCrossfade` fades the
+old messages out before the switch commits and the new ones in once their view is
+in the window, each as one Core Animation opacity animation on the message
+container. The two never overlap, so only one transcript exists at a time, and
+the scroll view, header and composer around them, which hold glass, never fade.
 Send requests animate; find and reveal are instant.
 
 An ordinary iOS switch starts a new visit at the bottom, including a return to
@@ -1931,7 +1940,8 @@ required content revision; a missing target in that committed revision is
 discarded. Newer commands and user input supersede pending commands/animations.
 Explicit commands take precedence in a commit; following pins the document
 endpoint until user-owned bounds displacement takes over. Motionless tracking
-retains follow intent while content grows and when the gesture ends. The footer reservation is part of document
+retains follow intent while content grows and when the gesture ends. The footer always keeps the status pills' row,
+so pills that arrive after a chat has opened move nothing. It is part of document
 height, not a second content inset. Outer safe-area chrome already defines the
 native viewport. The Mac jump threshold uses the indexed last real row rather
 than reserved footer space.
@@ -2755,7 +2765,11 @@ second-touch selection, close/outside dismissal, reopening, hold/release,
 vertical cancellation, and keyboard preservation in the actual app.
 Applying and failed settings are scoped to the conversation they
 belong to, including when another chat or voice call is visible. Both pickers
-restore the same remembered reasoning choice when changing models.
+restore the same remembered reasoning choice when changing models. Opening a
+conversation shows the settings its switch header or saved header names at once,
+as `confirming`, and submission waits until the host confirms them. A loading
+line, here or in place of the workspace, transcript or history list, goes through
+`LateContent`, which stays empty for the first half second.
 
 Manual picker operations are the only writers of new-chat preferences, shared
 by Codex and Claude and by the composer and voice header. Settings offers

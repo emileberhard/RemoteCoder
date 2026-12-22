@@ -72,7 +72,7 @@ actor HTMLVisualPresentationCache {
         self.clock = clock
     }
 
-    isolated deinit { scheduledWrite?.cancel() }
+    deinit { scheduledWrite?.cancel() }
 
     func load() throws -> Snapshot {
         try requireActive()

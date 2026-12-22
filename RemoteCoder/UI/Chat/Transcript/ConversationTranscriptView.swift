@@ -49,6 +49,12 @@ struct ConversationTranscriptView: View {
                     ConversationAddress(hostID: screen.hostID, threadID: $0)
                 })
                 #endif
+            if screen.loadingTranscriptID != nil, screen.streamItems.isEmpty {
+                LateContent { ProgressView().accessibilityLabel("Loading conversation") }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                    .id(transcriptIdentity)
+            }
         }
         .background { GalleryPresentation(gallery: Bindable(screen).gallery) }
         .environment(\.openURL, openURLAction)

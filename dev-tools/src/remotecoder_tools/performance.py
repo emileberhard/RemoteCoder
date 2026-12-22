@@ -7,13 +7,6 @@ from .rpc import _claude_health, _initialize, _open_gateway, _timed_rpc
 from .turns import _assert_e2e
 
 
-def _check_elapsed(label: str, elapsed: float, max_seconds: float) -> None:
-    _assert_e2e(
-        elapsed <= max_seconds,
-        f"{label} took {elapsed:.2f}s, expected <= {max_seconds:.2f}s",
-    )
-
-
 def _check_size(label: str, byte_count: int, max_bytes: int) -> None:
     _assert_e2e(
         byte_count <= max_bytes,
@@ -45,15 +38,10 @@ def _native_page_entries(result: dict[str, Any], *, limit: int, turn_id: str | N
 
 
 async def _probe_native_history_pages(ws, *, next_id, thread_id: str, args, report) -> None:
-    cold = True
-
     async def read(method: str, params: dict[str, Any], label: str):
-        nonlocal cold
         result, elapsed, byte_count = await _timed_rpc(
             ws, req_id=next_id(), method=method, params={"threadId": thread_id, **params}, timeout_s=args.timeout,
         )
-        _check_elapsed(label, elapsed, args.max_cold_read_seconds if cold else args.max_read_seconds)
-        cold = False
         _check_size(label, byte_count, args.max_native_page_bytes)
         entries = _native_page_entries(result, limit=params["limit"], turn_id=params.get("turnId"))
         report(label, elapsed, byte_count, f"entries={len(entries)} continuation={bool(result.get('nextCursor'))}")
@@ -94,7 +82,6 @@ async def _walk_items_to_start(ws, *, next_id, thread_id: str, args, report) -> 
         )
         pages += 1
         label = f"items walk page {pages}"
-        _check_elapsed(label, elapsed, args.max_read_seconds)
         _check_size(label, byte_count, args.max_native_page_bytes)
         entries = _native_page_entries(result, limit=args.walk_page_size)
         identities = {(entry["turnId"], entry["item"]["id"]) for entry in entries}
@@ -125,7 +112,8 @@ async def _newest_claude_thread(ws, cfg: GatewayConfig, *, next_id, args) -> str
     result, _, _ = await _timed_rpc(
         ws, req_id=next_id(), method="claude/thread/list", params={"limit": 1}, timeout_s=args.timeout,
     )
-    threads = result.get("data") or []
+    threads = result.get("data")
+    _assert_e2e(isinstance(threads, list), "claude/thread/list returned no data array")
     if not threads:
         return None
     return str(threads[0].get("id") or "") or None
@@ -145,7 +133,6 @@ async def _probe_replay_notifications(ws, *, next_id, thread_id: str, args, repo
             params=params,
             timeout_s=args.timeout,
         )
-        _check_elapsed("daemon/replayNotifications", elapsed, args.max_read_seconds)
         notifications = result.get("notifications")
         _assert_e2e(isinstance(notifications, list), "replay returned no notifications array")
         has_more = result.get("hasMore")
@@ -171,8 +158,6 @@ async def _probe_replay_notifications(ws, *, next_id, thread_id: str, args, repo
 
 async def cmd_e2e_reads(args: argparse.Namespace) -> int:
     cfg = _resolve_config(args)
-    if args.timeout is None:
-        args.timeout = 30.0 if args.provider == "claude" else 12.0
     if args.provider == "claude":
         claude = await _claude_health(cfg)
         _assert_e2e(bool(claude.get("enabled")), "claude provider is disabled")
@@ -195,8 +180,8 @@ async def cmd_e2e_reads(args: argparse.Namespace) -> int:
             result, elapsed, byte_count = await _timed_rpc(
                 ws, req_id=next_id(), method="claude/thread/list", params={"limit": 30}, timeout_s=args.timeout
             )
-            threads = result.get("data") or []
-            _check_elapsed("claude/thread/list", elapsed, 10.0)
+            threads = result.get("data")
+            _assert_e2e(isinstance(threads, list), "claude/thread/list returned no data array")
             _check_size("claude/thread/list", byte_count, 4 * 1024 * 1024)
             print(f"ok  claude/thread/list  {len(threads)} threads in {elapsed:.2f}s")
             if not threads:
@@ -211,7 +196,6 @@ async def cmd_e2e_reads(args: argparse.Namespace) -> int:
             )
             _assert_e2e(isinstance(result.get("thread"), dict), "thread/read returned no thread")
             _assert_e2e(result.get("modelProvider") == "claude", "thread/read lost the claude provider")
-            _check_elapsed("thread/read", elapsed, 10.0)
             print(f"ok  thread/read  {thread_id} in {elapsed:.2f}s")
 
             def report(label: str, elapsed: float, byte_count: int, detail: str) -> None:
@@ -243,7 +227,6 @@ async def cmd_e2e_reads(args: argparse.Namespace) -> int:
             params={"limit": args.thread_list_limit},
             timeout_s=args.timeout,
         )
-        _check_elapsed("thread/list", elapsed, args.max_list_seconds)
         threads = result.get("data")
         _assert_e2e(isinstance(threads, list), "thread/list returned no data array")
         _assert_e2e(len(threads) > 0, "thread/list returned no conversations to read")
@@ -263,7 +246,6 @@ async def cmd_e2e_reads(args: argparse.Namespace) -> int:
                     params={"threadId": args.thread_id, "includeTurns": False},
                     timeout_s=args.timeout,
                 )
-                _check_elapsed("thread/read target", elapsed, args.max_read_seconds)
                 selected = result.get("thread")
                 _assert_e2e(isinstance(selected, dict), "thread/read target returned no thread")
                 report("thread/read target", elapsed, byte_count, f"thread={args.thread_id}")
@@ -281,7 +263,6 @@ async def cmd_e2e_reads(args: argparse.Namespace) -> int:
             params={"threadId": thread_id, "includeTurns": False},
             timeout_s=args.timeout,
         )
-        _check_elapsed("thread/read", elapsed, args.max_read_seconds)
         selected = result.get("thread")
         _assert_e2e(isinstance(selected, dict), "thread/read returned no thread")
         report("thread/read", elapsed, byte_count, f"thread={thread_id}")
@@ -308,8 +289,7 @@ async def cmd_e2e_reads(args: argparse.Namespace) -> int:
             params={},
             timeout_s=args.timeout,
         )
-        _check_elapsed("daemon/activeTurns", elapsed, args.max_read_seconds)
-        active_turns = result.get("activeTurns", [])
+        active_turns = result.get("activeTurns")
         _assert_e2e(isinstance(active_turns, list), "daemon/activeTurns returned no activeTurns array")
         report("daemon/activeTurns", elapsed, byte_count, f"active={len(active_turns)}")
 

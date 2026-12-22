@@ -246,7 +246,6 @@ private struct PreparedAssistantContent: View, Equatable {
     @Environment(\.surfaceVisibility) private var surfaceVisibility
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settledReveal = -TimeInterval.infinity
-    private static let perfDisablesReveal = PerfBuild.isDisabled("reveal")
 
     var body: some View {
         let _ = PerfBuild.count("prepared.body")
@@ -303,7 +302,7 @@ private struct PreparedAssistantContent: View, Equatable {
     }
 
     private var allowsReveal: Bool {
-        !Self.perfDisablesReveal && energyPolicy.animatesDecorations(sceneActive: scenePhase == .active,
+        !PerfBuild.isDisabled("reveal") && energyPolicy.animatesDecorations(sceneActive: scenePhase == .active,
             visible: surfaceVisibility.isVisible, reduceMotion: reduceMotion)
     }
 

@@ -103,6 +103,27 @@ local bytes. Settled images missing from canonical history are shed oldest-first
 by message date before capacity refusal, retaining their attachment identity
 and an explicit unavailable-image state.
 
+A restore reads only its own conversation's files, once. The complete index
+accounts for every other conversation afterwards as one owned utility task; a
+failed run is logged and the next operation that needs the totals retries it.
+Saves, admission and identity listing wait for the complete index, because their
+totals must be exact. Inventory is unavailable until the index completes. The
+index also owns the set of conversations with submission folders, so a save does
+not check the disk once per stored conversation.
+
+`CheckpointIndex` (`index.json` beside the databases) remembers what the index
+found, so a launch reads only conversations that changed. An entry holds one plain
+SQLite conversation's local bytes, exhausted-history proof and item counts under
+the inode, size and modification time of its database and WAL. A conversation
+with an invalidation, a JSON companion, submission files or recovery bytes has no
+entry and is always read. The store saves the file after an index run and after
+the background flush, when the WALs are truncated. The file is derived: a missing,
+unreadable or outdated one only costs a read. It never decides whether data may be
+deleted. The store reads a remembered conversation again before evicting it.
+
+Host retirement cancels and awaits the index and WAL reclamation before the
+host's files pass to a replacement store.
+||||||| 2ef4916f
 A restore reads only its own conversation's files. The complete index, which
 decodes every stored conversation to account for the budgets, runs afterwards as
 one owned utility task; a failed run is logged and the next operation that needs
@@ -194,7 +215,7 @@ Unchanged turn and history stamps avoid re-encoding settled text. WAL checkpoint
 run automatically at 256 pages. The store completes a truncating WAL checkpoint
 at connection-cache eviction, teardown and the existing background/termination
 flush, then refreshes its physical byte accounting. Cold indexing nominates only
-successfully decoded databases with non-empty WALs and no companion JSON source;
+readable databases with non-empty WALs and no companion JSON source;
 indexing publishes its records before an owned utility task reclaims them one
 at a time on the store actor, yielding between databases. Any later access,
 fence, write or invalidation drops the candidate. A quiet-point flush cancels the

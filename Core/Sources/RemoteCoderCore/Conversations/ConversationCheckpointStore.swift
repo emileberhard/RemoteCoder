@@ -64,14 +64,32 @@ actor ConversationCheckpointStore {
         var bytes: Int
         var payloadBytes: Int
         let modified: Date
-        var protected: Bool?
+        var protected: Bool
         var invalidation: Invalidation?
         var recoveryBytes = 0
         var importedSource: ImportedSource?
         var historyExhausted = false
-        var inventoryContents: CheckpointInventory.Contents? = nil
+        var summary: Summary? = nil
+        var isRead = true
 
         var cacheBytes: Int { max(0, bytes - payloadBytes) }
+    }
+    private struct Summary: Sendable {
+        let threadID: String?
+        let contents: CheckpointInventory.Contents
+        var databaseFiles: CheckpointIndex.Files?
+
+        init(_ checkpoint: ConversationState.Checkpoint, databaseFiles: CheckpointIndex.Files?) {
+            threadID = checkpoint.threadID
+            contents = CheckpointInventory.Contents(checkpoint)
+            self.databaseFiles = databaseFiles
+        }
+
+        init(_ entry: CheckpointIndex.Entry) {
+            threadID = entry.threadID
+            contents = entry.contents
+            databaseFiles = entry.files
+        }
     }
     private let hostID: UUID
     private let allowsLegacyMigration: Bool
@@ -117,8 +135,22 @@ actor ConversationCheckpointStore {
         var record: DiskRecord?
         var reclaimsWAL = false
         var hasSubmissionFolder = false
+
+        init() {}
+
+        init(_ entry: CheckpointIndex.Entry) {
+            record = DiskRecord(bytes: entry.files.bytes, payloadBytes: entry.localBytes, modified: entry.files.modified,
+                protected: entry.localBytes > 0, historyExhausted: entry.historyExhausted, summary: Summary(entry), isRead: false)
+            reclaimsWAL = entry.files.walBytes > 0
+        }
     }
-    private var indexTask: Task<[UUID: ScannedConversation], Error>?
+    private struct Scan: Sendable {
+        var conversations: [UUID: ScannedConversation] = [:]
+        var index = CheckpointIndex()
+        var readCount = 0
+    }
+    private var indexTask: Task<Scan, Error>?
+    private var savedIndex = CheckpointIndex()
     private var backgroundIndexing: Task<Void, Never>?
     private var submissionFolders: Set<UUID> = []
     private var walReclamationTask: Task<Void, Never>?
@@ -158,16 +190,16 @@ actor ConversationCheckpointStore {
         var inventory = CheckpointInventory(hostID: hostID, cacheBudgetBytes: budgetBytes,
             primaryBudgetBytes: primaryBudgetBytes)
         let ordered = records.sorted {
-            if ($0.value.protected == true) != ($1.value.protected == true) { return $0.value.protected == true }
+            if $0.value.protected != $1.value.protected { return $0.value.protected }
             if $0.value.bytes != $1.value.bytes { return $0.value.bytes > $1.value.bytes }
             return $0.key.uuidString < $1.key.uuidString
         }
         for (id, record) in ordered {
-            inventory.include(.init(conversationID: id, threadID: record.inventoryContents?.threadID ?? threadIDs[id],
+            inventory.include(.init(conversationID: id, threadID: record.summary?.threadID ?? threadIDs[id],
                 protected: record.protected,
                 retained: fences[id]?.retained == true, invalidation: record.invalidation?.rawValue,
                 primaryPayloadBytes: record.payloadBytes, cacheBytes: record.cacheBytes,
-                physicalFileBytes: record.bytes, contents: record.inventoryContents))
+                physicalFileBytes: record.bytes, contents: record.summary?.contents))
         }
         return inventory
     }
@@ -316,8 +348,8 @@ actor ConversationCheckpointStore {
             payloadBytes: primary, modified: records[id]?.modified ?? .now,
             protected: primary > 0 || records[id]?.invalidation == .history, invalidation: records[id]?.invalidation == .history ? .history : nil, recoveryBytes: recovery,
             historyExhausted: (source.pathExtension != "sqlite" || jsonBytes == 0) && checkpoint?.hasSheddableHistory != true,
-            inventoryContents: sidecars + recovery + (source.pathExtension == "sqlite" ? jsonBytes : 0) == 0
-                ? checkpoint.map(CheckpointInventory.Contents.init) : nil)
+            summary: sidecars + recovery + (source.pathExtension == "sqlite" ? jsonBytes : 0) == 0
+                ? checkpoint.map { Summary($0, databaseFiles: source.pathExtension == "sqlite" ? CheckpointIndex.Files(database: source) : nil) } : nil)
     }
 
     private static func recursiveBytes(_ directory: URL) throws -> Int {
@@ -390,7 +422,7 @@ actor ConversationCheckpointStore {
     private func refreshRecoveryAccounting(_ id: UUID) {
         guard let recovery = try? recoverySize(id) else {
             records[id]?.protected = true
-            records[id]?.inventoryContents = nil
+            records[id]?.summary = nil
             return
         }
         if let imported = records[id]?.importedSource {
@@ -503,8 +535,7 @@ actor ConversationCheckpointStore {
             finishOperation(id)
             indexInBackground()
         }
-        try await inspect(id)
-        try validate(id, generation: generation)
+        try accountUnreadFiles(id)
         do {
             if try prepareInvalidation(id) {
                 return .invalidated(try mergingSubmissions(into: nil, conversationID: id))
@@ -801,7 +832,8 @@ actor ConversationCheckpointStore {
         records[conversationID]?.recoveryBytes = try recoverySize(conversationID)
         records[conversationID]?.historyExhausted = !historyAdmitted
         if retainedFileBytes + (records[conversationID]?.recoveryBytes ?? 0) == 0 {
-            records[conversationID]?.inventoryContents = CheckpointInventory.Contents(checkpoint)
+            records[conversationID]?.summary = Summary(checkpoint,
+                databaseFiles: CheckpointIndex.Files(database: directory.appending(path: "\(conversationID).sqlite")))
         }
         if historyAdmitted, omittedHistory.removeValue(forKey: conversationID) != nil {
             metrics.recordReadmittedHistory(bytes: Self.historyBytes(checkpoint))
@@ -812,12 +844,12 @@ actor ConversationCheckpointStore {
         var cacheBytes = records.values.reduce(0) { $0 + $1.cacheBytes }
         for (id, record) in records.sorted(by: { $0.value.modified < $1.value.modified }) where cacheBytes > budgetBytes {
             guard id != conversationID, (fences[id]?.operations ?? 0) == 0 else { continue }
-            if try requiresPreservation(id) {
-                guard try shedHistory(id) else { continue }
-            } else {
+            if try isRebuildable(id) {
                 try evictCheckpoint(id)
                 revisions.removeValue(forKey: id)
                 omitHistory(id)
+            } else {
+                guard try shedHistory(id) else { continue }
             }
             cacheBytes -= record.cacheBytes - (records[id]?.cacheBytes ?? 0)
         }
@@ -1040,17 +1072,18 @@ actor ConversationCheckpointStore {
             }
             submissionFolders.remove(id)
         }
-        if let protected = records[id]?.protected { return protected }
-        if FileManager.default.fileExists(atPath: directory.appending(path: "\(id).sqlite").path) {
-            let protected = (try? Self.decodeDatabase(inspectionDatabase(for: id).read())?.containsLocalRecords) ?? true
-            records[id]?.protected = protected
-            return protected
+        return records[id]?.protected == true
+    }
+
+    private func isRebuildable(_ id: UUID) throws -> Bool {
+        guard try !requiresPreservation(id) else { return false }
+        guard records[id]?.isRead == false else { return true }
+        guard let stored = try? storedCheckpoint(id),
+              (try? refreshLoadedRecord(id, checkpoint: stored.checkpoint, source: stored.source)) != nil else {
+            records[id]?.protected = true
+            return false
         }
-        let file = directory.appending(path: "\(id).json")
-        // Unknown/corrupt files stay protected for recovery.
-        let protected = (try? Self.decodeJSON(Data(contentsOf: file)))?.containsLocalRecords ?? true
-        records[id]?.protected = protected
-        return protected
+        return records[id]?.protected == false
     }
 
     func remove(_ id: UUID) throws {
@@ -1306,12 +1339,20 @@ actor ConversationCheckpointStore {
             persistenceRevision: revision, lastTurnCompletedAt: merged.lastTurnCompletedAt, accountImports: merged.accountImports)
     }
 
-    private func inspect(_ id: UUID) async throws {
+    private func accountUnreadFiles(_ id: UUID) throws {
         guard !indexed, records[id] == nil, fences[id]?.invalidated != true else { return }
-        let scanned = try await Self.scan(id, directory: directory)
-        guard !indexed, records[id] == nil, fences[id]?.invalidated != true else { return }
-        records[id] = scanned.record
-        if scanned.hasSubmissionFolder { submissionFolders.insert(id) }
+        let json = directory.appending(path: "\(id).json")
+        let sources = [directory.appending(path: "\(id).sqlite"), json].filter { FileManager.default.fileExists(atPath: $0.path) }
+        let folder = submissionDirectory(id)
+        let hasSubmissionFolder = FileManager.default.fileExists(atPath: folder.path)
+        if hasSubmissionFolder { submissionFolders.insert(id) }
+        let recovery = try recoverySize(id)
+        let bytes = try diskBytes(id) + (sources.contains(json) ? Self.fileBytes(json) : 0)
+            + (hasSubmissionFolder ? Self.submissionBytes(folder) : 0) + recovery
+        guard !sources.isEmpty || bytes > 0 else { return }
+        let modified = try sources.compactMap { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max()
+        records[id] = DiskRecord(bytes: bytes, payloadBytes: bytes, modified: modified ?? .distantPast,
+            protected: true, recoveryBytes: recovery, isRead: sources.isEmpty)
     }
 
     private func indexInBackground() {
@@ -1324,35 +1365,42 @@ actor ConversationCheckpointStore {
 
     private func backgroundIndexingFailed(_ error: any Error) {
         backgroundIndexing = nil
+        guard !(error is CancellationError) else { return }
         logger.error("Conversation checkpoint indexing failed: \(error.localizedDescription)")
     }
 
     private func index() async throws {
         guard !indexed else { return }
-        let task = indexTask ?? Task { try await Self.scan(directory) }
+        let started = ContinuousClock.now
+        let read = Set(records.filter(\.value.isRead).keys)
+        let task = indexTask ?? Task { try await Self.scan(directory, excluding: read) }
         indexTask = task
         do {
-            let scanned = try await task.value
+            let scan = try await task.value
             guard !indexed else { return }
+            let scanned = scan.conversations
+            savedIndex = scan.index
             let candidates = Set(scanned.filter { $0.value.reclaimsWAL && records[$0.key] == nil && fences[$0.key] == nil }.keys)
             submissionFolders.formUnion(scanned.filter(\.value.hasSubmissionFolder).keys)
-            records.merge(scanned.compactMapValues(\.record).filter { fences[$0.key]?.invalidated != true }) { current, _ in current }
+            records.merge(scanned.compactMapValues(\.record).filter { fences[$0.key]?.invalidated != true }) { current, scanned in
+                current.isRead ? current : scanned
+            }
             for (id, record) in records where record.invalidation == .complete && fences[id]?.invalidated != true {
                 if try !Self.hasRollbackSource(id, directory: directory, legacyDirectory: legacyDirectory) { try reclaimMarker(id) }
             }
             indexed = true
             indexTask = nil
             for id in Array(fences.keys) { pruneFence(id) }
-            if !candidates.isEmpty {
-                pendingWALCheckpoints = candidates
-                walReclamationTask = Task(priority: .utility) { [weak self] in
-                    for id in candidates {
-                        await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        await self?.reclaimIndexedWAL(id)
-                    }
-                    await self?.finishWALReclamation()
+            logger.notice("Indexed saved conversations total=\(self.records.count) read=\(scan.readCount) elapsed=\(started.duration(to: .now))")
+            pendingWALCheckpoints = candidates
+            walReclamationTask = Task(priority: .utility) { [weak self] in
+                for id in candidates {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    await self?.reclaimIndexedWAL(id)
                 }
+                await self?.saveIndex()
+                await self?.finishWALReclamation()
             }
         } catch {
             indexTask = nil
@@ -1361,8 +1409,25 @@ actor ConversationCheckpointStore {
         }
     }
 
-    @concurrent private static func scan(_ directory: URL) async throws -> [UUID: ScannedConversation] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [:] }
+    private func saveIndex() async {
+        guard indexed else { return }
+        let index = CheckpointIndex(entries: records.compactMapValues { record in
+            guard record.invalidation == nil, let summary = record.summary, let files = summary.databaseFiles else { return nil }
+            return CheckpointIndex.Entry(files: files, threadID: summary.threadID, localBytes: record.payloadBytes,
+                historyExhausted: record.historyExhausted, contents: summary.contents)
+        })
+        guard index.entries != savedIndex.entries else { return }
+        do {
+            try prepareDirectory()
+            try await index.write(to: directory)
+            savedIndex = index
+        } catch {
+            logger.error("Conversation checkpoint index could not be saved: \(error.localizedDescription)")
+        }
+    }
+
+    @concurrent private static func scan(_ directory: URL, excluding read: Set<UUID>) async throws -> Scan {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return Scan() }
         var files: [UUID: [URL]] = [:]
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: scanKeys)
         where ["json", "sqlite", "submissions"].contains(file.pathExtension) {
@@ -1376,25 +1441,29 @@ actor ConversationCheckpointStore {
                 files[id, default: []].append(folder)
             }
         }
-        var pending = Array(files)[...]
+        for id in read { files.removeValue(forKey: id) }
+        var result = Scan()
+        do { result.index = try CheckpointIndex.read(from: directory) }
+        catch { AppLogger(category: "ConversationCheckpointStore").error("Conversation checkpoint index could not be read: \(error.localizedDescription)") }
+        for (id, files) in files {
+            guard files.count == 1, let entry = result.index.entries[id], entry.files == CheckpointIndex.Files(database: files[0]) else { continue }
+            result.conversations[id] = ScannedConversation(entry)
+        }
+        var pending = Array(files.filter { result.conversations[$0.key] == nil })[...]
+        result.readCount = pending.count
         return try await withThrowingTaskGroup(of: (UUID, ScannedConversation).self) { group in
             func scanNext() {
-                guard let (id, files) = pending.popFirst() else { return }
+                guard !Task.isCancelled, let (id, files) = pending.popFirst() else { return }
                 group.addTask { (id, try scan(files)) }
             }
             for _ in 0..<max(2, ProcessInfo.processInfo.activeProcessorCount - 2) { scanNext() }
-            var scanned: [UUID: ScannedConversation] = [:]
             while let (id, conversation) = try await group.next() {
-                scanned[id] = conversation
+                result.conversations[id] = conversation
                 scanNext()
             }
-            return scanned
+            try Task.checkCancellation()
+            return result
         }
-    }
-
-    @concurrent private static func scan(_ id: UUID, directory: URL) async throws -> ScannedConversation {
-        let files = ["\(id).sqlite", "\(id).json", "\(id).submissions", "recovery/\(id)"].map { directory.appending(path: $0) }
-        return try scan(files.filter { FileManager.default.fileExists(atPath: $0.path) })
     }
 
     private static let scanKeys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
@@ -1411,7 +1480,7 @@ actor ConversationCheckpointStore {
             let bytes = (resource.fileSize ?? 0) + walBytes
             let payloadBytes: Int
             var protected: Bool
-            var contents: CheckpointInventory.Contents?
+            var summary: Summary?
             var exhausted = false
             if file == database, invalidation != nil, invalidation != .history {
                 payloadBytes = 0
@@ -1421,11 +1490,12 @@ actor ConversationCheckpointStore {
                 protected = true
             } else {
                 do {
+                    let files = file == database ? CheckpointIndex.Files(database: file) : nil
                     let checkpoint = file == database
                         ? try decodeDatabase(CheckpointDatabase(url: file, access: .inspection).read())
                         : try decodeJSON(Data(contentsOf: file))
                     payloadBytes = try primaryBytes(checkpoint)
-                    contents = checkpoint.map(CheckpointInventory.Contents.init)
+                    summary = checkpoint.map { Summary($0, databaseFiles: files) }
                     exhausted = checkpoint?.hasSheddableHistory != true
                     protected = payloadBytes > 0 || invalidation == .history
                     if file == database, walBytes > 0, json == nil { scanned.reclaimsWAL = true }
@@ -1437,7 +1507,7 @@ actor ConversationCheckpointStore {
                 modified: max(previous?.modified ?? .distantPast, resource.contentModificationDate ?? .distantPast),
                 protected: protected || previous?.protected == true, invalidation: invalidation,
                 historyExhausted: previous == nil && exhausted,
-                inventoryContents: previous == nil ? contents : nil)
+                summary: previous == nil ? summary : nil)
         }
         if let folder = files.first(where: { $0.pathExtension == "submissions" }) {
             scanned.hasSubmissionFolder = true
@@ -1465,24 +1535,11 @@ actor ConversationCheckpointStore {
         return state
     }
 
-    isolated deinit {
-        backgroundIndexing?.cancel()
-        walReclamationTask?.cancel()
-        for (id, database) in databases {
-            do { try database.checkpointWAL() }
-            catch { logger.error("Checkpoint WAL reclamation failed conversation=\(id.uuidString): \(error.localizedDescription)") }
-        }
-    }
-
     private func reclaimIndexedWAL(_ id: UUID) {
         guard pendingWALCheckpoints.remove(id) != nil, databases[id] == nil, fences[id] == nil,
               let record = records[id], record.invalidation == nil else { return }
         do {
-            let before = try diskBytes(id)
-            defer {
-                if let after = try? diskBytes(id) { records[id]?.bytes += after - before }
-            }
-            do {
+            try checkpointWAL(id) {
                 let database = try CheckpointDatabase(url: directory.appending(path: "\(id).sqlite"), access: .persistence)
                 try database.checkpointWAL()
             }
@@ -1497,21 +1554,45 @@ actor ConversationCheckpointStore {
     }
 
     func checkpointWALs() async {
-        walReclamationTask?.cancel()
-        finishWALReclamation()
+        await stopWALReclamation()
         for id in databaseRecency {
             do { try checkpointWAL(id) }
             catch { logger.error("Checkpoint WAL reclamation failed conversation=\(id.uuidString): \(error.localizedDescription)") }
         }
+        await saveIndex()
+    }
+
+    func retire() async {
+        indexTask?.cancel()
+        backgroundIndexing?.cancel()
+        await backgroundIndexing?.value
+        await checkpointWALs()
+        databases.removeAll()
+        databaseRecency.removeAll()
+    }
+
+    private func stopWALReclamation() async {
+        walReclamationTask?.cancel()
+        pendingWALCheckpoints.removeAll()
+        await walReclamationTask?.value
+        finishWALReclamation()
     }
 
     private func checkpointWAL(_ id: UUID) throws {
         guard let database = databases[id] else { return }
+        try checkpointWAL(id, database.checkpointWAL)
+    }
+
+    private func checkpointWAL(_ id: UUID, _ checkpoint: () throws -> Void) throws {
+        let database = directory.appending(path: "\(id).sqlite")
         let before = try diskBytes(id)
+        let files = CheckpointIndex.Files(database: database)
         defer {
             if let after = try? diskBytes(id) { records[id]?.bytes += after - before }
         }
-        try database.checkpointWAL()
+        try checkpoint()
+        guard let summarized = records[id]?.summary?.databaseFiles else { return }
+        records[id]?.summary?.databaseFiles = summarized == files ? CheckpointIndex.Files(database: database) : nil
     }
 
     private func finishCommit(_ id: UUID, revision: UInt64) throws {
@@ -1803,8 +1884,7 @@ actor ConversationCheckpointStore {
 #if RC_PERF_HARNESS
 extension ConversationCheckpointStore {
     func performanceReplayInventory() -> [String: Int] {
-        ["records": records.count, "protectedRecords": records.values.filter { $0.protected == true }.count,
-         "unknownProtectionRecords": records.values.filter { $0.protected == nil }.count,
+        ["records": records.count, "protectedRecords": records.values.filter(\.protected).count,
          "recordBytes": records.values.reduce(0) { $0 + $1.bytes },
          "primaryPayloadBytes": records.values.reduce(0) { $0 + $1.payloadBytes },
          "cacheBytes": records.values.reduce(0) { $0 + $1.cacheBytes },

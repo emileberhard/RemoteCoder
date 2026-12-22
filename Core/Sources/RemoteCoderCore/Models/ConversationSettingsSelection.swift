@@ -4,6 +4,7 @@ struct ConversationSettingsSelection: Equatable {
     enum Availability: Equatable {
         case ready
         case loading
+        case confirming
         case unavailable(String)
     }
 
@@ -27,6 +28,7 @@ struct ConversationSettingsSelection: Equatable {
 
     var isReady: Bool { availability == .ready }
     var isLoading: Bool { availability == .loading }
+    var isShown: Bool { availability == .ready || availability == .confirming }
     var fastModeSelection: Bool? { fastMode.selection?.isAccelerated }
 
     var speedSelection: ConversationSpeed? {
@@ -97,8 +99,13 @@ struct ConversationSettingsSelection: Equatable {
         availability = .loading
     }
 
-    mutating func failIfLoading(_ message: String) {
-        guard isLoading else { return }
+    mutating func showUnconfirmed(model: ModelOption, reasoning: ReasoningSelection, fastMode: ConversationSpeedState) {
+        assign(model: model, reasoning: reasoning, fastMode: fastMode)
+        availability = .confirming
+    }
+
+    mutating func failUnlessConfirmed(_ message: String) {
+        guard availability == .loading || availability == .confirming else { return }
         availability = .unavailable(message)
     }
 

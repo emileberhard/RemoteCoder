@@ -191,8 +191,19 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
                 for model in models { group.addTask { await model.browserDictationDidDrain(revision: revision) } }
             }
         }
-        startAccountMigration()
+        if savedStateIsSettled {
+            isDiscoveringRetiredState = false
+            splitStateAcrossHosts()
+        } else {
+            startAccountMigration()
+        }
         reconcileHosts()
+    }
+
+    private var savedStateIsSettled: Bool {
+        settings.identityMigration == nil
+            && settings.hosts.allSatisfy { $0.configuration.gatewayID == $0.id }
+            && AccountRetirementMigration.Ledger.isSettled(hosts: settings.hosts.map(\.id), defaults: defaults)
     }
 
     private func startAccountMigration() {
@@ -266,6 +277,10 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
                 throw error
             }
         }
+        splitStateAcrossHosts()
+    }
+
+    private func splitStateAcrossHosts() {
         // Before the first model exists: the session index, pin store and
         // working-directory default are all read once at construction, so a
         // migration that ran later would be overwritten by its own consumers.
@@ -507,6 +522,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
 
     func attachMainWindow() -> ChatWindowModel {
         let window = primaryWindow
+        if accountMigration == nil { launchRestore.restore(using: self) }
         window.attach()
         applyVisibility()
         logger.notice("window attached \(self.windowDiagnostics(window))")
@@ -910,6 +926,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         let pass = beginScenePhasePass()
         notificationSceneGeneration = UUID()
         notifications.dismiss()
+        launchRestore.rememberHeader(of: self)
         liveActivity.sceneChanged(.inactive)
         for model in models {
             guard scenePhasePass == pass else { return }
@@ -1083,7 +1100,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             activityByThreadID: activity,
             activeThreadID: window.screen(for: model.target)?.openThreadID,
             loadingThreadID: window.screen(for: model.target)?.loadingTranscriptID,
-            isLoading: model.conversationList.isLoading || model.conversationList.isLoadingOlder,
+            isLoading: model.conversationList.isRestoring || model.conversationList.isLoading || model.conversationList.isLoadingOlder,
             presentation: model.presentation,
             questionAskTimesByThreadID: model.questionAskTimesByThreadID,
             waitingSinceByThreadID: model.waitingSinceByThreadID(in: activity),
@@ -1506,11 +1523,13 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         return isShowing ? .unchanged : .changed
     }
 
-    func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel) -> ConversationSwitchOutcome {
+    func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel,
+                                 opened: @escaping @MainActor (ChatScreenModel) -> Void = { _ in }) -> ConversationSwitchOutcome {
         if refusesSwitchWhileDictating(in: window) { return .refusedWhileDictating }
         commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { [weak window] workspace in
-            guard let window, !workspace.refusesSwitchWhileDictating(in: window) else { return }
-            workspace.startNewConversation(onHostID: hostID, in: window)
+            guard let window, !workspace.refusesSwitchWhileDictating(in: window),
+                  let destination = workspace.startNewConversation(onHostID: hostID, in: window) else { return }
+            opened(destination)
         }
         return .changed
     }
@@ -1522,6 +1541,11 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         conversationSwitch = Task { [weak self, weak window] in
             guard let self, let window, navigationIsCurrent(generation),
                   attachmentIsCurrent(requiredAttachment, for: window) else { return }
+            #if os(iOS)
+            let leaving = window.selectedScreen?.transcriptIdentity
+            window.crossfade.leave()
+            defer { if window.selectedScreen?.transcriptIdentity == leaving { window.crossfade.stay() } }
+            #endif
             window.drawer.handOffMotion()
             let span = PerfBuild.span("switch.commit"); defer { span.end() }
             conversationSwitch = nil
@@ -1902,6 +1926,11 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         guard let visible = selectedScreen, !visible.isRetired else { return nil }
         if let address = visible.openAddress { return .conversation(address) }
         return visible.shownNewChatDraft.map { .newChat(UnsentDraftAddress(target: visible.executionTarget, draftID: $0)) }
+    }
+
+    var openHeader: ConversationHeader? {
+        guard let visible = selectedScreen, !visible.isRetired, let threadID = visible.openAddress?.threadID else { return nil }
+        return visible.target.conversationList.header(id: threadID) ?? visible.activeConversation
     }
 
     private func openConversationDidChange() {

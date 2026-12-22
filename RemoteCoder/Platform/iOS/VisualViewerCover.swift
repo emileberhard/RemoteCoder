@@ -58,7 +58,7 @@ struct VisualViewerCover: View {
             .background { ThemedAppBackground() }
             .safeAreaBar(edge: .bottom) {
                 VStack(spacing: 0) {
-                    if showsComposer { composerBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
+                    if showsComposer { composerBar.transition(.opacity) }
                 }
                 .animation(reduceMotion ? nil : .snappy, value: showsComposer)
             }

@@ -1,21 +1,39 @@
 import SwiftUI
 import UIKit
 
-struct TranscriptPager<Content: View>: UIViewControllerRepresentable {
+struct TranscriptPager<Content: View>: View {
     let conversation: ConversationAddress?
     let visit: TranscriptReadingPosition
     let items: [ChatStreamItem]
     let renderedMessages: RenderedMessageStore
-    let content: (Binding<CGFloat>) -> Content
+    let content: TranscriptPageContent<Content>
 
-    func makeUIViewController(context: Context) -> TranscriptPagerController<Content> { TranscriptPagerController() }
-
-    func updateUIViewController(_ pager: TranscriptPagerController<Content>, context: Context) {
-        pager.show(self, transaction: context.transaction)
+    var body: some View {
+        GeometryReader { proxy in
+            TranscriptPages(pager: self, insets: proxy.safeAreaInsets).ignoresSafeArea()
+        }
     }
 }
 
-final class TranscriptPagerController<Content: View>: UIViewController {
+@MainActor
+final class TranscriptPageContent<Content: View> {
+    let build: () -> Content
+
+    init(_ build: @escaping () -> Content) { self.build = build }
+}
+
+private struct TranscriptPages<Content: View>: UIViewControllerRepresentable {
+    let pager: TranscriptPager<Content>
+    let insets: EdgeInsets
+
+    func makeUIViewController(context: Context) -> TranscriptPagesController<Content> { TranscriptPagesController() }
+
+    func updateUIViewController(_ pages: TranscriptPagesController<Content>, context: Context) {
+        pages.show(pager, insets: insets, transaction: context.transaction)
+    }
+}
+
+private final class TranscriptPagesController<Content: View>: UIViewController {
     private var pages: [TranscriptPage<Content>] = []
 
     override func didReceiveMemoryWarning() {
@@ -23,18 +41,18 @@ final class TranscriptPagerController<Content: View>: UIViewController {
         pages.removeLast(max(0, pages.count - 1))
     }
 
-    func show(_ next: TranscriptPager<Content>, transaction: Transaction) {
+    func show(_ next: TranscriptPager<Content>, insets: EdgeInsets, transaction: Transaction) {
         let current = pages.first
         if let current, current.visit === next.visit {
-            withTransaction(transaction) { current.update(to: next) }
+            withTransaction(transaction) { current.update(to: next, insets: insets) }
             return
         }
         let kept = pages.firstIndex { $0.shows(next) }.map { pages.remove(at: $0) }
-        let page = kept ?? TranscriptPage(showing: next, bottomBarHeight: current?.bottomBarHeight ?? 0)
+        let page = kept ?? TranscriptPage(showing: next, insets: insets)
         if let kept {
             var instant = Transaction()
             instant.disablesAnimations = true
-            withTransaction(instant) { kept.beginVisit(to: next) }
+            withTransaction(instant) { kept.beginVisit(to: next, insets: insets) }
         }
         pages.insert(page, at: 0)
         if let current, current !== page {
@@ -80,49 +98,62 @@ private final class TranscriptPage<Content: View> {
     let host: UIHostingController<TranscriptPageRoot<Content>>
 
     var isReturnable: Bool { conversation != nil }
-    var bottomBarHeight: CGFloat { inputs.bottomBarHeight }
 
-    init(showing pager: TranscriptPager<Content>, bottomBarHeight: CGFloat) {
+    init(showing pager: TranscriptPager<Content>, insets: EdgeInsets) {
         visit = pager.visit
         conversation = pager.conversation
         renderedMessages = pager.renderedMessages
-        inputs = TranscriptPageInputs(content: pager.content, bottomBarHeight: bottomBarHeight)
+        inputs = TranscriptPageInputs(content: pager.content, insets: insets)
         host = UIHostingController(rootView: TranscriptPageRoot(inputs: inputs, position: position))
+        host.safeAreaRegions = []
     }
 
     func shows(_ pager: TranscriptPager<Content>) -> Bool {
         isReturnable && conversation == pager.conversation && renderedMessages === pager.renderedMessages
     }
 
-    func update(to pager: TranscriptPager<Content>) {
+    func update(to pager: TranscriptPager<Content>, insets: EdgeInsets) {
         conversation = pager.conversation
-        inputs.content = pager.content
+        inputs.show(pager.content, insets: insets)
     }
 
-    func beginVisit(to pager: TranscriptPager<Content>) {
+    func beginVisit(to pager: TranscriptPager<Content>, insets: EdgeInsets) {
         visit = pager.visit
         position.beginVisit(showing: pager.items)
-        inputs.content = pager.content
+        inputs.show(pager.content, insets: insets)
     }
 }
 
 @MainActor
 @Observable
 private final class TranscriptPageInputs<Content: View> {
-    var content: (Binding<CGFloat>) -> Content
-    var bottomBarHeight: CGFloat
+    private(set) var content: TranscriptPageContent<Content>
+    private(set) var insets: EdgeInsets
 
-    init(content: @escaping (Binding<CGFloat>) -> Content, bottomBarHeight: CGFloat) {
+    init(content: TranscriptPageContent<Content>, insets: EdgeInsets) {
         self.content = content
-        self.bottomBarHeight = bottomBarHeight
+        self.insets = insets
+    }
+
+    func show(_ content: TranscriptPageContent<Content>, insets: EdgeInsets) {
+        if self.content !== content { self.content = content }
+        if self.insets != insets { self.insets = insets }
     }
 }
 
 private struct TranscriptPageRoot<Content: View>: View {
-    @Bindable var inputs: TranscriptPageInputs<Content>
+    let inputs: TranscriptPageInputs<Content>
     let position: TranscriptPosition
 
     var body: some View {
-        inputs.content($inputs.bottomBarHeight).environment(position)
+        TranscriptPageBody(content: inputs.content)
+            .safeAreaPadding(inputs.insets)
+            .environment(position)
     }
+}
+
+private struct TranscriptPageBody<Content: View>: View {
+    let content: TranscriptPageContent<Content>
+
+    var body: some View { content.build() }
 }
