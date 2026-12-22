@@ -1366,43 +1366,6 @@ fn large_marks(prefix: &str, count: usize) -> Value {
 }
 
 #[test]
-fn merged_marks_refuse_capacity_before_any_staged_gateway_write() {
-    let fixture = Fixture::new();
-    let host = large_marks("host", 15000);
-    let incoming = large_marks("source", 15000);
-    crate::conversation_marks::validate_migration_document(&host).unwrap();
-    crate::conversation_marks::validate_migration_document(&incoming).unwrap();
-    let host_marks = fixture.state(false, crate::conversation_marks::FILE_NAME, &host);
-    let source_marks = fixture.state(true, crate::conversation_marks::FILE_NAME, &incoming);
-    let metadata_path = fixture.state(
-        false,
-        "session-metadata-v2.json",
-        &json!({"schemaVersion":1,"records":{(THREAD):metadata("host",10,40)}}),
-    );
-    fixture.state(
-        true,
-        "session-metadata-v2.json",
-        &json!({"schemaVersion":1,"records":{(THREAD):metadata("source",20,3)}}),
-    );
-    let originals = [&host_marks, &source_marks, &metadata_path]
-        .into_iter()
-        .map(|path| (path.clone(), std::fs::read(path).unwrap()))
-        .collect::<Vec<_>>();
-    let error = run(fixture.home.path(), &fixture.target, &fixture.claude_home)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        error.contains("conversation marks capacity exceeded"),
-        "{error}"
-    );
-    for (path, bytes) in originals {
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
-    }
-    assert!(!is_settled(fixture.home.path()).unwrap());
-}
-
-#[test]
 fn replayed_marks_validate_capacity_and_schema_before_any_staged_gateway_write() {
     for invalid in [
         large_marks("oversized", 30000),

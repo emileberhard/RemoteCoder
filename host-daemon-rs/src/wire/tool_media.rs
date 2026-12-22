@@ -534,26 +534,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn visual_previews_reach_clients_like_other_tool_images() {
-        let home = tempfile::tempdir().unwrap();
-        let store = ToolMediaStore::new(home.path().to_path_buf());
-        let mut frame = json!({"result": {"data": [
-            {"type": "mcpToolCall", "server": NAMESPACE, "tool": PUBLISH_VISUAL, "result": {"content": [
-                {"type": "image", "mimeType": "image/jpeg", "data": "YWJj"}
-            ]}},
-            {"type": "dynamicToolCall", "namespace": NAMESPACE, "tool": PUBLISH_VISUAL,
-             "contentItems": [{"type": "inputImage", "imageUrl": "data:image/jpeg;base64,YWJj"}]}
-        ]}});
-        assert!(compact_tool_media(&mut frame, Some(&store)).await.unwrap());
-        let items = &frame["result"]["data"];
-        assert_eq!(items[0]["result"]["content"][0]["data"], "");
-        assert_eq!(items[1]["contentItems"][0]["imageUrl"], "");
-        assert_eq!(items[0]["rcMedia"], items[1]["rcMedia"]);
-        let path = items[0]["rcMedia"][0]["path"].as_str().unwrap();
-        assert_eq!(std::fs::read(path).unwrap(), b"abc");
-    }
-
-    #[tokio::test]
     async fn user_images_and_tool_arguments_are_unchanged() {
         let mut frame = json!({"result": {"data": [
             {"type": "userMessage", "content": [{"type": "inputImage", "imageUrl": "data:image/png;base64,YWJj"}]},

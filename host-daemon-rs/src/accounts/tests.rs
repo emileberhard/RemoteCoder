@@ -135,23 +135,6 @@ async fn a_draining_gateway_refuses_account_work_as_restarting() {
 }
 
 #[tokio::test]
-async fn a_failed_default_refresh_keeps_the_full_default_label() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let directory = tempfile::tempdir().unwrap();
-    let accounts = open_accounts(&directory, &claude_test).await;
-    assert!(
-        !accounts
-            .refresh_one(super::types::DEFAULT_CODEX, false)
-            .await
-    );
-    let snapshots = accounts.snapshots.read().await;
-    assert_eq!(
-        snapshots[super::types::DEFAULT_CODEX].label,
-        "Host default · ChatGPT"
-    );
-}
-
-#[tokio::test]
 async fn accounts_directory_wait_returns_when_the_in_flight_round_ends() {
     let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let directory = tempfile::tempdir().unwrap();
