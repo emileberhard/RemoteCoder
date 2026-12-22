@@ -617,6 +617,9 @@ mod tests {
                             json!({"data":[{"id":"t2","status":"completed","items":[]}],"nextCursor":null}),
                         ),
                         "thread/items/list" => Ok(json!({"data":[],"nextCursor":null})),
+                        "thread/read" => Ok(
+                            json!({"thread":{"id":params["threadId"],"cwd":"/work","modelProvider":"openai"}}),
+                        ),
                         _ => Ok(json!({})),
                     };
                     requests.lock().unwrap().push((method, params));
