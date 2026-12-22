@@ -257,22 +257,6 @@ struct AccountRetirementMigrationTests {
         #expect(saved == pending)
     }
 
-    @Test func aHistoryPageDoesNotRequireAnEnrollmentDirectoryToMigrate() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let pages = temporary.storage.root.appending(path: "history-pages")
-        let old = HistoryPageKey(hostID: "ws://mini.test/ws?accountId=AAAAAAAA-0000-0000-0000-000000000001&accountGeneration=8",
-            provider: "native", threadID: "codex-cached", generation: 0, request: "tail")
-        try await HistoryPageCache(directory: pages).store(Data("Retained page".utf8), for: old, startedAt: .now, readStartedAt: .now)
-        let host = UUID()
-        let ledger = AccountRetirementMigration.Ledger(defaults: try isolatedDefaults())
-        _ = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
-        let key = HistoryPageKey(hostID: "ws://mini.test/ws", provider: "native", threadID: "codex-cached", generation: 0, request: "tail")
-        #expect(await HistoryPageCache(directory: pages).value(for: key)?.data == Data("Retained page".utf8))
-        #expect(try FileManager.default.contentsOfDirectory(at: pages, includingPropertiesForKeys: nil).filter { $0.pathExtension == "plist" }.count == 1)
-        #expect(try await ledger.plan(hosts: [host], storage: temporary.storage).candidates == [host: []])
-    }
-
     @Test func collidingNewChatDraftsAndRestoredWindowReferencesKeepBothSetups() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }

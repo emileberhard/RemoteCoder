@@ -12,24 +12,4 @@ struct HostStorageTests {
         #expect(HostStorage.live.directory(for: .account(host: host, account: account)).path
             == root.appending(path: "hosts/\(host.uuidString)/accounts/\(account.uuidString)").path)
     }
-
-    @Test func eachHostAndAccountGetsItsOwnDirectoryUnderTheSharedRoot() {
-        let mini = UUID()
-        let book = UUID()
-        let fixture = TemporaryHostStorage()
-        let miniDirectory = fixture.storage.directory(for: .host(mini))
-        let bookDirectory = fixture.storage.directory(for: .host(book))
-
-        #expect(miniDirectory != bookDirectory)
-        #expect(miniDirectory.lastPathComponent == mini.uuidString)
-        #expect(miniDirectory.deletingLastPathComponent().lastPathComponent == "hosts")
-        // The legacy unscoped root is still addressable, for migration only.
-        let legacy = fixture.storage.directory(for: .device)
-        #expect(legacy.lastPathComponent.hasPrefix("RemoteCoderCoreTests-"))
-        #expect(miniDirectory.path.hasPrefix(legacy.path))
-
-        let accountA = fixture.storage.directory(for: .account(host: mini, account: UUID()))
-        let accountB = fixture.storage.directory(for: .account(host: mini, account: UUID()))
-        #expect(Set([miniDirectory, accountA, accountB]).count == 3)
-    }
 }

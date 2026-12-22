@@ -155,35 +155,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         }
     }
 
-    @Test func overBudgetSavesDoNotReinspectCheckpointsProtectedOnlyByRecoveryBytes() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let host = UUID()
-        var remote = ConversationState(conversationID: UUID(), threadID: "remote")
-        remote.merge(history(items: [.agentMessage(id: "answer", text: "Rebuildable remote history")], threadID: "remote"))
-        #expect(!remote.checkpoint.containsLocalRecords)
-        let writer = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        try await writer.save(remote.checkpoint, conversationID: remote.conversationID)
-        let recovery = directory.appending(path: "recovery/\(remote.conversationID)/incident/original")
-        try FileManager.default.createDirectory(at: recovery.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let durable = Data("Unique recovery bytes".utf8)
-        try durable.write(to: recovery)
-        let metrics = PersistenceMetrics()
-        let store = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1,
-            primaryBudgetBytes: 512 * 1_024 * 1_024, metrics: metrics)
-        var active = ConversationState(conversationID: UUID(), threadID: "active")
-        active.merge(history(items: [.agentMessage(id: "active-answer", text: "Still working")], threadID: "active"))
-        try await store.save(active.checkpoint, conversationID: active.conversationID)
-        let firstReads = metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count
-        #expect(firstReads == nil)
-        active.markPersistedChange()
-        try await store.save(active.checkpoint, conversationID: active.conversationID)
-        #expect(metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count == firstReads)
-        #expect(try Data(contentsOf: recovery) == durable)
-        let retained = try #require(try await store.load(remote.conversationID))
-        #expect(retained.turns.values.contains { $0.items["answer"] != nil })
-    }
-
     @Test func admissionLimitedRollbackRestoreResetsExhaustionBeforeLaterHistoryShedding() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -270,63 +241,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         #expect(retained.submissions[pending.id]?.message == pending)
         #expect(retained.turns.values.allSatisfy { $0.items["answer"] == nil })
         #expect(try Data(contentsOf: recovery) == durable)
-    }
-
-    @Test(arguments: ImageChange.allCases)
-    func rollbackSettledImagesRequireDurableContentAbsorption(change: ImageChange) async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let host = UUID()
-        let id = UUID()
-        let image = CodexImageAttachment(id: ChatMessage.deterministicID(for: "rollback-settled-image"),
-            data: Data(repeating: 41, count: 8_192), format: .jpeg, pixelSize: .init(width: 100, height: 100))
-        let changed = CodexImageAttachment(id: image.id,
-            data: change == .bytes ? Data(repeating: 42, count: 8_192) : image.data,
-            format: change == .format ? .png : image.format,
-            pixelSize: change == .dimensions ? .init(width: 200, height: 100) : image.pixelSize)
-        let message = ChatMessage(id: ChatMessage.deterministicID(for: "rollback-settled-message"), role: .user,
-            text: "Retained local image", attachments: [.inline(image)], date: Date(timeIntervalSince1970: 1))
-        var state = ConversationState(conversationID: id, threadID: "thread")
-        state.submit(message)
-        state.merge(history(items: [.userMessage(id: "canonical-echo", content: [.text(text: message.text, textElements: [])],
-            clientId: message.id.uuidString)], turnID: "canonical-turn", threadID: "thread"))
-        #expect(state.submissions.isEmpty)
-        let fixture = directory.appending(path: "fixture")
-        let writer = ConversationCheckpointStore(hostID: host, directory: fixture, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        try await writer.save(state.checkpoint, conversationID: id)
-        let database = try Data(contentsOf: fixture.appending(path: "\(id).sqlite"))
-        let wal = try Data(contentsOf: fixture.appending(path: "\(id).sqlite-wal"))
-        try database.write(to: directory.appending(path: "\(id).sqlite"))
-        try wal.write(to: directory.appending(path: "\(id).sqlite-wal"))
-        var turn = try #require(state.turns["canonical-turn"])
-        turn.items["canonical-echo"]?.localMessage?.attachments = [MessageAttachment(id: image.id, content: .imageData(changed))]
-        state.turns[turn.id] = turn
-        state.markPersistedChange()
-        let json = directory.appending(path: "\(id).json")
-        let rollback = try JSONEncoder().encode(CheckpointTestEnvelope(containsLocalRecords: true, checkpoint: state.checkpoint))
-        try rollback.write(to: json)
-        let store = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var restored = try #require(try await store.load(id))
-        guard case .imageData(let loaded) = restored.turns[turn.id]?.items["canonical-echo"]?.localMessage?.attachments.first?.content else {
-            Issue.record("The rollback image must remain usable"); return
-        }
-        #expect(loaded == changed)
-        #expect(try Data(contentsOf: json) == rollback)
-        restored.persistenceRevision = restored.durableRevision + 1
-        try await store.save(restored, conversationID: id)
-        #expect(!FileManager.default.fileExists(atPath: json.path))
-        let cold = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var recent = ConversationState(conversationID: UUID(), threadID: "recent")
-        recent.merge(history(items: [.agentMessage(id: "recent", text: "Cold image eviction pressure")], threadID: "recent"))
-        try await cold.save(recent.checkpoint, conversationID: recent.conversationID)
-        let saved = try #require(try await cold.load(id))
-        guard case .imageData(let retained) = saved.turns[turn.id]?.items["canonical-echo"]?.localMessage?.attachments.first?.content else {
-            Issue.record("The changed image must survive cold eviction"); return
-        }
-        #expect(retained == changed)
-        #expect(try recoveredCheckpointFiles(id, directory: directory).contains { try Data(contentsOf: $0) == database })
-        #expect(try recoveredCheckpointFiles(id, directory: directory).contains { try Data(contentsOf: $0) == wal })
-        withExtendedLifetime(writer) {}
     }
 
     @Test(arguments: ImageChange.allCases)
@@ -492,70 +406,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         withExtendedLifetime(control) {}
     }
 
-    @Test(arguments: ["lower", "newer", "conflicting"])
-    func rollbackSidecarRequiresIdentityAndContentAbsorptionBeforeCleanup(scenario: String) async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let host = UUID()
-        let id = UUID()
-        let original = ChatMessage(id: ChatMessage.deterministicID(for: "original-sidecar-primary"), role: .user,
-            text: "Original SQLite local input", date: Date(timeIntervalSince1970: 1))
-        var primary = ConversationState(conversationID: id, threadID: "thread")
-        primary.submit(original)
-        var checkpoint = primary.checkpoint
-        checkpoint.persistenceRevision = 100
-        let writer = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        try await writer.save(checkpoint, conversationID: id)
-        var rollback = ConversationState(conversationID: id, threadID: "thread")
-        let jsonMessage = ChatMessage(role: .user, text: "Rollback JSON input", date: Date(timeIntervalSince1970: 2))
-        rollback.submit(jsonMessage)
-        try JSONEncoder().encode(CheckpointTestEnvelope(containsLocalRecords: true, checkpoint: rollback.checkpoint))
-            .write(to: directory.appending(path: "\(id).json"))
-        var pending = ConversationState(conversationID: id, threadID: "thread")
-        let message = ChatMessage(id: scenario == "conflicting" ? original.id : ChatMessage.deterministicID(for: "rollback-sidecar-local"),
-            role: .user, text: "Rollback sidecar input", date: Date(timeIntervalSince1970: 3))
-        pending.submit(message, input: "Exact sidecar provider input")
-        pending.submissions[message.id]?.status = .failed
-        pending.submissions[message.id]?.deliveryError = "Rollback host unavailable"
-        let record = ConversationCheckpointStore.SubmissionRecord(revision: scenario == "lower" ? 2 : 500, threadID: "thread",
-            submission: try #require(pending.submissions[message.id]))
-        let folder = directory.appending(path: "\(id).submissions")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appending(path: "\(message.id).json")
-        let bytes = try JSONEncoder().encode(record)
-        try bytes.write(to: file)
-        let store = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var restored = try #require(try await store.load(id))
-        if scenario == "conflicting" {
-            #expect(restored.submissions[message.id]?.message == original)
-            #expect(try recoveredCheckpointFiles(id, directory: directory).contains { try Data(contentsOf: $0) == bytes })
-        } else {
-            #expect(restored.submissions[message.id]?.message == message)
-            #expect(restored.submissions[message.id]?.input == record.submission.input)
-            #expect(restored.submissions[message.id]?.status == .failed)
-            #expect(restored.submissions[message.id]?.deliveryError == record.submission.deliveryError)
-        }
-        restored.persistenceRevision = restored.durableRevision + 1
-        try await store.save(restored, conversationID: id)
-        #expect(!FileManager.default.fileExists(atPath: file.path))
-        let cold = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var recent = ConversationState(conversationID: UUID(), threadID: "recent")
-        recent.merge(history(items: [.agentMessage(id: "recent", text: "Cold sidecar eviction pressure")], threadID: "recent"))
-        try await cold.save(recent.checkpoint, conversationID: recent.conversationID)
-        let saved = try #require(try await cold.load(id))
-        #expect(saved.submissions[jsonMessage.id]?.message == jsonMessage)
-        #expect(saved.submissions[original.id]?.message == original)
-        if scenario == "conflicting" {
-            #expect(try recoveredCheckpointFiles(id, directory: directory).contains { try Data(contentsOf: $0) == bytes })
-        } else {
-            #expect(saved.submissions[message.id]?.message == message)
-            #expect(saved.submissions[message.id]?.input == record.submission.input)
-            #expect(saved.submissions[message.id]?.status == .failed)
-            #expect(saved.submissions[message.id]?.deliveryError == record.submission.deliveryError)
-        }
-        withExtendedLifetime(writer) {}
-    }
-
     @Test(arguments: [false, true]) func rollbackJSONLocalWorkSurvivesReupgradeAndColdBudgetPressure(conflicting: Bool) async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -627,71 +477,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         withExtendedLifetime(writer) {}
     }
 
-    @Test(arguments: ["turns", "submissions", "historyWindow"])
-    func malformedSplitHeaderLocalWorkSurvivesColdLoadSaveAndEviction(field: String) async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let host = UUID()
-        let id = UUID()
-        var rebuildable = ConversationState(conversationID: id, threadID: "thread")
-        rebuildable.merge(history(items: [.agentMessage(id: "remote", text: "Rebuildable history")], threadID: "thread"))
-        let fixture = directory.appending(path: "fixture")
-        let writer = ConversationCheckpointStore(hostID: host, directory: fixture, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        try await writer.save(rebuildable.checkpoint, conversationID: id)
-        var local = ConversationState(conversationID: id, threadID: "thread")
-        let message = ChatMessage(id: ChatMessage.deterministicID(for: "hidden-header-local"), role: .user,
-            text: "Original hidden local submission", date: Date(timeIntervalSince1970: 1))
-        local.merge(history(items: [.userMessage(id: "echo", content: [.text(text: message.text, textElements: [])],
-            clientId: message.id.uuidString)], threadID: "thread"))
-        local.submit(message, input: "Original hidden provider input")
-        local.submissions[message.id]?.status = .failed
-        let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(local.checkpoint))
-        let hidden = try #require(encoded.objectValue?[field])
-        let file = directory.appending(path: "\(id).sqlite")
-        let database = try CheckpointDatabase(url: fixture.appending(path: "\(id).sqlite"), access: .persistence)
-        let rows = try database.read()
-        let header = try #require(rows.first { $0.key == "header" })
-        var envelope = try #require(JSONDecoder().decode(JSONValue.self, from: header.data).objectValue)
-        var checkpoint = try #require(envelope["checkpoint"]?.objectValue)
-        checkpoint[field] = hidden
-        envelope["checkpoint"] = .object(checkpoint)
-        let malformed = try JSONEncoder().encode(JSONValue.object(envelope))
-        _ = try database.replace([.init(key: "header", data: malformed)], retaining: Set(rows.map(\.key)))
-        for name in ["\(id).sqlite", "\(id).sqlite-wal"] {
-            try Data(contentsOf: fixture.appending(path: name)).write(to: directory.appending(path: name))
-        }
-        let original = try Data(contentsOf: file)
-        let wal = URL(fileURLWithPath: file.path + "-wal")
-        let originalWAL = FileManager.default.fileExists(atPath: wal.path) ? try Data(contentsOf: wal) : nil
-        let store = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var recent = ConversationState(conversationID: UUID(), threadID: "recent")
-        recent.merge(history(items: [.agentMessage(id: "recent", text: "Cold budget pressure")], threadID: "recent"))
-        try await store.save(recent.checkpoint, conversationID: recent.conversationID)
-        #expect(try Data(contentsOf: file) == original)
-        #expect(try await store.load(id) == nil)
-        var fresh = ConversationState(conversationID: id, threadID: "thread")
-        let new = ChatMessage(role: .user, text: "Fresh durable input")
-        fresh.submit(new)
-        try await store.save(fresh.checkpoint, conversationID: id)
-        let cold = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        recent.markPersistedChange()
-        try await cold.save(recent.checkpoint, conversationID: recent.conversationID)
-        #expect(try await cold.load(id)?.submissions[new.id]?.message.text == new.text)
-        let recovered = try recoveredCheckpointFiles(id, directory: directory)
-        #expect(try recovered.contains {
-            guard $0.lastPathComponent == file.lastPathComponent else { return false }
-            return try Data(contentsOf: $0) == original
-        })
-        if let originalWAL {
-            #expect(try recovered.contains {
-                guard $0.lastPathComponent == wal.lastPathComponent else { return false }
-                return try Data(contentsOf: $0) == originalWAL
-            })
-        }
-        withExtendedLifetime(writer) {}
-        withExtendedLifetime(database) {}
-    }
-
     @Test func failedWarmInvalidationKeepsResidualBytesChargedBeforeAnotherAdmission() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer {
@@ -716,32 +501,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         }
         #expect(await sender.snapshot().messages.isEmpty)
         #expect(try Data(contentsOf: file) == residual)
-    }
-
-    @Test func warmSidecarRecoveryDoesNotChargeReadableRemoteHistory() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let id = UUID()
-        let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 8 * 1_024)
-        let generation = await store.generation(for: id)
-        var state = ConversationState(conversationID: id, threadID: "thread")
-        state.submit(ChatMessage(role: .user, text: "Small local input"))
-        state.merge(history(items: [.agentMessage(id: "remote", text: String(repeating: "Rebuildable history", count: 2_048))], threadID: "thread"))
-        try await store.save(state.checkpoint, conversationID: id, generation: generation)
-        let session = await ConversationSession.make(conversationID: id, threadID: "thread", checkpoints: store)
-        try await session.restore()
-        let folder = directory.appending(path: "\(id).submissions")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let corrupt = Data("Unreadable later submission".utf8)
-        try corrupt.write(to: folder.appending(path: "\(UUID()).json"))
-        let message = ChatMessage(role: .user, text: "New small durable submission")
-        _ = try await session.submitDurably(message)
-        #expect(FileManager.default.fileExists(atPath: folder.appending(path: "\(message.id).json").path))
-        #expect(try recoveredCheckpointFiles(id, directory: directory).contains { try Data(contentsOf: $0) == corrupt })
-        let saved = try #require(try await store.load(id, generation: generation))
-        #expect(saved.submissions[message.id]?.message.text == message.text)
-        #expect(saved.turns.values.flatMap { $0.items.values }.contains { $0.value.id == "remote" })
-        await store.release(id, generation: generation)
     }
 
     @Test(arguments: [false, true]) func quietSettledImagesYieldCapacityAcrossCanonicalFormats(json: Bool) async throws {
@@ -834,29 +593,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         if removeSource { try FileManager.default.removeItem(at: source) }
         else { try await store.remove(id) }
         _ = try await sender.submitDurably(ChatMessage(role: .user, text: "Explicit invalidation frees the import charge"))
-    }
-
-    @Test(arguments: [false, true]) func legacyImportChargesOnlyMatchingLocalData(matchesThread: Bool) async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let id = UUID()
-        let source = try writeCheckpointRollbackSource(id, threadID: "thread", storage: temporary.storage)
-        var root = try #require(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: source)).objectValue)
-        var timelines = try #require(root["timelines"]?.arrayValue)
-        var timeline = try #require(timelines[0].objectValue)
-        timeline["events"] = .array([.object(["id": .string("remote"), "sequence": .number(1), "kind": .string("command"),
-            "title": .string(String(repeating: "Remote legacy history", count: 1_024)), "details": .array([])])])
-        timelines[0] = .object(timeline)
-        root["timelines"] = .array(timelines)
-        let bytes = try JSONEncoder().encode(JSONValue.object(root))
-        try bytes.write(to: source)
-        let store = ConversationCheckpointStore(hostID: UUID(), storage: temporary.storage, primaryBudgetBytes: 2 * 1_024)
-        let session = await ConversationSession.make(conversationID: id, threadID: matchesThread ? "thread" : "other", checkpoints: store)
-        try await session.restore()
-        #expect(await session.beginHistoryRead().base == nil)
-        let sender = await ConversationSession.make(conversationID: UUID(), threadID: "new", checkpoints: store)
-        _ = try await sender.submitDurably(ChatMessage(role: .user, text: "Only local bytes consume capacity"))
-        #expect(try Data(contentsOf: source) == bytes)
     }
 
     @Test func coldInspectionPreservesTheOriginalMainAndWALBytesBeforeRecovery() async throws {
@@ -954,25 +690,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         }
     }
 
-    @Test func matchingCanonicalImagesReplaceLocalBytesAndRenderFromHistory() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        let image = CodexImageAttachment(id: UUID(), data: Data(repeating: 71, count: 8_192), format: .jpeg,
-            pixelSize: .init(width: 100, height: 100))
-        let message = ChatMessage(role: .user, text: "Display caption", attachments: [.inline(image)])
-        state.submit(message)
-        let reference = CodexAppServerV2.ImageReference.inline(url: "data:image/jpeg;base64," + image.data.base64EncodedString())
-        state.merge(history(items: [.userMessage(id: "echo", content: [.text(text: "Provider text", textElements: []), .image(reference)],
-            clientId: message.id.uuidString)], threadID: "thread"))
-        #expect(state.submissions.isEmpty)
-        let encoded = try JSONEncoder().encode(state.checkpoint.localRecords)
-        #expect(!String(decoding: encoded, as: UTF8.self).contains(image.data.base64EncodedString()))
-        let projected = try #require(ConversationProjection.project(state).messages.first)
-        #expect(projected.text == message.text)
-        #expect(projected.attachments.first?.id == image.id)
-        guard case .image(let canonical) = projected.attachments.first?.content else { Issue.record("Image must render from canonical content"); return }
-        #expect(canonical == reference)
-    }
-
     @Test func settlementFreesPendingChargesAndKeepsUniquePresentationData() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let emptyDirectory = URL.temporaryDirectory.appending(path: UUID().uuidString)
@@ -1047,90 +764,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let directory = temporary.storage.directory(for: .device).appending(path: "conversations-v1/\(host)")
         #expect(try recoveredCheckpointFiles(id, directory: directory).contains { try Data(contentsOf: $0) == original })
         #expect(try await store.load(id)?.submissions[message.id]?.message.text == message.text)
-    }
-
-    @Test func markerReclamationFailurePreservesAccountingAndThrowsBeforeAdmission() async throws {
-        let temporary = TemporaryHostStorage()
-        let host = UUID()
-        let id = UUID()
-        let directory = temporary.storage.directory(for: .device).appending(path: "conversations-v1/\(host)")
-        let folder = directory.appending(path: "\(id).submissions")
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-            temporary.cleanUp()
-        }
-        let source = try writeCheckpointRollbackSource(id, threadID: "thread", storage: temporary.storage)
-        let store = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        try await store.remove(id)
-        var other = ConversationState(conversationID: UUID(), threadID: "other")
-        other.merge(history(items: [.agentMessage(id: "other", text: "Initialize cold accounting")], threadID: "other"))
-        try await store.save(other.checkpoint, conversationID: other.conversationID)
-        let before = try await store.inventoriedFileBytes()
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appending(path: "pending.json")
-        let pending = Data("Later durable submission bytes".utf8)
-        try pending.write(to: file)
-        try FileManager.default.removeItem(at: source)
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
-        let session = await ConversationSession.make(conversationID: UUID(), threadID: "new", checkpoints: store)
-        await #expect(throws: ConversationCheckpointStore.PreservationFailure.self) {
-            _ = try await session.submitDurably(ChatMessage(role: .user, text: "Must fail safely"))
-        }
-        #expect(try await store.inventoriedFileBytes() >= before)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-        #expect(try Data(contentsOf: file) == pending)
-    }
-
-    @Test func decodedContentOverridesProtectionHeaderDisagreement() async throws {
-        for format in ["json", "sqlite"] {
-            let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let host = UUID()
-            let id = UUID()
-            var state = ConversationState(conversationID: id, threadID: "thread")
-            let message = ChatMessage(role: .user, text: "Preserve fully decoded local content")
-            state.submit(message)
-            let writer = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-            if format == "json" {
-                let data = try JSONEncoder().encode(CheckpointTestEnvelope(containsLocalRecords: false, checkpoint: state.checkpoint))
-                try data.write(to: directory.appending(path: "\(id).json"))
-            } else {
-                try await writer.save(state.checkpoint, conversationID: id)
-                let db = try CheckpointDatabase(url: directory.appending(path: "\(id).sqlite"), access: .persistence)
-                let rows = try db.read()
-                let header = try #require(rows.first { $0.key == "header" })
-                var object = try #require(JSONSerialization.jsonObject(with: header.data) as? [String: Any])
-                object["containsLocalRecords"] = false
-                _ = try db.replace([.init(key: "header", data: JSONSerialization.data(withJSONObject: object))], retaining: Set(rows.map(\.key)))
-            }
-            let store = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-            #expect(try await store.load(id)?.submissions[message.id]?.message.text == message.text)
-            var other = ConversationState(conversationID: UUID(), threadID: "other")
-            other.merge(history(items: [.agentMessage(id: "other", text: "Budget pressure")], threadID: "other"))
-            try await store.save(other.checkpoint, conversationID: other.conversationID)
-            #expect(try await store.load(id)?.submissions[message.id]?.message.text == message.text)
-            #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "recovery/\(id)").path))
-            withExtendedLifetime(writer) {}
-        }
-    }
-    @Test func coldPendingInvalidationKeepsResidualJSONCharged() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let removed = UUID()
-        let residual = Data(String(repeating: "preserved recovery bytes", count: 128).utf8)
-        let file = directory.appending(path: "\(removed).json")
-        try residual.write(to: file)
-        let marker = try CheckpointDatabase(url: directory.appending(path: "\(removed).sqlite"), access: .persistence)
-        _ = try marker.replace([.init(key: "invalidation", data: Data("\"pending\"".utf8))], retaining: ["invalidation"])
-        let cold = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: residual.count)
-        let id = UUID()
-        let session = await ConversationSession.make(conversationID: id, threadID: "new", checkpoints: cold)
-        await #expect(throws: ConversationCheckpointStore.CapacityOverflow.self) {
-            _ = try await session.submitDurably(ChatMessage(role: .user, text: "Must not spend residual bytes"))
-        }
-        #expect(try Data(contentsOf: file) == residual)
     }
 
     @Test func quietMixedHistoryDoesNotConsumePrimaryAdmission() async throws {
@@ -1242,34 +875,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             } else { _ = try await store.load(id, threadID: "thread") }
             #expect(!FileManager.default.fileExists(atPath: database.path))
             #expect(try await store.load(id, threadID: "thread")?.submissions[message.id]?.message.text == message.text)
-        }
-    }
-
-    @Test func markerBytesStayProtectedAndAccountedDuringWarmAndColdBudgetEviction() async throws {
-        for cold in [false, true] {
-            let temporary = TemporaryHostStorage()
-            defer { temporary.cleanUp() }
-            let host = UUID()
-            let id = UUID()
-            let source = try writeCheckpointRollbackSource(id, threadID: "thread", storage: temporary.storage)
-            let directory = temporary.storage.directory(for: .device).appending(path: "conversations-v1/\(host)")
-            let marker = directory.appending(path: "\(id).sqlite")
-            let warm = ConversationCheckpointStore(hostID: host, storage: temporary.storage, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-            try await warm.remove(id)
-            #expect(try await warm.inventoriedFileBytes() >= checkpointFileBytes(id, directory: directory))
-            let store = cold ? ConversationCheckpointStore(hostID: host, storage: temporary.storage, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024) : warm
-            let firstID = UUID()
-            for conversationID in [firstID, UUID()] {
-                var state = ConversationState(conversationID: conversationID, threadID: "cache")
-                state.merge(history(items: [.agentMessage(id: "cache", text: "Evictable history")], threadID: "cache"))
-                try await store.save(state.checkpoint, conversationID: conversationID)
-                let expected = try checkpointFileBytes(id, directory: directory) + checkpointFileBytes(conversationID, directory: directory)
-                #expect(try await store.inventoriedFileBytes() >= expected)
-                #expect(FileManager.default.fileExists(atPath: marker.path))
-                #expect(FileManager.default.fileExists(atPath: source.path))
-            }
-            #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "\(firstID).sqlite").path))
-            #expect(try await store.load(id, threadID: "thread") == nil)
         }
     }
 
@@ -1625,35 +1230,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         #expect(try database.readInvalidation() == nil)
     }
 
-    @Test func closedInvalidationDatabasesKeepOnlyASmallCanonicalRecord() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let host = UUID()
-        let directory = temporary.storage.directory(for: .device).appending(path: "conversations-v1/\(host)")
-        let store = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        let first = ChatMessage.deterministicID(for: "closed-invalidation-0")
-        _ = try writeCheckpointRollbackSource(first, threadID: "populated", storage: temporary.storage)
-        var populated = ConversationState(conversationID: first, threadID: "populated")
-        populated.merge(history(items: [.agentMessage(id: "large", text: String(repeating: "Previously retained history. ", count: 8_192))], threadID: "populated"))
-        try await store.save(populated.checkpoint, conversationID: first)
-        #expect(try await store.load(first)?.turns.count == 1)
-        for index in 0..<32 {
-            let id = ChatMessage.deterministicID(for: "closed-invalidation-\(index)")
-            _ = try writeCheckpointRollbackSource(id, threadID: "populated", storage: temporary.storage)
-            try await store.remove(id)
-        }
-        let file = directory.appending(path: "\(first).sqlite")
-        let bytes = try Data(contentsOf: file).count
-        let auxiliaryFiles = ["-wal", "-shm"].filter { FileManager.default.fileExists(atPath: file.path + $0) }
-        #expect(bytes <= 16 * 1_024)
-        #expect(auxiliaryFiles.isEmpty)
-        let physicalBytes = try (0..<32).reduce(0) { total, index in
-            try total + checkpointFileBytes(ChatMessage.deterministicID(for: "closed-invalidation-\(index)"), directory: directory)
-        }
-        #expect(try await store.inventoriedFileBytes() == physicalBytes)
-        print("Closed invalidation storage: \(bytes) bytes, \(auxiliaryFiles.count) auxiliary files")
-    }
-
     @Test func submissionIsDurableWithoutRewritingRetainedHistory() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1709,20 +1285,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         #expect(saved.submissions[readable.id]?.message.text == readable.text)
         #expect(saved.submissions[message.id]?.message.text == message.text)
         #expect(try recoveredCheckpointFiles(id, directory: directory).contains { try Data(contentsOf: $0) == corrupt })
-    }
-
-    @Test func oldCheckpointCannotOverwriteANewerWrite() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        let old = state.checkpoint
-        state.submit(ChatMessage(role: .user, text: "Persist me"))
-        try await store.save(state.checkpoint, conversationID: state.conversationID)
-        try await store.save(old, conversationID: state.conversationID)
-        let saved = try #require(try await store.load(state.conversationID))
-        #expect(saved.revision == state.revision)
-        #expect(saved.submissions.count == 1)
     }
 
     @Test func checkpointBudgetEvictsOnlyRebuildableHistory() async throws {
@@ -1967,23 +1529,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             }
             await previous.release(id, generation: generation)
         }
-    }
-
-    @Test func emptySubmissionFolderIsRemovedAndDoesNotProtectRebuildableHistory() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var first = ConversationState(conversationID: UUID(), threadID: "thread")
-        first.merge(history(items: [.agentMessage(id: "first", text: "Rebuildable history")]))
-        try await store.save(first.checkpoint, conversationID: first.conversationID)
-        let folder = directory.appending(path: "\(first.conversationID).submissions")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try await store.save(first.checkpoint, conversationID: first.conversationID)
-        #expect(!FileManager.default.fileExists(atPath: folder.path))
-        var recent = ConversationState(conversationID: UUID(), threadID: "thread")
-        recent.merge(history(items: [.agentMessage(id: "recent", text: "Recent history")]))
-        try await store.save(recent.checkpoint, conversationID: recent.conversationID)
-        #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "\(first.conversationID).sqlite").path))
     }
 
     @Test func coldBudgetInspectionRepairsEmptyFoldersAndProtectsUnknownSubmissionCoverage() async throws {

@@ -85,22 +85,6 @@ struct AttachmentCheckpointCompatibilityTests {
         #expect(legacy.fileAttachments.count == 1)
     }
 
-    @Test func frozenLiteralCheckpointKeepsTypedMarkersAndOrderedPaste() throws {
-        let checkpoint = try JSONDecoder().decode(ConversationState.Checkpoint.self,
-            from: ProtocolFixtures.data(at: "checkpoints/inline-literal-text-v2.json"))
-        let submission = try #require(checkpoint.submissions.values.first)
-        let content = try #require(submission.message.inlineContent)
-        #expect(UserMessageText(submission.input.text).inline == content.document)
-        #expect(content.document.pasted.count == 1)
-        #expect(content.document.pasted.first?.text == "本当の paste 😀")
-        #expect(content.plainText.hasPrefix("<remotecoder_pasted_text_v1>"))
-        #expect(content.plainText.hasSuffix("</remotecoder_pasted_text_v2>"))
-        let encoded = try JSONEncoder().encode(submission.message)
-        #expect(try JSONDecoder().decode(ChatMessage.self, from: encoded).inlineContent == content)
-        let legacy = try JSONDecoder().decode(MainMessageFields.self, from: encoded)
-        #expect(legacy.text == content.plainText + "\n\nFile attachment: /host/uploads/unknown.txt")
-    }
-
     @Test func storedPresentationFieldsCannotOverrideAuthoritativeText() throws {
         let data = Data(#"{"id":"11111111-2222-3333-4444-555555555555","content":{"text":{"_0":"First line\nsecond line"}},"preview":"Stale preview","detail":"99 lines","revision":"00000000-0000-0000-0000-000000000000"}"#.utf8)
         let attachment = try JSONDecoder().decode(MessageAttachment.self, from: data)

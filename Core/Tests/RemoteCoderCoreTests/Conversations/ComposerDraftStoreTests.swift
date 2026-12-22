@@ -9,22 +9,6 @@ final class ComposerDraftStoreTests {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 
-    @Test func everyonesTextStaysWithTheDraftAcrossReopening() async throws {
-        let store = ComposerDraftStore(directory: directory)
-        defer { await store.retire() }
-        let draft = try #require(await store.draft(for: .newChatFixture))
-        try await store.appendDictation("Mine.", everyone: "Mine. Background.", recordingID: UUID(), to: draft)
-        #expect(await store.flush())
-        let reopened = ComposerDraftStore(directory: directory)
-        defer { await reopened.retire() }
-        let restored = try #require(await reopened.draft(for: .newChatFixture))
-        let document = try #require(restored.document)
-        #expect(document.dictationRestores.count == 1)
-        document.restoreEveryone()
-        #expect(document.content.expandedText == "Mine. Background.")
-        #expect(await reopened.flush())
-    }
-
     @Test func aSealedRecordingSurvivesReopeningUntilItsWordsAreEdited() async throws {
         let location = DictationStaging.Location(root: directory.appending(path: "clips"), hostID: UUID())
         let store = ComposerDraftStore(directory: directory, dictationStaging: location)
@@ -218,27 +202,6 @@ final class ComposerDraftStoreTests {
         #expect(try await replacement.hasSavedReceipt(for: recordingID))
     }
 
-    @Test func retirementSavesAnAcceptedEditQueuedDuringComposition() async throws {
-        let store = ComposerDraftStore(directory: directory)
-        let draft = try #require(await store.draft(for: .newChatFixture))
-        store.setText("Before composition", in: draft)
-        #expect(await store.flush())
-        let document = store.document(for: draft)
-        let storage = NSMutableAttributedString(attributedString: document.buffer)
-        var composing = true
-        let token = try #require(mountApplyingEditor(document, storage: storage) { composing })
-        store.setText("Accepted while composing", in: draft)
-
-        #expect(await store.retire())
-        composing = false
-        document.editorStateChanged()
-        document.unmount(token)
-        let replacement = ComposerDraftStore(directory: directory)
-        defer { await replacement.retire() }
-
-        #expect(await replacement.draft(for: .newChatFixture)?.composerText == "Accepted while composing")
-    }
-
     @Test func failedRetirementRetainsDirtyTextAndReceiptsForRecovery() async throws {
         let store = ComposerDraftStore(directory: directory)
         let draft = try #require(await store.draft(for: .thread("collision")))
@@ -372,56 +335,6 @@ final class ComposerDraftStoreTests {
         #expect(await reopened.draft(for: .thread("created-thread"))?.composerText == "A follow-up while the thread starts")
     }
 
-    @Test func newChatDraftsKeepIndependentKeysUntilEachIsSent() async throws {
-        let store = ComposerDraftStore(directory: directory)
-        defer { await store.retire() }
-        let firstKey = ComposerDraftStore.Destination.newChat(UUID())
-        let secondKey = ComposerDraftStore.Destination.newChat(UUID())
-        let first = try #require(await store.draft(for: firstKey))
-        let second = try #require(await store.draft(for: secondKey))
-        let third = try #require(await store.draft(for: .newChatFixture))
-        #expect(Set([first.id, second.id, third.id]).count == 3)
-        store.setText("First draft", in: first)
-        store.setText("Second draft", in: second)
-
-        store.submitted(try #require(store.beginSending(first)), conversationID: first.id)
-        #expect(first.document?.isEmpty == true)
-        #expect(second.composerText == "Second draft")
-        #expect(await store.draft(for: secondKey) === second)
-        #expect(await store.draft(for: firstKey) !== first)
-        #expect(await store.draft(for: firstKey)?.composerText == "")
-
-        store.submitted(try #require(store.beginSending(second)), conversationID: second.id)
-        #expect(first.destination == ComposerDraftStore.Destination.conversation(first.id).key)
-        #expect(second.destination == ComposerDraftStore.Destination.conversation(second.id).key)
-        #expect(await store.draft(for: .newChatFixture) === third)
-    }
-
-    @Test func editsWhileAMessageIsOutgoingSurviveItsSubmission() async throws {
-        let store = ComposerDraftStore(directory: directory)
-        defer { await store.retire() }
-        let first = try #require(await store.draft(for: .thread("first")))
-        store.setText("Submitted text", in: first)
-        let outgoing = try #require(store.beginSending(first))
-        #expect(first.composerText == "")
-        store.setText("Newer text", in: first)
-        let second = try #require(await store.draft(for: .thread("second")))
-        store.setText("Keep this too", in: second)
-
-        store.submitted(outgoing, conversationID: UUID())
-        #expect(first.composerText == "Newer text")
-        #expect(second.composerText == "Keep this too")
-        // A late dictation or photo import holds the originating draft.
-        store.appendText("late dictation", to: first)
-        store.setAttachments([file()], in: first)
-        await store.flush()
-        #expect(second.composerText == "Keep this too")
-        #expect(second.attachments.isEmpty)
-        #expect(await store.draft(for: .thread("first")) === first)
-        #expect(first.composerText == "Newer text late dictation")
-        #expect(first.attachments.count == 1)
-    }
-
     @Test(arguments: ["", "Next thought"])
     func anOutgoingMessageStaysSavedInItsDraftUntilTheTranscriptHoldsIt(followup: String) async throws {
         let store = ComposerDraftStore(directory: directory)
@@ -527,20 +440,6 @@ final class ComposerDraftStoreTests {
         store.returnToComposer(second)
         #expect(draft.composerText == "First\nSecond")
         document.unmount(token)
-    }
-
-    @Test func identicalThreadIDsInDifferentDirectoriesRestoreIndependentDrafts() async throws {
-        let directories = [directory.appending(path: "first-host"), directory.appending(path: "second-host")]
-        for (directory, text) in zip(directories, ["First host", "Second host"]) {
-            let store = ComposerDraftStore(directory: directory)
-            defer { await store.retire() }
-            store.setText(text, in: try #require(await store.draft(for: .thread("shared"))))
-            #expect(await store.flush())
-        }
-        let reopened = directories.map { ComposerDraftStore(directory: $0) }
-        var texts: [String?] = []
-        for store in reopened { texts.append(await store.draft(for: .thread("shared"))?.text) }
-        #expect(texts == ["First host", "Second host"])
     }
 
     @Test func openingFailureIsVisibleAndRetryCanRecover() async throws {

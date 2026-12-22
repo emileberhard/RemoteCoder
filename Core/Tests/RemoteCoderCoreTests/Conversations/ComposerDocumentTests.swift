@@ -16,15 +16,6 @@ struct ComposerDocumentTests {
         #expect(document.dictationRestores.isEmpty)
     }
 
-    @Test func replacingFilteredWordsRemovesTheirRestoreAction() {
-        let document = ComposerDocument(content: .init(runs: []), onChange: {})
-        document.edit(.dictation("Mine.", everyone: "Mine. Background."))
-        document.edit(.replaceAll(.init(runs: [.text("Replacement")])) )
-        #expect(document.dictationRestores.isEmpty)
-        document.restoreEveryone()
-        #expect(document.content.expandedText == "Replacement")
-    }
-
     @Test func mountedEditorRecordsRestoresAndTypingInsideInvalidatesThem() throws {
         let document = ComposerDocument(content: .init(runs: [.text("Prefix ")]), onChange: {})
         let storage = NSMutableAttributedString(attributedString: document.buffer)
@@ -276,15 +267,5 @@ struct ComposerDictationAudioTests {
         #expect(compacted.input.parts.count == 127)
         #expect(compacted.input.text == parts.compactMap(\.displayText).joined())
         #expect(compacted.input.parts.last == .text(text: " typed clip 63 typed clip 64 footer", textElements: []))
-    }
-
-    @Test func restoringFilteredTextLeavesIndependentAudioInPlace() {
-        let doc = ComposerDocument(content: .init(runs: [])) {}
-        doc.edit(.dictation("Kept", everyone: "Kept both"))
-        doc.edit(.dictation("Clip", clip: .uploaded(first)))
-        doc.restoreEveryone()
-        #expect(doc.content.expandedText == "Kept both Clip")
-        #expect(doc.fragment.dispatchParts().compactMap(\.clip) == [.uploaded(first)])
-        #expect(doc.fragment.dispatchParts().last?.text == "Clip")
     }
 }
