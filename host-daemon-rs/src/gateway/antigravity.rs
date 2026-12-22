@@ -220,7 +220,7 @@ impl Gateway {
                 message["params"]["turn"]["id"].as_str(),
             )
         {
-            self.device_tools.turn_ended(thread, turn);
+            self.end_turn_tools(&crate::turns::TurnKey::new(thread, turn));
         }
         self.jobs.notify_provider_event(&message);
         if message["method"] == "antigravity/status/changed" {

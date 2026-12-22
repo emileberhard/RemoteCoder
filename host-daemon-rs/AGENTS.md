@@ -41,6 +41,7 @@ surface:
 | History reads, native pages, `daemon/activeTurns` (read-only) | `just gateway-e2e-reads`, optionally `e2e_thread=<id>` |
 | Owned read burst, exact query cancellation and ready capability (isolated gateway) | `just gateway-e2e-query-admission-isolated /absolute/gateway/binary` |
 | Disconnect observation of a >32 MiB Codex history in legacy and paginated modes: bounded observer resume, one registry dispatch and result, exact completion (isolated gateway, deterministic Codex model) | `just gateway-e2e-large-history-observer-isolated /absolute/gateway/binary /absolute/runtime/package` |
+| Live commands and trying a visual: complete output for a late reader, exit codes, time limit, a stalled reader beside chat reads, Stop of the process group, planned restart; a passing, failing, throwing and refused try (isolated gateway, deterministic Codex model) | `just gateway-e2e-live-visuals-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Delegated jobs: Codex and Claude children spawned from a parent's tool process, results, parent callbacks, Stop, restart recovery and same-ID retry (isolated gateway, deterministic Codex model, host router for Claude) | `just gateway-e2e-delegated-jobs-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Fleet Live Activity: merged peer reports, exact rows, unavailable versus empty, End only when every declared host is current and empty, member and coordinator restarts, local-only legacy tokens (three isolated gateways, stub broker, deterministic Codex model) | `just gateway-e2e-fleet-live-activity-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | First-party-first new conversation admission and last-resort effort clamping (isolated gateway, host router; logged-out Codex xhigh runs on Opus, then unavailable Claude forces Argon high, including a resumed Fast request) | `just gateway-e2e-provider-fallback-isolated /absolute/gateway/binary` |
@@ -173,6 +174,11 @@ blocks startup or provider journal retirement.
   descendant revocation; no shared capability authorizes ordinary HTTP,
   WebSocket, speech or peer operations (`docs/owned-operations.md`).
   Token values never appear in logs or source.
+- `POST /commands/live` streams one command's output for a visual
+  (`src/gateway/live_commands.rs`). The HTTP connection owns the command and its
+  private Codex connection; never share either or add a queue between them,
+  because a slow reader must slow only its own command.
+  [Live commands](../docs/html-visuals.md#live-commands) owns the frames.
 - With `RC_CODEX_GATEWAY_LAN_PORT` set, every route is also served over pinned
   TLS 1.3 and published as `lanEndpoint`. It binds dual-stack on every platform and advertises the host's `.local` name. Linux requires loopback plaintext ingress, and its operator network policy admits the TLS port only from the home LAN and tailnet interfaces and blocks container access. The endpoint is published in the
   authorized `/health`. The app's `GatewayRoutes` tries it first on Wi-Fi or Ethernet
@@ -1567,7 +1573,8 @@ steers into an already running turn joins that turn's routing.
   - **Antigravity:** the provider saves the exact accepted turn and native
     session in its conversation store. The replacement continues it after the
     listener opens, as described in *Antigravity provider*.
-  - Launchd's 60 s stop deadline is the outer ceiling.
+  - Launchd's 60 s stop deadline is the outer ceiling. Once capture is done, a
+    client that stopped reading its response holds the exit for at most 5 s.
   - While shutting down, the gateway sends no completion push for an
     `interrupted` turn, because the replacement resumes it. A dynamic-tool or
     approval request issued during the gap has no client to answer it.

@@ -193,6 +193,9 @@ struct VisualViewerPage: View {
             instance.setMicrophoneVisibility(visible)
         }
         .onDisappear { instance.setMicrophoneVisibility(false) }
+        .onChange(of: scenePhase == .background) { _, hidden in
+            instance.channel?.commands.isPaused = hidden
+        }
         .task(id: theme == nil ? nil : instance.microphoneRevision) {
             guard let layoutKey else { return }
             let row = VisualRow(title: visual.title, turnID: nil, version: version, placement: .latest)
@@ -212,6 +215,7 @@ struct VisualViewerPage: View {
                 case .error(let message): issues.record(message, row: row)
                 }
             }
+            channel.commands.isPaused = scenePhase == .background
             let documents = screen.htmlVisualDocuments
             await screen.htmlVisualRenderer.run(instance, reference: version.reference, key: layoutKey,
                 document: { try await documents.document(version.reference) }, channel: channel, dialogs: dialogs,

@@ -161,15 +161,15 @@ describe("visual page commands", () => {
   test("resolve relative directories against the thread and cap the output", async () => {
     const { pages, calls } = harness({ cwd: "/work/repo" });
     const page = pages.open(visual, () => {});
-    expect(await page.run({ argv: ["ls"], cwd: "../other/./x", timeoutMs: 500 })).toEqual({
+    expect(await page.run({ argv: ["ls"], cwd: "../other/./x", timeoutMs: 999_999 })).toEqual({
       exitCode: 0,
       stdout: "out",
       stderr: "",
     });
     expect(calls[0]).toEqual({
       method: "command/exec",
-      params: { command: ["ls"], cwd: "/work/other/x", timeoutMs: 500, outputBytesCap: 1048576 },
-      timeout: 5500,
+      params: { command: ["ls"], cwd: "/work/other/x", timeoutMs: 120_000, outputBytesCap: 1048576 },
+      timeout: 125_000,
     });
   });
 
@@ -193,7 +193,7 @@ describe("visual page requests", () => {
     });
     expect(visualRequest({ id: 2, kind: "run", argv: ["ls"], timeoutMs: 999_999 })).toEqual({
       id: 2,
-      request: { kind: "run", argv: ["ls"], timeoutMs: 120_000 },
+      request: { kind: "run", argv: ["ls"], timeoutMs: 999_999 },
     });
     expect(visualRequest({ id: 3, kind: "run", argv: [""] })).toEqual({
       id: 3,

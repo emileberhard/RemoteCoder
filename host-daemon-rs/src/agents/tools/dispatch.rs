@@ -238,10 +238,12 @@ impl ToolCall {
         gateway: &Gateway,
         caller: &Caller,
     ) -> ToolOutcome {
-        let mut audit = published.audit;
+        let mut audit = published.audit.clone();
         let mut lines = Vec::new();
         let mut state_file = None;
-        if let (Some(store), Some(thread)) = (&gateway.visual_state, &caller.thread_id) {
+        if let (Some(store), Some(thread)) =
+            (&gateway.visual_state, &gateway.visual_conversation(caller))
+        {
             match store.record_publication(thread, &published.title).await {
                 Ok(publication) => {
                     let title = json!(published.title);
@@ -292,22 +294,8 @@ impl ToolCall {
                 path.display()
             ));
         }
-        let state = match (state_file, &caller.thread_id) {
-            (Some(path), _) => Ok(Some(path)),
-            (None, Some(thread)) => gateway
-                .read_visual_state(thread, &published.title)
-                .await
-                .map(|value| value.json.map(|_| value.path))
-                .map_err(|_| ()),
-            (None, None) => Err(()),
-        };
-        let image = match crate::storage::visual_preview::render(
-            &published.hash,
-            &published.bytes,
-            state,
-        )
-        .await
-        {
+        let state = gateway.saved_visual_state(caller, &published.title).await;
+        let image = match crate::storage::visual_preview::render(&published, state).await {
             Ok(preview) => {
                 audit["preview"] = preview.audit;
                 lines.push(preview.summary);
@@ -335,14 +323,66 @@ impl ToolCall {
         }
     }
 
+    async fn publish(
+        visual: crate::storage::visuals::PublishVisual,
+        gateway: &Arc<Gateway>,
+        caller: &Caller,
+    ) -> ToolOutcome {
+        let script = visual.script().map(str::to_owned);
+        let turn_end = gateway.turn_end(caller);
+        let published = match visual.publish().await {
+            Ok(published) => published,
+            Err(error) => {
+                return ToolOutcome::error(format!("Could not publish visual: {error}"))
+                    .with_detail(error.audit());
+            }
+        };
+        let Some(script) = script else {
+            return Self::previewed(published, gateway, caller).await;
+        };
+        let started = Instant::now();
+        let attempt = gateway
+            .try_visual(caller, &published, &script, turn_end)
+            .await;
+        let audit = json!({
+            "passed": attempt.failure.is_none(),
+            "ms": started.elapsed().as_millis() as u64,
+            "shots": attempt.shots.len(),
+        });
+        let (mut outcome, text) = match &attempt.failure {
+            None => (
+                Self::previewed(published, gateway, caller).await,
+                format!("Your try passed.{}", attempt.log),
+            ),
+            Some(failure) => (
+                ToolOutcome {
+                    content: Vec::new(),
+                    is_error: true,
+                    detail: Some(json!({})),
+                },
+                format!(
+                    "Not published, because the try failed: {failure}{}\nThe user sees no change. Commands logged as ran may have taken effect. Fix the page or the script and publish again.",
+                    attempt.log
+                ),
+            ),
+        };
+        outcome.content.push(ToolContent::Text { text });
+        outcome
+            .content
+            .extend(attempt.shots.into_iter().map(|base64| ToolContent::Image {
+                mime_type: "image/jpeg".into(),
+                base64,
+            }));
+        if let Some(detail) = &mut outcome.detail {
+            detail["try"] = audit;
+        }
+        outcome
+    }
+
     async fn run(self, gateway: &Arc<Gateway>, caller: &Caller) -> ToolOutcome {
         match self {
             ToolCall::CompactContext => gateway.request_context_compaction(caller).await,
-            ToolCall::PublishVisual(visual) => match visual.publish().await {
-                Ok(published) => Self::previewed(published, gateway, caller).await,
-                Err(error) => ToolOutcome::error(format!("Could not publish visual: {error}"))
-                    .with_detail(error.audit()),
-            },
+            ToolCall::PublishVisual(visual) => Self::publish(visual, gateway, caller).await,
             ToolCall::TakePhoto(photo) => gateway.invoke_device_photo(caller, photo).await,
             ToolCall::RequestCall(request) => {
                 Self::status(gateway.request_agent_call(caller, request).await)

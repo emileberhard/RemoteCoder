@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::Result;
 use axum::Json;
 use axum::body::Bytes;
@@ -177,30 +175,12 @@ pub(super) async fn ws(
                 antigravity_routes,
             );
             tokio::pin!(connection);
-            if matches!(
-                grant,
-                crate::auth::installation_credentials::Grant::Operator
-            ) {
-                connection.await;
-                return;
+            tokio::select! {
+                _ = &mut connection => return,
+                () = state.installation_credentials.revoked(&grant) => {}
             }
-            loop {
-                tokio::select! {
-                    _ = &mut connection => return,
-                    _ = tokio::time::sleep(Duration::from_secs(5)) => {},
-                }
-                match state.installation_credentials.is_valid(&grant).await {
-                    Ok(true) => {}
-                    result => {
-                        if let Err(error) = result {
-                            warn!(%error, "credential lease unavailable");
-                        }
-                        cancelled.cancel();
-                        connection.await;
-                        return;
-                    }
-                }
-            }
+            cancelled.cancel();
+            connection.await;
         })
         .into_response()
 }

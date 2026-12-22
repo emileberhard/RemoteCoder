@@ -1,8 +1,11 @@
+export type VisualCommand = Readonly<{ argv: readonly string[]; cwd?: string; timeoutMs?: number }>;
 export type VisualRequest = Readonly<
   | { kind: "send"; text: string }
   | { kind: "load" }
   | { kind: "save"; json: string }
-  | { kind: "run"; argv: string[]; cwd?: string; timeoutMs: number }
+  | ({ kind: "run" } & VisualCommand)
+  | ({ kind: "start"; live: number } & VisualCommand)
+  | { kind: "read" | "stop"; live: number }
   | { kind: "error"; message: string }
   | { kind: "pin"; label: string; selector: string }
   | { kind: "unpin"; selector: string }
@@ -14,7 +17,6 @@ const encoder = new TextEncoder();
 const maximumSendBytes = 16 * 1024;
 const maximumStateBytes = 256 * 1024;
 const maximumErrorBytes = 500;
-const maximumTimeout = 120_000;
 const maximumSelectorBytes = 2048;
 
 export function visualRequest(value: unknown): ParsedVisualRequest | undefined {
@@ -42,21 +44,18 @@ function request(message: Record<string, unknown>): VisualRequest | string {
       if (encoder.encode(json).length > maximumStateBytes) return "Visual state exceeds 256 KiB.";
       return { kind: "save", json };
     }
-    case "run": {
-      const argv = message.argv;
-      if (!Array.isArray(argv) || !argv.every((part) => typeof part === "string") || !argv[0])
-        return "run requires an array of strings with a non-empty command.";
-      const cwd = message.cwd;
-      if (cwd != null && typeof cwd !== "string") return "run cwd must be a string.";
-      const timeout = message.timeoutMs;
-      if (timeout != null && (typeof timeout !== "number" || !Number.isFinite(timeout)))
-        return "run timeoutMs must be a finite number.";
-      return {
-        kind: "run",
-        argv,
-        ...(typeof cwd === "string" ? { cwd } : {}),
-        timeoutMs: Math.max(1, Math.min(timeout ?? maximumTimeout, maximumTimeout)),
-      };
+    case "run":
+    case "start": {
+      const command = visualCommand(message);
+      if (typeof command === "string") return command;
+      if (message.kind === "run") return { kind: "run", ...command };
+      const live = liveId(message);
+      return live === undefined ? "Unauthorized visual message." : { kind: "start", live, ...command };
+    }
+    case "read":
+    case "stop": {
+      const live = liveId(message);
+      return live === undefined ? "Unauthorized visual message." : { kind: message.kind, live };
     }
     case "error":
       return { kind: "error", message: truncated(String(message.message ?? "")) };
@@ -85,6 +84,24 @@ function request(message: Record<string, unknown>): VisualRequest | string {
     default:
       return "Unauthorized visual message.";
   }
+}
+
+function visualCommand(message: Record<string, unknown>): VisualCommand | string {
+  const { argv, cwd, timeoutMs } = message;
+  if (!Array.isArray(argv) || !argv.every((part) => typeof part === "string") || !argv[0])
+    return "run requires an array of strings with a non-empty command.";
+  if (cwd != null && typeof cwd !== "string") return "run cwd must be a string.";
+  if (timeoutMs != null && (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)))
+    return "run timeoutMs must be a finite number.";
+  return {
+    argv,
+    ...(typeof cwd === "string" ? { cwd } : {}),
+    ...(typeof timeoutMs === "number" ? { timeoutMs: Math.max(1, Math.round(timeoutMs)) } : {}),
+  };
+}
+
+function liveId(message: Record<string, unknown>) {
+  return typeof message.live === "number" && Number.isSafeInteger(message.live) ? message.live : undefined;
 }
 
 function truncated(text: string) {

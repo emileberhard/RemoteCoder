@@ -51,6 +51,8 @@ One line per term, with the type that owns it and the document that holds its co
 | Tool media | An image or PDF a tool call delivered to the agent, kept as a host file and shown as a viewed-media row | `ToolMediaStore`, `ViewedMedia` | [Remote files](remote-files.md#inline-images) |
 | Visual | A named HTML object in one conversation, with versions from publication history and state on its gateway | `VisualCatalog`, `storage::visual_state` | [HTML visuals](html-visuals.md) |
 | Visuals pill | The capsule above the composer that counts the conversation's loaded visuals and opens their list | `VisualsPill`, `VisualList`, `VisualCatalog.isComplete` | [HTML visuals](html-visuals.md#visuals-list) |
+| Live command | A command a visual runs whose output streams in and which ends with its page | `LiveCommand`, `gateway::live_commands` | [HTML visuals](html-visuals.md#live-commands) |
+| Try | The agent's script that uses a visual before it is published; a failed try publishes nothing | `VisualTry`, `Gateway::try_visual` | [HTML visuals](html-visuals.md#trying-a-page) |
 | Visual context | Facts about a touched visual carried in the user's message | `VisualContext`, `VisualTouches` | [HTML visuals](html-visuals.md#message-context) |
 | Verified visual document | The immutable local HTML copy bound to a physical host and digest, reusable offline | `HTMLVisualDocumentStore`, `HTMLVisualDocumentCache` | [HTML visuals](html-visuals.md#document-ownership-and-offline-reads) |
 | Visual page admission | The app-wide bounded live-page and waiting-request ownership, including interaction pins | `HTMLVisualRenderer`, `HTMLVisualPageAdmission` | [HTML visuals](html-visuals.md#visibility-interaction-and-cached-geometry) |

@@ -24,7 +24,7 @@ const baseStyle = `<style>:root{color-scheme:var(--rc-color-scheme,light);font-f
 const prelude = `${baseStyle}<script>(()=>{const root=document.documentElement;const themeStyle=document.createElement("style");document.head.append(themeStyle);const variables={};const apply=(theme)=>{if(!theme||typeof theme!=="object")return;for(const[name,value]of Object.entries(theme))if(${themeName}.test(name)&&typeof value==="string"&&!${themeValueForbidden}.test(value))variables[name]=value;themeStyle.textContent=":root{"+Object.entries(variables).map(([name,value])=>name+":"+value).join(";")+"}"};try{apply(JSON.parse(new URLSearchParams(location.search).get("theme")??"{}"))}catch{}root.style.setProperty("overflow-x","clip","important");const margin=Number(new URLSearchParams(location.search).get("margin"));if(margin>0&&margin<=64)root.style.setProperty("padding-inline",margin+"px","important");addEventListener("message",(event)=>{if(event.source===parent)apply(event.data?.rcVisualTheme)});let last=0;const report=()=>{const height=Math.ceil(Math.max(root.getBoundingClientRect().height,document.body?.scrollHeight??0));if(height!==last){last=height;parent.postMessage({rcVisualHeight:height},"*")}};const resize=new ResizeObserver(report);resize.observe(root);document.addEventListener("DOMContentLoaded",()=>{if(document.body)resize.observe(document.body);report()});addEventListener("load",report);document.addEventListener("click",(event)=>{const link=event.target instanceof Element?event.target.closest("a[href]"):null;if(!link||event.defaultPrevented)return;const href=link.getAttribute("href")??"";if(href.startsWith("#")){if(document.baseURI!==location.href){event.preventDefault();location.hash=href}return}let url;try{url=new URL(href,location.href)}catch{return}if(!["https:","http:","mailto:"].includes(url.protocol))return;event.preventDefault();open(url.href,"_blank","noopener,noreferrer")})})();</script>`;
 
 const bridge = `<script>(()=>{
-let port,sequence=0,gesture=-Infinity,sending=false,saveTimer,nextSave,lastPost=-Infinity,loading,running=0;
+let port,sequence=0,gesture=-Infinity,sending=false,saveTimer,nextSave,lastPost=-Infinity,loading,running=0,commands=0;
 const pending=new Map(),queued=[],encoder=new TextEncoder();
 const activates={pointerdown:(event)=>event.pointerType==="mouse",click:()=>true,keydown:(event)=>event.key!=="Escape"};
 for(const[type,counts]of Object.entries(activates))addEventListener(type,(event)=>{if(event.isTrusted&&counts(event))gesture=performance.now()},true);
@@ -35,11 +35,29 @@ addEventListener("message",(event)=>{if(port||event.source!==parent||event.data?
 parent.postMessage({rcVisualReady:true},"*");
 const post=()=>{clearTimeout(saveTimer);const save=nextSave;if(!save)return;nextSave=undefined;lastPost=performance.now();request("save",{json:save.json}).then(()=>save.waiters.forEach((waiter)=>waiter.resolve()),(error)=>save.waiters.forEach((waiter)=>waiter.reject(error)))};
 const save=(value)=>{let json;try{json=JSON.stringify(value)}catch(error){return Promise.reject(error)}if(typeof json!=="string")return Promise.reject(new TypeError("save requires a JSON value."));if(encoder.encode(json).length>262144)return Promise.reject(new Error("Visual state exceeds 256 KiB."));return new Promise((resolve,reject)=>{if(!nextSave)nextSave={json,waiters:[]};nextSave.json=json;nextSave.waiters.push({resolve,reject});clearTimeout(saveTimer);saveTimer=setTimeout(post,Math.max(0,50-(performance.now()-lastPost)))})};
+const expected=new WeakSet();
+const live=async(argv,{cwd,timeoutMs,onText,onBytes,signal})=>{
+for(const callback of[onText,onBytes])if(callback!=null&&typeof callback!=="function")throw new TypeError("onText and onBytes must be functions.");
+if(onText&&onBytes)throw new TypeError("run takes onText or onBytes, not both.");
+signal?.throwIfAborted();
+const id=++commands,collecting=!onText&&!onBytes,collected={stdout:"",stderr:""},room={stdout:1048576,stderr:1048576},decoders={stdout:new TextDecoder(),stderr:new TextDecoder()};
+const deliver=onText??((text,stream)=>{collected[stream]+=text});
+const follow=async()=>{await request("start",{live:id,argv,cwd,timeoutMs:collecting?Math.min(timeoutMs??120000,120000):timeoutMs});
+for(;;){signal?.throwIfAborted();const event=await request("read",{live:id});signal?.throwIfAborted();
+if(event.stopped){const left=new DOMException("The command stopped because this page left the screen.","AbortError");expected.add(left);throw left}
+if(event.stream===undefined){if(!onBytes)for(const stream of["stdout","stderr"]){const rest=decoders[stream].decode();if(rest)await deliver(rest,stream)}return{exitCode:event.exitCode,...collected}}
+let bytes=event.data;if(onBytes){await onBytes(bytes,event.stream);continue}
+if(collecting){bytes=bytes.subarray(0,room[event.stream]);room[event.stream]-=bytes.length}
+const text=decoders[event.stream].decode(bytes,{stream:true});if(text)await deliver(text,event.stream)}};
+const aborted=Promise.withResolvers();
+const abort=()=>{if(signal.reason instanceof Object)expected.add(signal.reason);aborted.reject(signal.reason)};signal?.addEventListener("abort",abort,{once:true});
+try{return await Promise.race([aborted.promise,follow()])}finally{signal?.removeEventListener("abort",abort);request("stop",{live:id}).catch(()=>{})}};
 Object.defineProperty(window,"remotecoder",{value:Object.freeze({
 async send(text){if(typeof text!=="string"||!text.trim()||encoder.encode(text).length>16384)throw new TypeError("send requires non-empty text of at most 16 KiB.");if(performance.now()-gesture>5000)throw new Error("Sending needs a tap.");if(sending)throw new Error("This visual is still sending a message.");gesture=-Infinity;sending=true;try{post();await request("send",{text})}finally{sending=false}},
 load:()=>loading??=request("load").then((json)=>json===null?null:JSON.parse(json)).finally(()=>{loading=undefined}),
 save,
-async run(argv,options={}){if(running>=4)throw new Error("This page already has four commands running.");running++;try{const timeoutMs=options?.timeoutMs;if(timeoutMs!=null&&!Number.isFinite(timeoutMs))throw new TypeError("run timeoutMs must be a finite number.");return await request("run",{argv,cwd:options?.cwd,timeoutMs})}finally{running--}},
+async run(argv,options={}){if(running>=4)throw new Error("This page already has four commands running.");running++;try{const timeoutMs=options?.timeoutMs;if(timeoutMs!=null&&!Number.isFinite(timeoutMs))throw new TypeError("run timeoutMs must be a finite number.");if(options?.onText!=null||options?.onBytes!=null||options?.signal!=null)return await live(argv,options);return await request("run",{argv,cwd:options?.cwd,timeoutMs})}finally{running--}},
+live:true,
 sent:null})});
 addEventListener("pagehide",()=>post());
 document.addEventListener("visibilitychange",()=>{if(document.hidden)post()});
@@ -55,7 +73,7 @@ document.addEventListener("focusin",(event)=>type(takesText(event.target)),true)
 document.addEventListener("focusout",()=>queueMicrotask(()=>type(document.hasFocus()&&takesText(document.activeElement))),true);
 addEventListener("blur",()=>type(false));
 addEventListener("error",(event)=>{if(event.message)reportError(event.message)});
-addEventListener("unhandledrejection",(event)=>reportError(event.reason));
+addEventListener("unhandledrejection",(event)=>{if(expected.has(event.reason))event.preventDefault();else reportError(event.reason)});
 let point=false,pins=[];const layer=document.createElement("div");layer.style.cssText="position:absolute;left:0;top:0;width:0;height:0;z-index:2147483647";
 const draw=()=>{layer.replaceChildren();if(!point||!pins.length){layer.remove();return}if(!layer.isConnected)(document.body??document.documentElement).append(layer);for(const pin of pins){if(!pin||typeof pin.selector!=="string"||!Number.isInteger(pin.n))continue;let target=null;try{target=document.querySelector(pin.selector)}catch{}if(!target||layer.contains(target))continue;const bounds=target.getBoundingClientRect();const marker=document.createElement("button");marker.type="button";marker.dataset.rcPin=pin.selector;marker.textContent=String(pin.n);marker.setAttribute("aria-label","Remove pin "+pin.n);marker.style.cssText="position:absolute;width:24px;height:24px;margin:-12px 0 0 -12px;padding:0;border:2px solid var(--rc-background,#fff);border-radius:12px;background:var(--rc-accent,#0a84ff);color:#fff;font:600 12px/20px system-ui,sans-serif;text-align:center;cursor:pointer;box-shadow:0 1px 4px rgb(0 0 0/.35)";marker.style.left=Math.round(bounds.left+scrollX+Math.min(bounds.width/2,24))+"px";marker.style.top=Math.round(bounds.top+scrollY+Math.min(bounds.height/2,24))+"px";layer.append(marker)}};
 new ResizeObserver(()=>{if(point)draw()}).observe(document.documentElement);
