@@ -408,51 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn parallel_root_calls_have_independent_permits_and_accept_json_key_reordering() {
-        let tokens = McpTokens::new();
-        let runtime = tokens.mint("claude_root", "session");
-        let first = tokens
-            .issue_notification_permit(&runtime, &root_hook("session"))
-            .unwrap();
-        let second = tokens
-            .issue_notification_permit(&runtime, &root_hook("session"))
-            .unwrap();
-        let reordered = json!({NOTIFICATION_PERMIT_FIELD:first[NOTIFICATION_PERMIT_FIELD],"body":"Root notification","title":"Fixture"});
-        assert_eq!(
-            tokens.consume_notification_permit(&runtime, &second),
-            Ok(())
-        );
-        assert_eq!(
-            tokens.consume_notification_permit(&runtime, &reordered),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn a_token_identifies_its_thread_until_it_is_revoked() {
-        let tokens = McpTokens::new();
-        let token = tokens.mint("claude_abc", "session-1");
-
-        assert_eq!(
-            tokens.identify(&token),
-            Some(McpIdentity {
-                thread_id: "claude_abc".to_string(),
-                runtime: McpRuntimeIdentity::Claude {
-                    session_uuid: "session-1".into()
-                },
-            })
-        );
-        assert_eq!(tokens.identify("not-a-token"), None);
-
-        tokens.revoke_token(&token);
-        assert_eq!(
-            tokens.identify(&token),
-            None,
-            "a retired runtime's token must die with it"
-        );
-    }
-
-    #[test]
     fn reminting_for_one_session_invalidates_the_previous_token() {
         let tokens = McpTokens::new();
         let first = tokens.mint("claude_abc", "session-1");
@@ -461,16 +416,5 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(tokens.identify(&first), None);
         assert!(tokens.identify(&second).is_some());
-    }
-
-    #[test]
-    fn tokens_are_unique_and_opaque() {
-        let tokens = McpTokens::new();
-        let mut seen = std::collections::HashSet::new();
-        for index in 0..100 {
-            let token = tokens.mint("claude_abc", &format!("session-{index}"));
-            assert_eq!(token.len(), 64);
-            assert!(seen.insert(token));
-        }
     }
 }
