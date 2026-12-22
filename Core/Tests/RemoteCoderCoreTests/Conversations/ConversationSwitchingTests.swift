@@ -119,7 +119,7 @@ struct ConversationSwitchingTests {
 
     @Test func theFirstTurnAfterAChangeCarriesItsHarnessAndCoverageLiveAndInHistory() throws {
         let change = TurnSwitch(provider: .codex, model: "rcjob-mock", revision: 5, coverage: .partial)
-        guard case .turnStarted(_, let live) = try notification(#"""
+        guard case .turnStarted(_, _, let live) = try notification(#"""
         {"method":"turn/started","params":{"threadId":"chat-1","turn":{"id":"turn-2","items":[],"status":"inProgress","rcSwitch":{"provider":"codex","model":"rcjob-mock","revision":5,"coverage":"partial"}}}}
         """#) else {
             Issue.record("Expected turn/started"); return

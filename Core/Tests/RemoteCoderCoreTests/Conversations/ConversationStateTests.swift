@@ -579,6 +579,8 @@ struct ConversationStateTests: ConversationHistoryFixtures {
             "id": .string("failed"), "status": .string("failed"), "error": .object(["message": .string("Quota exhausted")])])]),
             method: "turn/completed"))
         state.apply(try lifecycle("turn/started", turnID: "empty", status: "inProgress"))
+        state.apply(try itemEvent("item/completed", .userMessage(id: "ask", content: [.text(text: "Go", textElements: [])]),
+            turnID: "empty", ordinal: 0))
         state.apply(try lifecycle("turn/completed", turnID: "empty", status: "completed"))
         state.apply(try lifecycle("turn/started", turnID: "answered", status: "inProgress"))
         state.apply(try itemEvent("item/completed", .agentMessage(id: "answer", text: "Done"), turnID: "answered", ordinal: 1))
@@ -1023,6 +1025,8 @@ struct ConversationStateTests: ConversationHistoryFixtures {
     @Test func aFarBackWindowShowsNoOutcomeForALiveTurnOutsideIt() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.apply(try lifecycle("turn/started", turnID: "empty", status: "inProgress"))
+        state.apply(try itemEvent("item/completed", .userMessage(id: "ask", content: [.text(text: "Go", textElements: [])]),
+            turnID: "empty", ordinal: 0))
         state.apply(try lifecycle("turn/completed", turnID: "empty", status: "completed"))
         func outcomes(_ state: ConversationState) -> [String] {
             ConversationProjection.project(state).items.compactMap { if case .turnOutcome(let outcome) = $0 { outcome.turnID } else { nil } }

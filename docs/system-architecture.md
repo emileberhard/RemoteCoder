@@ -1998,10 +1998,13 @@ providers. It reads fifty items per page through descending
 `thread/turns/list` with `itemsView: notLoaded` until every turn in the window
 has its metadata. The window holds one older and one newer cursor: a page's
 `nextCursor` continues past its last entry and its `backwardsCursor` reverses
-from its first. An absent `startedAtOrdinal` (Claude) keeps page order. Turns
-are ordered by their earliest item ordinal, whichever of live events, replay,
-pages or a checkpoint delivered them. The
-oldest turn may be partial and shows only the entries the window covers.
+from its first. An absent `startedAtOrdinal` (Claude) keeps page order.
+The window's turns keep the window's order. Every other turn goes where the
+gateway's `startedAt` puts it, whichever of live events, replay or a checkpoint
+delivered it, and one older than the window is not shown. The
+oldest turn may be partial and shows only the entries the window covers. A turn
+reports that it finished without a reply only when the client holds at least one
+of its items and neither edge of the window cuts it.
 Steering, intermediate commentary and async questions appear only where their
 paged entries place them. The transcript demands older history when the top
 edge row becomes visible, or when a reader inside the runway has less than one
