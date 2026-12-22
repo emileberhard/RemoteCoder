@@ -60,7 +60,7 @@ struct HTMLVisualFixture: View {
                 if let source = fixture.source {
                     ZStack(alignment: .topLeading) {
                         HTMLVisualPreparationHost()
-                        ChatTranscriptView(items: fixture.items, readingPosition: fixture.readingPosition,
+                        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition,
                             rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope,
                             retainedSurfaces: nil, renderedMessages: fixture.renderedMessages,
                             forkBoundaries: [:], editBases: [:], scrollToRow: fixture.request,

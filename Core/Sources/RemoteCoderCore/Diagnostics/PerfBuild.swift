@@ -77,10 +77,12 @@ enum PerfBuild {
     struct Variant: Sendable {
         var disabled: Set<String>
         var mountCap: Int?
+        var keptChats: Int?
     }
 
     nonisolated static var disabled: Set<String> { variant.withLock { $0.disabled } }
     nonisolated static var mountCap: Int? { variant.withLock { $0.mountCap } }
+    nonisolated static var keptChats: Int? { variant.withLock { $0.keptChats } }
     private static let variant = Mutex(launchVariant)
 
     /// Switches variants inside one launch: `mountCap=16,reveal`, or empty for the launch variant.
@@ -88,6 +90,7 @@ enum PerfBuild {
         var next = launchVariant
         for part in arm.split(separator: ",") {
             if part.hasPrefix("mountCap=") { next.mountCap = Int(part.dropFirst("mountCap=".count)) }
+            else if part.hasPrefix("keptChats=") { next.keptChats = Int(part.dropFirst("keptChats=".count)) }
             else { next.disabled.insert(String(part)) }
         }
         variant.withLock { $0 = next }

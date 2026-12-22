@@ -183,7 +183,7 @@ struct TranscriptScrollTests {
         let splitSection = TranscriptRow.content(.historyEdge(HistoryEdge(kind: .reload(turnID: "turn"), cursor: nil)))
         #expect(TranscriptRow.completeStart(firstMessageID: firstID,
             in: [gap, message(.user, 10), message(.codex, 10), splitSection] + window) == 3)
-        #expect(TranscriptRow.completeStart(firstMessageID: firstID, in: [gap, message(.codex, 10)]) == 0)
+        #expect(TranscriptRow.completeStart(firstMessageID: firstID, in: [gap, message(.codex, 10)]) == nil)
         #expect(TranscriptRow.completeStart(firstMessageID: nil, in: [gap, message(.codex, 10)] + window) == 0)
     }
 
