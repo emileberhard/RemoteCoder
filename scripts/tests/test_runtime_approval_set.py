@@ -1,5 +1,4 @@
 import copy
-import hashlib
 import json
 import subprocess
 import tempfile
@@ -7,7 +6,6 @@ import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-ADOPTION = Path("host-daemon-rs/src/accounts/codex_migration")
 
 
 class AtomicApprovalTests(unittest.TestCase):
@@ -52,9 +50,6 @@ class AtomicApprovalTests(unittest.TestCase):
         }
         compatibility["protocolSourceCommit"] = previous
         self.path.write_text(json.dumps(compatibility))
-        pins = self.root / ADOPTION / "schema.json"
-        pins.parent.mkdir(parents=True)
-        pins.write_bytes((SCRIPTS.parent / ADOPTION / "schema.json").read_bytes())
         self.receipts = [
             {
                 "schema_version": 1,
@@ -67,10 +62,6 @@ class AtomicApprovalTests(unittest.TestCase):
                     "exec_server_sha256": "4" * 64,
                 },
                 "package_sha256": "3" * 64,
-                "adoption_pins_sha256": hashlib.sha256(pins.read_bytes()).hexdigest(),
-                "adoption_migrations": {
-                    name: 1 for name in json.loads(pins.read_text())
-                },
             }
             for target in self.targets
         ]
@@ -129,13 +120,6 @@ class AtomicApprovalTests(unittest.TestCase):
         for field, value in [("version", "9.8.0"), ("source_commit", "f" * 40)]:
             receipts = copy.deepcopy(self.receipts)
             receipts[1]["approval"][field] = value
-            cases.append(receipts)
-        for field, value in [
-            ("adoption_pins_sha256", "0" * 64),
-            ("adoption_migrations", {}),
-        ]:
-            receipts = copy.deepcopy(self.receipts)
-            receipts[1][field] = value
             cases.append(receipts)
         receipts = copy.deepcopy(self.receipts)
         receipts[1]["approval"].pop("exec_server_sha256")

@@ -3,7 +3,7 @@ import json
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from pydantic import Base64Bytes, BaseModel, ConfigDict, SecretStr
 from remotecoder_tools.config import GatewayConfig
@@ -36,19 +36,10 @@ class GatewayConnection(BaseModel):
     def gateway_config(self) -> GatewayConfig:
         url = urlsplit(self.wsUrl)
         if (url.scheme != "wss" or not url.hostname or url.path != "/ws"
-                or url.username or url.password or url.fragment):
+                or url.username or url.password or url.query or url.fragment):
             raise GatewayIdentityError("Call worker requires the originating gateway's pinned WSS endpoint")
-        query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True)
-        if query and (set(query) != {"accountId", "accountGeneration"}
-                      or any(len(values) != 1 or not values[0] for values in query.values())):
-            raise GatewayIdentityError("Call worker requires an exact gateway account route")
         identity = GatewayTLSIdentity(self.tlsIdentity.serverName, self.tlsIdentity.spkiSha256)
-        account_id = query["accountId"][0] if query else None
-        generation = int(query["accountGeneration"][0]) if query else None
-        if generation is not None and generation < 0:
-            raise GatewayIdentityError("Call worker account generation cannot be negative")
-        return GatewayConfig(url.hostname, url.port or 443, self.bearer.get_secret_value(), "wss",
-                             account_id=account_id, account_generation=generation, tls_identity=identity)
+        return GatewayConfig(url.hostname, url.port or 443, self.bearer.get_secret_value(), "wss", tls_identity=identity)
 
 
 class GatewayError(RuntimeError):

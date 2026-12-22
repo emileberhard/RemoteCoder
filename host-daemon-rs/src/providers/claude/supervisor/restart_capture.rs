@@ -655,8 +655,7 @@ mod tests {
             crate::providers::claude::restart::Store::beside(&fixture.stub.turn_state_path());
 
         let captured = fixture.agent.capture_for_restart().await;
-        let journal =
-            crate::providers::claude::restart::Journal::capture(None, captured, None).unwrap();
+        let journal = crate::providers::claude::restart::Journal::capture(captured, None).unwrap();
         store.write(&journal).unwrap();
         let exited = fixture.agent.suspend(THREAD).await;
         let completion = fixture.next_completion().await;

@@ -287,7 +287,7 @@ impl Gateway {
             .await?
             .context("VoIP device no longer registered")?;
         let host_id = self.incoming_call_routing_id().await;
-        let device_id = destination.device_id().map(str::to_owned);
+        let device_id = Some(destination.device_id().to_owned());
         let record = self
             .calls
             .change(call_id, move |record| {

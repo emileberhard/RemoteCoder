@@ -172,10 +172,6 @@ impl NotificationHistory {
 
     pub(crate) fn replay(&mut self, request: &ReplayRequest, now: f64) -> ReplayPage {
         self.prune_expired(now);
-        let oldest = self
-            .entries
-            .front()
-            .map(|entry| (entry.sequence, entry.timestamp_unix_seconds));
         let epoch_changed = request
             .epoch
             .as_deref()
@@ -186,11 +182,8 @@ impl NotificationHistory {
             request.after_sequence
         };
         let evicted_before = epoch_changed
-            || match oldest {
-                Some((sequence, timestamp)) => {
-                    after_sequence.saturating_add(1) < sequence
-                        && timestamp > request.since_unix_seconds
-                }
+            || match self.entries.front() {
+                Some(oldest) => after_sequence.saturating_add(1) < oldest.sequence,
                 None => after_sequence < self.latest_sequence,
             };
         let mut through_sequence = after_sequence;
@@ -202,16 +195,10 @@ impl NotificationHistory {
             if entry.sequence <= after_sequence {
                 continue;
             }
-            if entry.timestamp_unix_seconds < request.since_unix_seconds
-                || request
-                    .thread_id
-                    .as_deref()
-                    .is_some_and(|thread_id| entry.thread_id.as_deref() != Some(thread_id))
-                || (!request.antigravity
-                    && entry
-                        .thread_id
-                        .as_deref()
-                        .is_some_and(crate::providers::antigravity::is_antigravity_thread_id))
+            if request
+                .thread_id
+                .as_deref()
+                .is_some_and(|thread_id| entry.thread_id.as_deref() != Some(thread_id))
             {
                 through_sequence = entry.sequence;
                 continue;
@@ -244,8 +231,6 @@ impl NotificationHistory {
             has_more,
             evicted_before,
             skipped,
-            oldest_sequence: oldest.map(|(sequence, _)| sequence),
-            latest_sequence: self.latest_sequence,
             entries,
         }
     }
@@ -276,30 +261,20 @@ impl NotificationHistory {
     pub(crate) fn age_for_test(&mut self, index: usize, seconds: f64) {
         self.entries[index].timestamp_unix_seconds -= seconds;
     }
-
-    #[cfg(test)]
-    pub(crate) fn timestamp_for_test(&self, index: usize) -> f64 {
-        self.entries[index].timestamp_unix_seconds
-    }
 }
 
 #[derive(Debug)]
 pub(crate) struct ReplayRequest {
-    since_unix_seconds: f64,
     after_sequence: u64,
     epoch: Option<String>,
     thread_id: Option<String>,
     limit: usize,
-    antigravity: bool,
 }
 
 impl ReplayRequest {
     pub(crate) fn from_params(params: Option<&Value>) -> Self {
         let param = |name: &str| params.and_then(|params| params.get(name));
         Self {
-            since_unix_seconds: param("sinceUnixSeconds")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
             after_sequence: param("afterSequence").and_then(Value::as_u64).unwrap_or(0),
             epoch: param("epoch").and_then(Value::as_str).map(str::to_owned),
             thread_id: param("threadId")
@@ -313,13 +288,7 @@ impl ReplayRequest {
                 .filter(|value| *value > 0)
                 .unwrap_or(NOTIFICATION_HISTORY_MAX_SIZE)
                 .min(NOTIFICATION_HISTORY_MAX_SIZE),
-            antigravity: false,
         }
-    }
-
-    pub(crate) fn including_antigravity(mut self, included: bool) -> Self {
-        self.antigravity = included;
-        self
     }
 }
 
@@ -342,8 +311,6 @@ pub(crate) struct ReplayPage {
     has_more: bool,
     evicted_before: bool,
     skipped: Vec<SkippedNotification>,
-    oldest_sequence: Option<u64>,
-    latest_sequence: u64,
     entries: Vec<HistoryEntry>,
 }
 
@@ -372,8 +339,6 @@ impl ReplayPage {
             "hasMore": self.has_more,
             "evictedBefore": self.evicted_before,
             "skipped": skipped.iter().map(SkippedNotification::to_wire).collect::<Vec<_>>(),
-            "oldestSequence": self.oldest_sequence,
-            "latestSequence": self.latest_sequence,
             "gapBefore": self.evicted_before,
             "notifications": notifications,
         })

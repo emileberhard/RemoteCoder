@@ -498,19 +498,21 @@ async fn a_watched_question_marks_its_unread_row_until_its_coverage_is_lost() {
             available: true,
         },
     );
-    let lead = |snapshot: &Option<crate::push::LiveActivitySnapshot>| {
-        snapshot
+    let lead = |report: &Option<crate::push::PeerReport>| {
+        report
             .as_ref()
-            .and_then(|snapshot| snapshot.content.attention.first())
+            .and_then(|report| report.projection.as_ref())
+            .and_then(|projection| projection.content.attention.first())
             .map(|row| row.reason)
     };
-    let mut updates = probe.service.live_activity_updates();
+    probe.follow(&gateway).await;
+    let mut updates = probe.service.peer_live_activity_reports();
     gateway.start_live_activity().await;
     let marked = tokio::time::timeout(
         Duration::from_secs(30),
-        updates.wait_for(|snapshot| {
+        updates.wait_for(|report| {
             matches!(
-                lead(snapshot),
+                lead(report),
                 Some(crate::push::AttentionReason::Question { .. })
             )
         }),
@@ -524,9 +526,9 @@ async fn a_watched_question_marks_its_unread_row_until_its_coverage_is_lost() {
     gateway.publish_questions("thread", None, unavailable).await;
     let unmarked = tokio::time::timeout(
         Duration::from_secs(30),
-        updates.wait_for(|snapshot| {
+        updates.wait_for(|report| {
             matches!(
-                lead(snapshot),
+                lead(report),
                 Some(crate::push::AttentionReason::FinishedUnread { .. })
             )
         }),
@@ -543,7 +545,10 @@ async fn a_watched_question_marks_its_unread_row_until_its_coverage_is_lost() {
     responder.abort();
     assert!(marked, "{requests:?}");
     assert!(unmarked, "{requests:?}");
-    assert_eq!(current.unwrap().content.attention_count, 1);
+    assert_eq!(
+        current.unwrap().projection.unwrap().content.attention_count,
+        1
+    );
     assert!(
         requests.iter().all(|request| request["event"] != "end"),
         "{requests:?}"

@@ -252,9 +252,7 @@ kind-specific fields.
   attempt, then `restart_resume` (`delivery`: `started`, `steered` or
   `alreadyInHistory`) or `restart_failed` with the error and `cause`
   (`restart`; migrated captures may retain historical `move` or `moveFailed`).
-  Retired Claude enrollment redirects log each use at info with the ID and no
-  prompt text. Migration receipts list sessions, preserved conflicts and archive
-  paths. Filter one restart
+  Filter one restart
   with `just gateway-journal --kind runtime --since 1h --json | jq
   'select(.event | startswith("restart_"))'`.
 - `push` — every APNs and Live Activity broker attempt with its outcome,

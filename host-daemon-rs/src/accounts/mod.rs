@@ -1,6 +1,3 @@
-pub(crate) mod claude_migration;
-pub(crate) mod codex_migration;
-pub(crate) mod registry;
 pub(crate) mod resets;
 mod snapshots;
 #[cfg(test)]
@@ -9,12 +6,12 @@ pub mod types;
 mod usage;
 pub(crate) use usage::{codex_identity_in_workspace, codex_usage_windows, combined_usage};
 
-use crate::accounts::types::{AccountId, AccountSnapshot, AccountState};
+use crate::accounts::types::{AccountSnapshot, AccountState};
 use crate::config::HostPaths;
 use crate::gateway::Gateway;
 use crate::providers::Provider;
 use crate::providers::claude::settings::ClaudeSettings;
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,8 +42,6 @@ pub(crate) struct Accounts {
     paths: HostPaths,
     host: Arc<Gateway>,
     claude: ClaudeSettings,
-    retired_claude_ids: HashSet<AccountId>,
-    retired_codex_ids: HashSet<AccountId>,
     snapshots: RwLock<HashMap<String, AccountSnapshot>>,
     attempts: StdMutex<HashMap<String, (Instant, u32)>>,
     last_check: StdMutex<Option<Instant>>,
@@ -73,21 +68,6 @@ impl Accounts {
         claude: ClaudeSettings,
     ) -> Result<Arc<Self>> {
         let paths = HostPaths::from_home(home.clone())?;
-        let (retired_claude_ids, retired_codex_ids) = tokio::task::spawn_blocking(move || {
-            Ok::<_, anyhow::Error>((
-                claude_migration::retired_ids(&home)?,
-                codex_migration::retired_ids(&home)?,
-            ))
-        })
-        .await??;
-        let retired_claude_ids = retired_claude_ids
-            .into_iter()
-            .map(AccountId::try_from)
-            .collect::<Result<HashSet<_>>>()?;
-        let retired_codex_ids = retired_codex_ids
-            .into_iter()
-            .map(AccountId::try_from)
-            .collect::<Result<HashSet<_>>>()?;
         let cached = tokio::fs::read(paths.state("account-usage.json"))
             .await
             .ok()
@@ -123,8 +103,6 @@ impl Accounts {
             paths,
             host,
             claude,
-            retired_claude_ids,
-            retired_codex_ids,
             snapshots: RwLock::new(snapshots),
             attempts: StdMutex::new(HashMap::new()),
             last_check: StdMutex::new(None),
@@ -136,23 +114,6 @@ impl Accounts {
             stopping: AtomicBool::new(false),
             cancellation: CancellationToken::new(),
         }))
-    }
-
-    pub(crate) fn redirects_to_default(&self, id: &AccountId) -> bool {
-        self.retired_claude_ids.contains(id) || self.retired_codex_ids.contains(id)
-    }
-
-    pub(crate) async fn gateway_for_account(
-        &self,
-        id: &AccountId,
-        _generation: Option<u64>,
-    ) -> Result<Arc<Gateway>> {
-        ensure!(!self.stopping.load(Ordering::Acquire), GatewayStopping);
-        ensure!(
-            self.redirects_to_default(id),
-            "Account enrollment not found"
-        );
-        Ok(self.host.clone())
     }
 
     pub(crate) async fn drain(&self) {

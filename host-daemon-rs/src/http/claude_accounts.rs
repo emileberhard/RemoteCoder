@@ -1,6 +1,6 @@
 use super::server::{HttpState, auth::Authorized};
 use crate::accounts::types::UsageWindow;
-use crate::gateway::conversation_routes::{self, RouteError};
+use crate::gateway::conversation_routes::RouteError;
 use crate::providers::claude::valid_id;
 use crate::providers::router::{RefreshScope, RouterError};
 use crate::time::parse_rfc3339_unix_seconds as timestamp;
@@ -556,11 +556,7 @@ fn routes_json(value: Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 
-pub(super) async fn thread_routes(
-    State(state): State<HttpState>,
-    _: Authorized,
-    headers: axum::http::HeaderMap,
-) -> Response {
+pub(super) async fn thread_routes(State(state): State<HttpState>, _: Authorized) -> Response {
     let path = state.gateway.thread_routes_path().await;
     let result = match path {
         Ok(path) => state
@@ -570,14 +566,7 @@ pub(super) async fn thread_routes(
             .map_err(RouteError::from_router),
         Err(_) => Err(RouteError::installation()),
     };
-    let provider = state.gateway.antigravity().filter(|_| {
-        crate::providers::antigravity::client_accepts_routes(
-            headers
-                .get(crate::providers::antigravity::CLIENT_PROVIDERS_HEADER)
-                .and_then(|value| value.to_str().ok()),
-        )
-    });
-    match (result, provider) {
+    match (result, state.gateway.antigravity()) {
         (Ok(mut value), provider) => {
             if let Some(provider) = provider {
                 provider.add_thread_routes(&mut value);
@@ -593,44 +582,6 @@ pub(super) async fn thread_routes(
             error_response(error.status, error.code, error.message, value)
         }
         (Err(error), None) => route_error(error),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ThreadRoutePreference {
-    thread_id: String,
-    route: Value,
-}
-
-pub(super) async fn set_thread_route(
-    State(state): State<HttpState>,
-    _: Authorized,
-    Json(request): Json<ThreadRoutePreference>,
-) -> Response {
-    if !(request.route.is_null() || request.route.is_string()) {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "Choose a valid conversation and provider",
-        );
-    }
-    if state.gateway.is_switched_conversation(&request.thread_id) {
-        return error(
-            StatusCode::CONFLICT,
-            "upgrade_required",
-            "This conversation's route follows its saved model selection",
-        );
-    }
-    match conversation_routes::set(
-        &state.gateway,
-        &request.thread_id,
-        request.route.as_str().map(str::to_owned),
-    )
-    .await
-    {
-        Ok(value) => routes_json(value),
-        Err(error) => route_error(error),
     }
 }
 

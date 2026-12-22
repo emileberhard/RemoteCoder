@@ -828,7 +828,7 @@ mod tests {
             format!(
                 "{:?}",
                 history
-                    .list_threads(ThreadListQuery::new(10, None, None).unwrap(), |_| false)
+                    .list_threads(ThreadListQuery::new(10, None).unwrap(), |_| false)
                     .await
                     .unwrap_err()
             ),
@@ -860,7 +860,7 @@ mod tests {
         );
         assert_eq!(
             history
-                .list_threads(ThreadListQuery::new(10, None, None).unwrap(), |_| false)
+                .list_threads(ThreadListQuery::new(10, None).unwrap(), |_| false)
                 .await
                 .unwrap()["data"]
                 .as_array()
@@ -890,7 +890,7 @@ mod tests {
         expected.as_object_mut().unwrap().remove("path");
         assert_eq!(aliased, expected);
         let page = history
-            .list_threads(ThreadListQuery::new(10, None, None).unwrap(), |_| false)
+            .list_threads(ThreadListQuery::new(10, None).unwrap(), |_| false)
             .await
             .unwrap();
         assert_eq!(page["data"].as_array().unwrap().len(), 1);

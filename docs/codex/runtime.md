@@ -44,9 +44,9 @@ of the immutable Codex package. The Linux host bundle is built and safely
 verified by `scripts/build-linux-host.py`; service installation, private HTTPS
 ingress and acceptance belong to the operator.
 
-`protocolSourceCommit` owns the common wire and database contract. A target-only source patch must descend from that commit; approval requires `--source-dir` and permits only explicitly listed process-identity or Linux packaging paths to differ. Protocol or migration changes move the common pin and all targets together. Run Linux package approval on Linux, because approval executes the package against the adoption schema pins. `codex-runtime-approval export --target <target>` emits a flat record for on-host verification; installed immutable records retain their existing format.
+`protocolSourceCommit` owns the common wire and database contract. A target-only source patch must descend from that commit; approval requires `--source-dir` and permits only explicitly listed process-identity or Linux packaging paths to differ. Protocol or migration changes move the common pin and all targets together. Approve each package on its own operating system and architecture. `codex-runtime-approval export --target <target>` emits a flat record for on-host verification; installed immutable records retain their existing format.
 
-For a common source move, run `scripts/codex-runtime-approval evaluate --package <package> --output <receipt>` natively for every target, then `scripts/codex-runtime-approval apply-set --receipt <mac-receipt> --receipt <linux-receipt> --protocol-source-commit <commit> --source-dir <fork-checkout>`. The atomic update rejects missing targets, mixed versions, changed adoption pins or different database migrations before writing any approval.
+For a common source move, run `scripts/codex-runtime-approval evaluate --package <package> --output <receipt>` natively for every target, then `scripts/codex-runtime-approval apply-set --receipt <mac-receipt> --receipt <linux-receipt> --protocol-source-commit <commit> --source-dir <fork-checkout>`. The atomic update rejects missing targets or mixed versions before writing any approval.
 
 The checked-in source pins and hashes describe exact matched runtimes. Host-specific acceptance, installed paths and private configuration are operator records outside this repository.
 

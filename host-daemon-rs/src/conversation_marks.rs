@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,20 +7,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
-mod migration;
-
 pub(crate) const SCHEMA_VERSION: u32 = 6;
 pub(crate) const FILE_NAME: &str = "conversation-marks.v6.json";
-pub(crate) const PRIOR_FILE_NAMES: [&str; 5] = [
-    "conversation-marks.v5.json",
-    "conversation-marks.v4.json",
-    "conversation-marks.v3.json",
-    "conversation-marks.v2.json",
-    "conversation-marks.json",
-];
 const MAXIMUM_STORE_BYTES: u64 = 8 * 1024 * 1024;
 const MAXIMUM_THREAD_ID_BYTES: usize = 512;
-const MAXIMUM_PIN_NAME_BYTES: usize = 256;
 pub(crate) const MAXIMUM_CHANGES_PER_UPDATE: usize = 500;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -129,14 +119,8 @@ pub(crate) enum Change {
     MarkAllRead {
         through: i64,
     },
-    MarkRetiredScopeRead {
-        scope_id: String,
-        through: i64,
-    },
     Pin {
         thread_id: String,
-        #[serde(default)]
-        name: Option<String>,
     },
     Unpin {
         thread_id: String,
@@ -170,7 +154,7 @@ impl Change {
         match self {
             Self::MarkRead { thread_id, .. }
             | Self::MarkUnread { thread_id }
-            | Self::Pin { thread_id, .. }
+            | Self::Pin { thread_id }
             | Self::Unpin { thread_id }
             | Self::SetPurpose { thread_id, .. }
             | Self::Settle { thread_id, .. }
@@ -178,7 +162,7 @@ impl Change {
             | Self::SetChangesView { thread_id, .. }
             | Self::Mute { thread_id }
             | Self::Unmute { thread_id } => Some(thread_id),
-            Self::MarkAllRead { .. } | Self::MarkRetiredScopeRead { .. } => None,
+            Self::MarkAllRead { .. } => None,
         }
     }
 
@@ -186,29 +170,11 @@ impl Change {
         if let Some(thread_id) = self.thread_id() {
             validate_thread_id(thread_id)?;
         }
-        if let Self::MarkRetiredScopeRead { scope_id, .. } = self
-            && scope_id != "default"
-        {
-            let id = crate::accounts::types::AccountId::try_from(scope_id.clone())?;
-            ensure!(
-                id.as_str() == scope_id,
-                "scopeId must be default or a canonical retired UUID"
-            );
-        }
         if let Self::SetChangesView {
             view: Some(view), ..
         } = self
         {
             view.validate()?;
-        }
-        if let Self::Pin {
-            name: Some(name), ..
-        } = self
-        {
-            ensure!(
-                !name.trim().is_empty() && name.len() <= MAXIMUM_PIN_NAME_BYTES,
-                "pin name must be nonempty and at most {MAXIMUM_PIN_NAME_BYTES} bytes"
-            );
         }
         Ok(())
     }
@@ -238,28 +204,18 @@ pub(crate) struct TitleProtection {
     pub pinned: bool,
     pub purpose: bool,
     pub manual_name: bool,
-    pub pending_rename: bool,
 }
 
 impl TitleProtection {
     pub(crate) fn title_exclusion(self) -> Option<&'static str> {
         if self.purpose {
             Some("excludedPurpose")
-        } else if self.pending_rename {
-            Some("pendingRename")
         } else if self.manual_name {
             Some("manualName")
         } else {
             None
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PendingRename {
-    pub name: String,
-    pub revision: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -269,10 +225,6 @@ struct Document {
     revision: u64,
     read_baseline: i64,
     threads: BTreeMap<String, ThreadMarks>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pending_native_unarchive: BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pending_renames: BTreeMap<String, PendingRename>,
 }
 
 impl Document {
@@ -282,8 +234,6 @@ impl Document {
             revision: 0,
             read_baseline: now,
             threads: BTreeMap::new(),
-            pending_native_unarchive: BTreeSet::new(),
-            pending_renames: BTreeMap::new(),
         }
     }
 
@@ -307,19 +257,6 @@ impl Document {
                 view.validate()?;
             }
         }
-        for id in &self.pending_native_unarchive {
-            validate_thread_id(id)?;
-        }
-        for (id, pending) in &self.pending_renames {
-            validate_thread_id(id)?;
-            ensure!(
-                pending.revision > 0
-                    && pending.revision <= self.revision
-                    && !pending.name.trim().is_empty()
-                    && pending.name.len() <= MAXIMUM_PIN_NAME_BYTES,
-                "invalid pending rename"
-            );
-        }
         Ok(())
     }
 }
@@ -329,7 +266,6 @@ struct Transition<'a> {
     revision: u64,
     touched: BTreeMap<String, ThreadMarks>,
     baseline_moved: bool,
-    pending_changed: bool,
 }
 
 impl<'a> Transition<'a> {
@@ -343,7 +279,6 @@ impl<'a> Transition<'a> {
             revision,
             touched: BTreeMap::new(),
             baseline_moved: false,
-            pending_changed: false,
         })
     }
 
@@ -376,24 +311,10 @@ impl<'a> Transition<'a> {
         self.touched.insert(thread_id.to_string(), next);
     }
 
-    fn apply(
-        &mut self,
-        change: Change,
-        now: i64,
-        read_scopes: &BTreeMap<String, BTreeSet<String>>,
-    ) -> Result<()> {
+    fn apply(&mut self, change: Change, now: i64) {
         match change {
             Change::MarkRead { thread_id, through } => {
                 self.update(&thread_id, |marks| marks.mark_read_through(through))
-            }
-            Change::MarkRetiredScopeRead { scope_id, through } => {
-                let threads = read_scopes
-                    .get(&scope_id)
-                    .with_context(|| format!("Retired read scope {scope_id} is unavailable"))?;
-                for thread in threads {
-                    validate_thread_id(thread)?;
-                    self.update(thread, |marks| marks.mark_read_through(through.min(now)));
-                }
             }
             Change::MarkUnread { thread_id } => {
                 self.update(&thread_id, |marks| marks.marked_unread = true)
@@ -420,19 +341,7 @@ impl<'a> Transition<'a> {
                     self.update(&thread_id, |marks| marks.marked_unread = false);
                 }
             }
-            Change::Pin { thread_id, name } => {
-                if let Some(name) = name {
-                    self.document.pending_renames.insert(
-                        thread_id.clone(),
-                        PendingRename {
-                            name: name.trim().to_string(),
-                            revision: self.revision,
-                        },
-                    );
-                    self.pending_changed = true;
-                }
-                self.update(&thread_id, |marks| marks.pinned = true);
-            }
+            Change::Pin { thread_id } => self.update(&thread_id, |marks| marks.pinned = true),
             Change::Unpin { thread_id } => self.update(&thread_id, |marks| marks.pinned = false),
             Change::SetPurpose { thread_id, purpose } => {
                 self.update(&thread_id, |marks| marks.purpose = Some(purpose))
@@ -458,11 +367,10 @@ impl<'a> Transition<'a> {
             Change::Mute { thread_id } => self.update(&thread_id, |marks| marks.muted = true),
             Change::Unmute { thread_id } => self.update(&thread_id, |marks| marks.muted = false),
         }
-        Ok(())
     }
 
     fn finish(self) -> (Option<Marks>, bool) {
-        let changed = !self.touched.is_empty() || self.baseline_moved || self.pending_changed;
+        let changed = !self.touched.is_empty() || self.baseline_moved;
         if changed {
             self.document.revision = self.revision;
         }
@@ -488,21 +396,15 @@ pub(crate) fn validate(changes: &[Change]) -> Result<()> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Location {
-    pub(crate) directory: PathBuf,
-    pub(crate) handoff_records: PathBuf,
-}
-
-#[derive(Clone)]
 pub(crate) struct ConversationMarksStore {
-    location: Option<Location>,
+    directory: Option<PathBuf>,
     admission: Arc<Semaphore>,
 }
 
 impl ConversationMarksStore {
-    pub(crate) fn new(location: Option<Location>) -> Self {
+    pub(crate) fn new(directory: Option<PathBuf>) -> Self {
         Self {
-            location,
+            directory,
             admission: Arc::new(Semaphore::new(1)),
         }
     }
@@ -514,26 +416,10 @@ impl ConversationMarksStore {
 
     pub(crate) async fn update(&self, changes: Vec<Change>, now: i64) -> Result<Option<Marks>> {
         validate(&changes)?;
-        let directory = self
-            .location
-            .as_ref()
-            .map(|location| location.directory.clone());
         self.transaction(now, move |document, created| {
-            let read_scopes = if changes
-                .iter()
-                .any(|change| matches!(change, Change::MarkRetiredScopeRead { .. }))
-            {
-                crate::accounts::codex_migration::read_scopes(
-                    directory
-                        .as_deref()
-                        .context("conversation marks storage is not configured")?,
-                )?
-            } else {
-                BTreeMap::new()
-            };
             let mut transition = Transition::new(document)?;
             for change in changes {
-                transition.apply(change, now, &read_scopes)?;
+                transition.apply(change, now);
             }
             let (delta, changed) = transition.finish();
             Ok((delta, changed || created))
@@ -544,7 +430,6 @@ impl ConversationMarksStore {
     pub(crate) async fn forget(&self, thread_id: String, now: i64) -> Result<Option<Marks>> {
         validate_thread_id(&thread_id)?;
         self.transaction(now, move |document, created| {
-            let pending_removed = document.pending_renames.remove(&thread_id).is_some();
             let mut transition = Transition::new(document)?;
             transition.update(&thread_id, |marks| {
                 *marks = ThreadMarks {
@@ -553,7 +438,7 @@ impl ConversationMarksStore {
                 }
             });
             let (delta, changed) = transition.finish();
-            Ok((delta, changed || pending_removed || created))
+            Ok((delta, changed || created))
         })
         .await
     }
@@ -598,7 +483,6 @@ impl ConversationMarksStore {
                     pinned: marks.is_some_and(|mark| mark.pinned),
                     purpose: marks.is_some_and(|mark| mark.purpose.is_some()),
                     manual_name: marks.is_some_and(|mark| mark.manual_name),
-                    pending_rename: document.pending_renames.contains_key(&thread_id),
                 },
                 created,
             ))
@@ -607,7 +491,7 @@ impl ConversationMarksStore {
     }
 
     pub(crate) async fn is_muted(&self, thread_id: String, now: i64) -> Result<bool> {
-        if self.location.is_none() {
+        if self.directory.is_none() {
             return Ok(false);
         }
         self.transaction(now, move |document, created| {
@@ -618,58 +502,6 @@ impl ConversationMarksStore {
                     .is_some_and(|marks| marks.muted),
                 created,
             ))
-        })
-        .await
-    }
-
-    pub(crate) async fn pending_renames(
-        &self,
-        now: i64,
-    ) -> Result<BTreeMap<String, PendingRename>> {
-        if self.location.is_none() {
-            return Ok(BTreeMap::new());
-        }
-        self.transaction(now, |document, created| {
-            Ok((document.pending_renames.clone(), created))
-        })
-        .await
-    }
-
-    pub(crate) async fn begin_pending_rename(
-        &self,
-        thread_id: String,
-        expected: PendingRename,
-        now: i64,
-    ) -> Result<(bool, bool, Option<Marks>)> {
-        self.transaction(now, move |document, created| {
-            if document.pending_renames.get(&thread_id) != Some(&expected) {
-                return Ok(((false, false, None), created));
-            }
-            let previous = document
-                .threads
-                .get(&thread_id)
-                .is_some_and(|marks| marks.manual_name);
-            let mut transition = Transition::new(document)?;
-            transition.update(&thread_id, |marks| marks.manual_name = true);
-            let (delta, changed) = transition.finish();
-            Ok(((true, previous, delta), changed || created))
-        })
-        .await
-    }
-
-    pub(crate) async fn cancel_pending_rename(
-        &self,
-        thread_id: String,
-        expected: Option<PendingRename>,
-        now: i64,
-    ) -> Result<()> {
-        self.transaction(now, move |document, created| {
-            let changed =
-                expected.is_some() && document.pending_renames.get(&thread_id) == expected.as_ref();
-            if changed {
-                document.pending_renames.remove(&thread_id);
-            }
-            Ok(((), changed || created))
         })
         .await
     }
@@ -706,72 +538,25 @@ impl ConversationMarksStore {
         .await
     }
 
-    pub(crate) async fn complete_pending_rename(
-        &self,
-        thread_id: String,
-        expected: PendingRename,
-        now: i64,
-    ) -> Result<bool> {
-        self.transaction(now, move |document, created| {
-            let matches = document.pending_renames.get(&thread_id) == Some(&expected);
-            if matches {
-                document.pending_renames.remove(&thread_id);
-            }
-            Ok((matches, matches || created))
-        })
-        .await
-    }
-
-    pub(crate) async fn pending_native_unarchives(&self, now: i64) -> Result<Vec<String>> {
-        if self.location.is_none() {
-            return Ok(Vec::new());
-        }
-        self.transaction(now, |document, created| {
-            Ok((
-                document.pending_native_unarchive.iter().cloned().collect(),
-                created,
-            ))
-        })
-        .await
-    }
-
-    pub(crate) async fn complete_native_unarchives(
-        &self,
-        thread_ids: Vec<String>,
-        now: i64,
-    ) -> Result<usize> {
-        self.transaction(now, move |document, created| {
-            let mut changed = created;
-            for thread_id in &thread_ids {
-                changed |= document.pending_native_unarchive.remove(thread_id);
-            }
-            Ok((document.pending_native_unarchive.len(), changed))
-        })
-        .await
-    }
-
     async fn transaction<T: Send + 'static>(
         &self,
         now: i64,
         operation: impl FnOnce(&mut Document, bool) -> Result<(T, bool)> + Send + 'static,
     ) -> Result<T> {
-        let location = self
-            .location
+        let directory = self
+            .directory
             .clone()
             .context("conversation marks storage is not configured")?;
         let permit = Arc::clone(&self.admission).acquire_owned().await?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             crate::storage::private_state::transaction(
-                &location.directory.join(FILE_NAME),
+                &directory.join(FILE_NAME),
                 "conversation marks path has no parent",
                 |path| {
                     Ok(match load(path)? {
                         Some(document) => (document, false),
-                        None => (
-                            migration::import(&location)?.unwrap_or_else(|| Document::created(now)),
-                            true,
-                        ),
+                        None => (Document::created(now), true),
                     })
                 },
                 |(document, created)| operation(document, *created),
@@ -824,31 +609,6 @@ fn validate_capacity(value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_migration_document(value: &serde_json::Value) -> Result<()> {
-    validate_capacity(value)?;
-    let document: Document =
-        serde_json::from_value(value.clone()).context("Invalid migrated conversation marks")?;
-    ensure!(
-        document.schema_version == SCHEMA_VERSION,
-        "unsupported conversation marks version"
-    );
-    document.validate()
-}
-
-pub(crate) fn migration_document(directory: &Path) -> Result<Option<serde_json::Value>> {
-    let document = match load(&directory.join(FILE_NAME))? {
-        Some(document) => Some(document),
-        None => migration::import(&Location {
-            directory: directory.to_owned(),
-            handoff_records: directory.join("conversation-handoffs.json"),
-        })?,
-    };
-    document
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(Into::into)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,10 +616,7 @@ mod tests {
     use std::fs;
 
     fn store(directory: &tempfile::TempDir) -> ConversationMarksStore {
-        ConversationMarksStore::new(Some(Location {
-            directory: directory.path().to_path_buf(),
-            handoff_records: directory.path().join("conversation-handoffs.json"),
-        }))
+        ConversationMarksStore::new(Some(directory.path().to_path_buf()))
     }
 
     fn changes(wire: Value) -> Vec<Change> {
@@ -868,49 +625,6 @@ mod tests {
 
     async fn apply(store: &ConversationMarksStore, now: i64, wire: Value) -> Option<Marks> {
         store.update(changes(wire), now).await.unwrap()
-    }
-
-    #[tokio::test]
-    async fn legacy_names_are_durable_even_when_already_pinned_and_cancel_conditionally() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = store(&directory);
-        apply(&store, 1, json!([{"op":"pin","threadId":"a"}])).await;
-        assert!(store.read(1).await.unwrap().threads["a"].pinned);
-        apply(
-            &store,
-            2,
-            json!([{"op":"pin","threadId":"a","name":" First "}]),
-        )
-        .await;
-        assert_eq!(store.pending_renames(2).await.unwrap()["a"].name, "First");
-        let first = store.pending_renames(2).await.unwrap()["a"].clone();
-        apply(
-            &store,
-            2,
-            json!([{"op":"pin","threadId":"a","name":"First"}]),
-        )
-        .await;
-        assert!(
-            !store
-                .complete_pending_rename("a".into(), first.clone(), 2)
-                .await
-                .unwrap()
-        );
-        apply(
-            &store,
-            3,
-            json!([{"op":"pin","threadId":"a","name":"Second"}]),
-        )
-        .await;
-        assert!(
-            !store
-                .complete_pending_rename("a".into(), first, 4)
-                .await
-                .unwrap()
-        );
-        assert_eq!(store.pending_renames(4).await.unwrap()["a"].name, "Second");
-        store.forget("a".into(), 5).await.unwrap();
-        assert!(store.pending_renames(5).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -969,83 +683,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retired_scope_reads_are_atomic_idempotent_and_distinguish_empty_from_unknown() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = store(&directory);
-        let before = store.read(100).await.unwrap();
-        let receipt = directory.path().join("codex-profile-migration.json");
-        let original = fs::read(directory.path().join(FILE_NAME)).unwrap();
-        let update = || {
-            changes(json!([
-                {"op":"pin","threadId":"unrelated","name":"Keep"},
-                {"op":"markRetiredScopeRead","scopeId":"default","through":300},
-            ]))
-        };
-        assert!(store.update(update(), 300).await.is_err());
-        assert_eq!(
-            fs::read(directory.path().join(FILE_NAME)).unwrap(),
-            original
-        );
-        crate::storage::private_state::write_json(
-            &receipt,
-            &json!({
-                "retiredIds":[],"profiles":{},"complete":true,
-                "readScopes":{"default":["uncached","claude_mark-only"],
-                    "11111111-1111-1111-1111-111111111111":[]}
-            }),
-        )
-        .unwrap();
-        let delta = apply(
-            &store,
-            300,
-            json!([{"op":"markRetiredScopeRead","scopeId":"default","through":900}]),
-        )
-        .await
-        .unwrap();
-        assert_eq!(delta.read_baseline, before.read_baseline);
-        assert_eq!(delta.threads.len(), 2);
-        assert!(
-            delta
-                .threads
-                .values()
-                .all(|marks| marks.seen_through == Some(300))
-        );
-        assert!(
-            apply(
-                &store,
-                400,
-                json!([{"op":"markRetiredScopeRead","scopeId":"default","through":300}])
-            )
-            .await
-            .is_none()
-        );
-        let original = fs::read(directory.path().join(FILE_NAME)).unwrap();
-        let empty = json!([{"op":"markRetiredScopeRead","scopeId":"11111111-1111-1111-1111-111111111111","through":500}]);
-        assert!(apply(&store, 500, empty).await.is_none());
-        assert_eq!(
-            fs::read(directory.path().join(FILE_NAME)).unwrap(),
-            original
-        );
-        let unknown = changes(json!([
-            {"op":"markUnread","threadId":"uncached"},
-            {"op":"markRetiredScopeRead","scopeId":"22222222-2222-2222-2222-222222222222","through":500},
-        ]));
-        assert!(store.update(unknown, 500).await.is_err());
-        assert_eq!(
-            fs::read(directory.path().join(FILE_NAME)).unwrap(),
-            original
-        );
-        let mut legacy: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
-        legacy.as_object_mut().unwrap().remove("readScopes");
-        crate::storage::private_state::write_json(&receipt, &legacy).unwrap();
-        assert!(store.update(update(), 500).await.is_err());
-        assert_eq!(
-            fs::read(directory.path().join(FILE_NAME)).unwrap(),
-            original
-        );
-    }
-
-    #[tokio::test]
     async fn read_marks_only_advance_and_mark_all_read_drops_what_the_baseline_covers() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
@@ -1067,7 +704,12 @@ mod tests {
             .await
             .is_none()
         );
-        apply(&store, 400, json!([{"op":"markUnread","threadId":"b"}, {"op":"pin","threadId":"a","name":" Release "}])).await;
+        apply(
+            &store,
+            400,
+            json!([{"op":"markUnread","threadId":"b"}, {"op":"pin","threadId":"a"}]),
+        )
+        .await;
         let delta = apply(&store, 500, json!([{"op":"markAllRead","through":900}]))
             .await
             .unwrap();
@@ -1089,13 +731,9 @@ mod tests {
     async fn forgetting_a_thread_publishes_a_tombstone_at_a_new_revision() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
-        let pinned = apply(
-            &store,
-            10,
-            json!([{"op":"pin","threadId":"a","name":"Keep"}]),
-        )
-        .await
-        .unwrap();
+        let pinned = apply(&store, 10, json!([{"op":"pin","threadId":"a"}]))
+            .await
+            .unwrap();
         let delta = store.forget("a".into(), 20).await.unwrap().unwrap();
         assert!(delta.threads["a"].is_empty());
         assert!(delta.threads["a"].revision > pinned.threads["a"].revision);
@@ -1108,7 +746,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
         store.read(100).await.unwrap();
-        apply(&store, 400, json!([{"op":"pin","threadId":"a","name":"Keep"}, {"op":"markRead","threadId":"a","through":300}, {"op":"markUnread","threadId":"a"}])).await;
+        apply(&store, 400, json!([{"op":"pin","threadId":"a"}, {"op":"markRead","threadId":"a","through":300}, {"op":"markUnread","threadId":"a"}])).await;
         let settled = apply(
             &store,
             400,
@@ -1159,7 +797,7 @@ mod tests {
         let unread = apply(
             &store,
             800,
-            json!([{"op":"markUnread","threadId":"a"}, {"op":"pin","threadId":"a","name":"Again"}]),
+            json!([{"op":"markUnread","threadId":"a"}, {"op":"pin","threadId":"a"}]),
         )
         .await
         .unwrap();
@@ -1268,20 +906,10 @@ mod tests {
         let store = store(&directory);
         for wire in [
             json!([]),
-            json!([{"op":"pin","threadId":"a","name":"  "}]),
             json!([{"op":"markUnread","threadId":" a"}]),
             json!([{"op":"setChangesView","threadId":"a","view":{"kind":"since","turnId":"","boundary":"end"}}]),
         ] {
             assert!(store.update(changes(wire), 10).await.is_err());
-        }
-        for scope in [
-            "",
-            "default-codex",
-            "unrecognized",
-            "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
-        ] {
-            let wire = json!([{"op":"markRetiredScopeRead","scopeId":scope,"through":7}]);
-            assert!(validate(&changes(wire)).is_err());
         }
         assert!(
             serde_json::from_value::<Change>(json!({"op":"setChangesView","threadId":"a",

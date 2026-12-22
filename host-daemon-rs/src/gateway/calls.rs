@@ -5,7 +5,6 @@ use crate::agents::tools::Caller;
 use crate::http::lan::LanEndpoint;
 use crate::ids::new_session_uuid;
 use crate::providers::ConversationProvider as Provider;
-use crate::push::PushEnvironment;
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
 use crate::storage::private_state;
@@ -366,37 +365,10 @@ impl CallRecord {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CallDevice {
-    device_id: String,
-    voip_token: String,
-    environment: PushEnvironment,
-    bundle_id: String,
-}
-
-impl CallDevice {
-    fn validate(&self) -> Result<()> {
-        ensure!(!self.device_id.is_empty(), "deviceId is required");
-        ensure!(
-            (32..=256).contains(&self.voip_token.len())
-                && self.voip_token.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "invalid VoIP token"
-        );
-        Ok(())
-    }
-
-    fn validate_bundle(&self, bundle_id: &str) -> Result<()> {
-        ensure!(self.bundle_id == bundle_id, "unsupported VoIP bundleId");
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct CallStore {
     version: u8,
     host_id: String,
-    device: Option<CallDevice>,
     records: Vec<CallRecord>,
 }
 
@@ -405,7 +377,6 @@ impl Default for CallStore {
         Self {
             version: 1,
             host_id: new_session_uuid(),
-            device: None,
             records: Vec::new(),
         }
     }
@@ -447,9 +418,6 @@ impl CallStore {
     fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "unsupported agent call store version");
         ensure!(!self.host_id.is_empty(), "agent call store has no host id");
-        if let Some(device) = &self.device {
-            device.validate()?;
-        }
         let mut call_ids = HashSet::new();
         for record in &self.records {
             ensure!(
@@ -655,35 +623,6 @@ impl Gateway {
         match method {
             "calls/host" => Ok(json!({"hostId": self.calls.state.lock().await.host_id,
                 "liveConfigured":self.claude_settings.router.as_ref().is_some_and(|router|router.key().is_ok())})),
-            "calls/device/register" => {
-                let device: CallDevice = serde_json::from_value(params)?;
-                device.validate()?;
-                device.validate_bundle(self.apns.devices().bundle_id())?;
-                let host_id = self
-                    .calls
-                    .update(move |store| {
-                        store.device = Some(device);
-                        Ok(store.host_id.clone())
-                    })
-                    .await?;
-                Ok(json!({"hostId": host_id}))
-            }
-            "calls/device/unregister" => {
-                let device_id = required_string(&params, "deviceId")?.to_string();
-                self.calls
-                    .update(move |store| {
-                        if store
-                            .device
-                            .as_ref()
-                            .is_some_and(|device| device.device_id == device_id)
-                        {
-                            store.device = None;
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                Ok(json!({}))
-            }
             "calls/status" => Ok(self
                 .calls
                 .get(required_string(&params, "callId")?)
@@ -929,7 +868,7 @@ impl Gateway {
                         voice_log_path: None,
                         device_id: registered_device
                             .as_ref()
-                            .and_then(|device| device.device_id().map(str::to_owned)),
+                            .map(|device| device.device_id().to_owned()),
                         media_client_id: None,
                     };
                     store.admit(record.clone(), now)?;

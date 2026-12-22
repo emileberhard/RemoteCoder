@@ -17,8 +17,7 @@ readonly package_dir="${scratch}/package"
 readonly gateway_bundle="${scratch}/RemoteCoderGateway.app"
 readonly gateway_binary="${gateway_bundle}/Contents/MacOS/remote-coder-codex-gateway"
 readonly chatgpt_app="${scratch}/ChatGPT.app"
-readonly legacy_codex="${chatgpt_app}/Contents/Resources/codex"
-readonly packaged_codex="${chatgpt_app}/Contents/Resources/codex-cli/bin/codex"
+readonly bundled_codex="${chatgpt_app}/Contents/Resources/codex-cli/bin/codex"
 readonly installed_gateway_dir="${HOME}/localbin/remote-coder-gateway"
 readonly installed_gateway="${installed_gateway_dir}/remote-coder-codex-gateway"
 readonly gateway_env="${HOME}/.remote-coder/codex-gateway.env"
@@ -26,7 +25,7 @@ readonly gateway_env="${HOME}/.remote-coder/codex-gateway.env"
 write_bundled_codex() {
   local executable="${1}" body="${2}"
   mkdir -p "${executable:h}"
-  printf '#!/bin/sh\nprintf called >> "%s"\n%s\n' "${scratch}/bundle-probes" "${body}" >"${executable}"
+  printf '#!/bin/sh\n%s\n' "${body}" >"${executable}"
   chmod 755 "${executable}"
 }
 
@@ -83,12 +82,13 @@ print -r -- '{"chatgptBuild":"26.825.41651"}' \
 plutil -create xml1 "${chatgpt_app}/Contents/Info.plist"
 plutil -insert CFBundleShortVersionString -string 26.825.41651 \
   "${chatgpt_app}/Contents/Info.plist"
-write_bundled_codex "${packaged_codex}" "echo 'codex-cli 0.151.0-alpha.7.1'"
+write_bundled_codex "${bundled_codex}" "echo 'codex-cli 0.151.0-alpha.7.1'"
 cat >"${package_dir}/bin/codex" <<'EOF'
 #!/bin/sh
 echo 'codex-cli 0.151.0-alpha.7.1'
 EOF
 print -r -- '#!/bin/sh' >"${package_dir}/bin/codex-code-mode-host"
+print -r -- '#!/bin/sh' >"${package_dir}/bin/codex-exec-server"
 cat >"${gateway_binary}" <<'EOF'
 #!/bin/zsh
 print -r -- "candidate-check $*" >>"${TEST_SHARED_INSTALL_LOG}"
@@ -96,7 +96,8 @@ print -r -- "candidate-check $*" >>"${TEST_SHARED_INSTALL_LOG}"
 EOF
 chmod 755 "${package_dir}/bin/codex" \
   "${package_dir}/bin/codex-code-mode-host" \
-  "${packaged_codex}" \
+  "${package_dir}/bin/codex-exec-server" \
+  "${bundled_codex}" \
   "${gateway_binary}"
 export RC_CHATGPT_APP_PATH="${chatgpt_app}"
 mkdir -p "${HOME}/.codex/packages/standalone/current/bin"
@@ -195,6 +196,8 @@ cp "${package_dir}/codex-package.json" \
   "${HOME}/.codex/packages/standalone/current/codex-package.json"
 cp "${package_dir}/bin/codex-code-mode-host" \
   "${HOME}/.codex/packages/standalone/current/bin/codex-code-mode-host"
+cp "${package_dir}/bin/codex-exec-server" \
+  "${HOME}/.codex/packages/standalone/current/bin/codex-exec-server"
 : >"${TEST_SHARED_INSTALL_LOG}"
 "${scripts_dir}/install-shared-codex-stack.zsh" \
   --worker "${package_dir}" "${gateway_bundle}"
@@ -216,43 +219,26 @@ grep -F 'update the official app before shared-stack deployment' \
 [[ ! -s "${TEST_SHARED_INSTALL_LOG}" ]]
 plutil -replace CFBundleShortVersionString -string 26.825.41651 \
   "${chatgpt_app}/Contents/Info.plist"
-for selected_codex in "${legacy_codex}" "${packaged_codex}"; do
-  rm -f "${legacy_codex}" "${packaged_codex}"
-  write_bundled_codex "${selected_codex}" "echo 'codex-cli 0.151.0-alpha.7.1'"
-  "${scripts_dir}/install-shared-codex-stack.zsh" \
-    --worker "${package_dir}" "${gateway_bundle}"
-  grep -F 'candidate-check --env-file' "${TEST_SHARED_INSTALL_LOG}" >/dev/null
-  grep -F 'install-launchagent' "${TEST_SHARED_INSTALL_LOG}" >/dev/null
-  : >"${TEST_SHARED_INSTALL_LOG}"
-  for bad_probe in mismatch malformed failed unreadable dangling; do
-    case "${bad_probe}" in
-      mismatch) write_bundled_codex "${selected_codex}" "echo 'codex-cli 0.150.0-alpha.8'" ;;
-      malformed) write_bundled_codex "${selected_codex}" "echo 'not-codex 0.151.0-alpha.7.1'" ;;
-      failed) write_bundled_codex "${selected_codex}" "echo 'codex-cli 0.151.0-alpha.7.1'; exit 1" ;;
-      unreadable) chmod 000 "${selected_codex}" ;;
-      dangling) rm -f "${selected_codex}"; ln -s missing "${selected_codex}" ;;
-    esac
-    expect_bundle_rejected "${bad_probe}"
-    if [[ "${bad_probe}" == mismatch || "${bad_probe}" == malformed ]]; then
-      grep -F 'update the official app before shared-stack deployment' "${scratch}/${bad_probe}.err" >/dev/null
-    fi
-  done
+"${scripts_dir}/install-shared-codex-stack.zsh" \
+  --worker "${package_dir}" "${gateway_bundle}"
+grep -F 'candidate-check --env-file' "${TEST_SHARED_INSTALL_LOG}" >/dev/null
+grep -F 'install-launchagent' "${TEST_SHARED_INSTALL_LOG}" >/dev/null
+: >"${TEST_SHARED_INSTALL_LOG}"
+for bad_probe in mismatch malformed failed unreadable dangling missing; do
+  case "${bad_probe}" in
+    mismatch) write_bundled_codex "${bundled_codex}" "echo 'codex-cli 0.150.0-alpha.8'" ;;
+    malformed) write_bundled_codex "${bundled_codex}" "echo 'not-codex 0.151.0-alpha.7.1'" ;;
+    failed) write_bundled_codex "${bundled_codex}" "echo 'codex-cli 0.151.0-alpha.7.1'; exit 1" ;;
+    unreadable) chmod 000 "${bundled_codex}" ;;
+    dangling) rm -f "${bundled_codex}"; ln -s missing "${bundled_codex}" ;;
+    missing) rm -f "${bundled_codex}" ;;
+  esac
+  expect_bundle_rejected "${bad_probe}"
+  if [[ "${bad_probe}" == mismatch || "${bad_probe}" == malformed ]]; then
+    grep -F 'update the official app before shared-stack deployment' "${scratch}/${bad_probe}.err" >/dev/null
+  fi
 done
-rm -f "${legacy_codex}" "${packaged_codex}" "${scratch}/bundle-probes"
-expect_bundle_rejected missing-layout
-grep -F 'layout is missing' "${scratch}/missing-layout.err" >/dev/null
-[[ ! -e "${scratch}/bundle-probes" ]]
-write_bundled_codex "${legacy_codex}" "echo 'codex-cli 0.151.0-alpha.7.1'"
-write_bundled_codex "${packaged_codex}" "echo 'codex-cli 0.151.0-alpha.7.1'"
-expect_bundle_rejected ambiguous-layout
-grep -F 'layout is ambiguous' "${scratch}/ambiguous-layout.err" >/dev/null
-[[ ! -e "${scratch}/bundle-probes" ]]
-rm -f "${legacy_codex}"
-ln -s missing "${legacy_codex}"
-expect_bundle_rejected ambiguous-broken-layout
-grep -F 'layout is ambiguous' "${scratch}/ambiguous-broken-layout.err" >/dev/null
-[[ ! -e "${scratch}/bundle-probes" ]]
-rm -f "${legacy_codex}"
+grep -F 'bundled Codex is missing' "${scratch}/missing.err" >/dev/null
 
 for action in start --worker; do
   if SSL_CERT_FILE="${scratch}/missing-ca.pem" "${scripts_dir}/install-shared-codex-stack.zsh" \

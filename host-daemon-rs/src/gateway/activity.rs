@@ -78,11 +78,8 @@ struct ActivityContent {
     active_turns: Vec<ActiveTurnEntry>,
     agent_owners: HashMap<String, String>,
     agent_owners_coverage: OwnersCoverage,
-    app_server_inventory_available: bool,
     coverage: Coverage,
     external_activity: ExternalSnapshot,
-    #[serde(skip)]
-    antigravity_turns: Vec<ActiveTurnEntry>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -96,12 +93,12 @@ enum OwnersCoverage {
 struct Coverage {
     codex: bool,
     claude: bool,
+    antigravity: bool,
 }
 
 impl ActivityContent {
     fn is_idle(&self) -> bool {
         self.active_turns.is_empty()
-            && self.antigravity_turns.is_empty()
             && self
                 .external_activity
                 .sessions
@@ -170,20 +167,6 @@ impl Published {
             generated_at_unix_seconds: self.generated_at_unix_seconds,
             content: &self.content,
         })?)
-    }
-
-    fn client_payload(&self, antigravity: bool) -> Result<Value> {
-        let mut payload = self.payload()?;
-        if antigravity {
-            let turns = serde_json::to_value(&self.content.antigravity_turns)?;
-            if let (Some(active), Value::Array(turns)) =
-                (payload["activeTurns"].as_array_mut(), turns)
-            {
-                active.extend(turns);
-            }
-            payload["coverage"]["antigravity"] = Value::Bool(true);
-        }
-        Ok(payload)
     }
 }
 
@@ -320,7 +303,7 @@ impl Gateway {
             phase.advance("turnState");
             self.publish_activity(&mut published)
                 .await
-                .and_then(|published| self.active_turns_payload(published, out_tx.antigravity))
+                .and_then(|published| self.active_turns_payload(published))
         }
         .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()));
         phase.complete();
@@ -329,8 +312,8 @@ impl Gateway {
             .map(|_| ())
     }
 
-    fn active_turns_payload(&self, published: &Published, antigravity: bool) -> Result<Value> {
-        let mut payload = published.client_payload(antigravity)?;
+    fn active_turns_payload(&self, published: &Published) -> Result<Value> {
+        let mut payload = published.payload()?;
         self.project_active_turns(&mut payload["activeTurns"]);
         Ok(payload)
     }
@@ -357,23 +340,13 @@ impl Gateway {
                 content,
             }),
         };
-        for antigravity in [false, true] {
-            let frame = super::transport::ClientFrame::encode(&json!({
+        self.broadcast_json_or_drop(
+            &json!({
                 "method": "daemon/activeTurns/changed",
-                "params": self.active_turns_payload(current, antigravity)?,
-            }))?;
-            let clients: Vec<ClientTx> = self
-                .snapshot_clients()
-                .into_iter()
-                .filter(|client| client.antigravity == antigravity)
-                .collect();
-            if let Some(payload) = frame.text() {
-                self.journal_broadcast(payload, Source::Gateway, &clients);
-            }
-            for client in clients {
-                let _ = self.deliver_or_drop(&client, frame.clone().into_command());
-            }
-        }
+                "params": self.active_turns_payload(current)?,
+            }),
+            Source::Gateway,
+        )?;
         Ok(current)
     }
 
@@ -548,14 +521,14 @@ impl Gateway {
         {
             agent_owners_coverage = OwnersCoverage::Unavailable;
         }
-        let app_server_inventory_available = core.app_server_inventory_bootstrapped
+        let codex_available = core.app_server_inventory_bootstrapped
             && core.app_server_inventory_unresolved_threads.is_empty();
-        let antigravity_turns: Vec<ActiveTurnEntry> = self
+        let antigravity_turns = self
             .antigravity()
             .map(|provider| provider.active_turns())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|turn| ActiveTurnEntry {
+            .unwrap_or_default();
+        active_turns.extend(antigravity_turns.into_iter().map(|turn| {
+            ActiveTurnEntry {
                 started_at_unix_seconds: Some(turn.started_at_ms as f64 / 1000.0),
                 started_at_sequence: core
                     .notification_history
@@ -566,8 +539,8 @@ impl Gateway {
                 source: TurnSource::Gateway,
                 thread_id: turn.thread_id,
                 turn_id: turn.turn_id,
-            })
-            .collect();
+            }
+        }));
         let epoch = core.notification_history.epoch().to_owned();
         drop(core);
         Ok((
@@ -576,13 +549,12 @@ impl Gateway {
                 active_turns,
                 agent_owners,
                 agent_owners_coverage,
-                app_server_inventory_available,
                 coverage: Coverage {
-                    codex: app_server_inventory_available,
+                    codex: codex_available,
                     claude: claude_recovery_complete,
+                    antigravity: true,
                 },
                 external_activity,
-                antigravity_turns,
             },
         ))
     }
@@ -716,13 +688,12 @@ mod tests {
                     cwd: None,
                     source: TurnSource::Gateway,
                 }],
-                antigravity_turns: Vec::new(),
                 agent_owners: HashMap::new(),
                 agent_owners_coverage: OwnersCoverage::Complete,
-                app_server_inventory_available: false,
                 coverage: Coverage {
                     codex: false,
                     claude: true,
+                    antigravity: true,
                 },
                 external_activity: ExternalSnapshot {
                     sessions: Vec::new(),

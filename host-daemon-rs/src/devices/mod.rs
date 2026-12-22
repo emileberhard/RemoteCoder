@@ -1,10 +1,8 @@
-mod legacy;
 mod model;
 #[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use tracing::{info, warn};
@@ -22,38 +20,22 @@ const DEFAULT_BUNDLE_ID: &str = "emileberhard.RemoteCoder";
 const MAX_STORE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone)]
-enum Origin {
-    Registered {
-        device_id: String,
-    },
-    Legacy {
-        call_device_id: Option<String>,
-        token_file: Option<PathBuf>,
-    },
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct Destination {
     pub(crate) token: Token,
     pub(crate) environment: PushEnvironment,
-    origin: Origin,
+    device_id: String,
 }
 
 impl Destination {
-    pub(crate) fn device_id(&self) -> Option<&str> {
-        match &self.origin {
-            Origin::Registered { device_id } => Some(device_id),
-            Origin::Legacy { call_device_id, .. } => call_device_id.as_deref(),
-        }
+    pub(crate) fn device_id(&self) -> &str {
+        &self.device_id
     }
 
     fn registered(entry: &DeviceEntry, kind: TokenKind) -> Option<Self> {
         Some(Self {
             token: entry.tokens.get(kind)?.clone(),
             environment: entry.apns_environment,
-            origin: Origin::Registered {
-                device_id: entry.device_id.clone(),
-            },
+            device_id: entry.device_id.clone(),
         })
     }
 }
@@ -61,8 +43,7 @@ impl Destination {
 #[derive(Debug, Clone)]
 pub(crate) struct AlertTarget {
     pub(crate) destination: Destination,
-    pub(crate) host_id: Option<String>,
-    pub(crate) host_binding: &'static str,
+    pub(crate) host_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -88,9 +69,8 @@ pub(crate) enum RegisterError {
 pub(crate) struct DeviceRegistry {
     bundle_id: String,
     path: PathBuf,
-    legacy: Option<Arc<legacy::Sources>>,
     #[cfg(test)]
-    _directory: Option<Arc<tempfile::TempDir>>,
+    _directory: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 
 impl DeviceRegistry {
@@ -102,9 +82,6 @@ impl DeviceRegistry {
             .to_owned();
         ensure!(!bundle_id.is_empty(), "RC_APNS_BUNDLE_ID must not be empty");
         Ok(Self {
-            legacy: Some(Arc::new(legacy::Sources::from_configuration(
-                paths, &bundle_id, sources,
-            ))),
             path: paths.state("devices.json"),
             bundle_id,
             #[cfg(test)]
@@ -160,140 +137,83 @@ impl DeviceRegistry {
     }
 
     pub(crate) async fn alert_targets(&self) -> Result<Vec<AlertTarget>> {
-        self.resolve(
-            |store| {
-                store
-                    .holders(TokenKind::Alert)
-                    .filter_map(|entry| {
-                        Some(AlertTarget {
-                            destination: Destination::registered(entry, TokenKind::Alert)?,
-                            host_id: Some(entry.app_host_id.clone()),
-                            host_binding: "bound",
-                        })
+        self.resolve(|store| {
+            store
+                .holders(TokenKind::Alert)
+                .filter_map(|entry| {
+                    Some(AlertTarget {
+                        destination: Destination::registered(entry, TokenKind::Alert)?,
+                        host_id: entry.app_host_id.clone(),
                     })
-                    .collect()
-            },
-            legacy::Sources::alert_targets,
-        )
-        .await
-    }
-
-    pub(crate) async fn live_activity_destinations(&self) -> Result<Vec<Destination>> {
-        self.resolve(
-            |store| {
-                store
-                    .holders(TokenKind::LiveActivity)
-                    .filter_map(|entry| Destination::registered(entry, TokenKind::LiveActivity))
-                    .collect()
-            },
-            legacy::Sources::live_activity_destinations,
-        )
+                })
+                .collect()
+        })
         .await
     }
 
     pub(crate) async fn fleet_activity_targets(&self) -> Result<Vec<FleetTarget>> {
-        self.resolve(
-            |store| {
-                store
-                    .holders(TokenKind::FleetActivity)
-                    .filter_map(|entry| {
-                        Some(FleetTarget {
-                            destination: Destination::registered(entry, TokenKind::FleetActivity)?,
-                            hosts: entry.tokens.fleet_activity.as_ref()?.hosts.clone(),
-                        })
+        self.resolve(|store| {
+            store
+                .holders(TokenKind::FleetActivity)
+                .filter_map(|entry| {
+                    Some(FleetTarget {
+                        destination: Destination::registered(entry, TokenKind::FleetActivity)?,
+                        hosts: entry.tokens.fleet_activity.as_ref()?.hosts.clone(),
                     })
-                    .collect()
-            },
-            |_| Vec::new(),
-        )
+                })
+                .collect()
+        })
         .await
     }
 
     pub(crate) async fn voip_destination(&self) -> Result<Option<Destination>> {
-        self.resolve(
-            |store| {
-                store
-                    .most_recent(TokenKind::Voip)
-                    .and_then(|entry| Destination::registered(entry, TokenKind::Voip))
-            },
-            legacy::Sources::voip_destination,
-        )
+        self.resolve(|store| {
+            store
+                .most_recent(TokenKind::Voip)
+                .and_then(|entry| Destination::registered(entry, TokenKind::Voip))
+        })
         .await
     }
 
     pub(crate) async fn location_target(&self) -> Result<Option<LocationTarget>> {
-        self.resolve(
-            |store| {
-                let entry = store.most_recent(TokenKind::Location)?;
-                Some(LocationTarget {
-                    destination: Destination::registered(entry, TokenKind::Location)?,
-                    navigation: entry.tokens.location.as_ref()?.navigation.clone(),
-                })
-            },
-            legacy::Sources::location_target,
-        )
+        self.resolve(|store| {
+            let entry = store.most_recent(TokenKind::Location)?;
+            Some(LocationTarget {
+                destination: Destination::registered(entry, TokenKind::Location)?,
+                navigation: entry.tokens.location.as_ref()?.navigation.clone(),
+            })
+        })
         .await
     }
 
     pub(crate) async fn invalidate(&self, destination: &Destination, kind: TokenKind) {
-        match &destination.origin {
-            Origin::Registered { device_id } => {
-                let path = self.path.clone();
-                let (device_id, token) = (device_id.clone(), destination.token.clone());
-                let outcome = tokio::task::spawn_blocking(move || {
-                    transaction(&path, |store| {
-                        let removed = store.invalidate(&device_id, kind, &token);
-                        Ok((removed, removed))
-                    })
-                })
-                .await;
-                match outcome {
-                    Ok(Ok(true)) => {
-                        info!(kind = ?kind, "removed permanently invalid push token")
-                    }
-                    Ok(Ok(false)) => {}
-                    Ok(Err(error)) => {
-                        warn!(kind = ?kind, %error, "failed to remove permanently invalid push token")
-                    }
-                    Err(error) => {
-                        warn!(kind = ?kind, %error, "device registry worker failed")
-                    }
-                }
+        let path = self.path.clone();
+        let (device_id, token) = (destination.device_id.clone(), destination.token.clone());
+        let outcome = tokio::task::spawn_blocking(move || {
+            transaction(&path, |store| {
+                let removed = store.invalidate(&device_id, kind, &token);
+                Ok((removed, removed))
+            })
+        })
+        .await;
+        match outcome {
+            Ok(Ok(true)) => info!(kind = ?kind, "removed permanently invalid push token"),
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => {
+                warn!(kind = ?kind, %error, "failed to remove permanently invalid push token")
             }
-            Origin::Legacy {
-                token_file: Some(path),
-                ..
-            } => {
-                let (path, token) = (path.clone(), destination.token.clone());
-                if let Err(error) =
-                    tokio::task::spawn_blocking(move || legacy::remove_if_equal(&path, &token))
-                        .await
-                {
-                    warn!(kind = ?kind, %error, "device registry worker failed");
-                }
-            }
-            Origin::Legacy {
-                token_file: None, ..
-            } => {}
+            Err(error) => warn!(kind = ?kind, %error, "device registry worker failed"),
         }
     }
 
     async fn resolve<T: Send + 'static>(
         &self,
-        registered: impl FnOnce(&DeviceStore) -> T + Send + 'static,
-        legacy: impl FnOnce(&legacy::Sources) -> T + Send + 'static,
+        read: impl FnOnce(&DeviceStore) -> T + Send + 'static,
     ) -> Result<T> {
         let path = self.path.clone();
-        let sources = self.legacy.clone();
-        tokio::task::spawn_blocking(move || {
-            Ok(match (load(&path)?, sources.as_deref()) {
-                (Some(store), _) => registered(&store),
-                (None, Some(sources)) => legacy(sources),
-                (None, None) => registered(&DeviceStore::default()),
-            })
-        })
-        .await
-        .context("device registry worker failed")?
+        tokio::task::spawn_blocking(move || Ok(read(&load(&path)?.unwrap_or_default())))
+            .await
+            .context("device registry worker failed")?
     }
 }
 
@@ -304,8 +224,7 @@ impl DeviceRegistry {
         Self {
             bundle_id: DEFAULT_BUNDLE_ID.to_owned(),
             path: directory.path().join("devices.json"),
-            legacy: None,
-            _directory: Some(Arc::new(directory)),
+            _directory: Some(std::sync::Arc::new(directory)),
         }
     }
 }
@@ -320,7 +239,6 @@ pub(crate) fn fixture_registration_json(seed: u8) -> serde_json::Value {
         "appHostId": "AAAAAAAA-0000-0000-0000-000000000001",
         "tokens": {
             "alert": token(0xa1),
-            "liveActivity": token(0xa2),
             "voip": token(0xa3),
             "location": {
                 "token": token(0xa4),
@@ -350,7 +268,7 @@ fn transaction<T>(
         "device registry has no parent",
         |path| Ok(load(path)?.unwrap_or_default()),
         operation,
-        |path, store| private_state::write_json(path, &store.versioned()),
+        private_state::write_json,
     )
 }
 

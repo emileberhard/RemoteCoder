@@ -16,7 +16,7 @@ from remotecoder_tools import config as gateway_config, diagnostics, gateway_cli
 class GatewayTransportTests(unittest.TestCase):
     def test_unattributed_null_payload_preserves_stream_thread_filtering(self) -> None:
         for frame, expected in (
-            ({"method": "daemon/liveActivity/changed", "params": None}, None),
+            ({"method": "account/updated", "params": None}, None),
             ({"id": 1, "result": {}}, None),
             ({"method": "item/completed", "params": {"threadId": "thread-1"}}, "thread-1"),
             ({"method": "codex/event", "params": {"msg": {"thread_id": "thread-2"}}}, "thread-2"),
@@ -227,8 +227,8 @@ class ReplayProbeTests(unittest.IsolatedAsyncioTestCase):
         args = Mock(max_replay_pages=3, timeout=1)
         rpc = AsyncMock(
             side_effect=[
-                ({"notifications": [{"sequence": 1}], "epoch": "epoch-1", "throughSequence": 1, "hasMore": True, "latestSequence": 9}, 0, 80),
-                ({"notifications": [{"sequence": 2}], "epoch": "epoch-1", "throughSequence": 2, "hasMore": False, "latestSequence": 9}, 0, 80),
+                ({"notifications": [{"sequence": 1}], "epoch": "epoch-1", "throughSequence": 1, "hasMore": True}, 0, 80),
+                ({"notifications": [{"sequence": 2}], "epoch": "epoch-1", "throughSequence": 2, "hasMore": False}, 0, 80),
             ]
         )
         with patch.object(performance, "_timed_rpc", rpc):
@@ -240,17 +240,6 @@ class ReplayProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rpc.await_count, 2)
         self.assertEqual(rpc.await_args_list[1].kwargs["params"]["afterSequence"], 1)
         self.assertEqual(rpc.await_args_list[1].kwargs["params"]["epoch"], "epoch-1")
-
-    async def test_legacy_replay_uses_latest_sequence_once(self) -> None:
-        args = Mock(max_replay_pages=3, timeout=1)
-        rpc = AsyncMock(return_value=({"notifications": [], "latestSequence": 7}, 0, 30))
-        with patch.object(performance, "_timed_rpc", rpc):
-            cursor = await performance._probe_replay_notifications(
-                object(), next_id=lambda: 1, thread_id="thread-1",
-                args=args, report=lambda *values: None,
-            )
-        self.assertEqual(cursor, 7)
-        rpc.assert_awaited_once()
 
 
 class ReadProbeTests(unittest.IsolatedAsyncioTestCase):

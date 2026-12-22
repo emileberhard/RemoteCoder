@@ -22,8 +22,8 @@ use broker::{
 pub(crate) use broker::{Delivered, DeliveryFailure, DeliveryOutcome};
 pub(crate) use live_activity::{
     AttentionReason, AttentionRow, FleetSnapshot, Freshness, LiveActivityContent,
-    LiveActivitySnapshot, MAX_ATTENTION_ROWS, MAX_FLEET_HOSTS, PeerOutcome, PeerReport,
-    SourceProjection, attention_title,
+    MAX_ATTENTION_ROWS, MAX_FLEET_HOSTS, PeerOutcome, PeerReport, SourceProjection,
+    attention_title,
 };
 
 const PAYLOAD_KEY: &str = "remoteCoder.taskCompletionPayload";
@@ -115,7 +115,6 @@ pub(crate) struct PushService {
     live_activity_sources: std::sync::Mutex<live_activity::Sources>,
     live_activity_publication: Mutex<live_activity::Publication>,
     live_activity_epoch: String,
-    live_activity_updates: watch::Sender<Option<LiveActivitySnapshot>>,
     peer_reports: watch::Sender<Option<PeerReport>>,
     referenced_threads:
         watch::Sender<std::collections::BTreeSet<crate::wire::cluster::AgentAddress>>,
@@ -124,7 +123,6 @@ pub(crate) struct PushService {
 
 #[derive(Clone)]
 struct ActivityPayload {
-    fleet: bool,
     ends: bool,
     state: Value,
     relevance_score: u8,
@@ -132,34 +130,20 @@ struct ActivityPayload {
 }
 
 impl ActivityPayload {
-    fn local(content: &LiveActivityContent, superseded: bool) -> Self {
-        Self::new(
-            false,
-            !superseded && content.is_empty(),
-            content,
-            serde_json::json!({}),
-        )
-    }
-
-    fn fleet(content: &live_activity::FleetContent) -> Self {
-        Self::new(
-            true,
-            content.is_certified_empty(),
-            &content.content,
-            serde_json::json!({"unavailableHostIDs": content.unavailable_host_ids}),
-        )
-    }
-
-    fn new(fleet: bool, ends: bool, content: &LiveActivityContent, mut extra: Value) -> Self {
-        extra["activeTaskCount"] = Value::from(content.active_task_count);
-        extra["attention"] = serde_json::json!(content.attention);
-        extra["attentionCount"] = Value::from(content.attention_count);
+    fn fleet(fleet: &live_activity::FleetContent) -> Self {
+        let content = &fleet.content;
+        let ends = fleet.is_certified_empty();
+        let state = serde_json::json!({
+            "unavailableHostIDs": fleet.unavailable_host_ids,
+            "activeTaskCount": content.active_task_count,
+            "attention": content.attention,
+            "attentionCount": content.attention_count,
+        });
         Self {
-            fleet,
             ends,
             relevance_score: content.relevance_score(),
-            identity: serde_json::json!({"ends": ends, "state": extra}),
-            state: extra,
+            identity: serde_json::json!({"ends": ends, "state": state}),
+            state,
         }
     }
 }
@@ -202,7 +186,6 @@ impl PushService {
             live_activity_sources: std::sync::Mutex::new(sources),
             live_activity_publication: Mutex::new(publication),
             live_activity_epoch: crate::ids::new_session_uuid(),
-            live_activity_updates: watch::channel(None).0,
             peer_reports: watch::channel(None).0,
             fleet_changes: watch::channel(0).0,
         }
@@ -220,10 +203,6 @@ impl PushService {
 
     pub(crate) fn devices(&self) -> &Arc<DeviceRegistry> {
         &self.devices
-    }
-
-    pub(crate) fn live_activity_updates(&self) -> watch::Receiver<Option<LiveActivitySnapshot>> {
-        self.live_activity_updates.subscribe()
     }
 
     #[cfg(test)]
@@ -535,49 +514,12 @@ impl PushService {
 
     async fn publish_live_activity(&self, changed: bool, local_host: Option<&str>) {
         let mut publication = self.live_activity_publication.lock().await;
-        let (local, superseded, restoring, revision) = {
-            let sources = self.sources();
-            (
-                sources.local_content().cloned(),
-                sources.local_superseded(),
-                sources.is_restoring(),
-                *self.fleet_changes.borrow(),
-            )
-        };
+        let restoring = self.sources().is_restoring();
+        let revision = *self.fleet_changes.borrow();
         let is_current = || *self.fleet_changes.borrow() == revision;
-        match &local {
-            None => {
-                self.live_activity_updates
-                    .send_if_modified(|current| current.take().is_some());
-            }
-            Some(local) => {
-                self.live_activity_updates.send_if_modified(|current| {
-                    if current
-                        .as_ref()
-                        .is_some_and(|current| current.content == *local)
-                    {
-                        return false;
-                    }
-                    *current = Some(LiveActivitySnapshot {
-                        epoch: self.live_activity_epoch.clone(),
-                        revision: publication.next_revision(),
-                        relevance_score: local.relevance_score(),
-                        content: local.clone(),
-                        updated_at_unix_seconds: unix_seconds(),
-                    });
-                    true
-                });
-            }
-        }
         if !restoring {
-            self.deliver_live_activity(
-                &mut publication,
-                changed,
-                local.map(|local| ActivityPayload::local(&local, superseded)),
-                local_host,
-                &is_current,
-            )
-            .await;
+            self.deliver_live_activity(&mut publication, changed, local_host, &is_current)
+                .await;
         }
         let cache = self.sources().cache();
         publication.persist(cache).await;
@@ -587,39 +529,35 @@ impl PushService {
         &self,
         publication: &mut live_activity::Publication,
         changed: bool,
-        local: Option<ActivityPayload>,
         local_host: Option<&str>,
         is_current: &(impl Fn() -> bool + Sync),
     ) {
-        let (legacy, fleet) = match tokio::try_join!(
-            self.devices.live_activity_destinations(),
-            self.devices.fleet_activity_targets()
-        ) {
-            Ok(destinations) => destinations,
+        let targets = match self.devices.fleet_activity_targets().await {
+            Ok(targets) => targets,
             Err(error) => {
                 warn!(%error, "device registry unreadable for live activity");
                 self.record_skip("liveActivity", REGISTRY_UNREADABLE);
                 return;
             }
         };
-        if legacy.is_empty() && fleet.is_empty() {
+        if targets.is_empty() {
             if changed {
                 self.record_skip("liveActivity", NO_LIVE_ACTIVITY_DEVICE);
             }
             publication.delivered.clear();
             return;
         }
-        let mut payloads: Vec<(Destination, ActivityPayload)> = legacy
-            .into_iter()
-            .filter_map(|destination| Some((destination, local.clone()?)))
-            .collect();
-        if let Some(local_host) = local_host {
-            let sources = self.sources();
-            payloads.extend(fleet.into_iter().map(|target| {
-                let content = sources.fleet_content(&target.hosts, local_host);
-                (target.destination, ActivityPayload::fleet(&content))
-            }));
-        }
+        let payloads: Vec<(Destination, ActivityPayload)> =
+            local_host.map_or_else(Vec::new, |local_host| {
+                let sources = self.sources();
+                targets
+                    .into_iter()
+                    .map(|target| {
+                        let content = sources.fleet_content(&target.hosts, local_host);
+                        (target.destination, ActivityPayload::fleet(&content))
+                    })
+                    .collect()
+            });
         publication.delivered.retain(|token, _| {
             payloads
                 .iter()
@@ -681,16 +619,11 @@ impl PushService {
                     self.deliver(
                         broker,
                         Delivery {
-                            kind: if payload.fleet {
-                                TokenKind::FleetActivity
-                            } else {
-                                TokenKind::LiveActivity
-                            },
+                            kind: TokenKind::FleetActivity,
                             journal: Some("liveActivity"),
                             destination: &destination,
                             fields: serde_json::json!({
                                 "activityEvent": event,
-                                "fleet": payload.fleet,
                                 "activeTaskCount": payload.state["activeTaskCount"],
                                 "attentionCount": payload.state["attentionCount"],
                             }),
@@ -778,12 +711,7 @@ impl PushService {
             // this exact token, never to the daemon or provider account, so
             // a payload never carries a host another device registered.
             let mut payload = completion.clone();
-            if let Some(object) = payload.as_object_mut() {
-                object.remove("hostID");
-            }
-            if let Some(host_id) = &target.host_id {
-                payload["hostID"] = Value::String(host_id.clone());
-            }
+            payload["hostID"] = Value::String(target.host_id.clone());
             let text = |key: &str| {
                 payload
                     .get(key)
@@ -791,7 +719,6 @@ impl PushService {
                     .unwrap_or("unknown")
                     .to_owned()
             };
-            fields["hostBinding"] = Value::from(target.host_binding);
             fields["eventId"] = Value::from(text("eventID"));
             fields["sessionId"] = Value::from(text("sessionID"));
             fields["turnOutcome"] = Value::from(text("outcome"));

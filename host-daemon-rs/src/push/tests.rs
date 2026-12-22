@@ -249,27 +249,6 @@ fn content(running: usize, rows: &[(&str, i64)]) -> SourceProjection {
     }
 }
 
-fn sent(broker: &MockBroker) -> Vec<(Value, Value, Vec<Value>)> {
-    broker
-        .requests()
-        .into_iter()
-        .map(|request| {
-            let state = &request["content_state"];
-            let threads = state["attention"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| row["threadID"].clone())
-                .collect();
-            (
-                request["event"].clone(),
-                state["attentionCount"].clone(),
-                threads,
-            )
-        })
-        .collect()
-}
-
 fn fleet_device(seed: u8, hosts: &[&str]) -> DeviceRegistration {
     let mut value = fixture_registration_json(seed);
     value["tokens"] = json!({
@@ -309,11 +288,6 @@ async fn fleet_tokens_receive_their_declared_hosts_with_exact_row_hosts() {
         .register(fleet_device(3, &[LOCAL]))
         .await
         .unwrap();
-    service
-        .devices()
-        .register(device(4, "AAAAAAAA-0000-0000-0000-000000000001"))
-        .await
-        .unwrap();
     peer(&service, 1, Some(content(2, &[("shared", 30)])));
     service
         .report_live_activity(Some(LOCAL), content(1, &[("shared", 20), ("local", 10)]))
@@ -336,17 +310,6 @@ async fn fleet_tokens_receive_their_declared_hosts_with_exact_row_hosts() {
     let local_only = fleet_requests(&broker, 3).last().unwrap()["content_state"].clone();
     assert_eq!(local_only["activeTaskCount"], 1);
     assert_eq!(local_only["attentionCount"], 2);
-    let legacy = broker
-        .requests()
-        .into_iter()
-        .rfind(|request| request["device_token"].as_str().unwrap().starts_with("a2"))
-        .unwrap();
-    assert!(
-        legacy["content_state"]["attention"][0]
-            .get("hostID")
-            .is_none()
-    );
-    assert!(legacy["content_state"].get("unavailableHostIDs").is_none());
     server.abort();
 }
 
@@ -642,25 +605,25 @@ async fn fleet_subagent_changes_advance_revision_without_changing_tree_count() {
 async fn a_new_activity_token_receives_the_current_content_once() {
     let broker = MockBroker::new(Duration::ZERO, Vec::new());
     let (service, server) = service(&broker).await;
-    service.report_live_activity(None, content(1, &[])).await;
-    service.report_live_activity(None, content(1, &[])).await;
-    assert_eq!(broker.requests().len(), 1);
+    for seed in [2, 3] {
+        service
+            .devices()
+            .register(fleet_device(seed, &[LOCAL]))
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            service
+                .report_live_activity(Some(LOCAL), content(1, &[]))
+                .await;
+        }
+    }
 
-    service
-        .devices()
-        .register(device(2, "AAAAAAAA-0000-0000-0000-000000000001"))
-        .await
-        .unwrap();
-    service.report_live_activity(None, content(1, &[])).await;
-    service.report_live_activity(None, content(1, &[])).await;
-
-    let requests = broker.requests();
-    assert_eq!(requests.len(), 2);
-    assert_ne!(requests[0]["device_token"], requests[1]["device_token"]);
-    for request in &requests {
-        assert!(request["device_token"].as_str().unwrap().starts_with("a2"));
-        assert!(request.get("relevance_score").is_none());
-        assert_eq!(request["content_state"]["activeTaskCount"], 1);
+    assert_eq!(broker.requests().len(), 2);
+    for seed in [2, 3] {
+        let requests = fleet_requests(&broker, seed);
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].get("relevance_score").is_none());
+        assert_eq!(requests[0]["content_state"]["activeTaskCount"], 1);
     }
     server.abort();
 }
@@ -669,14 +632,25 @@ async fn a_new_activity_token_receives_the_current_content_once() {
 async fn a_token_registered_after_the_end_is_ended_too() {
     let broker = MockBroker::new(Duration::ZERO, Vec::new());
     let (service, server) = service(&broker).await;
-    service.report_live_activity(None, content(1, &[])).await;
-    service.report_live_activity(None, content(0, &[])).await;
     service
         .devices()
-        .register(device(2, "AAAAAAAA-0000-0000-0000-000000000001"))
+        .register(fleet_device(2, &[LOCAL]))
         .await
         .unwrap();
-    service.report_live_activity(None, content(0, &[])).await;
+    service
+        .report_live_activity(Some(LOCAL), content(1, &[]))
+        .await;
+    service
+        .report_live_activity(Some(LOCAL), content(0, &[]))
+        .await;
+    service
+        .devices()
+        .register(fleet_device(3, &[LOCAL]))
+        .await
+        .unwrap();
+    service
+        .report_live_activity(Some(LOCAL), content(0, &[]))
+        .await;
 
     let events: Vec<Value> = broker
         .requests()
@@ -684,6 +658,52 @@ async fn a_token_registered_after_the_end_is_ended_too() {
         .map(|request| request["event"].clone())
         .collect();
     assert_eq!(events, vec![json!("update"), json!("end"), json!("end")]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_rejected_activity_token_stays_eligible_after_the_client_registers_it_again() {
+    let broker = MockBroker::new(Duration::ZERO, vec![fleet_token(2)]);
+    let (service, server) = service(&broker).await;
+    for _ in 0..2 {
+        service
+            .devices()
+            .register(fleet_device(2, &[LOCAL]))
+            .await
+            .unwrap();
+        service
+            .report_live_activity(Some(LOCAL), content(1, &[]))
+            .await;
+    }
+    assert_eq!(broker.requests().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_unavailable_local_source_never_ends_until_its_fresh_projection_returns() {
+    let broker = MockBroker::new(Duration::ZERO, Vec::new());
+    let (service, server) = service(&broker).await;
+    service
+        .devices()
+        .register(fleet_device(2, &[LOCAL]))
+        .await
+        .unwrap();
+    service
+        .report_live_activity(Some(LOCAL), content(1, &[]))
+        .await;
+    service
+        .mark_live_activity_unavailable_if_current(Some(LOCAL), || true)
+        .await;
+    let unavailable = broker.requests().last().unwrap().clone();
+    assert_eq!(unavailable["event"], "update");
+    assert_eq!(
+        unavailable["content_state"]["unavailableHostIDs"],
+        json!([LOCAL])
+    );
+    service
+        .report_live_activity(Some(LOCAL), content(0, &[]))
+        .await;
+    assert_eq!(broker.requests().last().unwrap()["event"], "end");
     server.abort();
 }
 
@@ -707,7 +727,12 @@ async fn restored_content_waits_for_a_fresh_projection_before_any_delivery() {
         restored.content.unavailable_host_ids,
         vec![LOCAL.to_owned()]
     );
-    assert!(restarted.service.live_activity_updates().borrow().is_none());
+    restarted
+        .service
+        .devices()
+        .register(fleet_device(2, &[LOCAL]))
+        .await
+        .unwrap();
     restarted
         .service
         .publish_fleet_live_activity(Some(LOCAL))
@@ -772,32 +797,18 @@ fn an_attention_row_uses_the_widget_keys_and_omits_an_unknown_host() {
 }
 
 #[tokio::test]
-async fn live_activity_clients_receive_the_same_local_projection_as_pushes() {
-    let service = PushService::fixture_disabled(Journal::disabled());
-    let updates = service.live_activity_updates();
-    assert!(updates.borrow().is_none());
-    service
-        .report_live_activity(None, content(0, &[("done", 10)]))
-        .await;
-    let first = updates.borrow().clone().unwrap();
-    assert_eq!(first.content, content(0, &[("done", 10)]).content);
-    service
-        .report_live_activity(None, content(2, &[("other", 20), ("done", 10)]))
-        .await;
-    let next = updates.borrow().clone().unwrap();
-    assert_eq!(next.epoch, first.epoch);
-    assert!(next.revision > first.revision);
-    assert_eq!(next.content.active_task_count, 2);
-    assert_eq!(next.content.attention_count, 2);
-    assert_eq!(next.content.attention[0].thread_id, "other");
-}
-
-#[tokio::test]
 async fn review_regression_an_attention_host_always_outranks_a_running_only_host() {
     let mut broker = MockBroker::new(Duration::ZERO, vec![]);
     Arc::get_mut(&mut broker).unwrap().relevance = true;
     let (service, server) = service(&broker).await;
-    service.report_live_activity(None, content(4, &[])).await;
+    service
+        .devices()
+        .register(fleet_device(2, &[LOCAL]))
+        .await
+        .unwrap();
+    service
+        .report_live_activity(Some(LOCAL), content(4, &[]))
+        .await;
     let mut asking = content(2, &[]);
     asking.content.attention = vec![AttentionRow {
         host_id: None,
@@ -808,7 +819,7 @@ async fn review_regression_an_attention_host_always_outranks_a_running_only_host
         },
     }];
     asking.content.attention_count = 1;
-    service.report_live_activity(None, asking).await;
+    service.report_live_activity(Some(LOCAL), asking).await;
     let requests = broker.requests();
     assert_eq!(requests[0]["relevance_score"], 25);
     assert_eq!(requests[1]["relevance_score"], 100);
@@ -865,74 +876,9 @@ async fn a_damaged_cache_never_blocks_a_fresh_projection() {
         vec![LOCAL.to_owned()]
     );
     service.report_live_activity(None, content(2, &[])).await;
-    assert_eq!(
-        service
-            .live_activity_updates()
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .content
-            .active_task_count,
-        2
-    );
+    assert_eq!(fleet(&service, &[LOCAL]).content.active_task_count, 2);
     let cached: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(cached["local"]["content"]["activeTaskCount"], 2);
-}
-
-#[tokio::test]
-async fn a_rejected_activity_token_stays_eligible_after_the_client_registers_it_again() {
-    let rejected = fixture_registration_json(1)["tokens"]["liveActivity"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let broker = MockBroker::new(Duration::ZERO, vec![rejected]);
-    let (service, server) = service(&broker).await;
-    service.report_live_activity(None, content(1, &[])).await;
-    service
-        .devices()
-        .register(crate::devices::fixture_registration(1))
-        .await
-        .unwrap();
-    service.report_live_activity(None, content(1, &[])).await;
-    assert_eq!(broker.requests().len(), 2);
-    server.abort();
-}
-
-#[tokio::test]
-async fn an_unavailable_local_source_blocks_delivery_until_its_fresh_projection_returns() {
-    let broker = MockBroker::new(Duration::ZERO, Vec::new());
-    let (service, server) = service(&broker).await;
-    service.report_live_activity(None, content(1, &[])).await;
-    let first_revision = service
-        .live_activity_updates()
-        .borrow()
-        .as_ref()
-        .unwrap()
-        .revision;
-    service
-        .mark_live_activity_unavailable_if_current(None, || true)
-        .await;
-    assert!(service.live_activity_updates().borrow().is_none());
-    assert_eq!(broker.requests().len(), 1);
-    service.report_live_activity(None, content(1, &[])).await;
-    assert!(
-        service
-            .live_activity_updates()
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .revision
-            > first_revision
-    );
-    service.report_live_activity(None, content(0, &[])).await;
-    assert_eq!(
-        sent(&broker)
-            .iter()
-            .map(|(event, _, _)| event.clone())
-            .collect::<Vec<_>>(),
-        vec![json!("update"), json!("update"), json!("end")]
-    );
-    server.abort();
 }
 
 #[tokio::test]

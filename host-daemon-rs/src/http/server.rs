@@ -26,7 +26,7 @@ use crate::observability::journal::Journal;
 
 use self::auth::{enroll_credential, share_credential};
 use self::client::{app_logs, diagnostics, health, navigation_events, version, ws};
-use self::files::{append_upload, discard_upload, download_file, legacy_upload, upload_status};
+use self::files::{append_upload, discard_upload, download_file, upload_status};
 use self::mcp::{mcp_conversation_links, mcp_get, mcp_notification_hook, mcp_post};
 use super::{accounts, claude_accounts, resets};
 
@@ -284,9 +284,7 @@ fn router(state: HttpState) -> Router {
         )
         .route(
             "/conversation/provider",
-            get(claude_accounts::thread_routes)
-                .put(claude_accounts::set_thread_route)
-                .layer(DefaultBodyLimit::max(4096)),
+            get(claude_accounts::thread_routes),
         )
         .route(
             "/claude/accounts/preference",
@@ -313,7 +311,6 @@ fn router(state: HttpState) -> Router {
             post(resets::codex).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/accounts", get(accounts::directory))
-        .route("/uploads", post(legacy_upload))
         .route(
             "/uploads/:id",
             put(append_upload).get(upload_status).delete(discard_upload),

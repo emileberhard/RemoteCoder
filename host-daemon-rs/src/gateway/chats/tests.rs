@@ -121,7 +121,6 @@ async fn idle_codex(gateway: &TestGateway) -> tokio::task::JoinHandle<()> {
 
 struct PinnedChat {
     gateway: TestGateway,
-    client: ClientTx,
     revision: u64,
     control: tokio::task::JoinHandle<()>,
     router: tokio::task::JoinHandle<()>,
@@ -179,10 +178,8 @@ impl PinnedChat {
         gateway.set_inference_router(Arc::new(
             Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap(),
         ));
-        let (tx, _) = tokio::sync::mpsc::channel(16);
         Self {
             gateway,
-            client: crate::gateway::tests::test_client(1, tx),
             revision: 0,
             control,
             router,
@@ -197,15 +194,12 @@ impl PinnedChat {
         }
         let saved = self
             .gateway
-            .save_chat_selection(
-                &self.client,
-                json!({
-                    "threadId":CHAT,
-                    "requestId":format!("pick-{}", self.revision),
-                    "expectedRevision":self.revision,
-                    "selection":selection,
-                }),
-            )
+            .save_chat_selection(json!({
+                "threadId":CHAT,
+                "requestId":format!("pick-{}", self.revision),
+                "expectedRevision":self.revision,
+                "selection":selection,
+            }))
             .await
             .unwrap();
         assert_eq!(saved["status"], "saved");

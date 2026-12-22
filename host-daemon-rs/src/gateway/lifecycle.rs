@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 use futures_util::FutureExt;
 use serde_json::Value;
 use tracing::{info, warn};
@@ -193,10 +193,6 @@ impl Gateway {
             return Ok(());
         }
         self.replace_recovered_turn_ownership(&journal).await;
-        ensure!(
-            journal.account.is_none(),
-            "account recovery was opened on the default gateway"
-        );
         if journal.phase == RecoveryPhase::Recovered {
             finish_before_ingress(self.codex.as_ref(), &store).await?;
             return Ok(());
@@ -583,8 +579,8 @@ mod tests {
     use crate::agents::mcp::McpTokens;
     use crate::observability::journal::Journal;
     use crate::providers::claude::ClaudeSupervisor;
+    use crate::providers::claude::restart::ItemStatus;
     use crate::providers::claude::restart::test_support::{SESSION, StubClaude, THREAD};
-    use crate::providers::claude::restart::{ItemStatus, RecoveryAccount};
     use crate::providers::codex::daemon::CodexAppServer;
     use crate::rpc::RpcError;
     use crate::rpc::error::RpcCode;
@@ -752,7 +748,6 @@ mod tests {
         crate::providers::claude::restart::Store::beside(&stub.turn_state_path())
             .write(
                 &crate::providers::claude::restart::Journal::capture(
-                    None,
                     vec![stub.item(SESSION, ItemStatus::Captured)],
                     None,
                 )
@@ -800,7 +795,6 @@ mod tests {
         crate::providers::claude::restart::Store::beside(&stub.turn_state_path())
             .write(
                 &crate::providers::claude::restart::Journal::capture(
-                    None,
                     vec![stub.item(SESSION, ItemStatus::Captured)],
                     None,
                 )
@@ -852,7 +846,6 @@ mod tests {
         store
             .write(
                 &crate::providers::claude::restart::Journal::capture(
-                    None,
                     vec![delivered, undelivered.clone(), unrecoverable],
                     None,
                 )
@@ -883,42 +876,11 @@ mod tests {
         assert_eq!(store.load().unwrap(), None, "a settled journal is removed");
     }
 
-    #[tokio::test]
-    async fn recovery_refuses_a_journal_recorded_for_another_account() {
-        let stub = StubClaude::new();
-        let store = crate::providers::claude::restart::Store::beside(&stub.turn_state_path());
-        store
-            .write(
-                &crate::providers::claude::restart::Journal::capture(
-                    Some(RecoveryAccount {
-                        id: "family".to_owned(),
-                        generation: 4,
-                    }),
-                    vec![stub.item(SESSION, ItemStatus::Captured)],
-                    None,
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        let (gateway, agent, _ingress) = recovering_gateway(&stub).await;
-
-        Arc::clone(&gateway)
-            .recover_claude_restart(&HashMap::new())
-            .await;
-        agent.stop_all().await;
-
-        assert!(stub.log("launches.jsonl").is_empty());
-        assert_eq!(store.load().unwrap(), None);
-    }
-
     fn pending_restart(stub: &StubClaude, stop_generation: Option<u64>) {
         let mut item = stub.item(SESSION, ItemStatus::Captured);
         item.stop_generation = stop_generation;
         crate::providers::claude::restart::Store::beside(&stub.turn_state_path())
-            .write(
-                &crate::providers::claude::restart::Journal::capture(None, vec![item], None)
-                    .unwrap(),
-            )
+            .write(&crate::providers::claude::restart::Journal::capture(vec![item], None).unwrap())
             .unwrap();
     }
 

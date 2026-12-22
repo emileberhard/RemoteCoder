@@ -26,7 +26,6 @@ use std::time::Duration;
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(600);
 const LEASE_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
-mod accounts;
 mod bootstrap;
 mod control_owner;
 mod desktop;
@@ -45,8 +44,6 @@ pub(crate) mod transaction;
 pub(crate) use self::bootstrap::bootstrap;
 pub(crate) use self::bootstrap::finish_orphaned_recovery;
 pub(crate) use control_owner::ControlOwnerLease;
-
-pub(crate) use accounts::retire_codex_accounts;
 
 pub(crate) async fn run(
     command: RuntimeCommand,
@@ -181,7 +178,6 @@ pub(crate) async fn run(
                     &store,
                     crate::config::HostPaths::from_env()?.home(),
                 )?;
-                install::claude_state::ClaudeStateBackup::for_host()?.restore()?;
                 return launchd::restore_gateway_launchagent(true).await;
             }
             recovery.reconcile().await
@@ -290,10 +286,8 @@ fn check_install_state(
             "codex-package.json",
             "bin/codex",
             "bin/codex-code-mode-host",
-        ]
-        .into_iter()
-        .chain(crate::config::REQUIRED_EXEC_SERVER_SHA256.map(|_| "bin/codex-exec-server"))
-        {
+            "bin/codex-exec-server",
+        ] {
             ensure!(
                 sha256_file(&package_dir.join(relative))?
                     == sha256_file(&paths.current.join(relative))?,

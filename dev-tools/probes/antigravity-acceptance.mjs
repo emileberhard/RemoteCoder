@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { cp, mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
-import { assertForksSwept, completion, connect, history, neonRow, ok, opted, reply, turn } from "./antigravity-client.mjs";
+import { assertForksSwept, completion, connect, history, neonRow, ok, reply, turn } from "./antigravity-client.mjs";
 
-const [binary, agy, migrationFixture, generatedPrompt] = process.argv.slice(2);
-assert(binary && agy, "usage: bun antigravity-acceptance.mjs <gateway-binary> <absolute-agy-binary> [copied-migration-fixture] [generated-prompt]");
-const mentionsAntigravity = frame => JSON.stringify(frame).includes("antigravity");
+const [binary, agy, generatedPrompt] = process.argv.slice(2);
+assert(binary && agy, "usage: bun antigravity-acceptance.mjs <gateway-binary> <absolute-agy-binary> [generated-prompt]");
 const receipt = [];
 const record = (step, detail) => { receipt.push({ step, ...detail }); console.log(JSON.stringify({ step, ...detail })); };
 
@@ -93,14 +92,9 @@ try {
         await lab.write(lab.path(".gemini/AGENTS.md"),
             `The answer to "What is the AGENTS probe marker?" is ${baseMarker}.\n`);
     }
-    if (migrationFixture) {
-        await cp(migrationFixture, lab.path(".remote-coder/antigravity"), { recursive: true });
-    }
     await lab.start();
 
-    const legacy = await connect(lab);
-    const legacyModels = ok(await legacy.rpc("model/list", { includeHidden: true }));
-    const client = await connect(lab, opted);
+    const client = await connect(lab);
     const row = await neonRow(client);
     ok(await client.rpc("devices/register", {
         deviceId: randomUUID().toUpperCase(), bundleId, apnsEnvironment: "development",
@@ -111,14 +105,7 @@ try {
     const status = ok(await client.rpc("antigravity/status"));
     assert.equal(status.steersRunningTurns, true, "the host did not advertise steering");
     record("status", { status: status.status, plan: status.plan, modelAvailable: status.modelAvailable });
-    assert(!legacyModels.data.some(mentionsAntigravity), "an old client received an Antigravity model row");
-    const prober = await connect(lab);
-    const legacyRefusal = await prober.rpc("antigravity/thread/list", {});
-    assert(legacyRefusal.error, "an old client could list Antigravity conversations");
-    prober.close();
 
-    const copied = migrationFixture
-        ? ok(await client.rpc("antigravity/thread/list", {})).data[0] : null;
     const workspace = join(lab.root, "workspace");
     await mkdir(workspace);
     if (generatedPrompt) {
@@ -137,15 +124,6 @@ try {
         assert(response.includes(promptMarker) && !usedTools, "The model did not receive the end of the ACP prompt before taking an action");
         await rm(lab.path(".gemini/AGENTS.md"));
         await rm(lab.path(".gemini/GEMINI.md"));
-    }
-    if (migrationFixture) {
-        assert(copied, "the copied thread is missing");
-        const continued = await turn(client, copied.id,
-            "Which single word did you reply with to my first message? Answer with that word only.");
-        const done = await client.until(completion(copied.id, continued));
-        assert.equal(done.params.turn.status, "completed", done.params.turn.error?.message);
-        assert.equal(reply(client.frames, copied.id, continued).trim().toLowerCase(), "pong");
-        record("migrated-context", { status: done.params.turn.status, recalledPreviousAnswer: true });
     }
 
     const probeThread = ok(await client.rpc("thread/start",
@@ -183,7 +161,7 @@ try {
         && alert.body === "Isolated probe"));
     const visual = tools.find(item => item.tool === "publish_visual");
     assert.equal(visual?.rcVisual?.title, visualTitle);
-    const reopened = await connect(lab, opted);
+    const reopened = await connect(lab);
     const reopenedTools = ok(await reopened.rpc("thread/read", { threadId: probeThread, includeTurns: true }))
         .thread.turns.find(turn => turn.id === checked).items;
     assert.deepEqual(reopenedTools.find(item => item.id === visual.id)?.rcVisual, visual.rcVisual);
@@ -213,7 +191,7 @@ try {
     assert.equal(contextDone.params.turn.status, "completed", contextDone.params.turn.error?.message);
     const contextReply = reply(client.frames, probeThread, contextTurn).toLowerCase();
     assert(contextReply.includes(applicationMarker) && /\bblue\b/.test(contextReply));
-    const reloaded = await connect(lab, opted);
+    const reloaded = await connect(lab);
     const userItem = ok(await reloaded.rpc("thread/read", { threadId: probeThread, includeTurns: true }))
         .thread.turns.find(turn => turn.id === contextTurn).items.find(item => item.type === "userMessage");
     assert(userItem.content.some(part => part.text === "[Image attachment]"));
@@ -252,21 +230,17 @@ try {
     const long = await turn(client, thread, "Count from 1 to 300 in words, one number per line, with no other text.");
     await client.until(frame => frame.method === "item/agentMessage/delta" && frame.params?.turnId === long);
     client.close();
-    const reconnected = await connect(lab, opted);
+    const reconnected = await connect(lab);
     const active = ok(await reconnected.rpc("daemon/activeTurns"));
     const listed = active.activeTurns.some(entry => entry.threadId === thread && entry.turnId === long);
     record("reconnect-active", { listed, coverage: active.coverage });
     assert(listed && active.coverage.antigravity === true, "the running turn was missing after reconnect");
-    const leaked = legacy.frames.filter(mentionsAntigravity);
-    assert(!leaked.length, `an old client received an Antigravity frame: ${JSON.stringify(leaked).slice(0, 1500)}`);
-    const legacyActive = ok(await legacy.rpc("daemon/activeTurns"));
-    assert(!mentionsAntigravity(legacyActive), "an old client saw the Antigravity turn in activeTurns");
     ok(await reconnected.rpc("turn/interrupt", { threadId: thread, turnId: long }));
     const stopped = await reconnected.until(completion(thread, long), 30);
     record("stop-after-reconnect", { status: stopped.params.turn.status, error: stopped.params.turn.error?.message });
     assert.equal(stopped.params.turn.status, "interrupted");
 
-    const second = await connect(lab, opted);
+    const second = await connect(lab);
     const read = ok(await second.rpc("thread/read", { threadId: thread, includeTurns: true })).thread;
     const live = client.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === first)
         .map(frame => frame.params.item);
@@ -326,7 +300,7 @@ try {
     assert.equal(captured.restart?.sessionId, nativeSession, captured.error);
     assert.equal(completionAlerts(busy).length, 0, "capture sent a terminal alert");
     await lab.start();
-    const restarted = await connect(lab, opted);
+    const restarted = await connect(lab);
     const afterRestart = await lab.waitFor(async () => {
         const current = ok(await restarted.rpc("thread/read", { threadId: thread, includeTurns: true })).thread;
         return current.turns.at(-1)?.status !== "inProgress" ? current : null;
@@ -385,19 +359,9 @@ try {
     assert(usage && usage.params.tokenUsage.last.totalTokens > 0 && usage.params.tokenUsage.modelContextWindow > 0,
         "the turn reported no context usage");
 
-    const legacyAfter = await connect(lab);
-    const legacyThreads = ok(await legacyAfter.rpc("thread/list", { limit: 50 }));
-    const replay = ok(await legacyAfter.rpc("daemon/replayNotifications", { sinceUnixSeconds: 0 }));
-    record("old-client", { modelRows: legacyModels.data.length, threadList: legacyThreads.data.length,
-        replayMentionsAntigravity: mentionsAntigravity(replay), framesMentionAntigravity: legacyAfter.frames.some(mentionsAntigravity) });
-    assert(!mentionsAntigravity(legacyThreads) && !mentionsAntigravity(replay));
-    const legacyMarks = ok(await legacyAfter.rpc("conversation/marks/read"));
     const savedName = ok(await restarted.rpc("thread/read", { threadId: thread, includeTurns: false })).thread.name;
-    record("rename-after-restart", { savedName, legacyMarksMentionAntigravity: mentionsAntigravity(legacyMarks) });
+    record("rename-after-restart", { savedName });
     assert.equal(savedName, "Parity probe");
-    assert(!mentionsAntigravity(legacyMarks), "an old client read Antigravity marks");
-    const codex = ok(await legacyAfter.rpc("thread/start", { cwd: lab.root }));
-    record("old-client-codex-thread", { started: Boolean(codex.thread?.id) });
     await parityPhases(restarted, lab, row.id, workspace);
     console.log(JSON.stringify({ passed: true, receipt }));
 } finally {
@@ -503,8 +467,6 @@ async function parityPhases(client, lab, model, cwd) {
         assert(reply(client.frames, target.id, answer).includes(marker));
         if (!running) await assertForksSwept(lab, thread);
     };
-    const refused = await client.rpc("thread/fork", { threadId: thread, lastTurnId: seed });
-    assert.equal(refused.error?.code, -32602);
     await fork(false);
     const forkTurn = await startShell(80);
     await fork(true);

@@ -6,12 +6,6 @@ import { IsolatedGateway } from "../probes/isolated-gateway.mjs";
 
 const tools = resolve(import.meta.dir, "..");
 
-test("account isolation probe requires an explicit candidate", () => {
-  const result = Bun.spawnSync(["bun", resolve(tools, "probes/accounts.mjs")]);
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr.toString()).toContain("Pass the built gateway executable");
-});
-
 test("delegated jobs probe requires the matched runtime package", () => {
   const result = Bun.spawnSync([
     "bun",

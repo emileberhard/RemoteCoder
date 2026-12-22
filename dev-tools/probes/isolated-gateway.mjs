@@ -220,10 +220,9 @@ export class IsolatedGateway {
 
     async removeRoot() { await rm(this.root, { recursive: true, force: true }); }
 
-    async connect(id, generation = 1, denied = false) {
+    async connect() {
         assert(this.clients.size < 32, "Too many open probe sockets");
-        const query = id ? `?accountId=${id}&accountGeneration=${generation}` : "";
-        const ws = new WebSocket(this.base.replace("http:", "ws:") + "/ws" + query, {
+        const ws = new WebSocket(this.base.replace("http:", "ws:") + "/ws", {
             headers: { Authorization: `Bearer ${this.token}` },
         });
         const opened = await new Promise(resolve => {
@@ -231,19 +230,14 @@ export class IsolatedGateway {
             ws.onopen = () => { clearTimeout(timer); resolve(true); };
             ws.onerror = () => { clearTimeout(timer); resolve(false); };
         });
-        if (denied) {
-            if (opened) ws.close();
-            assert(!opened, "Stale enrollment connection was accepted");
-            return;
-        }
         if (!opened) ws.close();
-        assert(opened, "Account WebSocket did not open");
+        assert(opened, "Gateway WebSocket did not open");
         let next = 0;
         const pending = new Map();
         const failPending = () => {
             for (const waiter of pending.values()) {
                 clearTimeout(waiter.timer);
-                waiter.reject(new Error("Account WebSocket closed"));
+                waiter.reject(new Error("Gateway WebSocket closed"));
             }
             pending.clear();
             this.clients.delete(client);
@@ -276,7 +270,7 @@ export class IsolatedGateway {
             catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
         });
         const init = await rpc("initialize", {
-            clientInfo: { name: "account_acceptance", title: "Isolated accounts", version: "1" },
+            clientInfo: { name: "isolated_gateway", title: "Isolated gateway", version: "1" },
             capabilities: { experimentalApi: true },
         });
         assert(!init.error, "Initialize failed");

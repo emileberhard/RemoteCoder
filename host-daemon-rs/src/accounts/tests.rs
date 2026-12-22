@@ -38,63 +38,15 @@ async fn directory_and_resets_have_only_host_defaults() {
             .unwrap()
             .is::<resets::ResetAccountChanged>()
     );
-    let id: AccountId = "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-        .to_owned()
-        .try_into()
-        .unwrap();
-    assert!(owner.gateway_for_account(&id, None).await.is_err());
     assert!(
         owner
-            .router_account_for_reset(id.as_str(), 1)
+            .router_account_for_reset("e1741c43-3d9a-4448-9f4a-3c7e5906e852", 1)
             .await
             .err()
             .unwrap()
             .is::<resets::ResetAccountNotFound>()
     );
     owner.stop().await;
-}
-
-#[tokio::test]
-async fn retired_accounts_redirect_at_any_generation() {
-    let home = tempfile::tempdir().unwrap();
-    let claude = ClaudeSettings::isolated_for_test();
-    let host = crate::test_support::TestGateway::new();
-    let mut owner = Accounts::open_in(
-        home.path().to_path_buf(),
-        Arc::clone(&host),
-        claude.settings.clone(),
-    )
-    .await
-    .unwrap();
-    let codex: AccountId = "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-        .to_owned()
-        .try_into()
-        .unwrap();
-    let claude: AccountId = "e1741c43-3d9a-4448-9f4a-3c7e5906e853"
-        .to_owned()
-        .try_into()
-        .unwrap();
-    let unique = Arc::get_mut(&mut owner).unwrap();
-    unique.retired_codex_ids.insert(codex.clone());
-    unique.retired_claude_ids.insert(claude.clone());
-    for id in [&codex, &claude] {
-        for generation in [None, Some(0), Some(1), Some(u64::MAX)] {
-            assert!(Arc::ptr_eq(
-                &owner.gateway_for_account(id, generation).await.unwrap(),
-                &host
-            ));
-        }
-    }
-    let directory = owner.directory().await;
-    assert_eq!(directory.accounts.len(), 2);
-    assert_eq!(
-        directory.retired_codex_account_ids,
-        std::slice::from_ref(&codex)
-    );
-    assert_eq!(directory.retired_claude_account_ids, [claude]);
-    owner.stop().await;
-    let lookup = owner.gateway_for_account(&codex, None).await;
-    assert!(lookup.is_err_and(|error| error.is::<GatewayStopping>()));
 }
 
 async fn open_accounts(

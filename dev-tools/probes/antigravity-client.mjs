@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-export const opted = { "X-RemoteCoder-Agent-Providers": "antigravity" };
-
-export async function connect(lab, headers = {}) {
+export async function connect(lab) {
     const ws = new WebSocket(lab.base.replace("http:", "ws:") + "/ws", {
-        headers: { Authorization: `Bearer ${lab.token}`, ...headers },
+        headers: { Authorization: `Bearer ${lab.token}` },
     });
     const frames = [];
     const pending = new Map();
@@ -69,7 +67,7 @@ export async function turn(client, thread, text) {
 export async function neonRow(client) {
     for (let attempt = 0; attempt < 60; attempt += 1) {
         const listing = ok(await client.rpc("model/list", { includeHidden: true }));
-        const row = listing.data.find(model => model.agentProvider === "antigravity");
+        const row = listing.data.find(model => model.id === "antigravity/gemini-4-neon");
         if (row) return row;
         await Bun.sleep(2000);
     }

@@ -322,8 +322,17 @@ async fn connection_controls_bypass_full_read_admission_and_preserve_replacement
         "claude_b"
     );
     assert!(connection.responses.try_recv().is_err());
-    for (id, method) in [(102, "host/info"), (103, "daemon/liveActivity")] {
-        connection.send(json!({"id":id,"method":method})).await;
+    for (id, method, params) in [
+        (102, "host/info", json!({})),
+        (
+            103,
+            "daemon/liveActivity/fleet",
+            json!({"hosts":["11111111-1111-1111-1111-111111111111"]}),
+        ),
+    ] {
+        connection
+            .send(json!({"id":id,"method":method,"params":params}))
+            .await;
         let response =
             tokio::time::timeout(std::time::Duration::from_secs(5), connection.response())
                 .await

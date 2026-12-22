@@ -13,7 +13,6 @@ const bundleId = "probe.fleet.liveActivity";
 const brokerToken = randomBytes(24).toString("hex");
 const fleetTokens = [randomBytes(32).toString("hex"), randomBytes(32).toString("hex")];
 const fleetDevice = randomUUID().toUpperCase();
-const legacyToken = randomBytes(32).toString("hex");
 const deliveries = [];
 const broker = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -120,9 +119,6 @@ async function main() {
     await waitFor("membership reachable", async () => (await rpc(coordinator, "cluster/list")).members
         .filter(member => member.reachability.state === "reachable").length === 2);
 
-    await rpc(coordinator, "devices/register", { deviceId: randomUUID().toUpperCase(), bundleId,
-        apnsEnvironment: "development", appHostId: randomUUID().toUpperCase(), tokens: { liveActivity: legacyToken } });
-
     const runningThread = await heldTurn(peer, "peer-first");
     const running = await waitFor("peer running merges into the coordinator", async () => {
         const view = await fleet(coordinator);
@@ -135,8 +131,6 @@ async function main() {
     assert.equal(registry.version, 2, "A fleet token must write the version-2 registry");
     await waitFor("fleet token receives the running update", () => sent(fleetToken)
         .some(entry => entry.event === "update" && entry.state.activeTaskCount === 1));
-    const local = await rpc(coordinator, "daemon/liveActivity");
-    assert.equal(local.content.activeTaskCount, 0, "The legacy read stays local-only");
 
     model.release("peer-first");
     const attention = await waitFor("finished peer turn links to its own host", async () => {
@@ -198,17 +192,12 @@ async function main() {
     assert.equal(sent(secondFleetToken).filter(entry => entry.event === "end").length, 1, "One End per activity lifetime");
     assert.equal(sent(fleetToken).length, firstLifetime.length, "An ended, unregistered token receives nothing more");
 
-    const legacy = sent(legacyToken);
-    assert(legacy.length > 0, "The legacy token still receives local content");
-    assert(legacy.every(entry => entry.state.activeTaskCount === 0 && entry.state.attentionCount === 0
-        && !("unavailableHostIDs" in entry.state)), "Legacy payloads stay local-only");
-
     console.log(JSON.stringify({ fleetLiveActivityProbe: "passed",
         hosts: hosts.map(host => ({ name: host.name, hostId: host.id })),
         fleetDeliveries: fleetTokens.map(token => sent(token).map(entry => ({ event: entry.event,
             activeTaskCount: entry.state.activeTaskCount, attentionCount: entry.state.attentionCount,
             unavailableHostIDs: entry.state.unavailableHostIDs }))),
-        legacyDeliveries: legacy.length, timings }));
+        timings }));
 }
 
 let failed = false;

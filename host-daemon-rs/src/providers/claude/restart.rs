@@ -10,13 +10,6 @@ pub(crate) const MAX_DISPATCH_ATTEMPTS: u8 = 3;
 const SCHEMA_VERSION: u8 = 3;
 const MAX_ITEMS: usize = 1_000;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RecoveryAccount {
-    pub id: String,
-    pub generation: u64,
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ItemStatus {
@@ -37,7 +30,6 @@ impl ItemStatus {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Cause {
     Restart,
-    Migration,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -208,7 +200,6 @@ impl Item {
         let event = match (self.earlier_events.is_empty(), self.cause) {
             (false, _) => "stop",
             (true, Cause::Restart) => "gateway restart",
-            (true, Cause::Migration) => "profile migration",
         };
         if self.interrupted_turn_id.is_some() {
             notice.push("Your response in progress was cut off mid-step; recheck any command it was running before relying on its result.".to_owned());
@@ -271,9 +262,6 @@ impl Event {
             Cause::Restart => format!(
                 "At {time} this Mac's RemoteCoder gateway restarted for a planned restart or deploy, which ended this session's Claude Code process, and RemoteCoder has now resumed the session."
             ),
-            Cause::Migration => format!(
-                "At {time} this session's Claude Code process ended before RemoteCoder consolidated its Claude profiles. RemoteCoder has now resumed the session in this Mac's host profile."
-            ),
         }
     }
 }
@@ -283,23 +271,19 @@ impl Event {
 pub(crate) struct Journal {
     pub schema_version: u8,
     pub generation_id: String,
-    pub account: Option<RecoveryAccount>,
+    #[serde(default)]
+    pub account: (),
     pub items: Vec<Item>,
 }
 
 impl Journal {
-    pub(crate) fn capture(
-        account: Option<RecoveryAccount>,
-        captured: Vec<Item>,
-        previous: Option<Journal>,
-    ) -> Result<Self> {
+    pub(crate) fn capture(captured: Vec<Item>, previous: Option<Journal>) -> Result<Self> {
         let captured_threads = captured
             .iter()
             .map(|item| item.thread_id.clone())
             .collect::<HashSet<_>>();
         let (recaptured, carried): (Vec<_>, Vec<_>) = previous
             .into_iter()
-            .filter(|previous| previous.account == account)
             .flat_map(|previous| previous.items)
             .filter(|item| item.status.is_pending())
             .partition(|item| captured_threads.contains(&item.thread_id));
@@ -316,7 +300,7 @@ impl Journal {
         let journal = Self {
             schema_version: SCHEMA_VERSION,
             generation_id: crate::ids::new_session_uuid(),
-            account,
+            account: (),
             items: captured.chain(carried).collect(),
         };
         journal.validate()?;
@@ -397,11 +381,8 @@ impl Store {
         }
         let bytes = std::fs::read(&self.path)
             .with_context(|| format!("failed to read {}", self.path.display()))?;
-        let journal: Journal = serde_json::from_value(migrate(
-            serde_json::from_slice(&bytes)
-                .with_context(|| format!("failed to parse {}", self.path.display()))?,
-        ))
-        .with_context(|| format!("failed to parse {}", self.path.display()))?;
+        let journal: Journal = serde_json::from_slice(&bytes)
+            .with_context(|| format!("failed to parse {}", self.path.display()))?;
         journal.validate()?;
         Ok(Some(journal))
     }
@@ -468,45 +449,6 @@ impl Store {
             tracing::warn!(%error, generation_id, "Claude recovery outcome could not be persisted");
         }
         Ok(true)
-    }
-}
-
-pub(crate) fn migrate(mut journal: serde_json::Value) -> serde_json::Value {
-    let version = journal["schemaVersion"].as_u64();
-    if !matches!(version, Some(1 | 2)) {
-        return journal;
-    }
-    journal["schemaVersion"] = SCHEMA_VERSION.into();
-    for item in journal["items"].as_array_mut().into_iter().flatten() {
-        if let Some(item) = item.as_object_mut() {
-            if version == Some(1) {
-                item.remove("backgroundTaskIds");
-                item.insert("backgroundTasks".to_owned(), serde_json::json!([]));
-                item.insert("cause".to_owned(), serde_json::json!("restart"));
-            }
-            migrate_event(item);
-            for event in item
-                .get_mut("earlierEvents")
-                .and_then(serde_json::Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(event) = event.as_object_mut() {
-                    migrate_event(event);
-                }
-            }
-        }
-    }
-    journal
-}
-
-fn migrate_event(event: &mut serde_json::Map<String, serde_json::Value>) {
-    event.remove("accountSwitch");
-    if matches!(
-        event.get("cause").and_then(serde_json::Value::as_str),
-        Some("move" | "moveFailed")
-    ) {
-        event.insert("cause".to_owned(), serde_json::json!("migration"));
     }
 }
 
@@ -677,19 +619,11 @@ mod tests {
         }
     }
 
-    fn account() -> Option<RecoveryAccount> {
-        Some(RecoveryAccount {
-            id: "family".to_owned(),
-            generation: 3,
-        })
-    }
-
     #[test]
     fn a_captured_journal_is_private_and_round_trips() {
         let root = tempfile::tempdir().unwrap();
         let store = Store::beside(&root.path().join("state/active-codex-turns.json"));
-        let journal =
-            Journal::capture(account(), vec![item("a", ItemStatus::Captured)], None).unwrap();
+        let journal = Journal::capture(vec![item("a", ItemStatus::Captured)], None).unwrap();
 
         store.write(&journal).unwrap();
 
@@ -711,7 +645,6 @@ mod tests {
     #[test]
     fn a_new_capture_carries_only_pending_work_it_did_not_recapture() {
         let previous = Journal::capture(
-            account(),
             vec![
                 item("dispatching", ItemStatus::Dispatching),
                 item("waiting", ItemStatus::Captured),
@@ -725,8 +658,7 @@ mod tests {
         let mut recaptured = item("recaptured", ItemStatus::Captured);
         recaptured.recovery_id = "recovery-recaptured-again".to_owned();
 
-        let journal =
-            Journal::capture(account(), vec![recaptured], Some(previous.clone())).unwrap();
+        let journal = Journal::capture(vec![recaptured], Some(previous.clone())).unwrap();
 
         let threads = journal
             .items
@@ -742,8 +674,6 @@ mod tests {
             ]
         );
         assert_ne!(journal.generation_id, previous.generation_id);
-        let other_account = Journal::capture(None, Vec::new(), Some(previous)).unwrap();
-        assert!(other_account.items.is_empty());
     }
 
     #[test]
@@ -770,19 +700,18 @@ mod tests {
         let mut pending = item("a", ItemStatus::Dispatching);
         pending.stop_generation = Some(4);
         pending.queued_inputs = vec![input("a"), input("b")];
-        let previous = Journal::capture(account(), vec![pending], None).unwrap();
+        let previous = Journal::capture(vec![pending], None).unwrap();
         let mut recaptured = item("a", ItemStatus::Captured);
         recaptured.recovery_id = "recovery-a-again".to_owned();
         recaptured.stop_generation = Some(4);
         recaptured.queued_inputs = vec![input("a")];
 
-        let journal =
-            Journal::capture(account(), vec![recaptured.clone()], Some(previous.clone())).unwrap();
+        let journal = Journal::capture(vec![recaptured.clone()], Some(previous.clone())).unwrap();
         recaptured.queued_inputs.push(input("c"));
         let with_later =
-            Journal::capture(account(), vec![recaptured.clone()], Some(previous.clone())).unwrap();
+            Journal::capture(vec![recaptured.clone()], Some(previous.clone())).unwrap();
         recaptured.stop_generation = Some(5);
-        let after_stop = Journal::capture(account(), vec![recaptured], Some(previous)).unwrap();
+        let after_stop = Journal::capture(vec![recaptured], Some(previous)).unwrap();
 
         let expected = |inputs: &[&str]| {
             vec![(
@@ -799,7 +728,7 @@ mod tests {
     fn updates_are_bound_to_their_generation_and_settled_journals_are_removed() {
         let root = tempfile::tempdir().unwrap();
         let store = Store::beside(&root.path().join("active-codex-turns.json"));
-        let journal = Journal::capture(None, vec![item("a", ItemStatus::Captured)], None).unwrap();
+        let journal = Journal::capture(vec![item("a", ItemStatus::Captured)], None).unwrap();
         store.write(&journal).unwrap();
 
         assert!(store.update_item("other", "recovery-a", |_| {}).is_err());
@@ -827,8 +756,7 @@ mod tests {
     fn unavailable_outcome_storage_does_not_retain_settled_recovery_work() {
         let root = tempfile::tempdir().unwrap();
         let store = Store::beside(&root.path().join("active-codex-turns.json"));
-        let journal =
-            Journal::capture(None, vec![item("a", ItemStatus::Dispatched)], None).unwrap();
+        let journal = Journal::capture(vec![item("a", ItemStatus::Dispatched)], None).unwrap();
         store.write(&journal).unwrap();
         std::fs::create_dir(store.path.with_file_name("claude-restart-outcome.json")).unwrap();
         assert!(store.remove_settled(&journal.generation_id).unwrap());
@@ -923,78 +851,5 @@ mod tests {
         assert_eq!(notice.matches("/loop").count(), 1, "{notice}");
         assert_eq!(notice.matches("0 9 * * *").count(), 1, "{notice}");
         assert!(notice.ends_with("Recovery id: recovery-a"), "{notice}");
-    }
-
-    #[test]
-    fn a_journal_written_before_background_work_was_classified_still_recovers() {
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::beside(&root.path().join("active-codex-turns.json"));
-        let mut legacy = serde_json::to_value(
-            Journal::capture(account(), vec![item("a", ItemStatus::Captured)], None).unwrap(),
-        )
-        .unwrap();
-        legacy["schemaVersion"] = 1.into();
-        let fields = legacy["items"][0].as_object_mut().unwrap();
-        fields.remove("cause");
-        fields.remove("backgroundTasks");
-        fields.insert(
-            "backgroundTaskIds".to_owned(),
-            serde_json::json!(["shell-1"]),
-        );
-        crate::storage::private_state::write_json(&root.path().join(FILE_NAME), &legacy).unwrap();
-
-        let journal = store.load().unwrap().unwrap();
-
-        assert_eq!(journal.schema_version, SCHEMA_VERSION);
-        assert_eq!(journal.items[0].cause, Cause::Restart);
-        assert!(journal.items[0].background_tasks.is_empty());
-        assert_eq!(journal.items[0].recovery_id, "recovery-a");
-    }
-
-    #[test]
-    fn legacy_account_move_recovery_preserves_pending_work_without_account_switches() {
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::beside(&root.path().join("active-codex-turns.json"));
-        let mut captured = item("a", ItemStatus::Captured);
-        captured.background_tasks = vec![PausedTask {
-            id: "agent-task".to_owned(),
-            kind: TaskKind::Agent,
-            label: "Review the diff".to_owned(),
-        }];
-        captured.queued_inputs = vec![crate::providers::claude::ClaudeUserInput::text(
-            "continue reviewing",
-        )];
-        captured.earlier_events = vec![Event {
-            cause: Cause::Restart,
-            captured_at_unix_ms: 1_000,
-        }];
-        let mut legacy = serde_json::to_value(
-            Journal::capture(account(), vec![captured.clone()], None).unwrap(),
-        )
-        .unwrap();
-        legacy["schemaVersion"] = 2.into();
-        legacy["items"][0]["cause"] = "move".into();
-        legacy["items"][0]["accountSwitch"] = serde_json::json!({
-            "fromEmail": "a@example.test", "toEmail": "b@example.test"
-        });
-        legacy["items"][0]["earlierEvents"][0]["cause"] = "moveFailed".into();
-        legacy["items"][0]["earlierEvents"][0]["accountSwitch"] = serde_json::json!({
-            "fromEmail": "c@example.test", "toEmail": "a@example.test"
-        });
-        crate::storage::private_state::write_json(&root.path().join(FILE_NAME), &legacy).unwrap();
-
-        let journal = store.load().unwrap().unwrap();
-        let migrated = &journal.items[0];
-        assert_eq!(journal.schema_version, SCHEMA_VERSION);
-        assert_eq!(migrated.cause, Cause::Migration);
-        assert_eq!(migrated.earlier_events[0].cause, Cause::Migration);
-        assert_eq!(migrated.earlier_events[0].captured_at_unix_ms, 1_000);
-        assert_eq!(migrated.background_tasks, captured.background_tasks);
-        assert_eq!(migrated.queued_inputs, captured.queued_inputs);
-        assert_eq!(migrated.interrupted_turn_id, captured.interrupted_turn_id);
-        assert_eq!(migrated.status, ItemStatus::Captured);
-        assert!(!migrated.notice().contains("@example.test"));
-        store.write(&journal).unwrap();
-        assert_eq!(store.load().unwrap(), Some(journal));
     }
 }

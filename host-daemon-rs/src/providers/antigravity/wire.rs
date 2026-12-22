@@ -40,7 +40,6 @@ pub(super) fn thread(header: &Header, turns: Vec<Value>) -> Value {
         "modelProvider": MODEL_PROVIDER,
         "model": model_id(&header.model),
         "reasoningEffort": header.applied_effort.clone().unwrap_or_else(|| (!header.effort.is_empty()).then(|| header.effort.clone())),
-        "rcSelectedEffort": header.effort,
         "createdAt": header.created_at,
         "updatedAt": header.updated_at,
         "lastTurnCompletedAt": header.last_completed_at,

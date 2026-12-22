@@ -317,3 +317,16 @@ async fn reset_connection_loss_after_submission_is_unconfirmed_but_reads_stay_ne
     assert!(!error.to_string().contains("outcome"));
     server.await.unwrap();
 }
+
+#[test]
+fn redemption_keys_must_be_uuids_and_normalize() {
+    for value in [
+        "default",
+        "8dc8844a-15b0-4117-9c52-f61246c8012/",
+        "8dc8844a-15b0-4117-9c52-f61246c8012g",
+    ] {
+        assert!(RedemptionKey::try_from(value.to_owned()).is_err());
+    }
+    let key = RedemptionKey::try_from("8DC8844A-15B0-4117-9C52-F61246C8012A".to_owned()).unwrap();
+    assert_eq!(key.0, "8dc8844a-15b0-4117-9c52-f61246c8012a");
+}

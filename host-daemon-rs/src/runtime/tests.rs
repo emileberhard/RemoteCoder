@@ -1324,184 +1324,6 @@ async fn restart_capture_requires_fresh_idle_evidence_for_ephemeral_threads() {
 }
 
 #[tokio::test]
-async fn partial_account_capture_rolls_back_exact_tree_leaf_first() {
-    let directory = tempfile::tempdir().expect("runtime state");
-    let socket = directory.path().join("app-server.sock");
-    let listener = tokio::net::UnixListener::bind(&socket).expect("fake app-server");
-    let server = tokio::spawn(async move {
-        let mut suspended = Vec::new();
-        answer_rpc(&listener, |request| {
-            let method = request["method"].as_str().expect("method");
-            let thread = request["params"]["threadId"].as_str().unwrap_or_default();
-            let result = match method {
-                "initialize" => json!({}),
-                "thread/loaded/list" => {
-                    json!({"data": ["parent", "child"], "nextCursor": null})
-                }
-                "thread/read" => json!({"thread": {
-                    "id": thread,
-                    "parentThreadId": if thread == "child" { Some("parent") } else { None },
-                    "status": {"type": "active"}
-                }}),
-                "thread/turns/list" => json!({"data": [{
-                    "id": format!("turn-{thread}"), "status": "inProgress"
-                }]}),
-                "thread/restart/suspend" => {
-                    suspended.push(thread.to_owned());
-                    json!({"outcome": {"status": "suspended", "turnId": format!("turn-{thread}")}})
-                }
-                other => panic!("unexpected request {other}"),
-            };
-            Some(json!({"result": result}))
-        })
-        .await;
-        suspended
-    });
-    let websocket = connect_rpc(&socket).await;
-    let mut rpc = RpcClient::initialize(websocket).await.expect("runtime RPC");
-    let store = RecoveryStore::new(directory.path().join("account-recovery.json"));
-    let previous = "b".repeat(64);
-    let candidate = "a".repeat(64);
-    let mut journal = recovery_journal(
-        "generation-1",
-        vec![recovery_task(
-            "parent",
-            "turn-parent",
-            RecoveryTaskStatus::Captured,
-        )],
-    );
-    journal.account = Some(crate::runtime::recovery::AccountRecovery {
-        account_id: "11111111-1111-1111-1111-111111111111".to_owned(),
-        enrollment_generation: 7,
-        native_directory: directory.path().join("c"),
-        source_sha256: previous.clone(),
-        target_sha256: candidate,
-    });
-    store
-        .write(&journal)
-        .expect("persist before resumed capture");
-    accounts::finish_account_capture(&mut rpc, &store, "generation-1")
-        .await
-        .expect("exact rollback suspension");
-    drop(rpc);
-    assert_eq!(server.await.expect("fake server"), vec!["child", "parent"]);
-    store
-        .update("generation-1", |journal| {
-            journal.phase = RecoveryPhase::DaemonStopped;
-            Ok(())
-        })
-        .expect("old daemon stopped");
-    let journal = store
-        .load()
-        .expect("read journal")
-        .expect("retained journal");
-    assert!(journal.is_prepared_handoff());
-    assert_eq!(journal.tasks.len(), 2);
-    assert!(
-        journal
-            .tasks
-            .iter()
-            .all(|task| task.status == RecoveryTaskStatus::Suspended)
-    );
-    assert_eq!(
-        journal
-            .tasks
-            .iter()
-            .find(|task| task.thread_id == "child")
-            .expect("child")
-            .turn_id,
-        "turn-child"
-    );
-    assert_eq!(
-        journal
-            .tasks
-            .iter()
-            .find(|task| task.thread_id == "child")
-            .expect("child")
-            .depth,
-        1
-    );
-    let grant_path = write_grant(store.path(), &journal).expect("exact recovery grant");
-    let grant: Value = serde_json::from_slice(&std::fs::read(grant_path).expect("grant bytes"))
-        .expect("grant JSON");
-    let targets = grant["targets"].as_array().expect("recovery targets");
-    assert!(targets.contains(&json!({"threadId": "parent", "turnId": "turn-parent"})));
-    assert!(targets.contains(&json!({"threadId": "child", "turnId": "turn-child"})));
-}
-
-#[tokio::test]
-async fn lost_first_suspend_reply_keeps_exact_account_turn_for_retry() {
-    let directory = tempfile::tempdir().expect("runtime state");
-    let socket = directory.path().join("app-server.sock");
-    let listener = tokio::net::UnixListener::bind(&socket).expect("fake app-server");
-    let server = tokio::spawn(async move {
-        let mut suspension_count = 0;
-        for connection in 0..2 {
-            answer_rpc(&listener, |request| {
-                let result = match request["method"].as_str().expect("method") {
-                    "initialize" => json!({}),
-                    "thread/loaded/list" => json!({
-                        "data": if connection == 0 { vec!["thread-1"] } else { vec![] },
-                        "nextCursor": null
-                    }),
-                    "thread/read" => json!({"thread": {
-                        "id": "thread-1", "parentThreadId": null,
-                        "status": {"type": "active"}
-                    }}),
-                    "thread/turns/list" => json!({"data": [{
-                        "id": "turn-1", "status": "inProgress"
-                    }]}),
-                    "thread/restart/suspend" => {
-                        suspension_count += 1;
-                        if connection == 0 {
-                            // The native mutation happened, but its reply was lost.
-                            return None;
-                        }
-                        json!({"outcome": {"status": "suspended", "turnId": "turn-1"}})
-                    }
-                    other => panic!("unexpected request {other}"),
-                };
-                Some(json!({"result": result}))
-            })
-            .await;
-        }
-        suspension_count
-    });
-    let store = RecoveryStore::new(directory.path().join("account-recovery.json"));
-    let mut journal = recovery_journal(
-        "generation-1",
-        vec![recovery_task(
-            "thread-1",
-            "turn-1",
-            RecoveryTaskStatus::Captured,
-        )],
-    );
-    journal.phase = RecoveryPhase::Suspending;
-    store.write(&journal).expect("durable mutation boundary");
-    for attempt in 0..2 {
-        let websocket = connect_rpc(&socket).await;
-        let mut rpc = RpcClient::initialize(websocket).await.expect("runtime RPC");
-        let result = accounts::finish_account_capture(&mut rpc, &store, "generation-1").await;
-        if attempt == 0 {
-            assert!(result.is_err(), "lost reply must fail closed");
-        } else {
-            result.expect("retry exact suspension");
-        }
-        drop(rpc);
-        let persisted = store.load().expect("read journal").expect("journal");
-        if attempt == 0 {
-            assert_eq!(persisted.phase, RecoveryPhase::Suspending);
-            assert_eq!(persisted.tasks[0].status, RecoveryTaskStatus::Captured);
-        } else {
-            assert_eq!(persisted.phase, RecoveryPhase::Suspended);
-            assert_eq!(persisted.tasks[0].status, RecoveryTaskStatus::Suspended);
-            assert_eq!(persisted.tasks[0].turn_id, "turn-1");
-        }
-    }
-    assert_eq!(server.await.expect("fake server"), 2);
-}
-
-#[tokio::test]
 async fn failed_retry_publication_restores_only_an_uncommitted_generation() {
     for failure in ["before-write", "after-rename", "concurrent-stop"] {
         let directory = tempfile::tempdir().unwrap();
@@ -1678,11 +1500,11 @@ async fn failed_recovery_retry_requires_the_exact_unfinished_native_turn() {
 }
 
 #[tokio::test]
-async fn stopped_account_reconcile_reuses_generation_and_exact_grant() {
+async fn stopped_recovery_reuses_generation_and_exact_grant() {
     let directory = tempfile::Builder::new()
-        .prefix("rc-account-")
+        .prefix("rc-recovery-")
         .tempdir_in("/tmp")
-        .expect("account state with a short socket path");
+        .expect("recovery state with a short socket path");
     let native = directory.path().join("c");
     let mut fake = crate::test_support::FakeLifecycleCodex::new(
         directory.path(),
@@ -1717,14 +1539,6 @@ async fn stopped_account_reconcile_reuses_generation_and_exact_grant() {
     )
     .expect("startup pid template");
     fake.write_reply(&server);
-    let listener = tokio::net::UnixListener::bind(server.socket_path()).expect("socket listener");
-    let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("accept");
-        let mut websocket = tokio_tungstenite::accept_async(stream)
-            .await
-            .expect("handshake");
-        let _ = websocket.next().await;
-    });
     let store = RecoveryStore::new(directory.path().join("state/codex-restart-recovery.json"));
     let mut journal = recovery_journal(
         "original-generation",
@@ -1734,14 +1548,6 @@ async fn stopped_account_reconcile_reuses_generation_and_exact_grant() {
             RecoveryTaskStatus::Suspended,
         )],
     );
-    let target = sha256_file(codex).expect("target package hash");
-    journal.account = Some(crate::runtime::recovery::AccountRecovery {
-        account_id: "11111111-1111-1111-1111-111111111111".to_owned(),
-        enrollment_generation: 4,
-        native_directory: native,
-        source_sha256: target.clone(),
-        target_sha256: target,
-    });
     journal.phase = RecoveryPhase::DaemonStopped;
     journal.error = Some("previous recovery failed closed".to_owned());
     store.write(&journal).expect("persist stopped recovery");
@@ -1771,8 +1577,7 @@ async fn stopped_account_reconcile_reuses_generation_and_exact_grant() {
     RecoveryTransaction::new(&server, &store)
         .complete_recovery_inner("original-generation")
         .await
-        .expect("lift account fence");
-    peer.await.expect("socket peer");
+        .expect("complete recovery");
     let completed = store.load().expect("read completed").expect("journal");
     assert_eq!(completed.phase, RecoveryPhase::Completed);
     assert_eq!(completed.generation_id, "original-generation");
@@ -2244,6 +2049,7 @@ async fn candidate_check_rejects_unapproved_same_version_package_before_handoff(
             "target": "aarch64-apple-darwin",
             "variant": "codex",
             "entrypoint": "bin/codex",
+            "execServer": "bin/codex-exec-server",
             "resourcesDir": "codex-resources",
             "pathDir": "codex-path",
             "binaries": {},

@@ -5,7 +5,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
@@ -117,38 +117,6 @@ pub(super) async fn upload_status(
         }
         Err(error) => upload_failed(&state, id.as_str(), &error),
     }
-}
-
-/// Stores one whole body from an app that predates resumable uploads as a
-/// single attempt at a fresh upload, discarded unless it is stored.
-pub(super) async fn legacy_upload(
-    State(state): State<HttpState>,
-    authorized: Authorized,
-    query: Result<Query<UploadQuery>, QueryRejection>,
-    mut headers: HeaderMap,
-    body: Body,
-) -> Response {
-    let id = UploadId::random();
-    headers.insert(
-        HeaderName::from_static(UPLOAD_OFFSET_HEADER),
-        HeaderValue::from_static("0"),
-    );
-    if let Some(length) = headers.get(header::CONTENT_LENGTH).cloned() {
-        headers.insert(HeaderName::from_static(UPLOAD_LENGTH_HEADER), length);
-    }
-    let response = append_upload(
-        State(state.clone()),
-        authorized,
-        Path(id.as_str().to_owned()),
-        query,
-        headers,
-        body,
-    )
-    .await;
-    if response.status() != StatusCode::CREATED {
-        let _ = state.uploads.discard(&id).await;
-    }
-    response
 }
 
 /// Removes an unfinished upload the client gave up on.
@@ -324,42 +292,6 @@ mod tests {
                 assert!(!error["message"].as_str().unwrap().is_empty());
             }
         }
-        lan.stop().await;
-    }
-
-    #[tokio::test]
-    async fn legacy_upload_route_stores_a_whole_body_and_discards_a_failed_one() {
-        let lan = LanHarness::start().await;
-        let bytes = b"sent by an app before resumable uploads";
-        let valid = crate::ids::sha256_hex(bytes);
-        let wrong = "0".repeat(64);
-        let mut stored = None;
-        for (digest, expected) in [(valid.as_str(), 201), (wrong.as_str(), 400)] {
-            let mut stream = lan.connect(&lan.pin).await.unwrap();
-            let (status, body) = exchange(
-                &mut stream,
-                &format!(
-                    "POST /uploads?name=notes.txt HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer {OPERATOR}\r\nX-RemoteCoder-SHA256: {digest}\r\nContent-Length: {}\r\n\r\n",
-                    bytes.len(),
-                ),
-                bytes,
-            )
-            .await;
-            assert_eq!(status, expected);
-            if expected == 201 {
-                stored = Some(serde_json::from_slice::<Value>(&body).unwrap());
-            }
-        }
-        let stored = stored.unwrap();
-        assert_eq!(stored["sha256"], valid);
-        assert_eq!(
-            std::fs::read(stored["path"].as_str().unwrap()).unwrap(),
-            bytes
-        );
-        let uploads = std::fs::read_dir(lan.directory.path().join("uploads"))
-            .unwrap()
-            .count();
-        assert_eq!(uploads, 1);
         lan.stop().await;
     }
 

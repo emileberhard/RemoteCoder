@@ -702,8 +702,7 @@ for line in sys.stdin:
         assert!(note.contains(&fixture.stub.cwd));
         assert_eq!(received[1]["message"]["content"], "Also this");
         let captured = fixture.agent.capture_for_restart().await;
-        let journal =
-            crate::providers::claude::restart::Journal::capture(None, captured, None).unwrap();
+        let journal = crate::providers::claude::restart::Journal::capture(captured, None).unwrap();
         fixture.agent.stop_all().await;
         let restored: crate::providers::claude::restart::Journal =
             serde_json::from_slice(&serde_json::to_vec(&journal).unwrap()).unwrap();

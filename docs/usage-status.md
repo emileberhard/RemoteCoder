@@ -217,7 +217,7 @@ Routes without a usage observation show unavailable usage. Older routers and
 gateways keep their existing choices.
 `/health` starts no Claude process or quota probe, and unavailable usage is
 never synthesized as zero.
-See [Provider accounts](provider-accounts.md#claude-router-and-profile-migration).
+See [Provider accounts](provider-accounts.md#claude-router).
 
 ## Usage resets
 

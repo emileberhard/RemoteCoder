@@ -1,4 +1,3 @@
-use super::claude_state::ClaudeStateBackup;
 use super::package::{commit_runtime_swap, remove_path};
 use super::uninstall::require_running_from;
 use crate::config::host_profile::DesktopMode;
@@ -26,7 +25,6 @@ const LIFECYCLE_STABLE_PROBES: usize = 3;
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const DESKTOP_ATTACH_ATTEMPTS: usize = 6;
 const DESKTOP_ATTACH_INTERVAL: Duration = Duration::from_secs(10);
-pub(super) const LEGACY_DESKTOP_LAUNCHER: &str = "launch-chatgpt-with-shared-codex";
 
 pub(in crate::runtime) struct Artifact {
     installed: PathBuf,
@@ -93,9 +91,6 @@ pub(in crate::runtime) struct InstallationTransaction<'a> {
     pair: Option<super::pair::Pair>,
     _installation_lease: super::call_worker::Lease,
     paths: HostPaths,
-    legacy_desktop_launcher: PathBuf,
-    claude_state: ClaudeStateBackup,
-    claude_home: PathBuf,
 }
 
 impl<'a> InstallationTransaction<'a> {
@@ -124,12 +119,6 @@ impl<'a> InstallationTransaction<'a> {
             pair: None,
             _installation_lease: super::call_worker::Lease::acquire(&paths)?,
             paths: paths.clone(),
-            legacy_desktop_launcher: bin_dir.join(LEGACY_DESKTOP_LAUNCHER),
-            claude_state: ClaudeStateBackup::for_host()?,
-            claude_home: sources
-                .optional_string("RC_CLAUDE_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| paths.home().join(".claude")),
             staged_bundle,
         })
     }
@@ -203,8 +192,6 @@ impl<'a> InstallationTransaction<'a> {
         )
         .await?;
         mark("controlOwnerReleased");
-        self.claude_state
-            .capture(&self.claude_home, self.recovery.app_server.provider_home()?)?;
         self.activate_gateway_artifacts()?;
         self.gateway_plist
             .activate_launchagent(&self.gateway)
@@ -238,9 +225,7 @@ impl<'a> InstallationTransaction<'a> {
             .as_ref()
             .context("Gateway pair was not prepared")?
             .prune()?;
-        self.claude_state.discard()?;
         self.discard_backups()?;
-        remove_path(&self.legacy_desktop_launcher)?;
         match desktop_mode {
             DesktopMode::Disabled => println!(
                 "gateway initial health checks passed; ChatGPT Desktop is disabled on this host; installation committed"
@@ -451,7 +436,6 @@ impl<'a> InstallationTransaction<'a> {
                 "Codex runtime rollback failed; leaving the candidate installation fenced for explicit recovery",
             );
         }
-        self.claude_state.restore()?;
         self.restore_gateway_artifacts()?;
         self.restore_gateway_service().await?;
         self.restore_desktop_integration().await?;

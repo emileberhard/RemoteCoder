@@ -1,16 +1,14 @@
 use anyhow::Result;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::ws::{Message, WebSocketUpgrade};
-use axum::extract::{FromRequestParts, Query, State};
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{FromRequestParts, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
 use serde_json::json;
-use tracing::{info, warn};
+use tracing::warn;
 
-use crate::accounts::GatewayStopping;
 use crate::navigation::EncryptedNavigationEventRequest;
 use crate::observability::app_logs::{AppLogError, warn_rejected};
 use crate::providers::codex::daemon::MAX_WEBSOCKET_BYTES;
@@ -21,13 +19,6 @@ use super::auth::{Authorized, bearer_token, header_value};
 pub(super) const DEVICE_HEADER: &str = "x-remotecoder-device";
 
 pub(super) const SEGMENT_HEADER: &str = "x-remotecoder-segment";
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct RuntimeQuery {
-    account_id: Option<crate::accounts::types::AccountId>,
-    account_generation: Option<u64>,
-}
 
 pub(super) async fn version(_: Authorized) -> Json<&'static crate::build_identity::BuildIdentity> {
     Json(&crate::build_identity::IDENTITY)
@@ -119,61 +110,13 @@ pub(super) async fn ws(
     ws: WebSocketUpgrade,
     State(state): State<HttpState>,
     Authorized(grant): Authorized,
-    Query(query): Query<RuntimeQuery>,
-    headers: axum::http::HeaderMap,
 ) -> Response {
-    let providers = headers
-        .get(crate::providers::antigravity::CLIENT_PROVIDERS_HEADER)
-        .and_then(|value| value.to_str().ok());
-    let antigravity = crate::providers::antigravity::client_accepts(providers);
-    let antigravity_routes = crate::providers::antigravity::client_accepts_routes(providers);
-    let gateway = match query.account_id {
-        None => state.gateway.clone(),
-        Some(id) => {
-            let Some(accounts) = &state.accounts else {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Account management is unavailable",
-                )
-                    .into_response();
-            };
-            match accounts
-                .gateway_for_account(&id, query.account_generation)
-                .await
-            {
-                Ok(gateway) => {
-                    info!(account_id = id.as_str(), account_generation = ?query.account_generation, "Retired account redirect");
-                    gateway
-                }
-                Err(error) if error.is::<GatewayStopping>() => {
-                    return ws
-                        .on_upgrade(|mut socket| async move {
-                            let close = crate::gateway::restarting_close();
-                            let _ = socket.send(Message::Close(Some(close))).await;
-                        })
-                        .into_response();
-                }
-                Err(error) => {
-                    return (
-                        StatusCode::CONFLICT,
-                        Json(json!({"error":error.to_string()})),
-                    )
-                        .into_response();
-                }
-            }
-        }
-    };
+    let gateway = state.gateway.clone();
     ws.max_message_size(MAX_WEBSOCKET_BYTES)
         .max_frame_size(MAX_WEBSOCKET_BYTES)
         .on_upgrade(move |socket| async move {
             let cancelled = tokio_util::sync::CancellationToken::new();
-            let connection = gateway.handle_ws(
-                socket,
-                cancelled.clone(),
-                grant.clone(),
-                antigravity,
-                antigravity_routes,
-            );
+            let connection = gateway.handle_ws(socket, cancelled.clone(), grant.clone());
             tokio::pin!(connection);
             tokio::select! {
                 _ = &mut connection => return,

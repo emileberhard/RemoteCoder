@@ -127,7 +127,7 @@ struct GatewayOwnedContractTests {
 
         #expect(snapshot.epoch == "6f0f4b1e-2c1a-4f6e-9d55-0a1b2c3d4e5f")
         #expect(snapshot.revision == 2)
-        #expect(snapshot.coverage == .init(codex: false, claude: true))
+        #expect(snapshot.coverage == .init(codex: false, claude: true, antigravity: true))
         #expect(snapshot.activeTurns.map(\.startedAtSequence) == [41])
         #expect(snapshot.canConfirmInactivity(for: "claude_thread"))
         #expect(!snapshot.canConfirmInactivity(for: "codex_thread"))

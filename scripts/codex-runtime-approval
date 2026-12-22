@@ -6,16 +6,13 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import platform
-import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
-import threading
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -28,9 +25,6 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
 )
-
-ADOPTION = Path("host-daemon-rs/src/accounts/codex_migration")
-FRESH_HOME_SECONDS = 60
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 GitCommit = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
@@ -57,7 +51,7 @@ class PackageManifest(BaseModel):
     target: Literal["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]
     variant: Literal["codex"]
     entrypoint: Literal["bin/codex"]
-    exec_server: Literal["bin/codex-exec-server"] | None = Field(default=None, alias="execServer")
+    exec_server: Literal["bin/codex-exec-server"] = Field(alias="execServer")
     resources_dir: Literal["codex-resources"] = Field(alias="resourcesDir")
     path_dir: Literal["codex-path"] = Field(alias="pathDir")
     linux_sandbox: Literal["system"] | None = Field(default=None, alias="linuxSandbox")
@@ -69,7 +63,7 @@ class RuntimeHashes(BaseModel):
     model_config = ConfigDict(extra="ignore")
     codex: Sha256 = Field(alias="bin/codex")
     code_mode_host: Sha256 = Field(alias="bin/codex-code-mode-host")
-    exec_server: Sha256 | None = Field(default=None, alias="bin/codex-exec-server")
+    exec_server: Sha256 = Field(alias="bin/codex-exec-server")
 
 
 class TargetApproval(BaseModel):
@@ -95,7 +89,7 @@ class Approval(BaseModel):
     source_commit: GitCommit
     codex_sha256: Sha256
     code_mode_host_sha256: Sha256
-    exec_server_sha256: Sha256 | None = None
+    exec_server_sha256: Sha256
 
 
 class Evaluation(BaseModel):
@@ -103,8 +97,6 @@ class Evaluation(BaseModel):
     schema_version: Literal[1] = 1
     approval: Approval
     package_sha256: Sha256
-    adoption_pins_sha256: Sha256
-    adoption_migrations: dict[str, int]
 
 
 def compatibility_path(root: Path) -> Path:
@@ -155,7 +147,7 @@ def parser() -> argparse.ArgumentParser:
     evaluate = subcommands.add_parser(
         "evaluate",
         parents=[common],
-        help="execute package adoption checks on its native host",
+        help="record a verified package on its native host",
     )
     evaluate.add_argument("--package", type=Path, required=True)
     evaluate.add_argument("--output", type=Path, required=True)
@@ -206,10 +198,6 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def requires_exec_server(version: str) -> bool:
-    return tuple(map(int, version.split("-", 1)[0].split("+", 1)[0].split("."))) >= (0, 166, 0)
-
-
 def package_approval(package: Path) -> Approval:
     package = package.resolve()
     manifest_path = package / "codex-package.json"
@@ -231,11 +219,7 @@ def package_approval(package: Path) -> Approval:
         else:
             raise ApprovalError("Linux packages must not bundle a bubblewrap fallback")
 
-    if requires_exec_server(manifest.version) and manifest.exec_server is None:
-        raise ApprovalError("Codex 0.166 and newer require the packaged exec server")
-    expected_paths = {"bin/codex", "bin/codex-code-mode-host"}
-    if manifest.exec_server is not None:
-        expected_paths.add(manifest.exec_server)
+    expected_paths = {"bin/codex", "bin/codex-code-mode-host", "bin/codex-exec-server"}
     if set(manifest.binaries) != expected_paths:
         raise ApprovalError(
             f"package binaries must be exactly {sorted(expected_paths)}"
@@ -257,7 +241,7 @@ def package_approval(package: Path) -> Approval:
         source_commit=manifest.source_commit,
         codex_sha256=manifest.binaries["bin/codex"].sha256,
         code_mode_host_sha256=manifest.binaries["bin/codex-code-mode-host"].sha256,
-        exec_server_sha256=(manifest.binaries[manifest.exec_server].sha256 if manifest.exec_server else None),
+        exec_server_sha256=manifest.binaries["bin/codex-exec-server"].sha256,
     )
 
 
@@ -296,15 +280,11 @@ def write_atomic(path: Path, content: str) -> None:
 
 
 def runtime_hashes(approval: Approval) -> dict[str, str]:
-    if requires_exec_server(approval.version) and approval.exec_server_sha256 is None:
-        raise ApprovalError("Codex 0.166 and newer require the exec server digest")
-    hashes = {
+    return {
         "bin/codex": approval.codex_sha256,
         "bin/codex-code-mode-host": approval.code_mode_host_sha256,
+        "bin/codex-exec-server": approval.exec_server_sha256,
     }
-    if approval.exec_server_sha256 is not None:
-        hashes["bin/codex-exec-server"] = approval.exec_server_sha256
-    return hashes
 
 
 def flat_record(approval: Approval) -> dict[str, Any]:
@@ -375,124 +355,6 @@ def resolve_package(path: Path, packages: Path, target: str) -> Path:
     )
 
 
-def request(
-    server: subprocess.Popen[str], identifier: int, method: str, params: dict[str, Any]
-) -> Any:
-    server.stdin.write(
-        json.dumps({"id": identifier, "method": method, "params": params}) + "\n"
-    )
-    server.stdin.flush()
-    for line in server.stdout:
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise ApprovalError(
-                f"approved runtime wrote invalid JSON-RPC: {error}"
-            ) from error
-        if message.get("id") == identifier and "method" not in message:
-            if "error" in message:
-                raise ApprovalError(
-                    f"approved runtime rejected {method}: {message['error']}"
-                )
-            return message["result"]
-    raise ApprovalError(f"approved runtime exited before answering {method}")
-
-
-def create_fresh_home(codex: Path, home: Path) -> None:
-    (home / "memories_v2_1.sqlite").touch()
-    server = subprocess.Popen(
-        [str(codex), "app-server"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        env={"HOME": str(home), "CODEX_HOME": str(home), "PATH": "/usr/bin:/bin"},
-        cwd=home,
-        text=True,
-    )
-    deadline = threading.Timer(FRESH_HOME_SECONDS, server.kill)
-    deadline.start()
-    try:
-        with server:
-            request(
-                server,
-                1,
-                "initialize",
-                {
-                    "clientInfo": {"name": "codex-runtime-approval", "version": "1"},
-                    "capabilities": {"experimentalApi": True},
-                },
-            )
-            server.stdin.write(json.dumps({"method": "initialized"}) + "\n")
-            thread = request(
-                server,
-                2,
-                "thread/start",
-                {
-                    "cwd": str(home),
-                    "historyMode": "paginated",
-                    "model": "gpt-5.4",
-                    "approvalPolicy": "never",
-                    "sandbox": "read-only",
-                },
-            )["thread"]["id"]
-            request(
-                server,
-                3,
-                "thread/name/set",
-                {"threadId": thread, "name": "adoption pins"},
-            )
-    finally:
-        deadline.cancel()
-    if server.returncode != 0:
-        raise ApprovalError(
-            f"approved runtime app-server exited with {server.returncode}"
-        )
-
-
-def adoption_pins(root: Path, package: Path) -> dict[str, int]:
-    directory = root.resolve() / ADOPTION
-    specification = importlib.util.spec_from_file_location(
-        "codex_adoption", directory / "native.py"
-    )
-    if specification is None or specification.loader is None:
-        raise ApprovalError(f"cannot load {directory / 'native.py'}")
-    native = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(native)
-    pins = load_json(directory / "schema.json")
-    latest = {}
-    with tempfile.TemporaryDirectory() as temporary:
-        home = Path(temporary).resolve()
-        create_fresh_home(package.resolve() / "bin/codex", home)
-        unknown = native.unclassified_databases(home, pins)
-        missing = sorted(name for name in pins if not (home / name).exists())
-        if unknown or missing:
-            raise ApprovalError(
-                f"approved runtime databases differ from the adoption pins (unknown {unknown}, "
-                f"missing {missing}); classify them in {directory / 'native.py'}"
-            )
-        for name in sorted(pins):
-            path = home / name
-            try:
-                with native.connect(path, True) as connection:
-                    fingerprint = native.fingerprint(connection)
-                    try:
-                        native.validate_current(connection, path, pins[name])
-                    except ValueError as error:
-                        raise ApprovalError(
-                            f"{error}. The approved runtime creates {name} with schema "
-                            f"{fingerprint['schema']} and migrations {fingerprint['migrations']} "
-                            f"through {fingerprint['latestMigration']}; review what those migrations "
-                            f"require {directory / 'native.py'} to copy or preserve, then update "
-                            f"{directory / 'schema.json'}"
-                        ) from error
-            except (ValueError, sqlite3.Error) as error:
-                raise ApprovalError(
-                    f"cannot fingerprint {name} from the approved runtime: {error}"
-                ) from error
-            latest[name] = fingerprint["latestMigration"]
-    return latest
-
-
 def verify_source(protocol: str, approval: Approval, source: Path | None) -> None:
     if approval.source_commit == protocol:
         return
@@ -560,7 +422,7 @@ def apply(path: Path, approval: Approval, package_sha256: str) -> None:
 
 
 def apply_set(
-    path: Path, root: Path, receipts: list[Path], protocol: str, source: Path
+    path: Path, receipts: list[Path], protocol: str, source: Path
 ) -> dict[str, Any]:
     protocol = TypeAdapter(GitCommit).validate_python(protocol)
     compatibility = load_json(path)
@@ -592,21 +454,8 @@ def apply_set(
     versions = {evaluation.approval.version for evaluation in evaluations}
     if len(versions) != 1:
         raise ApprovalError("all targets must use one Codex version")
-    pins_sha256 = file_sha256(root.resolve() / ADOPTION / "schema.json")
-    migrations = {
-        tuple(sorted(evaluation.adoption_migrations.items()))
-        for evaluation in evaluations
-    }
-    if len(migrations) != 1 or set(evaluations[0].adoption_migrations) != set(
-        load_json(root.resolve() / ADOPTION / "schema.json")
-    ):
-        raise ApprovalError(
-            "all targets must create the same pinned adoption databases and migrations"
-        )
     selected = {}
     for evaluation in evaluations:
-        if evaluation.adoption_pins_sha256 != pins_sha256:
-            raise ApprovalError("native evaluation used different adoption schema pins")
         approval = evaluation.approval
         verify_source(protocol, approval, source)
         selected[approval.target] = {
@@ -645,7 +494,6 @@ def main() -> int:
         if args.command == "apply-set":
             approved = apply_set(
                 path,
-                args.repo_root,
                 args.receipt,
                 args.protocol_source_commit,
                 args.source_dir,
@@ -663,20 +511,14 @@ def main() -> int:
             if args.target and expected.target != args.target:
                 raise ApprovalError("package target differs from --target")
             target = expected.target
-        adoption = None
         if args.command == "evaluate":
             if expected is None or target != host_target():
                 raise ApprovalError(
                     "evaluation must execute on the package's operating system and architecture"
                 )
-            adoption = adoption_pins(args.repo_root, args.package)
             receipt = Evaluation(
                 approval=expected,
                 package_sha256=tree_digest(args.package),
-                adoption_pins_sha256=file_sha256(
-                    args.repo_root.resolve() / ADOPTION / "schema.json"
-                ),
-                adoption_migrations=adoption,
             )
             args.output.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(args.output, receipt.model_dump_json(indent=2) + "\n")
@@ -698,7 +540,6 @@ def main() -> int:
                 expected,
                 args.source_dir,
             )
-            adoption = adoption_pins(args.repo_root, args.package)
             apply(path, expected, tree_digest(args.package))
         actual = repo_approval(path, target)
         if expected is not None and actual != expected:
@@ -721,7 +562,6 @@ def main() -> int:
                     else "Codex runtime approval record is valid"
                 ),
                 "approval": actual.model_dump(),
-                "adoptionMigrations": adoption,
                 "package": str(args.package.resolve()) if args.package else None,
             },
             args.json,

@@ -279,25 +279,16 @@ impl Gateway {
         req_id: Option<Value>,
         params: Option<Value>,
     ) -> Result<()> {
-        let request =
-            ReplayRequest::from_params(params.as_ref()).including_antigravity(out_tx.antigravity);
+        let request = ReplayRequest::from_params(params.as_ref());
         let page = self
             .core
             .lock()
             .await
             .notification_history
             .replay(&request, unix_seconds());
-        let mut result = page.into_wire(unix_seconds());
-        if !out_tx.antigravity_routes
-            && let Some(entries) = result["notifications"].as_array_mut()
-        {
-            for entry in entries {
-                super::antigravity::legacy_notification(&mut entry["message"]);
-            }
-        }
         let msg = serde_json::json!({
             "id": req_id.unwrap_or(Value::Null),
-            "result": result,
+            "result": page.into_wire(unix_seconds()),
         });
         self.send_json_awaiting_capacity(out_tx, &msg).await
     }

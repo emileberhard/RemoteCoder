@@ -41,12 +41,8 @@ async fn next(rx: &mut mpsc::Receiver<ClientCommand>, wanted: impl Fn(&Value) ->
     }
 }
 
-fn mentions_antigravity(value: &Value) -> bool {
-    value.to_string().contains("antigravity")
-}
-
 #[tokio::test]
-async fn only_clients_that_opt_in_see_or_reach_antigravity() {
+async fn every_client_sees_and_reaches_antigravity() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let gateway = crate::test_support::TestGateway::new();
@@ -57,46 +53,34 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
         ))
         .await
         .unwrap();
-    let (legacy_tx, mut legacy_rx) = mpsc::channel(1024);
-    let (opted_tx, mut opted_rx) = mpsc::channel(1024);
-    let legacy = test_client(1, legacy_tx);
-    let mut opted = test_client(2, opted_tx);
-    opted.antigravity = true;
-    gateway.clients.insert(1, legacy.clone());
-    gateway.clients.insert(2, opted.clone());
+    let (tx, mut rx) = mpsc::channel(1024);
+    let client = test_client(1, tx);
+    gateway.clients.insert(1, client.clone());
 
     tokio::time::timeout(Duration::from_secs(60), async {
-        while gateway.antigravity_model_rows(&opted).await.is_empty() {
+        while gateway.antigravity_model_rows().await.is_empty() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
     .expect("the Neon row never appeared");
-    assert!(gateway.antigravity_model_rows(&legacy).await.is_empty());
-
-    gateway
-        .handle_antigravity_rpc(&legacy, AntigravityMethod::ThreadList, &object(json!({})))
-        .await
-        .unwrap();
-    let refused = next(&mut legacy_rx, |frame| frame["id"] == 1).await;
-    assert!(refused.get("error").is_some(), "{refused}");
 
     gateway
         .handle_antigravity_rpc(
-            &opted,
+            &client,
             AntigravityMethod::ThreadStart,
             &object(json!({"model": "antigravity/gemini-4-neon", "cwd": root})),
         )
         .await
         .unwrap();
-    let started = next(&mut opted_rx, |frame| frame["id"] == 1).await;
+    let started = next(&mut rx, |frame| frame["id"] == 1).await;
     let thread = started["result"]["thread"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
     gateway
         .handle_antigravity_rpc(
-            &opted,
+            &client,
             AntigravityMethod::TurnStart,
             &object(json!({
                 "threadId": thread,
@@ -106,80 +90,62 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
         )
         .await
         .unwrap();
-    let turn = next(&mut opted_rx, |frame| frame["id"] == 1).await["result"]["turn"]["id"]
+    let turn = next(&mut rx, |frame| frame["id"] == 1).await["result"]["turn"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    next(&mut opted_rx, |frame| {
+    next(&mut rx, |frame| {
         frame["method"] == "item/agentMessage/delta"
     })
     .await;
 
-    for (client, rx, sees) in [
-        (&legacy, &mut legacy_rx, false),
-        (&opted, &mut opted_rx, true),
-    ] {
-        drain(rx);
-        gateway
-            .handle_daemon_active_turns(client, Some(json!(9)))
-            .await
-            .unwrap();
-        let active = next(rx, |frame| frame["id"] == 9).await;
-        assert_eq!(mentions_antigravity(&active["result"]["activeTurns"]), sees);
-    }
+    gateway
+        .handle_daemon_active_turns(&client, Some(json!(9)))
+        .await
+        .unwrap();
+    let active = next(&mut rx, |frame| frame["id"] == 9).await;
+    assert_eq!(active["result"]["activeTurns"][0]["threadId"], thread);
+    assert_eq!(active["result"]["coverage"]["antigravity"], true);
 
     gateway
         .handle_antigravity_rpc(
-            &opted,
+            &client,
             AntigravityMethod::TurnInterrupt,
             &object(json!({"threadId": thread, "turnId": turn})),
         )
         .await
         .unwrap();
-    next(&mut opted_rx, |frame| frame["method"] == "turn/completed").await;
-    let leaked: Vec<Value> = drain(&mut legacy_rx)
-        .into_iter()
-        .filter(mentions_antigravity)
-        .collect();
-    assert!(leaked.is_empty(), "{leaked:?}");
+    next(&mut rx, |frame| frame["method"] == "turn/completed").await;
 
-    for (client, rx, sees) in [
-        (&legacy, &mut legacy_rx, false),
-        (&opted, &mut opted_rx, true),
-    ] {
-        drain(rx);
-        gateway
-            .handle_owned_rpc(
-                client.id,
-                client,
-                "daemon/replayNotifications",
-                OwnedTarget::Gateway(OwnedRoute::ReplayNotifications),
-                &object(json!({"sinceUnixSeconds": 0})),
-            )
-            .await
-            .unwrap();
-        let replay = next(rx, |frame| frame["id"] == 1).await;
-        assert!(replay.get("error").is_none(), "{replay}");
-        assert_eq!(mentions_antigravity(&replay["result"]), sees);
-    }
-
-    let rename = object(json!({"threadId": thread, "name": "Mine"}));
-    drain(&mut legacy_rx);
     gateway
-        .handle_antigravity_rpc(&legacy, AntigravityMethod::Rename, &rename)
+        .handle_owned_rpc(
+            client.id,
+            &client,
+            "daemon/replayNotifications",
+            OwnedTarget::Gateway(OwnedRoute::ReplayNotifications),
+            &object(json!({})),
+        )
         .await
         .unwrap();
-    let answer = next(&mut legacy_rx, |frame| frame["id"] == 1).await;
-    assert!(answer.get("error").is_some(), "{answer}");
+    let replay = next(&mut rx, |frame| frame["result"]["notifications"].is_array()).await;
+    assert!(
+        replay["result"]["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["message"]["params"]["threadId"] == thread),
+        "{replay}"
+    );
 
-    drain(&mut opted_rx);
+    let rename = object(json!({"threadId": thread, "name": "Mine"}));
+    drain(&mut rx);
     gateway
-        .handle_antigravity_rpc(&opted, AntigravityMethod::Rename, &rename)
+        .handle_antigravity_rpc(&client, AntigravityMethod::Rename, &rename)
         .await
         .unwrap();
     let relevant = |frame: &Value| frame["id"] == 1 || frame["method"] == "thread/name/updated";
-    let first = next(&mut opted_rx, relevant).await;
-    let second = next(&mut opted_rx, relevant).await;
+    let first = next(&mut rx, relevant).await;
+    let second = next(&mut rx, relevant).await;
     let (answer, named) = if first["id"] == 1 {
         (first, second)
     } else {
@@ -190,11 +156,6 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
     assert_eq!(named["method"], "thread/name/updated");
     assert_eq!(named["params"]["threadId"], thread.as_str());
     assert_eq!(named["params"]["threadName"], "Mine");
-    let leaked: Vec<Value> = drain(&mut legacy_rx)
-        .into_iter()
-        .filter(mentions_antigravity)
-        .collect();
-    assert!(leaked.is_empty(), "{leaked:?}");
     let marks = gateway
         .marks
         .read(crate::time::unix_seconds() as i64)
@@ -203,13 +164,13 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
     assert!(marks.threads[&thread].manual_name);
     gateway
         .handle_antigravity_rpc(
-            &opted,
+            &client,
             AntigravityMethod::ThreadRead,
             &object(json!({"threadId": thread})),
         )
         .await
         .unwrap();
-    let read = next(&mut opted_rx, |frame| frame["id"] == 1).await;
+    let read = next(&mut rx, |frame| frame["id"] == 1).await;
     assert_eq!(read["result"]["thread"]["name"], "Mine");
 }
 
@@ -217,11 +178,7 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
 async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
-    let legacy = root.join("gemini/antigravity-cli/conversations");
-    std::fs::create_dir_all(&legacy).unwrap();
-    let destination = root.join(".gemini/antigravity-cli");
-    std::fs::create_dir_all(&destination).unwrap();
-    std::fs::write(destination.join("conversations"), "blocks migration").unwrap();
+    std::fs::write(root.join("threads"), "blocks the store").unwrap();
     let gateway = crate::test_support::TestGateway::new();
     gateway
         .install_antigravity(AntigravitySettings::for_test(
@@ -231,10 +188,9 @@ async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
         .await
         .unwrap();
     let (tx, mut rx) = mpsc::channel(64);
-    let mut client = test_client(1, tx);
-    client.antigravity = true;
+    let client = test_client(1, tx);
     assert!(gateway.antigravity().is_none());
-    assert!(gateway.antigravity_model_rows(&client).await.is_empty());
+    assert!(gateway.antigravity_model_rows().await.is_empty());
 
     gateway
         .handle_antigravity_rpc(&client, AntigravityMethod::Status, &object(json!({})))
@@ -244,12 +200,7 @@ async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
     assert_eq!(status["enabled"], true);
     assert_eq!(status["status"], "unavailable");
     assert!(status["modelAvailable"].is_null());
-    assert!(
-        status["error"]
-            .as_str()
-            .unwrap()
-            .contains("migrating Antigravity")
-    );
+    assert!(!status["error"].as_str().unwrap().is_empty());
 
     gateway
         .handle_antigravity_rpc(&client, AntigravityMethod::ThreadList, &object(json!({})))
@@ -260,7 +211,7 @@ async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
 }
 
 #[tokio::test]
-async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
+async fn router_launch_uses_exact_turn_identity() {
     use crate::providers::router::{Router as InferenceRouter, RouterConfig};
     use axum::{
         Json, Router,
@@ -343,14 +294,8 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         .await
         .unwrap();
 
-    let (old_tx, mut old_rx) = mpsc::channel(256);
-    let mut old = test_client(1, old_tx);
-    old.antigravity = true;
-    gateway.clients.insert(old.id, old.clone());
     let (new_tx, mut new_rx) = mpsc::channel(256);
-    let mut client = test_client(2, new_tx);
-    client.antigravity = true;
-    client.antigravity_routes = true;
+    let client = test_client(1, new_tx);
     gateway.clients.insert(client.id, client.clone());
 
     let provider = gateway.antigravity().unwrap();
@@ -369,7 +314,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     assert!(subscription["quota"].is_array());
     assert!(subscription.get("credits").is_none());
     assert!(options["route_options"]["gemini"][2]["budget"]["used_usd"].is_null());
-    let rows = gateway.antigravity_model_rows(&client).await;
+    let rows = gateway.antigravity_model_rows().await;
     assert!(
         rows.iter()
             .any(|row| row["model"] == "antigravity/gemini-3.8-flash")
@@ -382,10 +327,6 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         rows.iter()
             .any(|row| row["model"] == "antigravity/gemini-4-neon" && row["isDefault"] == true)
     );
-    let old_rows = gateway.antigravity_model_rows(&old).await;
-    assert_eq!(old_rows.len(), 1);
-    assert_eq!(old_rows[0]["model"], "antigravity/gemini-4-neon");
-    assert_eq!(old_rows[0]["defaultReasoningEffort"], "high");
 
     let default = provider.start_thread(&json!({"cwd": root})).await.unwrap();
     assert_eq!(default["model"], "antigravity/gemini-4-neon");
@@ -493,12 +434,6 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         .unwrap();
     assert_eq!(resumed["reasoningEffort"], Value::Null);
 
-    let older = next(&mut old_rx, |frame| {
-        frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == turn["id"]
-    })
-    .await;
-    assert_eq!(older["params"]["turn"]["status"], "failed");
-    assert!(older["params"]["turn"].get("rcInferenceRoute").is_none());
     gateway
         .handle_antigravity_rpc(
             &client,
@@ -513,21 +448,6 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         turn["rcInferenceRoute"]
     );
     assert!(read["result"]["thread"]["reasoningEffort"].is_null());
-    gateway
-        .handle_antigravity_rpc(
-            &old,
-            AntigravityMethod::ThreadRead,
-            &object(json!({"threadId": thread, "includeTurns": true})),
-        )
-        .await
-        .unwrap();
-    let read = next(&mut old_rx, |frame| frame["result"].get("thread").is_some()).await;
-    assert!(
-        read["result"]["thread"]["turns"][1]
-            .get("rcInferenceRoute")
-            .is_none()
-    );
-    assert_eq!(read["result"]["thread"]["reasoningEffort"], "high");
     assert!(
         provider
             .validate_job("hello", "gemini-4-neon", None, Some("auto"))

@@ -8,7 +8,6 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
 
 from .transport import (
     GatewayIdentityError,
@@ -26,8 +25,6 @@ class GatewayConfig:
     port: int
     token: str
     scheme: str  # "ws" or "wss"
-    account_id: str | None = None
-    account_generation: int | None = None
     tls_identity: GatewayTLSIdentity | None = None
 
     def http_client(self, timeout: float):
@@ -35,10 +32,7 @@ class GatewayConfig:
 
     @property
     def ws_url(self) -> str:
-        url = f"{self.scheme}://{self.host}:{self.port}/ws"
-        if self.account_id is not None:
-            url += "?" + urlencode({"accountId": self.account_id, "accountGeneration": self.account_generation})
-        return url
+        return f"{self.scheme}://{self.host}:{self.port}/ws"
 
     @property
     def http_base(self) -> str:

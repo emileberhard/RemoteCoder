@@ -697,12 +697,6 @@ const METHOD_SPECS: &[MethodSpec] = &[
     ),
     spec!("changes/read", Changes, Some(RequestLifetime::Query), 0),
     spec!("changes/summary", Changes, Some(RequestLifetime::Query), 0),
-    spec!(
-        "changes/checkouts",
-        Changes,
-        Some(RequestLifetime::Query),
-        0
-    ),
     spec!("changes/turn", Changes, Some(RequestLifetime::Query), 0),
     spec!(
         "conversation/resolve",
@@ -776,12 +770,6 @@ const METHOD_SPECS: &[MethodSpec] = &[
     spec!("calls/stop", Calls, Some(RequestLifetime::Urgent), 0),
     spec!("calls/end", Calls, Some(RequestLifetime::Urgent), 0),
     spec!(
-        "calls/device/unregister",
-        Calls,
-        Some(RequestLifetime::Urgent),
-        0
-    ),
-    spec!(
         "calls/request",
         Calls,
         Some(RequestLifetime::Command),
@@ -789,12 +777,6 @@ const METHOD_SPECS: &[MethodSpec] = &[
     ),
     spec!(
         "calls/answer",
-        Calls,
-        Some(RequestLifetime::Command),
-        NEW_WORK | ADMISSION
-    ),
-    spec!(
-        "calls/device/register",
         Calls,
         Some(RequestLifetime::Command),
         NEW_WORK | ADMISSION
@@ -824,22 +806,10 @@ const METHOD_SPECS: &[MethodSpec] = &[
         NEW_WORK | ADMISSION
     ),
     spec!(
-        "navigation/device/register",
-        Navigation,
-        Some(RequestLifetime::Command),
-        NEW_WORK | ADMISSION
-    ),
-    spec!(
         "navigation/next",
         Navigation,
         Some(RequestLifetime::Command),
         NEW_WORK | ADMISSION
-    ),
-    spec!(
-        "daemon/liveActivity",
-        LiveActivity,
-        Some(RequestLifetime::Status),
-        0
     ),
     spec!(
         "daemon/liveActivity/fleet",
@@ -973,7 +943,6 @@ pub(crate) enum AntigravityMethod {
     CompactStart,
     ThreadFork,
     ChangesSummary,
-    ChangesCheckouts,
     ChangesTurn,
     Queue,
     VoiceStart,
@@ -1000,11 +969,6 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     (
         "changes/summary",
         AntigravityMethod::ChangesSummary,
-        RequestLifetime::Query,
-    ),
-    (
-        "changes/checkouts",
-        AntigravityMethod::ChangesCheckouts,
         RequestLifetime::Query,
     ),
     (
@@ -1196,11 +1160,9 @@ pub(crate) fn chat_scope(method: &str) -> ChatScope {
         "conversation/questions/read" | "conversation/question/dismiss" | "calls/request" => {
             ChatScope::Resolving
         }
-        "thread/compact/start"
-        | "changes/read"
-        | "changes/summary"
-        | "changes/checkouts"
-        | "changes/turn" => ChatScope::Origin,
+        "thread/compact/start" | "changes/read" | "changes/summary" | "changes/turn" => {
+            ChatScope::Origin
+        }
         method
             if method.starts_with("agent/")
                 || method.starts_with("cluster/")
@@ -1593,7 +1555,6 @@ mod tests {
             ("thread/queue/start", AntigravityMethod::Queue),
             ("thread/queue/delete", AntigravityMethod::Queue),
             ("changes/summary", AntigravityMethod::ChangesSummary),
-            ("changes/checkouts", AntigravityMethod::ChangesCheckouts),
             ("changes/turn", AntigravityMethod::ChangesTurn),
         ] {
             let params = json!({"threadId": thread});

@@ -926,14 +926,16 @@ async fn the_first_discovery_reads_quota_once_and_publishes_it() {
 async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() {
     let mut harness = Harness::start("normal").await;
     assert_eq!(harness.provider.health()["plan"], "Google AI Pro");
-    let rows = harness.provider.legacy_model_rows();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["id"], "antigravity/gemini-4-neon");
-    assert_eq!(rows[0]["model"], "antigravity/gemini-4-neon");
-    assert_eq!(rows[0]["displayName"], "Gemini 4 Neon");
-    assert_eq!(rows[0]["agentProvider"], "antigravity");
+    let rows = harness.provider.model_rows().await;
+    let neon = rows
+        .iter()
+        .find(|row| row["id"] == "antigravity/gemini-4-neon")
+        .unwrap();
+    assert_eq!(neon["model"], "antigravity/gemini-4-neon");
+    assert_eq!(neon["displayName"], "Gemini 4 Neon");
+    assert_eq!(neon["agentProvider"], "antigravity");
     assert_eq!(
-        rows[0]["supportedReasoningEfforts"]
+        neon["supportedReasoningEfforts"]
             .as_array()
             .unwrap()
             .iter()

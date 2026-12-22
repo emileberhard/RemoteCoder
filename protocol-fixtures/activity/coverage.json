@@ -16,10 +16,10 @@
   ],
   "agentOwners": {},
   "agentOwnersCoverage": "complete",
-  "appServerInventoryAvailable": false,
   "coverage": {
     "codex": false,
-    "claude": true
+    "claude": true,
+    "antigravity": true
   },
   "externalActivity": {
     "sessions": [],

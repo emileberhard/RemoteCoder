@@ -69,8 +69,6 @@ impl Gateway {
         mut socket: WebSocket,
         cancelled: tokio_util::sync::CancellationToken,
         grant: crate::auth::installation_credentials::Grant,
-        antigravity: bool,
-        antigravity_routes: bool,
     ) {
         let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
         if self.is_draining() {
@@ -101,8 +99,6 @@ impl Gateway {
         let (tx, out_rx) = mpsc::channel::<ClientCommand>(CLIENT_OUTBOUND_QUEUE_SIZE);
         let (lane_tx, lane_rx) = mpsc::channel::<UpstreamFrame>(CLIENT_UPSTREAM_QUEUE_SIZE);
         let out_tx = ClientTx {
-            antigravity,
-            antigravity_routes,
             grant: grant.clone(),
             query_response: None,
             content_subscriptions: Arc::default(),
@@ -127,16 +123,11 @@ impl Gateway {
         let mut ready = serde_json::json!({
             "notificationEpoch": notification_epoch,
             "notificationSequence": opened_after,
-            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true, "conversationSwitching": true}
+            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true, "conversationSwitching": true, "conversationRoutes": true}
         });
-        if out_tx.antigravity_routes || !out_tx.antigravity {
-            ready["capabilities"]["conversationRoutes"] = serde_json::json!(true);
-        }
-        if out_tx.antigravity
-            && let Some(provider) = self.antigravity()
-        {
+        if let Some(provider) = self.antigravity() {
             ready["capabilities"]["antigravity"] = serde_json::json!(true);
-            let mut status = provider.client_health(out_tx.antigravity_routes);
+            let mut status = provider.health();
             self.add_antigravity_voice_feature(&mut status);
             ready["antigravity"] = status;
         }

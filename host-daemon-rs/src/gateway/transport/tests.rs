@@ -320,8 +320,6 @@ async fn outbound_overflow_sends_a_close_without_waiting_for_client_input() {
                         socket,
                         CancellationToken::new(),
                         crate::auth::installation_credentials::Grant::Operator,
-                        false,
-                        false,
                     )
                 })
             }
@@ -955,7 +953,7 @@ async fn rpc_capacity_notification_closes_the_client_evicts_replay_and_journals_
         .into_wire(crate::time::unix_seconds());
     assert_eq!(replay["notifications"], json!([]));
     assert_eq!(replay["evictedBefore"], true);
-    assert_eq!(replay["latestSequence"], 1);
+    assert_eq!(replay["throughSequence"], 1);
     journal.drain(Duration::from_secs(3)).await;
     let mut capacities = Vec::new();
     for entry in std::fs::read_dir(logs.path()).unwrap() {

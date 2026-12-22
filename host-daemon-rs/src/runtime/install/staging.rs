@@ -61,7 +61,6 @@ fn paths(paths: &HostPaths, stage_id: u32) -> Vec<PathBuf> {
         super::bundle::NAME,
         "remote-coder-codex-gateway",
         "launch-codex-gateway",
-        "launch-chatgpt-with-shared-codex",
     ]
     .into_iter()
     .map(|name| bin.join(format!("{name}.new.{stage_id}")))
@@ -127,7 +126,6 @@ pub(crate) fn prepare(paths: &HostPaths, stage_id: u32, parent: u32) -> Result<(
                         super::bundle::NAME,
                         "remote-coder-codex-gateway",
                         "launch-codex-gateway",
-                        "launch-chatgpt-with-shared-codex",
                         "com.remote-coder.codex-gateway.plist",
                         "com.remote-coder.chatgpt-shared-codex.plist",
                     ]

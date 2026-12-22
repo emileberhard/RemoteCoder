@@ -174,6 +174,7 @@ impl UploadId {
         shaped.then_some(UploadId(canonical))
     }
 
+    #[cfg(test)]
     pub(crate) fn random() -> UploadId {
         UploadId(crate::ids::new_session_uuid())
     }

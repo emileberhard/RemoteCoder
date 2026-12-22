@@ -45,8 +45,7 @@ absolute directory, unknown fields rejected) discovers candidates and counts
 them under one change-reader admission. An optional `source` of `uncommitted`,
 `staged` or `unstaged` counts every checkout in that comparison instead;
 `branch` is rejected, because omitting `source` already selects the summary's
-own rule below. Older apps retain `changes/checkouts`
-with its discovery-only reply.
+own rule below.
 
 - Discovery reads the conversation's newest ten history pages and, at the same
   time, five pages of each of its 16 most recently active same-host child

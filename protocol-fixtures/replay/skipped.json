@@ -17,8 +17,6 @@
       { "sequence": 2, "threadId": "thread-1" }
     ],
     "generatedAtUnixSeconds": 1790600004.0,
-    "oldestSequence": 1,
-    "latestSequence": 3,
     "gapBefore": false
   }
 }

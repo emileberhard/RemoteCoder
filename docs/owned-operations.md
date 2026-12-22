@@ -122,7 +122,7 @@ reports its byte count and limit, because waiting cannot make it fit.
 
 `rpc/dispatch.rs` is the only lifetime classifier. Subscription replacement is
 connection work, applied directly in socket order without read permits.
-`daemon/activeTurns`, `daemon/liveActivity` and `host/info` use status admission
+`daemon/activeTurns`, `daemon/liveActivity/fleet` and `host/info` use status admission
 outside the read FIFO and urgent reserve. Their handlers must stay cheap; slow
 discovery belongs to independently owned background work.
 Owned replies touch the pending-turn ledger only for methods that capture a

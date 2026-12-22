@@ -176,15 +176,14 @@ retains it as evidence.
 
 `bun dev-tools/probes/fleet-live-activity.mjs <candidate> <matched-runtime-package>`
 starts three private gateways with a stub push broker and the loopback model,
-pairs the coordinator with both members and registers one legacy token. Each
+pairs the coordinator with both members. Each
 fleet activity token is registered only after its held work is observed: the
 first lives until its single End and is then unregistered, and a fresh token
 covers the second journey. It checks merged peer counts and exact host/thread
 attention rows through `daemon/liveActivity/fleet` and the broker payloads, a
 stopped member reported as unavailable rather than empty, End only once every
 declared host is current and empty, member and coordinator restart ordering,
-including the persisted token across the coordinator restart, and local-only
-legacy payloads. Production and the real broker are untouched; success removes
+including the persisted token across the coordinator restart. Production and the real broker are untouched; success removes
 every root, failure retains them as evidence.
 
 ## Claude queue probe
@@ -207,7 +206,7 @@ timings only. Success removes the lab root; failure retains it as evidence.
 
 ## Antigravity acceptance probe
 
-`bun dev-tools/probes/antigravity-acceptance.mjs <gateway-binary> <absolute-agy> [copied-migration-fixture]`
+`bun dev-tools/probes/antigravity-acceptance.mjs <gateway-binary> <absolute-agy>`
 starts an isolated gateway with Claude off and `RC_ANTIGRAVITY_BIN` set, using
 the OS account's own `agy` sign-in; it never copies or switches a Google
 account. It runs real Gemini 4 Neon turns: the offered row and status, a
@@ -219,15 +218,9 @@ and leave a completed append with exactly one effect. It also checks the
 leading-slash refusal, workspace file reads and edits, shell
 output and a RemoteCoder MCP call, title regeneration and whole-session forks
 while idle and active, explicit compaction from both entry points, reversible
-edits, FIFO and Stop, exact turn inspection, fork cleanup, and an old client that sees no Antigravity rows, threads or
-replay and still starts a Codex thread. Each step prints identities and
+edits, FIFO and Stop, exact turn inspection and fork cleanup. Each step prints identities and
 statuses only. Run it only where `agy` is installed and signed in; a host
 without Neon access fails the first step instead of testing another model.
-The optional fixture is a private copy of the old Antigravity state, with
-one `threads/*.json` entry whose earlier response was `pong` and the matching
-native artifacts under `gemini/antigravity-cli/`. Point the copied thread's
-cwd at an existing disposable folder. The probe copies the fixture under
-the lab root and verifies migration and recall there.
 On macOS, run it from a shell in the logged-in GUI session: a tmux server
 started outside it runs in launchd's Background session, where `agy` reports
 `Authentication required`.
@@ -289,8 +282,7 @@ The shared client helpers both probes use live in `probes/antigravity-client.mjs
   `src/remotecoder_tools/rpc.py` is the one place that finds a notification's
   thread) and `listen` takes `--thread-id`. Stored notifications carry
   `rcSequence`; unstored streaming methods, responses and server requests do not.
-- The debug WebSocket advertises `antigravity, antigravity-routes`, so its RPC
-  and activity commands include Gemini. `turns` reads the finished turn
+- `turns` reads the finished turn
   records from the selected log host and supports `--since`, `--thread`,
   `--provider`, and `--json`.
 - **`active-turns`** calls `daemon/activeTurns`. Inspect `coverage` before treating

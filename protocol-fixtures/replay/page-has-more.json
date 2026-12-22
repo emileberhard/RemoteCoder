@@ -19,8 +19,6 @@
     "evictedBefore": false,
     "skipped": [],
     "generatedAtUnixSeconds": 1790600002.0,
-    "oldestSequence": 1,
-    "latestSequence": 3,
     "gapBefore": false
   }
 }
