@@ -31,7 +31,7 @@ struct HostsSettingsPage: View {
 struct AutomationsSettingsPage: View {
     let workspace: ChatWorkspaceModel
     let isVisible: Bool
-    let dismissSettings: DismissAction
+    let onOpenConversation: () -> Void
 
     var body: some View {
         AutomationsAuthorityView(workspace: workspace)
@@ -40,7 +40,7 @@ struct AutomationsSettingsPage: View {
             .environment(\.automationConversationOpener, { route in
                 let address = try await workspace.prepareAutomationConversation(route)
                 guard workspace.switchConversation(to: address) != .refusedWhileDictating else { return false }
-                dismissSettings()
+                onOpenConversation()
                 return true
             })
     }

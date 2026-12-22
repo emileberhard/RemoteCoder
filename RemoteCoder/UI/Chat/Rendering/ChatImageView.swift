@@ -60,9 +60,10 @@ struct ChatImageView: View {
     }
 
     private func preview(_ reference: HostFileReference, source: ChatImageSource) -> some View {
-        let shown = loaded?.reference == reference ? loaded?.preview : source.previews.cached(reference)
+        let attached = rowVisibility?.isAttached ?? true
+        let shown = !attached ? nil : loaded?.reference == reference ? loaded?.preview : source.previews.cached(reference)
         let failed = failure?.reference == reference ? failure?.message : nil
-        let active = shown == nil && failed == nil && rowVisibility?.isVisible == true && surfaceVisibility.isVisible && scenePhase == .active
+        let active = attached && shown == nil && failed == nil && rowVisibility?.isVisible == true && surfaceVisibility.isVisible && scenePhase == .active
         let request = active ? reference : nil
         return Group {
             if let shown {
@@ -97,6 +98,11 @@ struct ChatImageView: View {
         .task(id: request) {
             guard let request else { return }
             await load(request, previews: source.previews)
+        }
+        .onChange(of: attached) {
+            guard !attached else { return }
+            loaded = nil
+            failure = nil
         }
     }
 

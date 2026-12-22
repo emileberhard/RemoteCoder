@@ -105,6 +105,7 @@ struct VoiceMessageContent<Content: View>: View {
                 loaded = []
             } catch { return }
         }
+        .onDisappear { if loaded?.isEmpty == true { loaded = nil } }
     }
 
 }

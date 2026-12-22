@@ -32,7 +32,7 @@ final class RenderedMessageStore {
     func dropPendingWordHaptics(for id: UUID) { wordHaptics[id]?.discard() }
 
     func nextStreamingHaptic(for id: UUID, at time: TimeInterval) -> Float? {
-        guard !retired else { return nil }
+        guard !isRetired else { return nil }
         return wordHaptics[id]?.next(at: time)
     }
     private var insertionOrder: [UUID] = []
@@ -40,7 +40,7 @@ final class RenderedMessageStore {
     private var pending: [UUID: Request] = [:]
     private var queue: [UUID] = []
     private var worker: Task<Void, Never>?
-    private var retired = false
+    private(set) var isRetired = false
     private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     private let renderer: Renderer
     private static let maxEntries = 2_000
@@ -91,7 +91,7 @@ final class RenderedMessageStore {
     /// The timeout races a cancellable notification stream, not the rendering
     /// worker. A renderer that ignores cancellation cannot hold up publication.
     private func awaitRenders(of missing: [ChatMessage], atMost deadline: Duration) async {
-        guard !retired, !missing.isEmpty, missing.count <= 32 else { return }
+        guard !isRetired, !missing.isEmpty, missing.count <= 32 else { return }
         ensureRendered(missing)
         let urgent = Set(missing.map(\.id))
         queue = queue.filter(urgent.contains) + queue.filter { !urgent.contains($0) }
@@ -112,7 +112,7 @@ final class RenderedMessageStore {
     }
 
     private func tailIsReady(_ messages: [ChatMessage]) -> Bool {
-        retired || messages.allSatisfy { isRendered($0) }
+        isRetired || messages.allSatisfy { isRendered($0) }
     }
 
     func isRendered(_ message: ChatMessage) -> Bool {
@@ -136,7 +136,7 @@ final class RenderedMessageStore {
     }
 
     func ensureRendered(_ messages: [ChatMessage]) {
-        guard !retired else { return }
+        guard !isRetired else { return }
         for message in messages {
             let request = Request(text: message.text, inline: message.inlineContent, isStreaming: message.isStreaming)
             if let rendered = entries[message.id]?.rendered, rendered.sourceText == request.text,
@@ -172,7 +172,7 @@ final class RenderedMessageStore {
 
     func retire() {
         retainedTranscripts?.retireRenderStore(ObjectIdentifier(self))
-        retired = true
+        isRetired = true
         worker?.cancel()
         for entry in entries.values { entry.replace(with: nil) }
         entries.removeAll()
@@ -199,14 +199,14 @@ final class RenderedMessageStore {
             }
             guard !input.isEmpty else { continue }
             let rendered = await renderer(input)
-            guard !retired, !Task.isCancelled else { return }
+            guard !isRetired, !Task.isCancelled else { return }
             publish(rendered)
         }
     }
 
     #if DEBUG
     func renderNow(_ messages: [ChatMessage]) {
-        guard !retired else { return }
+        guard !isRetired else { return }
         var highlighting = SyntaxHighlightCache()
         let rendered = messages.map { message in
             requested[message.id] = Request(text: message.text, inline: message.inlineContent, isStreaming: message.isStreaming)

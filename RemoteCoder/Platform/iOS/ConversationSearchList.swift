@@ -33,6 +33,7 @@ struct ConversationSearchList: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(EdgeInsets(top: 6, leading: 12, bottom: 20, trailing: 12))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: results.isEmpty)
         }
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)

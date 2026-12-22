@@ -198,6 +198,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             startAccountMigration()
         }
         reconcileHosts()
+        if accountMigration == nil { launchRestore.readAhead(using: self) }
     }
 
     private var savedStateIsSettled: Bool {
@@ -1548,7 +1549,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             #if os(iOS)
             let leaving = window.selectedScreen?.transcriptReadingPosition
             window.crossfade.leave(for: address.flatMap { address in
-                window.screen(for: address.target)?.showablePresentation(threadID: address.threadID)
+                guard let screen = window.selectedScreen, screen.executionTarget == address.target else { return nil }
+                return screen.showablePresentation(threadID: address.threadID)
                     .map { TranscriptCrossfade.Destination(conversation: address, items: $0.items) }
             })
             defer { if window.selectedScreen?.transcriptReadingPosition === leaving { window.crossfade.stay() } }

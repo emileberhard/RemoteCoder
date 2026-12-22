@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     let workspace: ChatWorkspaceModel
+    let onOpenConversation: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HostStore.self) private var hosts
@@ -26,7 +27,10 @@ struct SettingsView: View {
                         SettingsTileLabel(title: "Accounts & Usage", systemImage: "person.crop.circle.fill", tint: .green)
                     }
                     NavigationLink {
-                        AutomationsSettingsPage(workspace: workspace, isVisible: scenePhase == .active, dismissSettings: dismiss)
+                        AutomationsSettingsPage(workspace: workspace, isVisible: scenePhase == .active, onOpenConversation: {
+                            onOpenConversation()
+                            dismiss()
+                        })
                     } label: {
                         SettingsTileLabel(title: "Automations", systemImage: "clock.arrow.circlepath", tint: .orange)
                     }

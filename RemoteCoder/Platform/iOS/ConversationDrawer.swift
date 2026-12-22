@@ -66,6 +66,13 @@ private struct DrawerSidebar<Content: View>: View {
     var body: some View { content.environment(\.drawerMotion, motion) }
 }
 
+@MainActor
+protocol DrawerSidebarHost: UIViewController {
+    var safeAreaRegions: SafeAreaRegions { get set }
+}
+
+extension UIHostingController: DrawerSidebarHost {}
+
 final class DrawerViewController: UIViewController, DrawerSurface, DrawerContainer, UIGestureRecognizerDelegate {
     private static let cornerRadius: CGFloat = 32
     private static let dimming: CGFloat = 0.12
@@ -76,7 +83,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
     private let presentation: DrawerPresentation
     private let motion: DrawerMotion
     private let content: UIViewController
-    private let sidebar: UIViewController
+    private let sidebar: any DrawerSidebarHost
     private let card = UIView()
     private let scrim = UIControl()
     private let hapticOwner = UUID()
@@ -89,7 +96,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         reset: { [unowned self] in motion.move(open: presentation.isOpen, animated: false) })
     #endif
 
-    init(presentation: DrawerPresentation, motion: DrawerMotion, content: UIViewController, sidebar: UIViewController) {
+    init(presentation: DrawerPresentation, motion: DrawerMotion, content: UIViewController, sidebar: any DrawerSidebarHost) {
         self.presentation = presentation
         self.motion = motion
         self.content = content
@@ -195,6 +202,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         scrim.isAccessibilityElement = open
         content.view.accessibilityElementsHidden = open
         sidebar.view.accessibilityElementsHidden = !open
+        sidebar.safeAreaRegions = open ? .all : .container
     }
 
     var headsOpen: Bool { motion.headsOpen }

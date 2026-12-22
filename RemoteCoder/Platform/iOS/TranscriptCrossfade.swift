@@ -9,6 +9,7 @@ extension EnvironmentValues {
 protocol TranscriptPageTurning: AnyObject {
     func turn(to destination: TranscriptCrossfade.Destination) -> Bool
     func turnBack()
+    func releaseKeptPages()
 }
 
 @MainActor
@@ -29,7 +30,7 @@ final class TranscriptCrossfade {
     weak var pages: (any TranscriptPageTurning)?
 
     func leave(for destination: Destination?) {
-        if !PerfBuild.isDisabled("pageTurn"), let destination, pages?.turn(to: destination) == true {
+        if let destination, pages?.turn(to: destination) == true {
             CATransaction.flush()
             #if RC_PERF_HARNESS
             PerfHarness.shared.transcriptTurned()

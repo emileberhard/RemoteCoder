@@ -551,21 +551,25 @@ struct ChatWorkspaceLifecycleTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func reactivatingDuringABackgroundPassLeavesEveryHostForeground() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
+        let gateway = try FakeGatewayServer()
+        await gateway.serveVisuals()
+        await gateway.holdRequest("visual/state/write")
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let mini = try #require(fixture.workspace.screen(for: fixture.mini.id))
         let book = try #require(fixture.workspace.screen(for: fixture.book.id))
         try #require(fixture.workspace.models.map(\.hostID) == [fixture.mini.id, fixture.book.id])
         fixture.workspace.select(hostID: fixture.book.id)
+        let visual = VisualID(conversation: .init(hostID: fixture.mini.id, threadID: "thread"), title: "Plan")
+        let save = try await mini.target.visualStates.stageSave("{}", for: visual, from: UUID())
 
         let background = Task { await fixture.workspace.handleScenePhaseBackground() }
-        await Task.yield()
-        try #require(mini.target.isSceneLive == false && book.target.isSceneLive,
-                     "The background pass is suspended inside the first host")
-
+        await gateway.waitForRequest("visual/state/write")
         await fixture.workspace.handleScenePhaseActive()
+        await gateway.releaseRequest()
         await background.value
 
+        #expect(try await save.value().json == "{}")
         #expect(mini.target.isSceneLive)
         #expect(book.target.isSceneLive)
     }
@@ -576,13 +580,13 @@ struct ChatWorkspaceLifecycleTests {
         defer { await fixture.cleanUp(); await gateway.stop() }
         let book = try #require(fixture.workspace.screen(for: fixture.book.id))
         try #require(book.target.isVisible == false)
+        let launchReads = await gateway.connectionCount
 
         await book.target.handleScenePhaseActive()
-        #expect(await waitUntil(timeout: .seconds(1)) { await gateway.connectionCount > 0 } == false)
-        #expect(await gateway.routerHTTPRequests.isEmpty)
+        #expect(await gateway.connectionCount == launchReads)
 
         fixture.workspace.select(hostID: fixture.book.id)
-        #expect(await waitUntil { await gateway.connectionCount > 0 })
+        await gateway.waitForRequest("initialize")
     }
 
     @Test func retirementJoinsCleanupEvenWhenTheWorkspaceAlreadyFencedTheModel() async throws {
@@ -604,9 +608,10 @@ struct ChatWorkspaceLifecycleTests {
         }
     }
 
-    @Test func simultaneousSendsAdmitOnlyOneCopyOfAnUnchangedDraft() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
+    @Test(.timeLimit(.minutes(1))) func simultaneousSendsAdmitOnlyOneCopyOfAnUnchangedDraft() async throws {
+        let gateway = try FakeGatewayServer()
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let model = try #require(fixture.workspace.selectedScreen)
         #expect(await model.prepareDraft())
         model.input = "Exactly one user message"
@@ -615,6 +620,37 @@ struct ChatWorkspaceLifecycleTests {
         let accepted = await [first, second]
         #expect(accepted.filter { $0 }.count == 1)
         #expect(model.messages.filter { $0.role == .user }.count == 1)
+        await gateway.waitForRequest("turn/start")
+        #expect(await gateway.turnStarts.map(\.text) == ["Exactly one user message"])
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func editingADraftWhileItsSendConnectsNeitherLosesNorRepeatsText(sendsAgain: Bool) async throws {
+        let gateway = try FakeGatewayServer()
+        await gateway.holdRequest("initialize")
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        defer { await fixture.cleanUp(); await gateway.stop() }
+        let model = try #require(fixture.workspace.selectedScreen)
+        try #require(await model.prepareDraft())
+        model.input = "First"
+        let first = Task { await model.send() }
+        await gateway.waitForRequest("initialize")
+        model.input = "First and more"
+        let second = sendsAgain ? Task { await model.send() } : nil
+        await Task.yield()
+        await gateway.releaseRequest()
+
+        #expect(await first.value == false)
+        guard let second else {
+            #expect(model.input == "First and more")
+            #expect(model.messages.isEmpty)
+            return
+        }
+        #expect(await second.value)
+        #expect(model.input.isEmpty)
+        await gateway.waitForRequest("turn/start")
+        #expect(await gateway.turnStarts.map(\.text) == ["First and more"])
+        #expect(model.messages.filter { $0.role == .user }.map(\.text) == ["First and more"])
     }
 
     // MARK: - One authoritative registry (observation)

@@ -82,7 +82,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             if newValue.differsOnlyInStreamingText(from: currentStreamItems) {
                 currentStreamItems = newValue
             } else {
-                withMutation(keyPath: \.streamItems) { currentStreamItems = newValue }
+                var arrival = Transaction()
+                arrival.disablesAnimations = loadingTranscriptID != nil || !newValue.continues(currentStreamItems)
+                withTransaction(arrival) {
+                    withMutation(keyPath: \.streamItems) { currentStreamItems = newValue }
+                }
             }
         }
     }
@@ -808,9 +812,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if sendAttempt == .held { sendAttempt = nil }
     }
 
-    private func connectOnceForSend() async throws {
+    private func connectOnceForSend(_ resolved: ResolvedDispatchMessage, from draft: ComposerDraft) async throws {
         guard !isUploadingDictationForSend else { throw CancellationError() }
         guard !target.isGatewayConnected else { return }
+        let attachments = draft.attachments.map(\.id)
         sendAttempt = .connecting
         do {
             try await target.connectNow(within: target.availability.current.hasStoppedAnswering ? .seconds(3) : .seconds(15))
@@ -822,6 +827,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             if sendAttempt == .connecting { sendAttempt = nil }
             throw error
         }
+        guard case .composed(let content) = resolved.content else { return }
+        guard drafts.document(for: draft).content == content, draft.attachments.map(\.id) == attachments else { throw CancellationError() }
     }
 
     private func presentSendFailure(_ error: any Error, feedback: (HapticEvent) -> Void) {
@@ -885,7 +892,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let visualContext = captureVisualContext(pins: draft.attachments.compactMap(\.visualPin))
         let revision = draft.revision
         let model = selectedModel
-        try await connectOnceForSend()
+        try await connectOnceForSend(resolved, from: draft)
         let dictation = try await prepareDictations(resolved, for: model, draft: draft, revision: revision)
         try requirePreparedDraft(draft, revision: revision, model: model, hasDictations: dictation != nil)
         guard let outgoing = drafts.beginSending(draft) else { throw CancellationError() }
@@ -1132,7 +1139,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         let isSteering = steering != nil
         let revision = draft.revision
-        try await connectOnceForSend()
+        try await connectOnceForSend(resolved, from: draft)
         let dictation = try await prepareDictations(resolved, for: settings.model, draft: draft, revision: revision)
         var outgoing: ComposerDraftStore.OutgoingMessage?
         if case .composed = resolved.content {
@@ -1441,12 +1448,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             if previous !== session { self.target.conversationWarmer.invalidate(thread.id) }
             await self.adopt(session)
             guard self.isCurrentResumeLoad(loadID, threadID: thread.id) else { return .superseded }
-            return await self.loadResumeConversation(thread, session: session, previousOwner: previous,
+            return await self.loadResumeConversation(thread, session: session, retained: previous === session,
                 loadID: loadID, settingsRevision: settingsRevision, opening: opening, revisiting: revisiting)
         }
     }
 
-    private func loadResumeConversation(_ thread: ConversationHeader, session: ConversationSession, previousOwner: ConversationSession?,
+    private func loadResumeConversation(_ thread: ConversationHeader, session: ConversationSession, retained: Bool,
                                         loadID: UUID, settingsRevision: UInt64, opening: ConversationSearchOpening?, revisiting: Bool) async -> ResumeOutcome {
         let operation = AppPerformanceDiagnostics.shared.beginHistory(.opening, threadID: thread.id)
         async let settings = restoreConversationSettings(thread, loadID: loadID, revision: settingsRevision)
@@ -1455,7 +1462,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             try await session.restore()
             await publish(await session.snapshot())
             try checkResumeLoad(loadID, threadID: thread.id)
-            let location = try await loadOpeningHistory(thread, session: session, retained: previousOwner === session,
+            let location = try await loadOpeningHistory(thread, session: session, retained: retained,
                 loadID: loadID, opening: opening, revisiting: revisiting)
             if let location {
                 try await revealLocatedHistory(location, findTerm: opening?.findTerm, session: session, loadID: loadID)
@@ -1499,16 +1506,18 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                                     revisiting: Bool) async throws -> ConversationSearchLocation? {
         if !revisiting {
             let stored = await session.beginHistoryRead()
-            if let cached = await historyService.cachedConversation(header: thread) {
+            if !stored.holdsLatest, let cached = await historyService.cachedConversation(header: thread) {
                 try checkResumeLoad(loadID, threadID: thread.id)
                 await applyConversationSnapshot(cached, read: stored, from: session, source: "disk")
             }
         }
         try checkResumeLoad(loadID, threadID: thread.id)
-        if !retained, target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id) {
+        let followed = retained && target.launchReadThreadID != thread.id
+        if !followed, target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id) {
             await target.replayOpenedGatewayTurn(threadID: thread.id, owner: session)
             try checkResumeLoad(loadID, threadID: thread.id)
         }
+        target.finishLaunchRead(of: thread.id)
         let observed = target.conversationWarmer.observation(threadID: thread.id, revision: thread.updatedAt)
         let read = await session.beginHistoryRead()
         try checkResumeLoad(loadID, threadID: thread.id)

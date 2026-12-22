@@ -327,7 +327,7 @@ class BuildTests(unittest.TestCase):
         self.assertIn("-showBuildSettings", query.args[0])
         self.assertEqual(
             self.events,
-            ["source", ("capacity", True), "space", ("python3", (11, 12)), ("xcodebuild", (11, 12))],
+            ["source", ("capacity", False), "space", ("python3", (11, 12)), ("xcodebuild", (11, 12))],
         )
 
     def test_failed_generation_stops_before_xcodebuild_and_propagates_its_status(self) -> None:
@@ -340,7 +340,7 @@ class BuildTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             self.run_build([0, 0], space_error=ValueError("Build volume has 3.0 GiB free"))
         self.assertIn("3.0 GiB", str(raised.exception))
-        self.assertEqual(self.events, ["source", ("capacity", True), "space"])
+        self.assertEqual(self.events, ["source", ("capacity", False), "space"])
 
 
 class ArgumentTests(unittest.TestCase):

@@ -105,7 +105,7 @@ struct ConversationState: Sendable {
     private static let stampClock = Atomic<UInt64>(0)
     private static func nextStamp() -> UInt64 { stampClock.wrappingAdd(1, ordering: .relaxed).newValue }
 
-    struct Submission: Codable, Sendable {
+    struct Submission: Codable, Sendable, Equatable {
         enum Status: String, Codable, Hashable, Sendable { case submitting, accepted, queued, confirmed, uncertain, failed }
         struct Queue: Codable, Sendable, Equatable {
             var submissionID: String?
@@ -258,6 +258,8 @@ struct ConversationState: Sendable {
         let owner: UUID
         let order: UInt64
         let base: HistoryWindow?
+
+        var holdsLatest: Bool { base.map { $0.isLoaded && $0.newer == nil } ?? false }
     }
 
     struct QueueHoldNote: Equatable, Sendable {

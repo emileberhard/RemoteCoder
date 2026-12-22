@@ -159,11 +159,8 @@ actor ConversationCheckpointStore {
     private var directoryPrepared = false
     private var databases: [UUID: CheckpointDatabase] = [:]
     private var databaseRecency: [UUID] = []
-    private struct EncodingStamp: Sendable {
-        let turns: [String: UInt64]
-        let history: UInt64?
-    }
-    private var encodingStamps: [UUID: EncodingStamp] = [:]
+    private var savedCheckpoints: [UUID: ConversationState.Checkpoint] = [:]
+    private static let savedCheckpointLimit = 8
     private struct EncodedRecords: Sendable {
         let values: [CheckpointDatabase.Record]
         let finished: ContinuousClock.Instant
@@ -598,7 +595,7 @@ actor ConversationCheckpointStore {
                           try source.files == sourceIdentity(source) else { continue }
                     try recover(source, id: id)
                     revisions.removeValue(forKey: id)
-                    encodingStamps.removeValue(forKey: id)
+                    savedCheckpoints.removeValue(forKey: id)
                     continue
                 }
                 if let checkpoint {
@@ -627,7 +624,7 @@ actor ConversationCheckpointStore {
             if generation == fences[id]?.generation {
                 records[id]?.protected = true
                 revisions.removeValue(forKey: id)
-                encodingStamps.removeValue(forKey: id)
+                savedCheckpoints.removeValue(forKey: id)
             }
             throw error
         }
@@ -763,7 +760,7 @@ actor ConversationCheckpointStore {
         timing.advance(to: .encodeWait)
         let started = ContinuousClock.now
         let encodingID = UUID()
-        let previous = historyAdmitted && omittedHistory[conversationID] != nil ? nil : encodingStamps[conversationID]
+        let previous = historyAdmitted && omittedHistory[conversationID] != nil ? nil : savedCheckpoints[conversationID]
         let encodedImages = checkpoint.unavailableImages
         let task = Task { [checkpoint, previous, metrics] in try await Self.encodeRecords(checkpoint, previous: previous, submitted: started, metrics: metrics) }
         encodingTask = (encodingID, task)
@@ -822,7 +819,7 @@ actor ConversationCheckpointStore {
         }
         timing.advance(to: .finalize)
         revisions[conversationID] = checkpoint.durableRevision
-        encodingStamps[conversationID] = EncodingStamp(turns: checkpoint.turnStamps, history: checkpoint.historyStamp)
+        savedCheckpoints[conversationID] = checkpoint
         metrics.wrote(.checkpoints, bytes: writtenBytes, elapsed: started.duration(to: .now))
         fences[conversationID]?.invalidated = false
         fences[conversationID]?.invalidationCommitted = false
@@ -910,7 +907,7 @@ actor ConversationCheckpointStore {
         _ = try replaceDatabase(values, retaining: Self.recordKeys(local), id: id)
         try database(for: id).compact()
         metrics.recordCheckpointCompaction()
-        encodingStamps.removeValue(forKey: id)
+        savedCheckpoints.removeValue(forKey: id)
         try refreshLoadedRecord(id, checkpoint: local, source: directory.appending(path: "\(id).sqlite"))
         try finishCommit(id, revision: local.durableRevision)
         records[id]?.historyExhausted = true
@@ -1015,7 +1012,7 @@ actor ConversationCheckpointStore {
             } else {
                 let values = try Self.encodeDatabaseRecords(updated, previous: nil)
                 _ = try replaceDatabase(values, retaining: Self.recordKeys(updated), id: victim.id)
-                encodingStamps.removeValue(forKey: victim.id)
+                savedCheckpoints.removeValue(forKey: victim.id)
                 try refreshLoadedRecord(victim.id, checkpoint: updated, source: directory.appending(path: "\(victim.id).sqlite"))
                 try finishCommit(victim.id, revision: updated.durableRevision)
             }
@@ -1091,7 +1088,7 @@ actor ConversationCheckpointStore {
         fences[id] = Fence(generation: nextGeneration, operations: fences[id]?.operations ?? 0, invalidated: true)
         defer { pruneFence(id) }
         revisions.removeValue(forKey: id)
-        encodingStamps.removeValue(forKey: id)
+        savedCheckpoints.removeValue(forKey: id)
         omittedHistory.removeValue(forKey: id)
         try writeInvalidation(.pending, id: id)
         try completeInvalidation(id)
@@ -1133,7 +1130,7 @@ actor ConversationCheckpointStore {
             fences[id]?.invalidationCommitted = true
         }
         revisions.removeValue(forKey: id)
-        encodingStamps.removeValue(forKey: id)
+        savedCheckpoints.removeValue(forKey: id)
     }
 
     private func prepareInvalidation(_ id: UUID) throws -> Bool {
@@ -1629,7 +1626,7 @@ actor ConversationCheckpointStore {
         pendingWALCheckpoints.remove(id)
         if let existing = databases[id] {
             databaseRecency.removeAll { $0 == id }
-            databaseRecency.append(id)
+            markRecent(id)
             return existing
         }
         let url = directory.appending(path: "\(id).sqlite")
@@ -1638,16 +1635,22 @@ actor ConversationCheckpointStore {
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: name)
         }
         databases[id] = created
-        databaseRecency.append(id)
+        markRecent(id)
         while databaseRecency.count > 16 {
             let retired = databaseRecency.removeFirst()
             do { try checkpointWAL(retired) }
             catch { logger.error("Checkpoint WAL reclamation failed conversation=\(retired.uuidString): \(error.localizedDescription)") }
             databases.removeValue(forKey: retired)
-            encodingStamps.removeValue(forKey: retired)
+            savedCheckpoints.removeValue(forKey: retired)
             pruneRevision(retired)
         }
         return created
+    }
+
+    private func markRecent(_ id: UUID) {
+        databaseRecency.append(id)
+        guard databaseRecency.count > Self.savedCheckpointLimit else { return }
+        savedCheckpoints.removeValue(forKey: databaseRecency[databaseRecency.count - 1 - Self.savedCheckpointLimit])
     }
 
     private func inspectionDatabase(for id: UUID) throws -> CheckpointDatabase {
@@ -1675,7 +1678,7 @@ actor ConversationCheckpointStore {
         sourceChanged(id)
         databases.removeValue(forKey: id)
         databaseRecency.removeAll { $0 == id }
-        encodingStamps.removeValue(forKey: id)
+        savedCheckpoints.removeValue(forKey: id)
         try Self.discardDatabaseFiles(id, directory: directory)
     }
 
@@ -1702,9 +1705,14 @@ actor ConversationCheckpointStore {
 
     private static func submissionKey(_ id: UUID) -> String { "submission:" + id.uuidString }
 
+    private static func historyKey(entryID: String) -> String { "history:" + entryID }
+
     private static func recordKeys(_ checkpoint: ConversationState.Checkpoint) -> Set<String> {
         var keys: Set<String> = ["header"]
-        if checkpoint.historyWindow != nil { keys.insert("history") }
+        if let history = checkpoint.historyWindow {
+            keys.insert("history")
+            for page in history.items.pages { keys.formUnion(page.elements.map { historyKey(entryID: $0.id) }) }
+        }
         for (id, turn) in checkpoint.turns {
             keys.insert(turnKey(id))
             for itemID in turn.items.keys { keys.insert(itemKey(turnID: id, itemID: itemID)) }
@@ -1713,7 +1721,7 @@ actor ConversationCheckpointStore {
         return keys
     }
 
-    @concurrent private static func encodeRecords(_ checkpoint: ConversationState.Checkpoint, previous: EncodingStamp?,
+    @concurrent private static func encodeRecords(_ checkpoint: ConversationState.Checkpoint, previous: ConversationState.Checkpoint?,
                                                 submitted: ContinuousClock.Instant, metrics: PersistenceMetrics) async throws -> EncodedRecords {
         let started = ContinuousClock.now
         metrics.recordCheckpointPhase(.encodeQueue, elapsed: submitted.duration(to: started))
@@ -1721,7 +1729,7 @@ actor ConversationCheckpointStore {
         return try EncodedRecords(values: encodeDatabaseRecords(checkpoint, previous: previous), finished: .now)
     }
 
-    private static func encodeDatabaseRecords(_ checkpoint: ConversationState.Checkpoint, previous: EncodingStamp?) throws -> [CheckpointDatabase.Record] {
+    private static func encodeDatabaseRecords(_ checkpoint: ConversationState.Checkpoint, previous: ConversationState.Checkpoint?) throws -> [CheckpointDatabase.Record] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let header = ConversationState.Checkpoint(revision: checkpoint.revision, threadID: checkpoint.threadID,
@@ -1732,18 +1740,23 @@ actor ConversationCheckpointStore {
             DatabaseEnvelope(version: 2, checkpoint: header,
                 turnIDs: checkpoint.turns.keys.sorted(), hasHistoryWindow: checkpoint.historyWindow != nil)))]
         if let history = checkpoint.historyWindow,
-           checkpoint.historyStamp == nil || previous?.history != checkpoint.historyStamp {
-            records.append(.init(key: "history", data: try encoder.encode(history)))
+           checkpoint.historyStamp == nil || previous?.historyStamp != checkpoint.historyStamp {
+            records.append(.init(key: "history", data: try encoder.encode(HistoryWindow.Outline(history))))
+            let saved = Dictionary((previous?.historyWindow?.items.pages ?? []).flatMap(\.elements).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            for entry in history.items.pages.flatMap(\.elements) where saved[entry.id] != entry {
+                records.append(.init(key: historyKey(entryID: entry.id), data: try encoder.encode(entry)))
+            }
         }
-        for (id, turn) in checkpoint.turns where checkpoint.turnStamps[id] == nil || previous?.turns[id] != checkpoint.turnStamps[id] {
+        for (id, turn) in checkpoint.turns where checkpoint.turnStamps[id] == nil || previous?.turnStamps[id] != checkpoint.turnStamps[id] {
             var metadata = turn
             metadata.items = [:]
             records.append(.init(key: turnKey(id), data: try encoder.encode(TurnMetadata(turn: metadata, itemIDs: turn.items.keys.sorted()))))
-            for (itemID, item) in turn.items {
+            let saved = previous?.turns[id]?.items
+            for (itemID, item) in turn.items where saved?[itemID] != item {
                 records.append(.init(key: itemKey(turnID: id, itemID: itemID), data: try encoder.encode(item)))
             }
         }
-        for (id, submission) in checkpoint.submissions {
+        for (id, submission) in checkpoint.submissions where previous?.submissions[id] != submission {
             records.append(.init(key: submissionKey(id), data: try encoder.encode(submission)))
         }
         return records
@@ -1773,7 +1786,12 @@ actor ConversationCheckpointStore {
         var submissions: [UUID: ConversationState.Submission] = [:]
         let historyBytes = indexed.removeValue(forKey: "history")
         guard (historyBytes != nil) == envelope.hasHistoryWindow else { throw CocoaError(.fileReadCorruptFile) }
-        let history = try historyBytes.map { try decoder.decode(HistoryWindow.self, from: $0) }
+        let outline = try historyBytes.map { try decoder.decode(HistoryWindow.Outline.self, from: $0) }
+        let history = try outline?.window { id in
+            guard let data = indexed[historyKey(entryID: id)] else { throw CocoaError(.fileReadCorruptFile) }
+            return try decoder.decode(HistoryWindow.Entry.self, from: data)
+        }
+        for id in (outline?.entryIDs ?? []).joined() { indexed.removeValue(forKey: historyKey(entryID: id)) }
         for id in envelope.turnIDs {
             guard let data = indexed.removeValue(forKey: turnKey(id)) else { throw CocoaError(.fileReadCorruptFile) }
             let metadata = try decoder.decode(TurnMetadata.self, from: data)

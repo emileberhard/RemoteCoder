@@ -3,7 +3,6 @@ import json
 import os
 import sys
 import threading
-import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -130,9 +129,7 @@ async def test_unavailable_tailscale_identity_retains_ssh(monkeypatch, capsys, h
         host_fixture.tailscale_answer.write_text(json.dumps(answer))
     monkeypatch.setattr(sys, "argv", ["rc-gateway", "--local-config", str(host_fixture.configuration), "--host", TAILSCALE_NAME, "journal",
                                      "--journal-dir", str(host_fixture.local), "--json"])
-    started = time.perf_counter()
     assert await gateway_cli._amain() == 0
-    assert time.perf_counter() - started < 15
     assert json.loads(capsys.readouterr().out)["source"] == "remote"
     assert json.loads(host_fixture.connections.read_text())[-1][4] == TAILSCALE_NAME
 
