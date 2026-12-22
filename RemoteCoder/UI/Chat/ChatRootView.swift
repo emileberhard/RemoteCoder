@@ -817,10 +817,10 @@ private struct ChatScreen: View {
 
     private func openSettingsFromDrawer() {
         dismissComposerFocus()
-        closeHistoryDrawer()
         #if os(iOS)
         showSettings = true
         #else
+        closeHistoryDrawer()
         openSettings()
         #endif
     }

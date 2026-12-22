@@ -104,6 +104,13 @@ extension [ChatStreamItem] {
         }
     }
 
+    func continues(_ previous: [ChatStreamItem]) -> Bool {
+        let shared = zip(previous, self).prefix { $0.id == $1.id }.count
+        return shared > 0 && previous.count - shared <= Self.liveStep && count - shared <= Self.liveStep
+    }
+
+    private static var liveStep: Int { 3 }
+
     var endsAtNewerHistoryEdge: Bool {
         if case .historyEdge(let edge) = last { edge.kind == .newer } else { false }
     }

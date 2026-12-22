@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Observation
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -143,7 +144,7 @@ struct ConversationDrawerMotionTests {
     @Test func aDragReleasedAtTheClosedEdgeSettlesClosed() {
         let presentation = DrawerPresentation(isOpen: true)
         let motion = DrawerMotion(isOpen: true)
-        let drawer = DrawerViewController(presentation: presentation, motion: motion, content: UIViewController(), sidebar: UIViewController())
+        let drawer = DrawerViewController(presentation: presentation, motion: motion, content: UIViewController(), sidebar: UIHostingController(rootView: EmptyView()))
         motion.beginTracking()
         motion.track(by: -1)
         #expect(motion.release(velocity: 0) == false)
