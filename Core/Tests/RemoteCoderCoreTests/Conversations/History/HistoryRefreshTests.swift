@@ -14,12 +14,15 @@ struct HistoryRefreshTests {
     }
 
     @Test func onlyLifecycleNotificationsRefreshHistory() {
+        let tokens = JSONValue.object(["totalTokens": .number(1)])
         let notifications: [(String, JSONValue, Bool)] = [
             ("thread/started", .object(["thread": .object(["id": .string("new")])]), true),
             ("thread/status/changed", .object(["threadId": .string("new"), "status": .object(["type": .string("idle")])]), true),
             ("account/updated", .object([:]), false),
-            ("item/agentMessage/delta", .object([:]), false),
-            ("thread/tokenUsage/updated", .object([:]), false),
+            ("item/agentMessage/delta", .object(["threadId": .string("new"), "turnId": .string("turn"),
+                "itemId": .string("item"), "delta": .string("text")]), false),
+            ("thread/tokenUsage/updated", .object(["threadId": .string("new"), "turnId": .string("turn"),
+                "tokenUsage": .object(["total": tokens, "last": tokens])]), false),
         ]
         for (method, params, refreshes) in notifications {
             let note = CodexGatewayNotification(method: method, params: params,
