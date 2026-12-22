@@ -1563,8 +1563,7 @@ actor ConversationCheckpointStore {
     }
 
     func checkpointWALs() async {
-        walReclamationTask?.cancel()
-        finishWALReclamation()
+        await stopWALReclamation()
         for id in databaseRecency {
             do { try checkpointWAL(id) }
             catch { logger.error("Checkpoint WAL reclamation failed conversation=\(id.uuidString): \(error.localizedDescription)") }
@@ -1573,10 +1572,16 @@ actor ConversationCheckpointStore {
     }
 
     func retire() async {
-        let running = [backgroundIndexing, walReclamationTask].compactMap(\.self)
         indexTask?.cancel()
-        for task in running { task.cancel() }
-        for task in running { await task.value }
+        backgroundIndexing?.cancel()
+        await backgroundIndexing?.value
+        await stopWALReclamation()
+    }
+
+    private func stopWALReclamation() async {
+        walReclamationTask?.cancel()
+        await walReclamationTask?.value
+        finishWALReclamation()
     }
 
     private func checkpointWAL(_ id: UUID) throws {
@@ -1585,14 +1590,15 @@ actor ConversationCheckpointStore {
     }
 
     private func checkpointWAL(_ id: UUID, _ checkpoint: () throws -> Void) throws {
+        let database = directory.appending(path: "\(id).sqlite")
         let before = try diskBytes(id)
+        let files = CheckpointIndex.Files(database: database)
         defer {
             if let after = try? diskBytes(id) { records[id]?.bytes += after - before }
-            if records[id]?.summary?.databaseFiles != nil {
-                records[id]?.summary?.databaseFiles = CheckpointIndex.Files(database: directory.appending(path: "\(id).sqlite"))
-            }
         }
         try checkpoint()
+        guard let summarized = records[id]?.summary?.databaseFiles else { return }
+        records[id]?.summary?.databaseFiles = summarized == files ? CheckpointIndex.Files(database: database) : nil
     }
 
     private func finishCommit(_ id: UUID, revision: UInt64) throws {

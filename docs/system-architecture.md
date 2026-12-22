@@ -273,7 +273,7 @@ visible scrolls on its first touch, including during the drawer's own settle.
 Rows keep their standard buttons, context menus and accessibility actions at all
 times; a tap during drawer motion selects normally. UIKit hit-tests a sliding
 panel where it will rest, so the container sends a touch during a slide to the
-panel drawn under it. A closing chat takes touches once it is within 80 points of
+panel drawn under it. A closing chat takes touches once it is within 8 points of
 rest; until then it absorbs them, so a second tap cannot land on a moving control.
 
 Dragging moves the progress 1:1 with the finger, and grabbing the drawer during

@@ -39,24 +39,7 @@ struct CheckpointIndex: Codable, Sendable {
         let contents: CheckpointInventory.Contents
     }
 
-    private struct Conversation: Codable {
-        let id: UUID
-        let entry: Entry
-    }
-
-    private(set) var entries: [UUID: Entry]
-
-    init(entries: [UUID: Entry] = [:]) { self.entries = entries }
-
-    init(from decoder: any Decoder) throws {
-        let conversations = try decoder.singleValueContainer().decode([Conversation].self)
-        entries = Dictionary(conversations.map { ($0.id, $0.entry) }) { _, last in last }
-    }
-
-    func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(entries.map { Conversation(id: $0.key, entry: $0.value) })
-    }
+    var entries: [UUID: Entry] = [:]
 
     private static func file(in directory: URL) -> URL { directory.appending(path: "index.json") }
 

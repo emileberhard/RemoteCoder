@@ -813,7 +813,7 @@ private actor VisualResource {
         } else {
             let bytes = try await document.read(path, asset, nil)
             guard bytes.count == asset.bytes else { throw HTMLVisualError.digestMismatch }
-            data = bytes.subdata(in: part)
+            data = part.count == bytes.count ? bytes : bytes.subdata(in: part)
         }
         try Task.checkCancellation()
         guard data.count == part.count else { throw URLError(.badServerResponse) }

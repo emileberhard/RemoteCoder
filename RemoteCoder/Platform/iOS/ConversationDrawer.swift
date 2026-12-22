@@ -70,7 +70,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
     private static let cornerRadius: CGFloat = 32
     private static let dimming: CGFloat = 0.12
     private static let sidebarTravel: CGFloat = 24
-    private static let tappableOffset: CGFloat = 80
+    private static let tappableOffset: CGFloat = 8
     private static let slideKey = "drawer-slide"
 
     private let presentation: DrawerPresentation
