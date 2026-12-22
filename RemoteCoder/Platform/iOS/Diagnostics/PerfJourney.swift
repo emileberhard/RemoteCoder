@@ -98,6 +98,7 @@ final class PerfJourneyRun {
             guard let composer = composer() else { throw Failure.noComposer }
             try await measure { try await meter.measure("keyboard") { composer.becomeFirstResponder() } }
             try await measure { try await meter.measure("type") { try await type("How does this feel now", into: composer) } }
+            clear(composer)
             composer.resignFirstResponder()
         case .watch:
             let frames = try await recordedFrames()
@@ -111,6 +112,7 @@ final class PerfJourneyRun {
                 try await type(String(repeating: "How does this feel now ", count: 4), into: composer)
                 try await playing
             } }
+            clear(composer)
             composer.resignFirstResponder()
         case .history:
             for thread in journey.threads.dropFirst() + [journey.threads[0]] { try await scrollBack(in: thread) }
@@ -122,7 +124,11 @@ final class PerfJourneyRun {
             composer.insertText(String(character))
             try await Task.sleep(for: .milliseconds(80))
         }
-        for _ in text { composer.deleteBackward() }
+    }
+
+    private func clear(_ composer: UITextView) {
+        composer.selectAll(nil)
+        composer.deleteBackward()
     }
 
     private func recordedFrames() async throws -> [PerfReplayFrame] {
