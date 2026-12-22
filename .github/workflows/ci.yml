@@ -235,8 +235,8 @@ jobs:
           version: '0.13.6'
       - run: python3 scripts/core-test.py
       - run: just scripts-test-local
-      - run: just dev-tools-test-local
       - run: just gateway-script-check
+      - run: just dev-tools-test-local
       - *write-pass
       - *publish-pass
 

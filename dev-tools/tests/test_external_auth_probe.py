@@ -1,7 +1,7 @@
 import copy
 import hashlib
 import json
-import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -116,4 +116,8 @@ def test_requested_host_match_rejects_resource_drift(tmp_path):
     sys.platform != "darwin", reason="Managed executable inspection uses macOS libproc"
 )
 def test_managed_executable_resolves_actual_process():
-    assert managed_executable(os.getpid()) == Path(sys.executable).resolve(strict=True)
+    with subprocess.Popen(["/bin/sleep", "60"]) as process:
+        try:
+            assert managed_executable(process.pid) == Path("/bin/sleep")
+        finally:
+            process.kill()
