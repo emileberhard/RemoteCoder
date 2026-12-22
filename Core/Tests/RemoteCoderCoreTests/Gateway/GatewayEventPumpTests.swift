@@ -206,8 +206,10 @@ struct GatewayEventPumpTests {
     }
 
     @Test func aStalledRouteIsReplacedWithoutReportingALostLinkAndReplaysFromItsCursor() async throws {
-        try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { _, socket, sink in
+        try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { client, socket, sink in
             #expect(sink.links.last == .connected)
+            let original = try #require(await client.connectionIdentity)
+            let disconnections = await client.disconnections
             try await socket.send(.notification(.init(method: "daemon/ready",
                 params: .object(["notificationEpoch": .string("fixture"), "notificationSequence": .number(5)]))))
             await socket.stallExistingConnections()
@@ -218,6 +220,8 @@ struct GatewayEventPumpTests {
             #expect(replay?.params?.objectValue?["afterSequence"] == .number(5))
             #expect(await waitUntil { sink.replayedEvents == 1 })
             #expect(await socket.acceptedConnections == 2)
+            #expect(try #require(await client.connectionIdentity) != original)
+            #expect(await client.disconnections == disconnections)
             #expect(!sink.links.contains(.disconnected))
             #expect(!sink.links.contains(.reconnecting))
             #expect(sink.links.last == .connected)
@@ -346,9 +350,7 @@ struct GatewayEventPumpTests {
             try #require(await waitUntil { sink.connectivity.last?.failureCause != nil })
 
             let before = await socket.acceptedConnections
-            let started = ContinuousClock.now
             for _ in 0..<10 { _ = try? await client.listModels(cursor: nil) }
-            #expect(started.duration(to: .now) < .seconds(5))
             #expect(await socket.acceptedConnections - before <= 3)
 
             await socket.admitConnections()

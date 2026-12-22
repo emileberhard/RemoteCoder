@@ -12,7 +12,7 @@ struct ConversationListMarksSyncTests {
             #expect(list.marks.settlement(of: "done") == nil)
 
             await gateway.setAvailable(true)
-            try await waitUntil { !list.marksNeedSync }
+            try #require(await waitUntil(timeout: .seconds(30)) { !list.marksNeedSync })
             #expect(list.marks.settlement(of: "done") == .settled(through: 100))
         }
     }
@@ -26,11 +26,11 @@ struct ConversationListMarksSyncTests {
 
             await gateway.setAvailable(false)
             list.pin(threadID: "done", displayedTitle: "Keep")
-            try await waitUntil { await gateway.failedWrites > 0 }
+            try #require(await waitUntil(timeout: .seconds(30)) { await gateway.failedWrites > 0 })
             #expect(list.marksNeedSync)
 
             await gateway.setAvailable(true)
-            try await waitUntil { !list.marksNeedSync }
+            try #require(await waitUntil(timeout: .seconds(30)) { !list.marksNeedSync })
             #expect(await gateway.updates == [[.pin(threadID: "done", name: "Keep")]])
         }
     }
@@ -50,7 +50,7 @@ struct ConversationListMarksSyncTests {
 
             await gateway.holdReads()
             let reconnect = Task { await list.syncMarks() }
-            try await waitUntil { await gateway.isHoldingRead }
+            try #require(await waitUntil(timeout: .seconds(30)) { await gateway.isHoldingRead })
             list.suspendMarksSync()
             await gateway.releaseRead()
             await reconnect.value
@@ -176,10 +176,6 @@ struct ConversationListMarksSyncTests {
         try await body(list)
         list.quiesce()
         await list.drain()
-    }
-
-    private func waitUntil(_ condition: () async -> Bool) async throws {
-        while !(await condition()) { try await Task.sleep(for: .milliseconds(50)) }
     }
 }
 

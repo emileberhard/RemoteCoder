@@ -48,9 +48,13 @@ struct DeviceToolHostTests {
         role.enabled = false
         await gateway.browserDictationRoleChanged()
         try await fixture.releaseRequests(result: .object([:]))
-        #expect(await waitUntil { await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.count >= 2 })
-        let declarations = await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }
-        #expect(declarations.map(\.params) == [.object(["serving": .bool(true)]), .object(["serving": .bool(false)])])
+        let withdrawal = JSONValue.object(["serving": .bool(false)])
+        #expect(await waitUntil(timeout: .seconds(30)) {
+            await fixture.recordedRequests.last { $0.method == "dictation/host/declare" }?.params == withdrawal
+        })
+        let declarations = await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.map(\.params)
+        #expect(declarations.first == .object(["serving": .bool(true)]))
+        #expect(declarations.drop { $0 != withdrawal }.allSatisfy { $0 == withdrawal })
     }
 
     @Test func browserHostKeepsRunningWorkBoundToItsConnection() async throws {
@@ -505,6 +509,8 @@ struct DeviceToolHostTests {
                                                   authToken: "fixture", hostLabel: "Fixture"), routes: nil)
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
+        let connection = try #require(await gateway.connectionIdentity)
+        let disconnections = await gateway.disconnections
         let response = Task {
             try await gateway.call(method: transfer == .completes ? "probe/largeFrameComplete" : "probe/largeFrameStall",
                 params: nil, timeout: .seconds(20))
@@ -512,8 +518,11 @@ struct DeviceToolHostTests {
         try await Task.sleep(for: .seconds(5))
         #expect(await gateway.isConnected)
         if transfer == .completes {
-            #expect(try await response.value == .object(["padding": .string(String(repeating: "x", count: 65_536))]))
+            #expect(try await response.value == .object(["padding": .string(String(repeating: "x", count: 131_072))]))
             #expect(await gateway.isConnected)
+            #expect(await gateway.connectionIdentity == connection)
+            #expect(await gateway.disconnections == disconnections)
+            #expect(await fixture.acceptedConnections == 1)
         } else {
             #expect(await waitUntil(timeout: .seconds(10)) { await !gateway.isConnected })
             await #expect(throws: (any Error).self) { try await response.value }
@@ -1135,14 +1144,14 @@ actor DeviceToolSocketFixture {
     private func sendLargeFrame(_ request: CodexAppServerV2.JSONRPC.Request, on connection: NWConnection,
                                 transfer: LargeTransfer) async throws {
         let response = CodexAppServerV2.JSONRPC.Message.response(.init(id: request.id,
-            result: .object(["padding": .string(String(repeating: "x", count: 65_536))])))
+            result: .object(["padding": .string(String(repeating: "x", count: transfer == .completes ? 131_072 : 65_536))])))
         let data = try JSONEncoder().encode(response)
         try await send(.notification(.init(method: "connection/largeFrame",
             params: .object(["bytes": .number(Double(data.count))]))), on: connection)
         let context = NWConnection.ContentContext(identifier: "dripped", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
-        let offsets = transfer == .completes ? Array(stride(from: 0, to: data.count, by: 4096)) : [0]
+        let offsets = transfer == .completes ? Array(stride(from: 0, to: data.count, by: 8192)) : [0]
         for offset in offsets {
-            let end = min(offset + 4096, data.count)
+            let end = min(offset + 8192, data.count)
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 connection.send(content: data.subdata(in: offset..<end), contentContext: context, isComplete: end == data.count,
                     completion: .contentProcessed { error in

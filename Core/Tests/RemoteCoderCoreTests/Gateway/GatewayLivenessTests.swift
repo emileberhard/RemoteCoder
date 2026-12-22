@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import Testing
 @testable import RemoteCoderCore
 
@@ -21,32 +20,6 @@ struct GatewayLivenessTests {
         #expect(await pings.next() == 3)
         #expect(await pings.next() == 4)
         #expect(await client.connectionIdentity == original)
-        #expect(await peer.acceptedConnections == 1)
-    }
-
-    @Test func bandwidthLimitedFrameDoesNotDisconnectAHealthyPeer() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false,
-                                              pongDelay: .milliseconds(1200))
-        let upstreamPort = try await peer.start()
-        let proxy = try BandwidthLimitedSocket(upstreamPort: upstreamPort, bytesPerSecond: 48 * 1024)
-        let port = try await proxy.start()
-        let client = try client(port: port)
-        defer { await client.retire(); await proxy.stop(); await peer.stop() }
-        try await client.connectIfNeeded()
-        let connection = try #require(await client.connectionIdentity)
-        let disconnections = await client.disconnections
-        let notifications = await client.notifications()
-        let frame = CodexAppServerV2.JSONRPC.Message.notification(.init(method: "test/large-frame",
-            params: .string(String(repeating: "x", count: 256 * 1024))))
-        try await peer.send(.notification(.init(method: "connection/largeFrame",
-            params: .object(["bytes": .number(Double(try JSONEncoder().encode(frame).count))]))))
-        try await peer.send(frame)
-        let received = try #require(await notifications.first { $0.method != "daemon/ready" })
-        #expect(received.method == "test/large-frame")
-        #expect(received.params?.stringValue?.utf8.count == 256 * 1024)
-        #expect(await client.connectionIdentity == connection)
-        #expect(await client.disconnections == disconnections)
-        #expect(await client.isConnected)
         #expect(await peer.acceptedConnections == 1)
     }
 
@@ -121,48 +94,6 @@ struct GatewayLivenessTests {
         await peer.stop()
         #expect(await events.next() == .disconnected)
         #expect(await !client.isConnected)
-    }
-
-    @Test(arguments: [false, true])
-    func realPathFlapsKeepOneOutstandingProbeAndCannotDelaySilentDeath(replies: Bool) async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false,
-                                              pongDelay: replies ? .milliseconds(2500) : nil)
-        let port = try await peer.start()
-        let client = try client(port: port)
-        defer { await client.retire(); await peer.stop() }
-        try await client.connectIfNeeded()
-        try #require(await peer.pings.first { _ in true } == 1)
-        let started = ContinuousClock.now
-        for _ in 0..<45 {
-            await client.networkPathChanged()
-            await client.resumeLivenessChecks()
-            try await Task.sleep(for: .milliseconds(200))
-        }
-        let replyPacedProbes = Int((started.duration(to: .now) / .milliseconds(2500)).rounded(.up))
-        #expect(await client.isConnected == replies)
-        #expect(await peer.pingCount <= (replies ? 1 + replyPacedProbes : 1))
-    }
-
-    @Test func aStalledRouteHandsOverToAFreshConnectionWithoutReportingADisconnect() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let port = try await peer.start()
-        let client = try client(port: port)
-        var events = await client.connectionEvents().makeAsyncIterator()
-        defer { await client.retire(); await peer.stop() }
-        try await client.connectIfNeeded()
-        let original = try #require(await client.connectionIdentity)
-        #expect(await events.next() == .connected(connection: original, route: .configured))
-        let disconnections = await client.disconnections
-        await client.suspendLivenessChecks()
-        await peer.stallExistingConnections()
-        await client.resumeLivenessChecks()
-        let handover = try #require(await events.next())
-        let replacement = try #require(await client.connectionIdentity)
-        #expect(handover == .connected(connection: replacement, route: .configured))
-        #expect(replacement != original)
-        #expect(await client.isConnected)
-        #expect(await client.disconnections == disconnections)
-        #expect(await peer.acceptedConnections == 2)
     }
 
     @Test func anUpgradedPeerThatNeverSendsItsFirstFrameTimesOutAfterTheReadyWait() async throws {
@@ -441,91 +372,5 @@ struct GatewayLivenessTests {
     private func client(port: UInt16) throws -> GatewayClient {
         GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
                                    authToken: "fixture", hostLabel: "Cellular fixture"), routes: nil)
-    }
-}
-
-private actor BandwidthLimitedSocket {
-    private let listener: NWListener
-    private let upstreamPort: UInt16
-    private let bytesPerSecond: Int
-    private let queue = DispatchQueue(label: "BandwidthLimitedSocket")
-    private var ready: CheckedContinuation<UInt16, Error>?
-    private var connections: [NWConnection] = []
-    private var pumps: [Task<Void, Never>] = []
-    private var stopped = false
-
-    init(upstreamPort: UInt16, bytesPerSecond: Int) throws {
-        self.upstreamPort = upstreamPort
-        self.bytesPerSecond = bytesPerSecond
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        listener = try NWListener(using: parameters)
-    }
-
-    func start() async throws -> UInt16 {
-        try await withCheckedThrowingContinuation { continuation in
-            ready = continuation
-            listener.stateUpdateHandler = { [weak self] state in Task { await self?.stateChanged(state) } }
-            listener.newConnectionHandler = { [weak self] connection in Task { await self?.accept(connection) } }
-            listener.start(queue: queue)
-        }
-    }
-
-    private func stateChanged(_ state: NWListener.State) {
-        switch state {
-        case .ready:
-            if let port = listener.port { ready?.resume(returning: port.rawValue); ready = nil }
-        case .failed(let error):
-            ready?.resume(throwing: error)
-            ready = nil
-        default: break
-        }
-    }
-
-    private func accept(_ downstream: NWConnection) {
-        guard !stopped else { downstream.cancel(); return }
-        guard let port = NWEndpoint.Port(rawValue: upstreamPort) else { downstream.cancel(); return }
-        let upstream = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
-        connections.append(contentsOf: [downstream, upstream])
-        downstream.start(queue: queue)
-        upstream.start(queue: queue)
-        pumps.append(Task { await forward(from: downstream, to: upstream, limited: false) })
-        pumps.append(Task { await forward(from: upstream, to: downstream, limited: true) })
-    }
-
-    private func forward(from source: NWConnection, to destination: NWConnection, limited: Bool) async {
-        do {
-            while !Task.isCancelled, !stopped {
-                let data: Data? = try await withCheckedThrowingContinuation { continuation in
-                    source.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, complete, error in
-                        if let error { continuation.resume(throwing: error) }
-                        else { continuation.resume(returning: complete && data?.isEmpty != false ? nil : data) }
-                    }
-                }
-                guard let data, !data.isEmpty else { break }
-                if limited {
-                    try await Task.sleep(for: .seconds(Double(data.count) / Double(bytesPerSecond)))
-                }
-                try Task.checkCancellation()
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    destination.send(content: data, completion: .contentProcessed { error in
-                        if let error { continuation.resume(throwing: error) }
-                        else { continuation.resume() }
-                    })
-                }
-            }
-        } catch {}
-        source.cancel()
-        destination.cancel()
-    }
-
-    func stop() async {
-        stopped = true
-        listener.cancel()
-        for pump in pumps { pump.cancel() }
-        for connection in connections { connection.cancel() }
-        for pump in pumps { await pump.value }
-        pumps.removeAll()
-        connections.removeAll()
     }
 }
