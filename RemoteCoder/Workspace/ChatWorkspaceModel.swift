@@ -63,6 +63,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     @ObservationIgnored private var hasBootstrapped = false
     private let condensedPaths = CondensedPathCache()
     private let sidebarDateLabels = ConversationSidebarDateCache()
+    private let sidebarPreparer = ConversationSidebarPreparer()
     @ObservationIgnored private let makeModel: @MainActor (GatewayHostConfiguration, ModelPickerPreferences, SyncedPreferenceStore, DictationVoiceProfiles) -> ChatTargetModel
     @ObservationIgnored let voiceCalls: VoiceCallCenter
     @ObservationIgnored let gatewayPolicy: SharedGatewayPolicy
@@ -1134,22 +1135,28 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     }
 
     func sidebarSnapshot(arrangedBy layout: ConversationDrawerLayout, in window: ChatWindowModel) -> ConversationSidebarSnapshot {
-        arrangeSidebar(by: layout, at: .now, in: window).snapshot
+        sidebarRequest(at: .now, in: window).snapshot(arrangedBy: layout, condensedPaths: condensedPaths, dateLabels: sidebarDateLabels)
+    }
+
+    func preparedSidebarSnapshot(in window: ChatWindowModel) async -> ConversationSidebarSnapshot {
+        await sidebarPreparer.snapshot(of: sidebarRequest(at: .now, in: window))
     }
 
     func arrangeSidebar(by layout: ConversationDrawerLayout?, at now: Date, in window: ChatWindowModel)
         -> (snapshot: ConversationSidebarSnapshot, admittedLayout: ConversationDrawerLayout) {
-        let inputs = sidebarInputs(in: window)
-        let admitted = layout.map { ConversationSidebarProjection.admittingLayout(hosts: inputs, layout: $0) }
-            ?? ConversationSidebarProjection.layout(hosts: inputs, at: now)
+        let request = sidebarRequest(at: now, in: window)
+        let admitted = layout.map { ConversationSidebarProjection.admittingLayout(hosts: request.hosts, layout: $0) }
+            ?? ConversationSidebarProjection.layout(hosts: request.hosts, at: now)
+        return (request.snapshot(arrangedBy: admitted, condensedPaths: condensedPaths, dateLabels: sidebarDateLabels), admitted)
+    }
+
+    private func sidebarRequest(at now: Date, in window: ChatWindowModel) -> ConversationSidebarRequest {
         let drafts = unsentDraftRows(in: window, now: now)
         let shownDraftCount = window.revealsAllDrafts ? drafts.count : min(drafts.count, UnsentDraftRow.collapsedLimit)
-        let snapshot = ConversationSidebarSnapshot(
-            drafts: Array(drafts.prefix(shownDraftCount)), hiddenDraftCount: drafts.count - shownDraftCount,
-            items: sidebarItems(inputs, in: window, layout: admitted, arrangement: drawerArrangement(in: window), now: now),
-            hostStates: ConversationSidebarProjection.hostStates(hosts: inputs)
+        return ConversationSidebarRequest(
+            hosts: sidebarInputs(in: window), selectedHostID: window.selectedTarget?.hostID, arrangement: drawerArrangement(in: window),
+            drafts: Array(drafts.prefix(shownDraftCount)), hiddenDraftCount: drafts.count - shownDraftCount, now: now
         )
-        return (snapshot, admitted)
     }
 
     func unfoldedSidebarRows(arrangedBy layout: ConversationDrawerLayout, in window: ChatWindowModel) -> [ConversationSidebarRow] {

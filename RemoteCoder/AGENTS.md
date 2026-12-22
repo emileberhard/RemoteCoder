@@ -1792,7 +1792,7 @@ entrypoint linked above.
     `ConversationHistoryView` prepares its rows once each time the drawer comes
     to rest closed and once as a drag leaves that rest (`leaveClosed`), each one
     snapshot without live observation. A drag's snapshot follows its first moved
-    frame, takes about 8 ms on the test iPhone and never animates, so rows that
+    frame, is computed off the main actor and never animates, so rows that
     changed while the drawer was closed are in place as it appears. Its rank and
     live observation start with `isOpen`, one main-actor turn behind the slide.
     It animates

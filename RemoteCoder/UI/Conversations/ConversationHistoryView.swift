@@ -91,7 +91,7 @@ struct ConversationHistoryView: View {
             .task {
                 for await restsClosed in Observations({ @MainActor [drawer = cover.drawer] in drawer.isSettledClosed })
                 where restsClosed || !cover.drawer.isOpen {
-                    prepareForOpening()
+                    await prepareForOpening()
                 }
             }
             .onChange(of: isVisible, initial: true) { _, visible in visibility.isVisible = visible }
@@ -105,11 +105,13 @@ struct ConversationHistoryView: View {
         isVisible && scenePhase != .background
     }
 
-    private func prepareForOpening() {
+    private func prepareForOpening() async {
         window.collapseDrawerReveals()
         pending = nil
         isInteracting = false
-        apply(workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window), animated: false)
+        let prepared = await workspace.preparedSidebarSnapshot(in: window)
+        guard !cover.drawer.isOpen else { return }
+        apply(prepared, animated: false)
     }
 
     private var historyList: some View {
