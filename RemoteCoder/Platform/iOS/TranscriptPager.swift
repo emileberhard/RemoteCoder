@@ -42,7 +42,6 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
     private var pages: [TranscriptPage<Content>] = []
     private var turnedFrom: TranscriptPage<Content>?
     private weak var crossfade: TranscriptCrossfade?
-    private var settling: Task<Void, Never>?
 
     init(crossfade: TranscriptCrossfade?) {
         self.crossfade = crossfade
@@ -115,20 +114,15 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
     }
 
     private func remove(_ page: TranscriptPage<Content>) {
+        page.releasePictures()
         page.host.willMove(toParent: nil)
         page.host.view.removeFromSuperview()
         page.host.removeFromParent()
-        page.setAttached(false)
-        settling?.cancel()
-        settling = Task { [weak self] in
-            do { try await Task.sleep(for: TranscriptPagerLimits.settleDelay) } catch { return }
-            for page in self?.pages ?? [] where page.host.parent == nil { page.host.view.layoutIfNeeded() }
-        }
     }
 
     private func embed(_ page: TranscriptPage<Content>) {
         let host = page.host
-        page.setAttached(true)
+        page.showPictures()
         addChild(host)
         host.view.backgroundColor = .clear
         host.view.frame = view.bounds
@@ -139,7 +133,6 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
 }
 
 private enum TranscriptPagerLimits {
-    static let settleDelay = Duration.seconds(1)
     static let keptPages = 5
 }
 
@@ -170,7 +163,15 @@ private final class TranscriptPage<Content: View> {
             && destination.items.differsOnlyInStreamingText(from: items)
     }
 
-    func setAttached(_ attached: Bool) { position.isAttached = attached }
+    func showPictures() { position.visibility.isAttached = true }
+
+    func releasePictures() {
+        position.visibility.isAttached = false
+        for _ in 0..<2 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        }
+    }
 
     func takeInsets(of page: TranscriptPage) { inputs.show(inputs.content, insets: page.inputs.insets) }
 
