@@ -803,6 +803,7 @@ impl Drop for ProcessGroup {
 mod tests {
     use super::*;
     use futures_util::FutureExt;
+    use std::io::{BufRead, BufReader, Read};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test]
@@ -928,6 +929,8 @@ mod tests {
         repository.write("new/created.txt", "hello\n");
         repository.write("ignored.log", "noise\n");
         repository.write("empty.txt", "");
+        repository.write("nested/inner.txt", "inner\n");
+        repository.git(&["-C", "nested", "init", "-q"]);
         repository.git(&["config", "core.splitIndex", "true"]);
         repository.git(&["config", "splitIndex.sharedIndexExpire", "now"]);
         repository.git(&["add", "tracked.txt"]);
@@ -981,36 +984,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nested_repositories_are_left_out_of_untracked_files() {
-        let repository = Repository::new();
-        repository.write("a.txt", "a\n");
-        repository.commit_all("initial");
-        std::fs::create_dir(repository.root.join("nested")).unwrap();
-        repository.git(&["-C", "nested", "init", "-q"]);
-        repository.write("b.txt", "b\n");
-
-        let snapshot = snapshot(repository.read(Source::Uncommitted).await);
-
-        assert_eq!(headers(&snapshot), ["diff --git a/b.txt b/b.txt"]);
-    }
-
-    #[tokio::test]
-    async fn the_base_branch_is_compared_by_its_full_name() {
-        let repository = Repository::new();
-        repository.write("a.txt", "base\n");
-        repository.commit_all("initial");
-        repository.git(&["checkout", "-q", "-b", "feature"]);
-        repository.write("a.txt", "feature\n");
-        repository.commit_all("feature work");
-        repository.git(&["tag", "main"]);
-
-        let snapshot = snapshot(repository.read(Source::Branch).await);
-
-        assert_eq!(snapshot.base.as_deref(), Some("main"));
-        assert_eq!(headers(&snapshot), ["diff --git a/a.txt b/a.txt"]);
-    }
-
-    #[tokio::test]
     async fn long_error_output_does_not_stop_a_command() {
         let mut command = Command::new("sh");
         command.args(["-c", "head -c 200000 /dev/zero >&2; echo done"]);
@@ -1027,34 +1000,31 @@ mod tests {
     #[tokio::test]
     async fn an_abandoned_command_takes_its_helpers_with_it() {
         let directory = tempfile::tempdir().unwrap();
-        let marker = directory.path().join("helper");
+        let fifo = directory.path().join("helper");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
         let mut command = Command::new("sh");
         command
-            .args(["-c", "sleep 30 & echo $! > \"$0\"; wait"])
-            .arg(&marker);
+            .args([
+                "-c",
+                "(echo ready; sleep 30; echo survived) > \"$0\" & wait",
+            ])
+            .arg(&fifo);
+        let started = tokio::task::spawn_blocking(move || {
+            let mut helper = BufReader::new(std::fs::File::open(fifo).unwrap());
+            let mut line = String::new();
+            helper.read_line(&mut line).unwrap();
+            assert_eq!(line, "ready\n");
+            helper
+        });
 
-        let started = async {
-            loop {
-                if let Some(helper) = std::fs::read_to_string(&marker)
-                    .ok()
-                    .and_then(|text| text.strip_suffix('\n')?.parse::<i32>().ok())
-                {
-                    return helper;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        let helper = tokio::select! {
-            helper = started => helper,
+        let mut helper = tokio::select! {
+            helper = started => helper.unwrap(),
             _ = collect(command, &[], MAXIMUM_COMMAND_OUTPUT_BYTES) => panic!("the command ended by itself"),
         };
-        for _ in 0..50 {
-            if nix::sys::signal::kill(Pid::from_raw(helper), None).is_err() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(40)).await;
-        }
-        panic!("helper {helper} outlived its command");
+
+        let mut rest = String::new();
+        helper.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "", "the helper outlived its command");
     }
 
     #[tokio::test]
@@ -1086,6 +1056,7 @@ mod tests {
         repository.git(&["checkout", "-q", "-b", "feature"]);
         repository.write("a.txt", "committed on the branch\n");
         repository.commit_all("branch work");
+        repository.git(&["tag", "main"]);
         repository.write("b.txt", "not committed yet\n");
 
         let snapshot = snapshot(repository.read(Source::Branch).await);
@@ -1094,38 +1065,6 @@ mod tests {
         assert_eq!(
             headers(&snapshot),
             ["diff --git a/a.txt b/a.txt", "diff --git a/b.txt b/b.txt"]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_branch_from_a_nondefault_remote_counts_only_its_work() {
-        let repository = Repository::new();
-        repository.write("main.txt", "main\n");
-        repository.commit_all("initial");
-        repository.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        repository.git(&[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/main",
-        ]);
-        repository.write("develop.txt", "develop\n");
-        repository.commit_all("develop work");
-        repository.git(&["update-ref", "refs/remotes/origin/develop-9.4", "HEAD"]);
-        repository.git(&["checkout", "-q", "-b", "feature", "origin/develop-9.4"]);
-        repository.write("feature.txt", "feature\n");
-        repository.commit_all("feature work");
-        let before = repository.git_directory();
-
-        let snapshot = snapshot(repository.read(Source::Branch).await);
-
-        assert_eq!(snapshot.base.as_deref(), Some("origin/develop-9.4"));
-        assert_eq!(
-            headers(&snapshot),
-            ["diff --git a/feature.txt b/feature.txt"]
-        );
-        assert!(
-            repository.git_directory() == before,
-            "the read wrote into .git"
         );
     }
 
@@ -1175,22 +1114,33 @@ mod tests {
         let repository = Repository::new();
         repository.write("initial.txt", "initial\n");
         repository.commit_all("initial");
+        repository.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repository.git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
         repository.git(&["checkout", "-q", "-b", "feature", "main"]);
         repository.git(&["checkout", "-q", "main"]);
         repository.write("develop.txt", "develop\n");
         repository.commit_all("develop work");
-        repository.git(&["branch", "develop-9.4"]);
-        repository.git(&["checkout", "-q", "-B", "feature", "develop-9.4"]);
+        repository.git(&["update-ref", "refs/remotes/origin/develop-9.4", "HEAD"]);
+        repository.git(&["checkout", "-q", "-B", "feature", "origin/develop-9.4"]);
         repository.write("feature.txt", "feature\n");
         repository.commit_all("feature work");
         repository.git(&["reset", "-q", "--soft", "HEAD~1"]);
+        let before = repository.git_directory();
 
         let snapshot = snapshot(repository.read(Source::Branch).await);
 
-        assert_eq!(snapshot.base.as_deref(), Some("develop-9.4"));
+        assert_eq!(snapshot.base.as_deref(), Some("origin/develop-9.4"));
         assert_eq!(
             headers(&snapshot),
             ["diff --git a/feature.txt b/feature.txt"]
+        );
+        assert!(
+            repository.git_directory() == before,
+            "the read wrote into .git"
         );
     }
 
@@ -1227,6 +1177,11 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!((staged.source, staged.files.len()), (Source::Staged, 0));
+        assert!(staged.complete);
+        let wire = serde_json::to_value(ChangeRead::Ready { snapshot: staged }).unwrap();
+        assert_eq!(wire["status"], "ready");
+        assert_eq!(wire["snapshot"]["source"], "staged");
+        assert_eq!(wire["snapshot"]["files"], serde_json::json!([]));
         assert_eq!(
             headers(&summary),
             ["diff --git a/working.txt b/working.txt"]
@@ -1276,21 +1231,5 @@ mod tests {
                 reason: Unavailability::MissingDirectory
             }
         ));
-    }
-
-    #[tokio::test]
-    async fn a_clean_tree_is_a_complete_empty_snapshot() {
-        let repository = Repository::new();
-        repository.write("a.txt", "a\n");
-        repository.commit_all("initial");
-
-        let snapshot = snapshot(repository.read(Source::Uncommitted).await);
-
-        assert!(snapshot.files.is_empty());
-        assert!(snapshot.complete);
-        let wire = serde_json::to_value(ChangeRead::Ready { snapshot }).unwrap();
-        assert_eq!(wire["status"], "ready");
-        assert_eq!(wire["snapshot"]["source"], "uncommitted");
-        assert_eq!(wire["snapshot"]["files"], serde_json::json!([]));
     }
 }

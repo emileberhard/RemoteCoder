@@ -341,6 +341,23 @@ Binary files a/bin.dat and b/bin.dat differ
             assert_eq!((second.additions, second.deletions), (0, 0));
             assert_eq!(second.omitted, None);
         }
+
+        let combined = split(
+            "diff --cc c.txt\n--- a/c.txt\n+++ b/c.txt\n@@@ -1,1 -1,1 +1,3 @@@\n++<<<<<<< ours\n +kept\n- gone\n",
+            GENEROUS,
+            2,
+        );
+        let file = &combined.files[0];
+        assert_eq!((file.additions, file.deletions), (2, 1));
+
+        let unterminated = split(
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b",
+            GENEROUS,
+            5,
+        );
+        let file = &unterminated.files[0];
+        assert!(file.patch.ends_with("\n+b"));
+        assert_eq!((file.additions, file.deletions), (1, 1));
     }
 
     #[test]
@@ -354,19 +371,6 @@ Binary files a/bin.dat and b/bin.dat differ
         assert_eq!(result.files[0].patch, "* Unmerged path sp ace.txt\n");
         assert_eq!(
             (result.files[1].additions, result.files[1].deletions),
-            (2, 1)
-        );
-    }
-
-    #[test]
-    fn combined_lines_count_like_the_app_parses_them() {
-        let result = split(
-            "diff --cc c.txt\n--- a/c.txt\n+++ b/c.txt\n@@@ -1,1 -1,1 +1,3 @@@\n++<<<<<<< ours\n +kept\n- gone\n",
-            GENEROUS,
-            2,
-        );
-        assert_eq!(
-            (result.files[0].additions, result.files[0].deletions),
             (2, 1)
         );
     }
@@ -476,19 +480,5 @@ Binary files a/bin.dat and b/bin.dat differ
         let result = splitter.finish();
         assert!(result.files[0].replaced_invalid_utf8);
         assert!(result.files[0].patch.contains('\u{fffd}'));
-    }
-
-    #[test]
-    fn a_final_line_without_newline_is_kept() {
-        let result = split(
-            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b",
-            GENEROUS,
-            5,
-        );
-        assert!(result.files[0].patch.ends_with("\n+b"));
-        assert_eq!(
-            (result.files[0].additions, result.files[0].deletions),
-            (1, 1)
-        );
     }
 }
