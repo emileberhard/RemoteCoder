@@ -17,16 +17,19 @@ const probeModel="rcjob-mock";
 const probeProvider="probe";
 const newJobId = provider => `agent-${provider}-${BigInt(Date.now()) * 1_000_000n + BigInt(randomInt(1_000_000))}-${randomBytes(4).toString("hex")}`;
 
-async function hostRouter() {
+async function hostSettings() {
     const env = await readFile(join(process.env.HOME, ".remote-coder/codex-gateway.env"), "utf8");
     const value = name => env.match(new RegExp(`^${name}="?([^"\\n]+)"?$`, "m"))?.[1];
     const url = value("RC_CODEX_GATEWAY_ROUTER_URL");
     const keyFile = value("RC_CODEX_GATEWAY_ROUTER_KEY_FILE");
     assert(url && keyFile, "The host gateway has no router for Claude inference");
-    return { url, key: (await readFile(keyFile, "utf8")).trim() };
+    return {
+        inference: { url, key: (await readFile(keyFile, "utf8")).trim() },
+        claude: value("RC_CLAUDE_PATH") ?? join(process.env.HOME, ".local/bin/claude"),
+    };
 }
 
-async function prepare(lab, model, inference) {
+async function prepare(lab, model, { inference, claude }) {
     await mkdir(lab.path(".claude"), { recursive: true });
     await mkdir(lab.path("work"), { recursive: true });
     await installPackage(lab,runtimePackage);
@@ -36,7 +39,7 @@ async function prepare(lab, model, inference) {
         `RC_CODEX_GATEWAY_EXTERNAL_PROVIDERS_FILE=${lab.path("external-providers.json")}`,
         "RC_CLAUDE_ENABLED=true",
         `RC_CLAUDE_HOME=${lab.path(".claude")}`,
-        `RC_CLAUDE_PATH=${join(lab.realHome, ".local/bin/claude")}`,
+        `RC_CLAUDE_PATH=${claude}`,
     ]);
 }
 
@@ -384,11 +387,11 @@ async function scopedTitleFlow(lab, finishedJob, parent) {
 }
 
 const model = startModel();
-const inference = await hostRouter();
+const host = await hostSettings();
 const lab = await IsolatedGateway.create(binary);
 let failure;
 try {
-    await prepare(lab, model, inference);
+    await prepare(lab, model, host);
     await lab.start();
     const receipt = { runtime: await runtimeFlows(lab, model) };
     receipt.cwdResume = await cwdResumeFlow(lab, receipt.runtime.claudeChild.jobId);

@@ -107,7 +107,7 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   never silently retries through another transport. Do not run `xcodebuild` directly.
 - `scripts/build-host` defaults to the local builder; private configuration can
   select an operator build host.
-  `RC_IOS_BUILD_HOST` (iOS kinds, `verify-all`)
+  `RC_IOS_BUILD_HOST` (iOS kinds)
   or `RC_GATEWAY_BUILD_HOST` (the other kinds) selects another host, such as
   `<gui-test-host>` or `local`, through the same capacity and source leases.
   `just install-phone` selects this machine; a failed builder never silently falls back.
@@ -148,9 +148,10 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   generic iOS app, hosted-test and Mac app compilation, including the Mac
   `RC_PERF_HARNESS` code; it remains simulator-free. `just mac-harness-build`
   provides that build-only Mac harness check on its own.
-  `just verify-all` builds both iOS test schemes with ad hoc signing, validates
-  the app and runs the selectors in `verify-simulator-local` on one simulator
-  using the generated test manifest. It also runs the full gateway suite.
+  Hosted CI covers the same ground, so use a draft pull request for the full
+  check and keep the build host's slots for narrow ones.
+  `just simulator-suites` runs the hosted app suites on one simulator; the
+  maintainer's release command runs them before it tags changed app inputs.
   `just core-test <filter>` is the fast Swift loop; `just gateway-check` and
   `just gateway-test <filter>` are gateway feedback. Successful
   gateway gates may be reused only for identical source, compiler/configuration
@@ -233,15 +234,15 @@ only when a justified exception cannot be removed.
 
 Public hosted CI compiles both apps, their extensions, hosted tests and the Mac
 performance harness and runs the existing logic/tooling/gateway checks. It never
-boots a simulator, which hung or lost hosted runners; `just verify-all` runs those
-suites. A lane can skip when a main push or
+boots a simulator, which hung or lost hosted runners. A lane can skip when a main push or
 same-repository pull request already passed its exact inputs. The `reuse` job
 uses the shared Rust selector for `gateway`, `gateway-linux` and `gateway-lint`.
 Swift tooling reads the whole tree. App keys omit standalone Core tests.
 The iOS key includes SharedSupport and both Xcode test targets. Update
 `app_inputs` when target membership changes. Each lane publishes its own
 marker. Reuse requires a successful producing job. The `passed` job remains
-the single verdict for the exact main commit required by the store track.
+the single verdict for the exact main commit, required by the store track and
+maintainer delivery.
 `scripts/select-xcode` selects `.xcode-version`
 without changing the host's default Xcode.
 
@@ -267,9 +268,8 @@ enter release bundles. `scripts/release-config.py` validates this boundary.
 
 `Delivery` hands the exact tag, commit and its run ID to the private
 [operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md).
-It independently admits the tag and checks the commit on its own hosts, rather
-than waiting for hosted CI, before running the
-Mini's gateway build and planned restart/recovery. It independently archives the
+It independently admits the tag and requires the commit's green main CI, then runs the
+Mini's gateway build and planned restart/recovery. At the same time it archives the
 same commit locally for ad hoc iPhone and Developer ID Mac delivery, preserving
 the existing semver-derived direct build numbers, cache/capacity leases and host
 job cap. Direct builds never upload to ASC. It retains direct-delivery symbols
@@ -355,15 +355,14 @@ measurably beat SwiftUI.
   unchanged, and stops when the last cover clears. On iPhone those ticks also
   drive store-owned word haptic marks through `HapticService`'s separate streaming
   player; ineligible frames flush marks and never replay them.
-- Each observation has one owner. Transcript visibility comes from a single
-  `onScrollTargetVisibilityChange` on iOS and `AppKitTranscriptContainer`'s
-  bounded native row index on Mac; do not add per-row visibility tracking.
-  iPhone HTML occurrences track visibility only for first live-page admission;
-  transcript visibility and already-live page retention remain row-owned. The
-  iOS transcript stays eager and windowed. Mac virtualizes separate row hosts
-  over bounded logical geometry, with native estimate correction and stable
-  coordinates. Cached-height placement must not remeasure or replace unchanged
-  roots. Read
+- Each observation has one owner. Transcript visibility comes from the bounded
+  row index of the native container: `TranscriptScrollContainer` on iOS and
+  `AppKitTranscriptContainer` on Mac. Do not add per-row visibility tracking.
+  Both containers give each `TranscriptRow` near the viewport its own hosting
+  view over logical geometry for the whole loaded window. A row the reader can
+  see never changes its content coordinate: rows arriving, folding or measuring
+  above it extend the content upward, and only rows below it move. Placement
+  must not remeasure or replace unchanged roots. Read
   `docs/system-architecture.md` (*History and live state*) for the mechanism and
   the prohibitions in `RemoteCoder/AGENTS.md` before changing layout or
   scrolling.
@@ -643,7 +642,7 @@ Performance and responsiveness:
 - [Improving app responsiveness](https://developer.apple.com/documentation/xcode/improving-app-responsiveness) and [Understanding hangs in your app](https://developer.apple.com/documentation/xcode/understanding-hangs-in-your-app)
 - [Improving your app's performance](https://developer.apple.com/documentation/xcode/improving-your-app-s-performance), Apple's performance hub
 - WWDC26 [Profile, fix, and verify: Improve app responsiveness with Instruments](https://developer.apple.com/videos/play/wwdc2026/268/), WWDC25 [Optimize SwiftUI performance with Instruments](https://developer.apple.com/videos/play/wwdc2025/306/), WWDC23 [Demystify SwiftUI performance](https://developer.apple.com/videos/play/wwdc2023/10160/)
-- WWDC26 [Dive into lazy stacks and scrolling with SwiftUI](https://developer.apple.com/videos/play/wwdc2026/321/): general background; iOS stays eager and Mac owns native virtualization as described in `RemoteCoder/AGENTS.md`
+- WWDC26 [Dive into lazy stacks and scrolling with SwiftUI](https://developer.apple.com/videos/play/wwdc2026/321/): general background; both apps own native row virtualization as described in `RemoteCoder/AGENTS.md`
 
 State and concurrency:
 - [Observation](https://developer.apple.com/documentation/observation) and [Managing model data in your app](https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app)

@@ -56,7 +56,7 @@ actor GatewayHistoryService {
     private var nextPageLimits: [String: Int] = [:]
     private var oversizedPages: [String: any Error] = [:]
     private var pendingTailCommits: [String: Task<Void, Never>] = [:]
-    private static let prefetchCommitDelay = Duration.seconds(2)
+    private static let pageCommitDelay = Duration.seconds(2)
     private struct AgentClassification {
         let ancestry: ConversationAgentClassification
         let warnings: [String]
@@ -661,6 +661,7 @@ actor GatewayHistoryService {
         let generation = generations[header.id]
         let readStartedAt = ContinuousClock.now
         do {
+            let reading = PerfBuild.span("history.items")
             var page: NativePage<ItemsResponse> = try await nativePage(header: header, method: "thread/items/list",
                 cursor: cursor, direction: direction, priority: priority, limit: Self.itemPageLimit,
                 settled: { $0.data.allSatisfy { $0.isComplete == true } })
@@ -671,6 +672,7 @@ actor GatewayHistoryService {
                     cursor: cursor, direction: direction, priority: priority, limit: Self.itemPageLimit, bypassCache: true,
                     settled: { $0.data.allSatisfy { $0.isComplete == true } })
             }
+            reading.end()
             guard page.value.nextCursor != cursor else { throw GatewayClient.ClientError.invalidMessage }
             let placement: HistoryWindow.Placement = direction == .desc ? .older(cursor) : .newer(cursor)
             var update = HistoryWindow.Update(items: Self.measured(HistoryWindow.ItemPage(page.value.data, next: page.value.nextCursor,
@@ -678,19 +680,14 @@ actor GatewayHistoryService {
                 placement: placement, metadata: [])
             var window = base
             window.apply(update)
+            let covering = PerfBuild.span("history.metadata")
             try await coverMetadata(&update, window: &window, header: header, priority: priority, newer: direction == .asc)
+            covering.end()
             try Task.checkCancellation()
             guard epoch == readEpoch, generations[header.id] == generation else { throw HistoryReadFailure.invalidated }
             let snapshot = ConversationSnapshot(header: header, window: window, update: update, fetchedAt: page.fetchedAt, source: page.source)
             let startedAt = min(readStartedAt, page.readStartedAt)
-            if priority == .prefetch {
-                deferTailCommit(snapshot, startedAt: startedAt, readStartedAt: readStartedAt, readEpoch: readEpoch, generation: generation)
-            } else {
-                pendingTailCommits.removeValue(forKey: header.id)?.cancel()
-                try await persist(snapshot, startedAt: startedAt, readStartedAt: readStartedAt, readEpoch: readEpoch, generation: generation)
-            }
-            try Task.checkCancellation()
-            guard epoch == readEpoch, generations[header.id] == generation else { throw HistoryReadFailure.invalidated }
+            deferTailCommit(snapshot, startedAt: startedAt, readStartedAt: readStartedAt, readEpoch: readEpoch, generation: generation)
             return snapshot
         } catch let failure as GatewayRPCFailure where failure.kind == .historyCursorInvalid {
             try Task.checkCancellation()
@@ -858,7 +855,7 @@ actor GatewayHistoryService {
         let threadID = snapshot.header.id
         pendingTailCommits[threadID]?.cancel()
         pendingTailCommits[threadID] = Task { [weak self] in
-            guard (try? await Task.sleep(for: Self.prefetchCommitDelay)) != nil else { return }
+            guard (try? await Task.sleep(for: Self.pageCommitDelay)) != nil else { return }
             await self?.commitTail(snapshot, startedAt: startedAt, readStartedAt: readStartedAt, readEpoch: readEpoch, generation: generation)
         }
     }

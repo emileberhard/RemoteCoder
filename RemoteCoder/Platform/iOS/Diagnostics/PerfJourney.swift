@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 struct PerfJourney: Decodable {
-    enum Step: String, Decodable { case drawer, open, newChat, type, watch, watchType }
+    enum Step: String, Decodable { case drawer, open, newChat, type, watch, watchType, history }
 
     let host: UUID
     let threads: [String]
@@ -13,6 +13,8 @@ struct PerfJourney: Decodable {
     let graphTraceLevel: UInt32?
     let lingerSeconds: Double?
     let recording: String?
+    let flicks: Int?
+    let flickPauseMs: Int?
 
     static let requested: PerfJourney? = {
         let arguments = ProcessInfo.processInfo.arguments
@@ -64,7 +66,7 @@ final class PerfJourneyRun {
                 }
             }
             trace?.stop()
-            print("PERF-DONE")
+            print("PERF-DONE footprintMB=\(ProcessMetrics.megabytes(ProcessMetrics.footprint()) ?? 0)")
         } catch { print("PERF-FAILED \(error)") }
         fflush(stdout)
         try? await Task.sleep(for: .seconds(journey.lingerSeconds ?? 0))
@@ -110,6 +112,8 @@ final class PerfJourneyRun {
                 try await playing
             } }
             composer.resignFirstResponder()
+        case .history:
+            for thread in journey.threads.dropFirst() + [journey.threads[0]] { try await scrollBack(in: thread) }
         }
     }
 
@@ -130,6 +134,29 @@ final class PerfJourneyRun {
     private func play(_ frames: [PerfReplayFrame]) async throws {
         guard let client = workspace.selectedScreen?.target.gatewayClient else { throw Failure.notLoaded(journey.threads[0]) }
         try await PerfReplayFrame.play(frames, into: client)
+    }
+
+    private func scrollBack(in thread: String) async throws {
+        if harness.isSidebarOpen { try await moveSidebar(open: false) }
+        try await show(thread)
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+              let screen = workspace.selectedScreen else { throw Failure.notLoaded(thread) }
+        let probe = try PerfScrollProbe(window: window) { screen.hasHistoryEdge(.older) }
+        let finger = PerfFinger(window: window)
+        let before = screen.presentedTranscriptItems.count
+        let x = window.bounds.midX
+        try await measure { try await meter.measure("history", detail: String(thread.suffix(8)), limit: .seconds(3)) {
+            let started = ContinuousClock.now
+            probe.start()
+            for _ in 0..<(journey.flicks ?? 14) {
+                await finger.drag(from: CGPoint(x: x, y: 260), to: CGPoint(x: x, y: 640), seconds: 0.11)
+                try await Task.sleep(for: .milliseconds(journey.flickPauseMs ?? 280))
+            }
+            try await Task.sleep(for: .milliseconds(1_200))
+            let elapsed = (ContinuousClock.now - started) / .seconds(1)
+            let report = probe.finish(thread: thread, arm: arm, seconds: elapsed, rowsBefore: before, rowsAfter: screen.presentedTranscriptItems.count)
+            print("PERF-SCROLL " + String(decoding: try JSONEncoder().encode(report), as: UTF8.self))
+        } }
     }
 
     private func moveSidebar(open: Bool) async throws {

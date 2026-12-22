@@ -68,7 +68,7 @@ CARGO = (
     ),
     (
         "rustTests",
-        ["cargo", "test", "--manifest-path", "host-daemon-rs/Cargo.toml", "--locked"],
+        ["cargo", "nextest", "run", "--manifest-path", "host-daemon-rs/Cargo.toml", "--locked"],
     ),
 )
 
@@ -123,7 +123,7 @@ def lane_keys(provenance, environment):
     compiler_environment = {
         key: value
         for key, value in environment.items()
-        if key.startswith(("CARGO_", "RUST", "SCCACHE_"))
+        if key.startswith(("CARGO_", "NEXTEST_", "RUST", "SCCACHE_"))
         or key
         in (
             "DEVELOPER_DIR",
@@ -175,7 +175,7 @@ def main(lane=None):
         return 0
     if lane not in (None, "cargo"):
         raise SystemExit("usage: gateway-check.py [cargo|rust-inputs]")
-    os.environ.setdefault("RUST_TEST_THREADS", os.environ.get("EMIL_BUILD_JOBS", "4"))
+    os.environ.setdefault("NEXTEST_TEST_THREADS", os.environ.get("EMIL_BUILD_JOBS", "4"))
     if lane:
         return run_lanes({"cargo": CARGO}, ROOT)
     lanes = {"tooling": TOOLING, "cargo": CARGO}

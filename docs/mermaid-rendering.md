@@ -89,7 +89,7 @@ The existing `RenderedMessageStore`, 50 ms publication deadline, streaming block
 fade and conversation identity remain authoritative. Mac native virtualization
 retains the source/diagram choice in the logical row's presentation state and
 pins a host while its expanded viewer is open. Preview resources still follow
-the renderer's existing cache and visibility contracts; iOS keeps its eager layout.
+the renderer's existing cache and visibility contracts; both apps host rows through their native containers.
 Illustrations themselves are static: SVG animation elements and CSS animations
 are disabled, including in the expanded viewer.
 

@@ -32,7 +32,7 @@ reveals what the user linked to.
   qualify; IPs, single labels, `localhost`, `.local`, `.ts.net` and similar get
   a globe.
 - **Rejected alternatives.**
-  - Whole-message HTML: a web view per message breaks the eager iOS transcript
+  - Whole-message HTML: a web view per message breaks the iOS row budget
     and Mac virtualization budgets, and loses native selection.
   - Splitting paragraphs into views around each chip: breaks line wrapping and
     selection across the chip.

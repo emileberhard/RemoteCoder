@@ -58,7 +58,7 @@ BUILD_ENV_NAMES = frozenset(
         "CompilationCachingDiskSizeLimit",
         "EMIL_BUILD_JOBS",
         "CARGO_BUILD_JOBS",
-        "RUST_TEST_THREADS",
+        "NEXTEST_TEST_THREADS",
         "CI",
         "DEVELOPER_DIR",
         "CARGO_TARGET_DIR",

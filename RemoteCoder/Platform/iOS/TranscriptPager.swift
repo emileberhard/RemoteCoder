@@ -58,7 +58,7 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
 
     func show(_ next: TranscriptPager<Content>, insets: EdgeInsets, transaction: Transaction) {
         if let shown = turnedFrom ?? pages.first, shown.visit === next.visit {
-            withTransaction(transaction) { shown.update(to: next, insets: insets) }
+            withTransaction(transaction) { shown.update(to: next, insets: insets, animation: transaction.animation) }
             return
         }
         let turned = turnedFrom != nil
@@ -77,12 +77,11 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
         }
         pages.removeAll { $0 !== page && !$0.isReturnable }
         pages.removeLast(max(0, pages.count - 1 - TranscriptPagerLimits.keptPages))
-        if !page.isShown { embed(page) }
+        if page.host.parent == nil { embed(page) }
     }
 
     func releaseKeptPages() {
-        let shown = pages.first
-        pages.removeAll { $0 !== shown && $0 !== turnedFrom }
+        pages.removeAll { $0.host.parent == nil && $0 !== turnedFrom }
     }
 
     func turn(to destination: TranscriptCrossfade.Destination) -> Bool {
@@ -115,23 +114,12 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
     }
 
     private func remove(_ page: TranscriptPage<Content>) {
-        page.isShown = false
-        page.host.view.isHidden = true
-        Task { detach(page) }
-    }
-
-    private func detach(_ page: TranscriptPage<Content>) {
-        guard !page.isShown, page.host.parent != nil else { return }
-        page.settle()
         page.host.willMove(toParent: nil)
         page.host.view.removeFromSuperview()
         page.host.removeFromParent()
-        page.host.view.isHidden = false
     }
 
     private func embed(_ page: TranscriptPage<Content>) {
-        detach(page)
-        page.isShown = true
         let host = page.host
         addChild(host)
         host.view.backgroundColor = .clear
@@ -152,7 +140,7 @@ private final class TranscriptPage<Content: View> {
     private var conversation: ConversationAddress?
     private var items: [ChatStreamItem]
     private let renderedMessages: RenderedMessageStore
-    private let position = TranscriptPosition()
+    private let container = TranscriptScrollContainer()
     private let inputs: TranscriptPageInputs<Content>
     let host: UIHostingController<TranscriptPageRoot<Content>>
 
@@ -164,33 +152,26 @@ private final class TranscriptPage<Content: View> {
         items = pager.items
         renderedMessages = pager.renderedMessages
         inputs = TranscriptPageInputs(content: pager.content, insets: insets)
-        host = UIHostingController(rootView: TranscriptPageRoot(inputs: inputs, position: position))
+        container.setInsets(UIEdgeInsets(insets), animation: nil)
+        host = UIHostingController(rootView: TranscriptPageRoot(inputs: inputs, container: container))
         host.safeAreaRegions = []
-        isShown = false
     }
 
+    isolated deinit { container.retire() }
+
     func isReady(for destination: TranscriptCrossfade.Destination) -> Bool {
-        isReturnable && conversation == destination.conversation && position.restsAtLatest && !items.isEmpty
+        isReturnable && conversation == destination.conversation && container.restsAtLatest && !items.isEmpty
             && destination.items.differsOnlyInStreamingText(from: items)
     }
 
-    var isShown: Bool {
-        get { position.visibility.isAttached }
-        set { position.visibility.isAttached = newValue }
+    func takeInsets(of page: TranscriptPage) {
+        container.setInsets(UIEdgeInsets(page.inputs.insets), animation: nil)
+        inputs.show(inputs.content, insets: page.inputs.insets)
     }
-
-    func settle() {
-        for _ in 0..<2 {
-            host.view.setNeedsLayout()
-            host.view.layoutIfNeeded()
-        }
-    }
-
-    func takeInsets(of page: TranscriptPage) { inputs.show(inputs.content, insets: page.inputs.insets) }
 
     func messagesCopy(in view: UIView) -> UIView? {
-        guard let messages = position.interaction.scrollView, let copy = messages.snapshotView(afterScreenUpdates: false) else { return nil }
-        copy.frame = messages.convert(messages.bounds, to: view)
+        guard let copy = container.snapshotView(afterScreenUpdates: false) else { return nil }
+        copy.frame = container.convert(container.bounds, to: view)
         copy.layer.mask = headerShade(over: copy.bounds)
         return copy
     }
@@ -209,16 +190,18 @@ private final class TranscriptPage<Content: View> {
         isReturnable && conversation == pager.conversation && renderedMessages === pager.renderedMessages
     }
 
-    func update(to pager: TranscriptPager<Content>, insets: EdgeInsets) {
+    func update(to pager: TranscriptPager<Content>, insets: EdgeInsets, animation: Animation?) {
         conversation = pager.conversation
         items = pager.items
+        container.setInsets(UIEdgeInsets(insets), animation: animation)
         inputs.show(pager.content, insets: insets)
     }
 
     func beginVisit(to pager: TranscriptPager<Content>, insets: EdgeInsets) {
         visit = pager.visit
         items = pager.items
-        position.beginVisit(showing: pager.items)
+        container.setInsets(UIEdgeInsets(insets), animation: nil)
+        container.beginVisit()
         inputs.show(pager.content, insets: insets)
     }
 }
@@ -242,12 +225,12 @@ private final class TranscriptPageInputs<Content: View> {
 
 private struct TranscriptPageRoot<Content: View>: View {
     let inputs: TranscriptPageInputs<Content>
-    let position: TranscriptPosition
+    let container: TranscriptScrollContainer
 
     var body: some View {
         TranscriptPageBody(content: inputs.content)
             .safeAreaPadding(inputs.insets)
-            .environment(position)
+            .environment(\.transcriptScroll, container)
     }
 }
 
@@ -255,4 +238,10 @@ private struct TranscriptPageBody<Content: View>: View {
     let content: TranscriptPageContent<Content>
 
     var body: some View { content.build() }
+}
+
+private extension UIEdgeInsets {
+    init(_ insets: EdgeInsets) {
+        self.init(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
+    }
 }

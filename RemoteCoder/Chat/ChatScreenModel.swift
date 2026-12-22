@@ -641,9 +641,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var endsAtNewerHistoryEdge: Bool { streamItems.endsAtNewerHistoryEdge }
 
-    var loadedTurnCount: Int {
-        streamItems.count(where: { if case .message(let message) = $0 { message.role == .user } else { false } })
-    }
+    var loadedRowCount: Int { streamItems.count }
 
     func hasHistoryEdge(_ kind: HistoryEdge.Kind) -> Bool {
         streamItems.contains { if case .historyEdge(let edge) = $0 { edge.kind == kind } else { false } }
@@ -651,10 +649,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func presentsTranscript(_ identity: String) -> Bool {
         transcriptIdentity == identity
-    }
-
-    func prepareRenderedMessages() async {
-        await renderedMessages.prepare(messages)
     }
 
     func historyReadFailed(_ message: String) {

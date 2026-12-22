@@ -414,6 +414,10 @@ impl ClaudeSupervisor {
                 self.track_background_tasks(&thread_id, process_group_id, &value)
                     .await;
             }
+            if value["type"] == "system" && value["subtype"] == "session_state_changed" {
+                self.track_session_state(&thread_id, process_group_id, value["state"] != "idle")
+                    .await;
+            }
 
             let evidence = match self
                 .observe_job_frame(&thread_id, process_group_id, &value)
