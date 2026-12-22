@@ -64,10 +64,11 @@ compaction. Unchanged cold refreshes preserve file identity. A conflicting cache
 reply between two identical authoritative tail reads is refetched after restoration.
 
 A checkpoint stores the history window as one outline, which holds its pages'
-cursors and entry IDs, and one record per entry. A save encodes and writes only
-the entries that differ from the last saved window, so its cost follows the new
-messages and not the length of the chat. Windows that older versions saved as a
-single record stay readable and are split by the next save.
+cursors and entry IDs, and one record per entry. The store remembers the last
+saved checkpoint of the eight most recently used chats and encodes only the
+entries, turn items and sent messages that differ from it, so a save's cost
+follows the new messages and not the length of the chat. Windows that older
+versions saved as a single record stay readable and are split by the next save.
 
 Conversation persistence revisions are separate from presentation revisions.
 Clean flushes skip serialization. One owned task coalesces remote checkpoints
