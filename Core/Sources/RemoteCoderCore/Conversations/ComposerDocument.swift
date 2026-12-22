@@ -51,6 +51,7 @@ final class ComposerDocument {
     private(set) var errorMessage: String?
     private(set) var isRetired = false
     static let pastedTextKey = NSAttributedString.Key("NSAttachment")
+    static let messageControlText = "◉"
     static let recordingKey = NSAttributedString.Key("RemoteCoderComposerRecording")
     let id = UUID()
     @ObservationIgnored let undoManager: UndoManager = {
@@ -74,7 +75,7 @@ final class ComposerDocument {
     @ObservationIgnored private var queuedPastes: [@MainActor () async -> Void] = []
     private var pasteTask: Task<Void, Never>?
     var isPasting: Bool { pasteTask != nil }
-    @ObservationIgnored private var lastComposing = false
+    private var lastComposing = false
     @ObservationIgnored private var activeEditor: UUID?
     @ObservationIgnored private var nonWhitespaceCount: Int
     @ObservationIgnored private var firstContentLocation: Int?
@@ -86,26 +87,28 @@ final class ComposerDocument {
         firstContentLocation = Self.firstContent(in: buffer.string)
         self.onChange = onChange
         self.dictationRestores = dictationRestores
+        updateContentState()
     }
 
-    var isEmpty: Bool { _ = revision; return buffer.length == 0 }
-    var hasContent: Bool { _ = revision; return nonWhitespaceCount > 0 }
+    private(set) var isEmpty = true
+    private(set) var hasContent = false
+    private(set) var hasEditableContent = false
+    private(set) var recordings: [ComposerRecordingSpan] = []
+    private(set) var controlText = ""
     var length: Int { _ = revision; return buffer.length }
-    var isComposing: Bool { _ = revision; return editors.values.contains { $0.isComposing() } }
+    var isComposing: Bool { _ = lastComposing; return editors.values.contains { $0.isComposing() } }
 
-    @ObservationIgnored private var cachedRecordings: [ComposerRecordingSpan]?
-    var recordings: [ComposerRecordingSpan] {
-        _ = revision
-        if let cachedRecordings { return cachedRecordings }
-        var entries: [ComposerRecordingSpan] = []
+    private func updateContentState() {
+        var spans: [ComposerRecordingSpan] = []
         buffer.enumerateAttribute(Self.recordingKey, in: NSRange(location: 0, length: buffer.length)) { value, _, _ in
-            if let span = value as? ComposerRecordingSpan { entries.append(span) }
+            if let span = value as? ComposerRecordingSpan { spans.append(span) }
         }
-        cachedRecordings = entries
-        return entries
+        recordings = spans
+        isEmpty = buffer.length == 0
+        hasContent = nonWhitespaceCount > 0
+        hasEditableContent = nonWhitespaceCount > spans.count
+        controlText = currentControlText
     }
-
-    var hasEditableContent: Bool { nonWhitespaceCount > recordings.count }
 
     func isTextEditable(in range: NSRange) -> Bool {
         guard range.length > 0 else { return true }
@@ -122,11 +125,10 @@ final class ComposerDocument {
         return isTextEditable(in: selection) ? selection : NSRange(location: NSMaxRange(selection), length: 0)
     }
 
-    var controlText: String {
-        _ = revision
-        if !recordings.isEmpty { return "◉" }
-        guard hasContent else { return "" }
-        guard let start = firstContentLocation else { return "" }
+    private var currentControlText: String {
+        guard hasContent, let start = firstContentLocation else { return "" }
+        guard recordings.isEmpty,
+              buffer.attributedSubstring(from: NSRange(location: start, length: 1)).string == "/" else { return Self.messageControlText }
         let length = min(buffer.length - start, 128)
         var text = buffer.attributedSubstring(from: NSRange(location: start, length: length)).string
         if nonWhitespaceCount > Self.contentCount(text) { text += " …" }
@@ -455,7 +457,7 @@ final class ComposerDocument {
     func changedInlineAttributes() { changed() }
 
     private func changed() {
-        cachedRecordings = nil
+        updateContentState()
         revision += 1
         onChange()
     }

@@ -312,8 +312,9 @@ preserving the visible bars; the meter continues processing captured audio.
 
 `AudioRecorder` owns the main-actor capture intent and audio-session lifecycle.
 Its private `CaptureEngine` actor owns the audio graph and tap, including the
-blocking prepare/start and teardown. Complete starts, pauses, resumes, resets
-and session release are ordered through one task chain. Stop immediately closes
+blocking prepare/start and teardown. Session calls leave the main actor too.
+Complete starts, route changes, pauses, resumes, resets and session release are
+ordered through one task chain. Stop immediately closes
 the synchronized PCM16 sink and cancels any pending start; cancellation is checked
 after each start suspension, and failed/cancelled starts reset the graph before
 the chain admits another operation. Session release waits for engine teardown.

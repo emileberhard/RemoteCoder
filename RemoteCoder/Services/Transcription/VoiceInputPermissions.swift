@@ -16,7 +16,7 @@ enum VoiceInputPermissionError: LocalizedError {
 /// Permission callbacks are delivered on an arbitrary queue. Keeping these bridges
 /// explicitly nonisolated prevents Objective-C callbacks from inheriting MainActor.
 enum VoiceInputPermissions {
-    nonisolated static func requestMicrophoneAccess() async throws {
+    @concurrent static func requestMicrophoneAccess() async throws {
         let permission = AVAudioApplication.shared.recordPermission
         VoiceModeDiagnostics.log("microphone permission status=\(permission.rawValue)")
         switch permission {

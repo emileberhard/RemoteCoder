@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import RemoteCoderCore
 
@@ -95,17 +96,39 @@ struct ComposerDocumentTests {
         let document = ComposerDocument(content: .init(runs: [.text(spaces + "/compact")]), onChange: {})
         #expect(document.controlText == "/compact")
         document.edit(.replace(NSRange(location: 10_000, length: 8), .init(runs: [.text("hello")])))
-        #expect(document.controlText == "hello")
+        #expect(document.controlText == ComposerDocument.messageControlText)
         document.edit(.replace(NSRange(location: 0, length: 10_000), .init(runs: [])))
-        #expect(document.controlText == "hello")
+        #expect(document.controlText == ComposerDocument.messageControlText)
         document.edit(.replace(NSRange(location: 0, length: 5), .init(runs: [])))
         #expect(document.controlText.isEmpty)
         document.edit(.insert(.init(runs: [.text("  restored")])) )
-        #expect(document.controlText == "restored")
+        #expect(document.controlText == ComposerDocument.messageControlText)
         document.edit(.replaceAll(.init(runs: [.text(spaces + "/compact" + spaces)])))
         #expect(ComposerSlashCommand.parse(document.controlText) == .command(.compact))
         document.edit(.append(.init(runs: [.text("argument")])))
         #expect(ComposerSlashCommand.parse(document.controlText) == .unexpectedArguments(.compact))
+    }
+
+    @Test func typingOnlyAnnouncesWhatItChanges() {
+        let document = ComposerDocument(content: .init(runs: []), onChange: {})
+        func announces(_ edit: ComposerDocument.Edit) -> Bool {
+            let announced = Mutex(false)
+            withObservationTracking {
+                _ = (document.isEmpty, document.hasContent, document.hasEditableContent, document.recordings, document.controlText, document.isComposing)
+            } onChange: { announced.withLock { $0 = true } }
+            document.edit(edit)
+            return announced.withLock { $0 }
+        }
+        func typed(_ text: String) -> ComposerDocument.Edit { .append(.init(runs: [.text(text)])) }
+        #expect(announces(typed("H")))
+        #expect(!announces(typed("ow does ")))
+        #expect(!announces(typed("this feel?")))
+        #expect(document.content.expandedText == "How does this feel?")
+        #expect(announces(.replaceAll(.init(runs: [.text("/com")]))))
+        #expect(announces(typed("pact")))
+        #expect(ComposerSlashCommand.parse(document.controlText) == .command(.compact))
+        #expect(announces(.replaceAll(.init(runs: []))))
+        #expect(document.isEmpty && !document.hasContent && document.controlText.isEmpty)
     }
 
     @Test func rangeEditsPreserveChipIdentityAndDictationOrder() throws {

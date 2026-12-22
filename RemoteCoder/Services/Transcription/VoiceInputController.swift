@@ -88,6 +88,7 @@ final class VoiceInputController {
     @ObservationIgnored private var captureAccountMonitor: Task<Void, Never>?
     @ObservationIgnored private var starting: Task<Void, any Error>?
     @ObservationIgnored private var stopping: Task<Void, any Error>?
+    @ObservationIgnored private var releasing: Task<Void, Never>?
     @ObservationIgnored private var recordingSaveFailure: (any Error)?
     @ObservationIgnored private var active: ActiveDictation?
     @ObservationIgnored private var stopped: StoppedDictation?
@@ -141,6 +142,7 @@ final class VoiceInputController {
     private func openCapture() async throws {
         VoiceModeDiagnostics.log("recording start requested source=composer")
         do {
+            await releasing?.value
             await VoiceMessagePlayback.interrupt()
             try await recorder.ensurePermission()
             try Task.checkCancellation()
@@ -205,6 +207,17 @@ final class VoiceInputController {
         case .partial(_, let error), .unsaved(let error): recordingSaveFailure = error
         }
         active.live?.dictation.endInput()
+        releasing = Task { await releaseCapture(onCaptureEnded) }
+        isRecording = false
+        recordingStartTime = nil
+        stopped = StoppedDictation(recordingID: active.writer.id, audio: audio, live: active.live, configuration: active.configuration,
+                                   archive: active.archive, stopRequested: stopRequested, captureWasInterrupted: captureWasInterrupted,
+                                   recognition: active.recognition)
+        await recordAttempt(recordingID: active.writer.id, audio: audio, outcome: "stopped")
+        VoiceModeDiagnostics.log("recording segment stopped")
+    }
+
+    private func releaseCapture(_ onCaptureEnded: (() -> Void)?) async {
         let released: Bool
         do { try await recorder.deactivateSession(); released = true }
         catch {
@@ -215,13 +228,6 @@ final class VoiceInputController {
         // transcribing the retained recording, but do not promise a tactile stop.
         haptics.endCapture(owner: captureOwner)
         if released { onCaptureEnded?() }
-        isRecording = false
-        recordingStartTime = nil
-        stopped = StoppedDictation(recordingID: active.writer.id, audio: audio, live: active.live, configuration: active.configuration,
-                                   archive: active.archive, stopRequested: stopRequested, captureWasInterrupted: captureWasInterrupted,
-                                   recognition: active.recognition)
-        await recordAttempt(recordingID: active.writer.id, audio: audio, outcome: "stopped")
-        VoiceModeDiagnostics.log("recording segment stopped")
     }
 
     func beginQuiescing() {
@@ -236,6 +242,7 @@ final class VoiceInputController {
         await active?.live?.dictation.cancel()
         await active?.recognition.cancel()
         if active != nil || stopping != nil { try await stopRecording() }
+        await releasing?.value
         if let stopped {
             await stopped.live?.dictation.cancel()
             await stopped.recognition.cancel()
@@ -274,8 +281,10 @@ final class VoiceInputController {
             }
             if failedTranscription?.id == stopped.recordingID { failedTranscription = nil }
             await recordAttempt(recordingID: stopped.recordingID, audio: stopped.audio, outcome: "text")
+            await releasing?.value
             return result
         } catch {
+            await releasing?.value
             if !(error is CancellationError) {
                 failedTranscription = (stopped.recordingID, error, preparation != nil)
                 logger.error("dictation failed id=\(stopped.recordingID) error=\(error.localizedDescription)")

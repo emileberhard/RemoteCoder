@@ -9,8 +9,6 @@ final class AVCaptureAudioSession: CaptureAudioSession {
     private var resumptionObserver: NotificationCenter.ObservationToken?
     private var routeChangeObserver: NSObjectProtocol?
 
-    var isInputAvailable: Bool { AVAudioSession.sharedInstance().isInputAvailable }
-
     isolated deinit {
         if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
     }
@@ -60,29 +58,31 @@ final class AVCaptureAudioSession: CaptureAudioSession {
         }
     }
 
-    func activateForRecording() async throws {
+    @concurrent func isInputAvailable() async -> Bool { AVAudioSession.sharedInstance().isInputAvailable }
+
+    @concurrent func activateForRecording() async throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement, options: [])
         VoiceModeDiagnostics.log("dictation audio session configured")
         try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         try await AudioSessionActivation.activate(session, context: "microphone recording")
-        try preferBuiltInInput(context: "activation")
+        try await preferBuiltInInput(context: "activation")
         let input = session.currentRoute.inputs.first?.portType.rawValue ?? "none"
         let output = session.currentRoute.outputs.first?.portType.rawValue ?? "none"
         VoiceModeDiagnostics.log("audio session active input=\(input) output=\(output)")
     }
 
-    func reactivate() async throws {
+    @concurrent func reactivate() async throws {
         try await AudioSessionActivation.activate(AVAudioSession.sharedInstance(), context: "recording resumption")
     }
 
-    func deactivate() async -> Bool {
+    @concurrent func deactivate() async -> Bool {
         let session = AVAudioSession.sharedInstance()
         try? session.setPreferredInput(nil)
         return await AudioSessionActivation.deactivate(session, context: "microphone recording")
     }
 
-    func preferBuiltInInput(context: String) throws {
+    @concurrent func preferBuiltInInput(context: String) async throws {
         let session = AVAudioSession.sharedInstance()
         guard let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else {
             logger.notice("built-in microphone unavailable during \(context)")

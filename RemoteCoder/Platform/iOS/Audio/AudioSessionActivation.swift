@@ -2,7 +2,6 @@ import AVFoundation
 import Foundation
 import OSLog
 
-@MainActor
 enum AudioSessionActivation {
     private struct ActivationFailed: LocalizedError {
         var errorDescription: String? { "The audio session did not activate." }

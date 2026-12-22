@@ -2254,9 +2254,12 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   recording-only `AVAudioSession`, prefers the built-in
   microphone), delivers PCM16 mono chunks to one `PCM16CaptureOutput`, and tears
   down reliably so repeated taps work. Its private `CaptureEngine` actor owns
-  the engine and tap; prepare, start, pause and teardown never run on the main
-  actor. The recorder reserves each start before suspension and orders complete
-  starts, interruption/route recovery and teardown through one task chain. Stop
+  the engine and tap. Neither its work nor the permission read, activation,
+  input choice and release of the session runs on the main actor, because each can
+  wait for the audio server. Field data showed the main thread waiting 50 ms or
+  more at half of all dictation starts; these calls are the suspected cause, not a
+  measured one. The recorder reserves each start before suspension and orders complete
+  starts, interruption and route changes and teardown through one task chain. Stop
   detaches the sink synchronously and cancels a pending start; session release
   and the next start wait for teardown. For dictation that output appends each
   chunk to the recording writer and then to the `RealtimeDictation`. It pauses

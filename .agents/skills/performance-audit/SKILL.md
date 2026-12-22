@@ -106,6 +106,7 @@ with its `ios-perf` command. This section holds what is specific to RemoteCoder.
    |---|---|
    | `drawer`, `open`, `newChat` | opening the drawer, switching chat, a new chat |
    | `type` | raising the keyboard and typing |
+   | `dictate` | the composer's change to its recording look and back; it never opens the microphone |
    | `history` | hard flicks up through a long chat: screens passed, time stuck at the top, blank time, rows that moved |
    | `watch`, `watchType` | a recorded turn replayed at its real pace, alone or while typing |
 
