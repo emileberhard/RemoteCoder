@@ -18,6 +18,7 @@ struct ChatRootView: View {
     @State private var eventPreparation: (id: UUID, task: Task<Void, Never>)?
     @State private var eventError: String?
     @State private var eventPresenter = ChatScreenEvents()
+    @State private var actions = ChatScreenActions()
     @State private var window: ChatWindowModel?
     @State private var composerSafeAreaOverlap: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
@@ -28,6 +29,7 @@ struct ChatRootView: View {
             if let window, let screen = window.selectedScreen {
                 ChatScreen(
                     workspace: workspace, window: window, screen: screen, openingEvent: $openingEvent, eventPresenter: eventPresenter,
+                    actions: actions,
                     composerSafeAreaOverlap: workspace.accountMigrationIssue == nil && failure == nil ? composerSafeAreaOverlap : 0
                 )
             } else if let failure, failure.target == window?.selectedTarget {
@@ -195,6 +197,7 @@ private struct ChatScreen: View {
     @Bindable var screen: ChatScreenModel
     @Binding var openingEvent: ChatOpeningEvent?
     weak var eventPresenter: ChatScreenEvents?
+    unowned let actions: ChatScreenActions
     let composerSafeAreaOverlap: CGFloat
     @Namespace private var chromeNamespace
     @Namespace private var composerNS
@@ -278,6 +281,7 @@ private struct ChatScreen: View {
 
     var body: some View {
         eventPresenter?.install(for: screen, perform: perform)
+        actions.bind(actionHandlers)
         let surface = ChatSidebarContainer(
             isPersistent: usesPersistentSidebar,
             presentation: drawerPresentation
@@ -315,9 +319,7 @@ private struct ChatScreen: View {
             dismissComposerFocus()
             showChangeReview(of: directory, reply: request)
         }
-        .onChange(of: screen.workingDirectory) { followChangeReview() }
-        .onChange(of: screen.activeSessionID) { followChangeReview() }
-        .onChange(of: ObjectIdentifier(screen.target.gatewayClient)) { followChangeReview() }
+        .modifier(ReviewedConversationChange(screen: screen, action: followChangeReview))
         #if os(macOS)
         .background {
             ChatWindowActionsPublisher(
@@ -517,17 +519,6 @@ private struct ChatScreen: View {
     }
     #endif
 
-    private var voiceModeOpener: (() -> Void)? {
-        #if os(iOS)
-        let supportsVoice = screen.openThreadID.map { screen.target.supports(.voice, threadID: $0) }
-            ?? screen.target.supports(.voice, provider: screen.currentAgentProvider)
-        guard supportsVoice else { return nil }
-        return { openVoiceChat(startsFreshChat: false) }
-        #else
-        return nil
-        #endif
-    }
-
     private var mainChatSurface: some View {
         Group {
             chatTranscript
@@ -539,7 +530,12 @@ private struct ChatScreen: View {
                 #endif
                 .environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    chatComposerInset.environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))
+                    ChatComposerInset(
+                        screen: screen, workspace: workspace, window: window, actions: actions, focus: $inputFocused,
+                        presentations: composerPresentations, namespace: composerNS, fileImportRequest: fileImportRequest,
+                        safeAreaOverlap: composerSafeAreaOverlap
+                    )
+                    .environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))
                 }
                 .composerAttachmentDrop(screen: screen)
                 .modifier(ChatScreenChrome(
@@ -629,9 +625,7 @@ private struct ChatScreen: View {
 
     private var chatTranscript: some View {
         ConversationTranscriptView(screen: screen, workspace: workspace, focus: $inputFocused,
-                                   onDismissComposerFocus: dismissComposerFocus, statusPanel: $statusPanel,
-                                   onOpenAgent: { _ = selectConversation($0) }, onReviewChanges: reviewChanges,
-                                   onEditAsFork: editAsFork)
+                                   actions: actions, statusPanel: $statusPanel)
             .environment(\.reviewPresentation, reviews)
             .background { TranscriptSearchFindReceiver(find: find, screen: screen) }
             #if os(macOS)
@@ -659,61 +653,6 @@ private struct ChatScreen: View {
         #else
         ConversationDetailsPresentation(screen: screen, changeReview: changeReview,
             isReviewingChanges: $isReviewingChanges, onAddReviewComments: addReviewComments)
-        #endif
-    }
-
-    private var chatComposerInset: some View {
-        VStack(spacing: 6) {
-            if screen.acceptsConversationInput {
-                if let source = screen.shownDraftForkSource {
-                    Button {
-                        selectConversation(source)
-                    } label: {
-                        Label("Fork draft", systemImage: "arrow.triangle.branch")
-                            .scaledFont(.footnote.weight(.medium))
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 30)
-                            .contentShape(.capsule)
-                    }
-                    .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress, pressedScale: 0.96, pressedOpacity: 0.9))
-                    .appGlass(in: .capsule)
-                    .tooltip("Open the original conversation")
-                    .accessibilityHint("Opens the original conversation")
-                }
-                ChatComposerView(
-                    screen: screen,
-                    focus: $inputFocused,
-                    presentations: composerPresentations,
-                    onCancelComposerFocus: window.cancelComposerFocus,
-                    onOpenVoiceMode: voiceModeOpener,
-                    namespace: composerNS,
-                    showsSettings: true,
-                    onOpenPendingQuestion: {
-                        guard let prompt = screen.pendingQuestion else { return }
-                        reveal(question: prompt)
-                    },
-                    modelOptions: workspace.modelOptions(for: screen),
-                    onSelectModel: { workspace.selectModel($0) },
-                    onSend: workspace.send,
-                    onQueue: workspace.queue,
-                    fileImportRequest: fileImportRequest
-                )
-            } else if screen.activeConversation?.acceptsDirectInput == false {
-                SubagentControls(screen: screen, workspace: workspace, onViewQuestion: reveal(question:),
-                                 onAskParent: askAgentParent(at:))
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        #if os(macOS)
-        .padding(.bottom, 8)
-        #else
-        .padding(.bottom, inputFocused ? 8 : -composerSafeAreaOverlap)
-        #endif
-        .scaledFrame(maxWidth: ReadableContentWidth.composer)
-        .frame(maxWidth: .infinity, alignment: .center)
-        #if os(iOS)
-        .chatLayoutDiagnostics("composer")
         #endif
     }
 
@@ -836,35 +775,55 @@ private struct ChatScreen: View {
             layout: $drawerLayout,
             sidebar: $displayedSidebar,
             notice: $drawerNotice,
-            onSelect: { selectConversation($0, feedback: $1) },
-            onSelectSearch: { row in
-                guard workspace.connectedSearchOrigin(for: row) else {
-                    let message = row.hostName.map { "Reconnect \($0) to open this match." }
-                        ?? "Reconnect to the original host to open this match."
-                    drawerNotice = DrawerNotice(message: message)
-                    AccessibilityNotification.Announcement(message).post()
-                    return .unchanged
-                }
-                return selectConversation(row.openingAddress, opening: row.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: row.findTerm) })
-            },
-            onAskSearch: {
+            screenActions: actions
+        )
+    }
+
+    private var actionHandlers: ChatScreenActions.Handlers {
+        ChatScreenActions.Handlers(
+            dismissComposerFocus: dismissComposerFocus,
+            focusComposer: { inputFocused = true },
+            selectConversation: { selectConversation($0, feedback: $1) },
+            selectSearchResult: selectSearchResult,
+            askSearch: {
                 let query = window.search.query
                 openNewChatWithKeyboard()?.askConversationSearch(query)
             },
-            onOpenDraft: openUnsentDraft,
-            onStartNew: startNewChat(onHostID:),
-            onShowSettings: {
-                dismissComposerFocus()
-                closeHistoryDrawer()
+            openDraft: openUnsentDraft,
+            startNewChat: startNewChat(onHostID:),
+            showSettings: openSettingsFromDrawer,
+            forkConversation: forkConversation,
+            editAsFork: editAsFork,
+            reviewChanges: reviewChanges,
+            openVoiceMode: {
                 #if os(iOS)
-                showSettings = true
-                #else
-                openSettings()
+                openVoiceChat(startsFreshChat: false)
                 #endif
             },
-            onFork: forkConversation,
-            onFocusComposer: { inputFocused = true }
+            revealQuestion: reveal(question:),
+            askAgentParent: askAgentParent(at:)
         )
+    }
+
+    private func selectSearchResult(_ row: ConversationSearchRow) -> ChatWorkspaceModel.ConversationSwitchOutcome {
+        guard workspace.connectedSearchOrigin(for: row) else {
+            let message = row.hostName.map { "Reconnect \($0) to open this match." }
+                ?? "Reconnect to the original host to open this match."
+            drawerNotice = DrawerNotice(message: message)
+            AccessibilityNotification.Announcement(message).post()
+            return .unchanged
+        }
+        return selectConversation(row.openingAddress, opening: row.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: row.findTerm) })
+    }
+
+    private func openSettingsFromDrawer() {
+        dismissComposerFocus()
+        closeHistoryDrawer()
+        #if os(iOS)
+        showSettings = true
+        #else
+        openSettings()
+        #endif
     }
 
     private func forkConversation(_ address: ConversationAddress) {
@@ -1063,6 +1022,18 @@ private struct DrawerOpenChange: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onChange(of: presentation.isOpen, initial: true) { _, open in action(open) }
+    }
+}
+
+private struct ReviewedConversationChange: ViewModifier {
+    let screen: ChatScreenModel
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: screen.workingDirectory) { action() }
+            .onChange(of: screen.activeSessionID) { action() }
+            .onChange(of: ObjectIdentifier(screen.target.gatewayClient)) { action() }
     }
 }
 

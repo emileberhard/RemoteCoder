@@ -30,14 +30,7 @@ struct ConversationHistoryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var visibility = SurfaceVisibilityState(isVisible: false)
 
-    let onSelect: (ConversationAddress, HapticEvent?) -> ChatWorkspaceModel.ConversationSwitchOutcome
-    let onSelectSearch: (ConversationSearchRow) -> ChatWorkspaceModel.ConversationSwitchOutcome
-    let onAskSearch: () -> Void
-    let onOpenDraft: (UnsentDraftAddress) -> Void
-    let onStartNew: (UUID) -> Void
-    let onShowSettings: () -> Void
-    let onFork: (ConversationAddress) -> Void
-    let onFocusComposer: () -> Void
+    let screenActions: ChatScreenActions
 
     var body: some View {
         historyList
@@ -190,7 +183,7 @@ struct ConversationHistoryView: View {
 
     private var actions: ConversationHistoryActions {
         ConversationHistoryActions(
-            select: onSelect, openSearch: onSelectSearch, askSearch: onAskSearch,
+            select: screenActions.selectConversation, openSearch: screenActions.selectSearchResult, askSearch: screenActions.askSearch,
             pin: pin,
             rename: { renamingChat = ChatRenameRequest(address: $0.address, title: $0.title) },
             regenerateName: { address in
@@ -205,7 +198,7 @@ struct ConversationHistoryView: View {
                     HapticService.shared.play(.toggleOff)
                 }
             },
-            fork: onFork,
+            fork: screenActions.forkConversation,
             moveUnder: { movingAgent = $0 },
             chooseInferenceProvider: { providerConversation = $0 },
             markRead: { addresses in
@@ -226,11 +219,11 @@ struct ConversationHistoryView: View {
             },
             settle: settle,
             unsettle: unsettle,
-            openDraft: onOpenDraft,
+            openDraft: screenActions.openDraft,
             discardDraft: discardDraft,
-            startNew: onStartNew,
-            showSettings: onShowSettings,
-            focusComposer: onFocusComposer
+            startNew: screenActions.startNewChat,
+            showSettings: screenActions.showSettings,
+            focusComposer: screenActions.focusComposer
         )
     }
 
@@ -267,7 +260,7 @@ struct ConversationHistoryView: View {
         case .settled(let settled): rearrange { workspace.undoSettle(settled) }
         case .discardedDraft(let address, let reopens):
             workspace.restoreUnsentDraft(address)
-            if reopens { onOpenDraft(address) }
+            if reopens { screenActions.openDraft(address) }
         }
         HapticService.shared.play(.commit)
     }

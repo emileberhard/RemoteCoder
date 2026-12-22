@@ -12,30 +12,20 @@ struct ConversationTranscriptView: View {
     let screen: ChatScreenModel
     let workspace: ChatWorkspaceModel
     let focus: ComposerFocus
-    let onDismissComposerFocus: () -> Void
+    let actions: ChatScreenActions
     @Binding var statusPanel: StatusPanel?
-    let onOpenAgent: (ConversationAddress) -> Void
-    let onReviewChanges: () -> Void
-    let onEditAsFork: (ChatMessage) -> Void
     @State private var openURLAction: OpenURLAction
     @State private var agentOpener: AgentConversationOpener
 
     init(screen: ChatScreenModel, workspace: ChatWorkspaceModel, focus: ComposerFocus,
-         onDismissComposerFocus: @escaping () -> Void,
-         statusPanel: Binding<StatusPanel?>,
-         onOpenAgent: @escaping (ConversationAddress) -> Void,
-         onReviewChanges: @escaping () -> Void,
-         onEditAsFork: @escaping (ChatMessage) -> Void) {
+         actions: ChatScreenActions, statusPanel: Binding<StatusPanel?>) {
         self.screen = screen
         self.workspace = workspace
         self.focus = focus
-        self.onDismissComposerFocus = onDismissComposerFocus
+        self.actions = actions
         _statusPanel = statusPanel
-        self.onOpenAgent = onOpenAgent
-        self.onReviewChanges = onReviewChanges
-        self.onEditAsFork = onEditAsFork
         _openURLAction = State(initialValue: Self.makeOpenURLAction(screen: screen, workspace: workspace))
-        _agentOpener = State(initialValue: AgentConversationOpener(workspace: workspace, hostID: screen.hostID, action: onOpenAgent))
+        _agentOpener = State(initialValue: AgentConversationOpener(workspace: workspace, hostID: screen.hostID, action: { actions.selectConversation($0) }))
     }
     private let logger = AppLogger(category: "ChatScreen")
 
@@ -121,7 +111,7 @@ struct ConversationTranscriptView: View {
                     await screen.forkConversation(from: message)
                 }
             },
-            onEditAsFork: onEditAsFork,
+            onEditAsFork: actions.editAsFork,
             countChanges: screen.changeSummary.flatMap { summary in
                 summary.offersViews ? ChangesStartAction(startTurnID: summary.startTurnID,
                                                          select: { [screen] in screen.countChanges(from: $0) }) : nil
@@ -129,13 +119,13 @@ struct ConversationTranscriptView: View {
             deliveryActions: deliveryActions,
             onToggleTimeline: { jobID in
                 #if os(iOS)
-                onDismissComposerFocus()
+                actions.dismissComposerFocus()
                 #endif
                 screen.toggleTimeline(jobID: jobID)
             },
             questionCard: { ConversationQuestionView(screen: screen, prompt: $0) },
             onRefreshCompaction: screen.refreshCompactionStatus,
-            onBackgroundTap: onDismissComposerFocus,
+            onBackgroundTap: actions.dismissComposerFocus,
             historyEdgeStatus: screen.historyEdgeStatus,
             canPrefetchOlderHistory: screen.canPrefetchOlderHistory,
             canLoadHistory: screen.historyReadTarget != nil,
@@ -154,7 +144,7 @@ struct ConversationTranscriptView: View {
         let visuals = screen.visuals
         guard changes != nil || agents != nil || !visuals.visuals.isEmpty else { return nil }
         return ConversationStatusPills(changes: changes, agents: agents, visuals: visuals, workspace: workspace,
-                                       panel: $statusPanel, onReviewChanges: onReviewChanges, onOpenAgent: onOpenAgent,
+                                       panel: $statusPanel, onReviewChanges: actions.reviewChanges, onOpenAgent: { [actions] in actions.selectConversation($0) },
                                        onOpenVisual: { [screen] title, source in screen.openLatestVisual(titled: title, from: source) })
     }
 
