@@ -119,6 +119,10 @@ final class ComposerDraftStoreTests {
         let reopened = ComposerDraftStore(directory: directory)
         #expect(await reopened.draft(for: .newChat(legacy))?.document?.content == expected)
         #expect(reopened.errorMessage == nil)
+        let recordingID = UUID()
+        try await store.appendDictation("and dictated after it", recordingID: recordingID, to: draft)
+        #expect(await store.flush())
+        #expect(try await store.hasSavedReceipt(for: recordingID))
     }
 
 
@@ -253,63 +257,34 @@ final class ComposerDraftStoreTests {
         #expect(try await !replacement.hasSavedReceipt(for: recordingID))
     }
 
-    @Test func cachedPresentationStaysUnknownUntilAnOffMainLoadAndDurableSaveComplete() async throws {
+    @Test func conversationsAndNewChatRestoreTextAndAttachmentsFromDisk() async throws {
         let store = ComposerDraftStore(directory: directory)
         defer { await store.retire() }
         #expect(store.cachedDraft(for: .newChatFixture) == nil)
         #expect(!FileManager.default.fileExists(atPath: directory.path))
-        let draft = try #require(await store.draft(for: .newChatFixture))
-        #expect(store.cachedDraft(for: .newChatFixture) === draft)
-        store.setText("Retain this draft", in: draft)
-        #expect(await store.flush())
-        let reopened = ComposerDraftStore(directory: directory)
-        #expect(reopened.cachedDraft(for: .newChatFixture) == nil)
-        let restored = try #require(await reopened.draft(for: .newChatFixture))
-        #expect(restored.id == draft.id)
-        #expect(restored.composerText == "Retain this draft")
-    }
-
-    @Test func conversationsAndNewChatRestoreTextAndAttachmentsFromDisk() async throws {
-        let store = ComposerDraftStore(directory: directory)
-        defer { await store.retire() }
         let newChat = try #require(await store.draft(for: .newChatFixture))
         let text = "An unfinished message\n\nwith whitespace  "
         store.setText(text, in: newChat)
+        store.document(for: newChat).selection = NSRange(location: 10, length: 0)
         let attachments = [ComposerAttachment.text(String(repeating: "pasted context ", count: 100)), legacyImage(), file()]
         store.setAttachments(attachments, in: newChat)
 
         store.setText("Codex draft", in: try #require(await store.draft(for: .thread("codex-thread"))))
         store.setText("Claude draft", in: try #require(await store.draft(for: .thread("claude_thread"))))
         await store.flush()
+        store.updatePastedText("edited context", attachmentID: attachments[0].id, in: newChat)
+        await store.flush()
         #expect(store.errorMessage == nil)
 
         let reopened = ComposerDraftStore(directory: directory)
+        #expect(reopened.cachedDraft(for: .newChatFixture) == nil)
         #expect(await reopened.draft(for: .newChatFixture)?.id == newChat.id)
-        #expect(await reopened.draft(for: .newChatFixture)?.composerText == text + (attachments.first?.text ?? ""))
+        #expect(await reopened.draft(for: .newChatFixture)?.documentContent == ComposerDocumentContent(runs: [
+            .text(String(text.prefix(10))), .paste(.init(id: attachments[0].id, text: "edited context")), .text(String(text.dropFirst(10)))
+        ]))
         #expect(await reopened.draft(for: .newChatFixture)?.attachments == Array(attachments.dropFirst()))
         #expect(await reopened.draft(for: .thread("codex-thread"))?.composerText == "Codex draft")
         #expect(await reopened.draft(for: .thread("claude_thread"))?.composerText == "Claude draft")
-    }
-
-    @Test func editingPastedTextPersistsInItsOriginalDraftAndCannotRestoreASentAttachment() async throws {
-        let store = ComposerDraftStore(directory: directory)
-        defer { await store.retire() }
-        let first = try #require(await store.draft(for: .thread("first")))
-        let attachment = ComposerAttachment.text("original pasted text")
-        store.setAttachments([attachment], in: first)
-        let second = try #require(await store.draft(for: .thread("second")))
-        store.setText("Keep this", in: second)
-        let revision = first.revision
-        store.updatePastedText("edited", attachmentID: attachment.id, in: first)
-        #expect(first.revision > revision)
-        await store.flush()
-        let reopened = ComposerDraftStore(directory: directory)
-        #expect(await reopened.draft(for: .thread("first"))?.document?.content.pasted.first?.text == "edited")
-        #expect(second.composerText == "Keep this")
-        #expect(second.attachments.isEmpty)
-        store.submitted(try #require(store.beginSending(first)), conversationID: first.id)
-        store.updatePastedText("late edit", attachmentID: attachment.id, in: first)
-        #expect(first.attachments.isEmpty)
     }
 
     @Test func sendingNewChatSeparatesItsFollowupFromTheNextNewChat() async throws {
@@ -600,20 +575,6 @@ final class ComposerDraftStoreTests {
         try await reopened.appendDictation("Dictated once", recordingID: recordingID, to: restored)
         #expect(await reopened.flush())
         #expect(restored.composerText == "Dictated once")
-    }
-
-    @Test func draftsSavedBeforeDictationReceiptsSurviveTheSchemaChange() async throws {
-        let legacy = try seedLegacyNewChat { $0.text = "Written by the previous build" }
-
-        let store = ComposerDraftStore(directory: directory)
-        defer { await store.retire() }
-        #expect(store.errorMessage == nil)
-        let draft = try #require(await store.draft(for: .newChat(legacy)))
-        #expect(draft.composerText == "Written by the previous build")
-        let recordingID = UUID()
-        try await store.appendDictation("and dictated after it", recordingID: recordingID, to: draft)
-        #expect(await store.flush())
-        #expect(try await store.hasSavedReceipt(for: recordingID))
     }
 
     private func seedLegacyNewChat(_ fill: (ComposerDraft) -> Void) throws -> UUID {

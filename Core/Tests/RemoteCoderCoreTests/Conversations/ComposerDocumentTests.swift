@@ -138,26 +138,6 @@ struct ComposerDocumentTests {
         #expect(document.content.pasted.isEmpty)
     }
 
-    @Test func persistedDocumentKeepsInlineOrderAndMediaSeparate() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "inline-draft-\(UUID())")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ComposerDraftStore(directory: directory)
-        let draft = try #require(await store.draft(for: .newChatFixture))
-        store.setText("before after", in: draft)
-        let document = store.document(for: draft)
-        document.selection = NSRange(location: 7, length: 0)
-        let paste = ComposerAttachment.text("pasted content")
-        store.setAttachments([paste], in: draft)
-        store.appendText("dictation", to: draft)
-        #expect(await store.flush())
-        let reopened = ComposerDraftStore(directory: directory)
-        let restored = try #require(await reopened.draft(for: .newChatFixture))
-        #expect(reopened.document(for: restored).content.expandedText == "before pasted content dictation after")
-        #expect(reopened.document(for: restored).content.pasted.first?.id == paste.id)
-        #expect(restored.attachments.isEmpty)
-        #expect(restored.text == "before pasted content dictation after")
-    }
-
     @Test func markedInputDefersEditsAcrossSharedEditorsAndCancellationRemovesOnlyItsRequest() async throws {
         let document = ComposerDocument(content: .init(runs: [.text("before")]), onChange: {})
         let storage = NSMutableAttributedString(attributedString: document.buffer)

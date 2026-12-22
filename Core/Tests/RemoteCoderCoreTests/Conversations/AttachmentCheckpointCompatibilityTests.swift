@@ -3,18 +3,6 @@ import Testing
 @testable import RemoteCoderCore
 
 struct AttachmentCheckpointCompatibilityTests {
-    @Test func frozenMainCheckpointKeepsUnmarkedTextAndAbsentAttachments() throws {
-        let checkpoint = try JSONDecoder().decode(ConversationState.Checkpoint.self,
-                                                  from: ProtocolFixtures.data(at: "checkpoints/main-9db89687.json"))
-        let message = try #require(checkpoint.submissions.values.first?.message)
-        #expect(message.text == "Attachment 1:\n```\nHistorical unmarked paste\n```")
-        #expect(message.attachments.isEmpty)
-        var restored = ConversationState(conversationID: UUID(), threadID: "compat-main")
-        restored.restore(checkpoint)
-        #expect(ConversationProjection.project(restored).messages.first?.text == message.text)
-        #expect(ConversationProjection.project(restored).messages.first?.attachments.isEmpty == true)
-    }
-
     @Test func newCheckpointPreservesAttachmentOrderAndOriginalBody() throws {
         let id = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
         let imageID = try #require(UUID(uuidString: "77777777-2222-3333-4444-555555555555"))
@@ -59,12 +47,6 @@ struct AttachmentCheckpointCompatibilityTests {
         #expect(!attachment.isReadyToSend)
     }
 
-    @Test func firstNonemptyLineProvidesThePreview() {
-        let attachment = MessageAttachment(id: UUID(), content: .text("\n  \n First line stays intact.\nSecond line stays in the viewer."))
-        #expect(attachment.preview == "First line stays intact.")
-        #expect(attachment.detail == "4 lines")
-    }
-
     @Test func frozenInlineCheckpointRestoresOrderAndDegradesToReadableText() throws {
         let checkpoint = try JSONDecoder().decode(ConversationState.Checkpoint.self,
             from: ProtocolFixtures.data(at: "checkpoints/inline-pasted-text-v2.json"))
@@ -86,13 +68,14 @@ struct AttachmentCheckpointCompatibilityTests {
     }
 
     @Test func storedPresentationFieldsCannotOverrideAuthoritativeText() throws {
-        let data = Data(#"{"id":"11111111-2222-3333-4444-555555555555","content":{"text":{"_0":"First line\nsecond line"}},"preview":"Stale preview","detail":"99 lines","revision":"00000000-0000-0000-0000-000000000000"}"#.utf8)
+        let data = Data(#"{"id":"11111111-2222-3333-4444-555555555555","content":{"text":{"_0":"\n  \n First line\nsecond line"}},"preview":"Stale preview","detail":"99 lines","revision":"00000000-0000-0000-0000-000000000000"}"#.utf8)
         let attachment = try JSONDecoder().decode(MessageAttachment.self, from: data)
         #expect(attachment.preview == "First line")
-        #expect(attachment.detail == "2 lines")
-        #expect(attachment == MessageAttachment(id: attachment.id, content: .text("First line\nsecond line")))
+        #expect(attachment.detail == "4 lines")
+        #expect(attachment == MessageAttachment(id: attachment.id, content: .text("\n  \n First line\nsecond line")))
         let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(attachment))
         #expect(encoded.objectValue?.keys.sorted() == ["content", "id"])
+        #expect(MessageAttachment(id: UUID(), content: .text(String(repeating: "a", count: 10_000))).preview.count <= 121)
     }
 
     @Test func coldCheckpointStoreLoadsTheOldEnvelopeAndRetainsNewAttachments() async throws {
@@ -105,7 +88,12 @@ struct AttachmentCheckpointCompatibilityTests {
         try JSONEncoder().encode(envelope).write(to: directory.appending(path: "\(oldID).json"))
         let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
         let loaded = try #require(try await store.load(oldID))
-        #expect(loaded.submissions.values.first?.message.attachments.isEmpty == true)
+        var restored = ConversationState(conversationID: oldID, threadID: "compat-main")
+        restored.restore(loaded)
+        for message in [loaded.submissions.values.first?.message, ConversationProjection.project(restored).messages.first] {
+            #expect(message?.text == "Attachment 1:\n```\nHistorical unmarked paste\n```")
+            #expect(message?.attachments.isEmpty == true)
+        }
 
         let current = try JSONDecoder().decode(ConversationState.Checkpoint.self,
                                                from: ProtocolFixtures.data(at: "checkpoints/sent-attachments-v1.json"))

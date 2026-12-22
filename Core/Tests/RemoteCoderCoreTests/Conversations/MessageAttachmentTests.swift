@@ -65,9 +65,13 @@ struct MessageAttachmentTests: ConversationHistoryFixtures {
             }
             live.apply(try event("item/started", item: .agentMessage(id: "answer", text: ""), ordinal: 2, threadID: thread))
             var memo = ConversationProjection.Memo()
-            let first = try #require(ConversationProjection.project(live, memo: &memo).messages.first?.inlineContent)
+            let first = try #require(ConversationProjection.project(live, memo: &memo).messages.first)
+            let inline = try #require(first.inlineContent)
+            let attachment = try #require(first.attachments.first)
             live.apply(try GatewayEventFixture.delta("Hello", threadID: thread, turnID: "turn", itemID: "answer"))
-            #expect(ConversationProjection.project(live, memo: &memo).messages.first?.inlineContent === first)
+            let second = try #require(ConversationProjection.project(live, memo: &memo).messages.first)
+            #expect(second.inlineContent === inline)
+            #expect(second.attachments.first === attachment)
         }
     }
 
@@ -139,22 +143,6 @@ struct MessageAttachmentTests: ConversationHistoryFixtures {
             }
         }
     }
-
-    @Test func attachmentSummariesStayBoundedAndAreReusedWhileAnAssistantStreams() throws {
-        let longWord = String(repeating: "a", count: 10_000)
-        let attachment = MessageAttachment(id: UUID(), content: .text(longWord))
-        #expect(attachment.preview.count <= 121)
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        let prompt = ComposerDocumentContent(runs: [.paste(.init(id: attachment.id, text: longWord))]).prompt
-        state.apply(try event("item/completed", item: .userMessage(id: "user", content: [.text(text: prompt, textElements: [])]), ordinal: 1))
-        state.apply(try event("item/started", item: .agentMessage(id: "answer", text: ""), ordinal: 2))
-        var memo = ConversationProjection.Memo()
-        let first = try #require(ConversationProjection.project(state, memo: &memo).messages.first?.attachments.first)
-        state.apply(try agentDelta("Hello"))
-        let second = try #require(ConversationProjection.project(state, memo: &memo).messages.first?.attachments.first)
-        #expect(first === second)
-    }
-
 }
 
 private struct PastedTextFixture: Decodable {
