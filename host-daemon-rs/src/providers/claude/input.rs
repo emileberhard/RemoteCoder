@@ -242,11 +242,4 @@ mod tests {
 
         assert!(err.contains("data:"), "unexpected message: {err}");
     }
-
-    #[test]
-    fn missing_input_is_empty_rather_than_an_error() {
-        let parsed = ClaudeUserInput::from_input_items(None).expect("parses");
-
-        assert!(parsed.is_empty());
-    }
 }

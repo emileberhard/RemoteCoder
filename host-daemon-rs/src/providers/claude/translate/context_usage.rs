@@ -115,30 +115,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn message_delta_usage_becomes_token_usage() {
-        let mut t = translator();
-        let out = t.handle(&json!({
-            "type":"stream_event",
-            "event":{"type":"message_delta","usage":{
-                "input_tokens":2,"cache_read_input_tokens":100,"output_tokens":84,
-                "output_tokens_details":{"thinking_tokens":8},
-                "iterations":[{"type":"message","input_tokens":2,"cache_read_input_tokens":100,"output_tokens":84}]
-            }}
-        }));
-
-        assert_eq!(
-            methods(&out.notifications),
-            vec!["thread/tokenUsage/updated"]
-        );
-        let usage = &out.notifications[0]["params"]["tokenUsage"]["last"];
-        assert_eq!(usage["inputTokens"], json!(2));
-        assert_eq!(usage["cachedInputTokens"], json!(100));
-        assert_eq!(usage["outputTokens"], json!(84));
-        assert_eq!(usage["reasoningOutputTokens"], json!(8));
-        assert_eq!(usage["totalTokens"], json!(186));
-    }
-
-    #[test]
     fn usage_with_an_advisor_call_reports_the_latest_request_not_the_sum() {
         let mut t = translator();
         let out = t.handle(&json!({

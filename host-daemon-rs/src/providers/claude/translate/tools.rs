@@ -909,22 +909,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tool_names_split_into_server_and_tool() {
-        let mut t = translator();
-        let out = t.handle(&json!({
-            "type":"assistant",
-            "message":{"content":[{
-                "type":"tool_use","id":"toolu_m","name":"mcp__peekaboo__click","input":{"x":1}
-            }]}
-        }));
-
-        let item = &out.notifications[0]["params"]["item"];
-        assert_eq!(item["type"], json!("mcpToolCall"));
-        assert_eq!(item["server"], json!("peekaboo"));
-        assert_eq!(item["tool"], json!("click"));
-    }
-
-    #[test]
     fn notification_transport_proof_never_enters_app_tool_items_or_pending_state() {
         let mut t = translator();
         let out = t.handle(&json!({

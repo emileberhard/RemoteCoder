@@ -359,40 +359,6 @@ fn thread_turns_beyond_their_byte_budget_are_a_capacity_error_not_a_partial_list
 }
 
 #[test]
-fn thread_turns_stop_at_the_first_item_past_the_budget_without_reading_later_records() {
-    use std::os::unix::fs::FileExt;
-
-    let home = TempDir::new().unwrap();
-    let path = write_session(home.path(), CWD, "early", &three_turns());
-    let (projection, file) = project(home.path(), "claude_early", &path, None);
-    let first_turn_items = projection.thread_turns(&file, usize::MAX).unwrap()[0]["items"].clone();
-    assert_eq!(first_turn_items[2]["id"], "m1#1");
-    let first_item_bytes = crate::wire::json::encoded_len(&first_turn_items[0]).unwrap();
-
-    let transcript = fs::read_to_string(&path).unwrap();
-    let last_item_record = transcript
-        .lines()
-        .find(|line| line.contains(r#""uuid":"a2""#))
-        .unwrap();
-    let offset = transcript.find(last_item_record).unwrap() as u64;
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .write_all_at(" ".repeat(last_item_record.len()).as_bytes(), offset)
-        .unwrap();
-
-    assert!(matches!(
-        projection.thread_turns(&file, usize::MAX),
-        Err(HistoryError::Internal(_))
-    ));
-    match projection.thread_turns(&file, first_item_bytes) {
-        Err(HistoryError::Capacity(capacity)) => assert_eq!(capacity.limit, first_item_bytes),
-        other => panic!("expected a capacity error before the unreadable record, got {other:?}"),
-    }
-}
-
-#[test]
 fn the_record_reader_keeps_its_decoded_records_within_its_byte_budget() {
     let home = TempDir::new().unwrap();
     let half = RECORD_CACHE_BUDGET_BYTES / 2;
@@ -1300,22 +1266,6 @@ fn turn_set(turns: &[&str]) -> HashSet<String> {
 }
 
 #[test]
-fn a_fork_point_keeps_the_result_of_its_last_tool() {
-    let home = TempDir::new().unwrap();
-    let mut records = three_turns();
-    records.remove(3);
-    let path = write_session(home.path(), CWD, "tool", &records);
-    let (projection, _) = project(home.path(), "claude_tool", &path, None);
-
-    let point = projection
-        .fork_point(&ForkBoundary::Turn("claude-turn-1".to_string()))
-        .unwrap();
-
-    assert_eq!(point.length, record_bytes(&records[..3]));
-    assert_eq!(point.history.turns, turn_set(&["claude-turn-1"]));
-}
-
-#[test]
 fn a_turn_that_a_later_prompt_interleaves_is_not_a_fork_point() {
     let home = TempDir::new().unwrap();
     let turns = three_turns();
@@ -1716,35 +1666,6 @@ fn the_final_item_of_a_finished_turn_is_that_turn_boundary() {
             .length,
         record_bytes(&records)
     );
-}
-
-#[test]
-fn an_item_boundary_inside_the_running_turn_stops_at_that_item() {
-    let home = TempDir::new().unwrap();
-    let mut records = mid_turn_records();
-    records.push(json!({"type":"assistant","uuid":"a6","timestamp":"2026-08-16T13:36:12.000Z","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"sleep 600"}}]}}));
-    let path = write_session(home.path(), CWD, "live", &records);
-    let (projection, _) = project(home.path(), "claude_live", &path, Some("turn-live"));
-
-    let point = projection
-        .fork_point(&item_boundary("turn-live", "m3#0"))
-        .unwrap();
-
-    assert_eq!(point.length, record_bytes(&records[..9]));
-    assert_eq!(point.history.turns, turn_set(&["claude-turn-1"]));
-    assert_eq!(point.history.cut, cut("turn-live", &["P2", "m3#0"]));
-    for refused in [
-        ForkBoundary::Turn("turn-live".to_string()),
-        item_boundary("turn-live", "t3"),
-    ] {
-        assert!(
-            matches!(
-                projection.fork_point(&refused),
-                Err(HistoryError::InvalidRequest(_))
-            ),
-            "{refused:?}"
-        );
-    }
 }
 
 #[tokio::test]

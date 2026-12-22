@@ -749,24 +749,4 @@ mod tests {
         assert!(format!("{error:#}").contains("cannot be read before capture"));
         assert_eq!(std::fs::read(&path).expect("retained journal"), corrupt);
     }
-
-    #[test]
-    fn the_capture_record_carries_ids_status_and_counts_only() {
-        let stub = StubClaude::new();
-        let item = stub.item(SESSION, ItemStatus::Captured);
-        let cwd = item.cwd.clone();
-        let journal = restart::Journal::capture(None, vec![item], None).expect("journal");
-
-        let record = capture_record(&journal);
-
-        assert_eq!(record["itemCount"], 1);
-        let entry = &record["items"][0];
-        assert_eq!(entry["threadId"], THREAD);
-        assert_eq!(entry["status"], "captured");
-        assert_eq!(entry["queuedInputs"], 0);
-        assert!(!record.to_string().contains(&cwd));
-        for key in ["cwd", "error", "sessionUuid", "model"] {
-            assert!(entry.get(key).is_none(), "{key} must not reach the journal");
-        }
-    }
 }

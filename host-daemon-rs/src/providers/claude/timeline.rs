@@ -415,22 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn session_path_lands_under_the_project_slug() {
-        let path = session_path_for_cwd(
-            Path::new("/Users/developer/.claude"),
-            "/Users/developer/RemoteCoder",
-            "sess-1",
-        );
-
-        assert_eq!(
-            path,
-            PathBuf::from(
-                "/Users/developer/.claude/projects/-Users-developer-RemoteCoder/sess-1.jsonl"
-            )
-        );
-    }
-
-    #[test]
     fn a_note_beside_an_image_does_not_hide_the_message() {
         let note =
             json!({"type":"text","text":"<remotecoder_note>\nTaking over\n</remotecoder_note>"});

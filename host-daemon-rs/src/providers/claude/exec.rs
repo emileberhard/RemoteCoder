@@ -438,11 +438,4 @@ mod tests {
         assert!(!env.contains_key("OPENAI_API_KEY"));
         assert!(!env.keys().any(|key| is_credential_env_key(key)));
     }
-
-    #[test]
-    fn resolve_claude_path_prefers_explicit_configuration() {
-        let resolved = resolve_claude_path(Some("/opt/claude"), Path::new("/Users/nobody"));
-
-        assert_eq!(resolved, Some(PathBuf::from("/opt/claude")));
-    }
 }

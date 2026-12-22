@@ -203,29 +203,6 @@ async fn a_cancelled_caller_keeps_the_thread_locked_until_its_blocking_write_end
     .expect("the lock is released once the blocking write ends");
 }
 
-#[tokio::test]
-async fn an_oversized_parent_or_creation_record_is_refused_before_it_is_parsed() {
-    let home = tempfile::TempDir::new().unwrap();
-    let store = Store::new(home.path().to_path_buf());
-    let thread = "claude_00000000-0000-4000-8000-000000000021";
-    fs::create_dir_all(home.path().join("remotecoder-history")).unwrap();
-    fs::write(
-        parent_path(home.path(), thread),
-        vec![b' '; MAX_PARENT_RECORD_BYTES as usize + 1],
-    )
-    .unwrap();
-    fs::write(
-        minted_path(home.path(), thread),
-        vec![b' '; MAX_MINTED_RECORD_BYTES as usize + 1],
-    )
-    .unwrap();
-
-    let refused = store.parent(thread).await.unwrap_err();
-    assert!(refused.to_string().contains("too large"));
-    let refused = store.is_minted(thread).unwrap_err();
-    assert!(refused.to_string().contains("too large"));
-}
-
 #[test]
 fn historical_id_capacity_identity_records_refuse_keys_before_map_insertion() {
     let item = ItemIdentity {

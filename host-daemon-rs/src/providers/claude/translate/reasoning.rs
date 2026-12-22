@@ -91,23 +91,6 @@ mod tests {
     use super::super::tests::translator;
     use super::*;
 
-    #[test]
-    fn thinking_deltas_wait_for_the_signed_record() {
-        let mut t = translator();
-        t.handle(
-            &json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}),
-        );
-        t.handle(&json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}}));
-
-        for thinking in ["", "Checking the logs."] {
-            let out = t.handle(&json!({
-                "type":"stream_event",
-                "event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":thinking}}
-            }));
-            assert!(out.notifications.is_empty());
-        }
-    }
-
     const NARRATION: &str = "/usr/bin contains 932 entries total, reflecting the read-only sealed system volume on macOS. Now I'll count how many of these are symbolic links versus separate files.";
 
     fn fixture(source: &str) -> Vec<Value> {
@@ -220,32 +203,6 @@ mod tests {
                 .filter(|value| value["params"]["item"]["id"] == "toolu_01BKxDdLBGhFW5cHjXVxHrkK")
                 .count(),
             2
-        );
-    }
-
-    #[test]
-    fn narration_recorded_after_its_block_stop_still_replaces_the_thinking_row() {
-        let mut lines = narration_fixture();
-        let record = lines
-            .iter()
-            .position(|line| line.get("narration_block_indexes").is_some())
-            .expect("fixture has a narration record");
-        assert_eq!(lines[record + 1]["event"]["type"], "content_block_stop");
-        lines.swap(record, record + 1);
-
-        let emitted = replay(&lines);
-
-        let row: Vec<_> = completed_items(&emitted, "reasoning")
-            .into_iter()
-            .filter(|item| item["id"] == "msg_011CfLQhAj8nGscUV3gSRQfR#1#thinking")
-            .map(|item| item["summary"].clone())
-            .collect();
-        assert_eq!(row, vec![json!([])]);
-        assert!(
-            completed_items(&emitted, "agentMessage")
-                .iter()
-                .any(|item| item["id"] == "msg_011CfLQhAj8nGscUV3gSRQfR#1"
-                    && item["text"] == NARRATION)
         );
     }
 

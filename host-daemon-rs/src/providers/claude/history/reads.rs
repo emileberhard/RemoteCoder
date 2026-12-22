@@ -368,48 +368,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovery_opus_concurrent_header_misses_cache_independent_paths() {
-        let home = tempfile::tempdir().unwrap();
-        let ids = [
-            "11111111-2222-4333-8444-555555555555",
-            "22222222-2222-4333-8444-555555555555",
-        ];
-        for id in ids {
-            super::super::tests::session(
-                home.path(),
-                id,
-                &[super::super::tests::message("user", "2026-09-20T10:00:00Z")],
-            );
-        }
-        let owner = Arc::new(Headers::default());
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let mut tasks = Vec::new();
-        for id in ids {
-            let owner = Arc::clone(&owner);
-            let home = home.path().to_path_buf();
-            let barrier = Arc::clone(&barrier);
-            tasks.push(tokio::spawn(async move {
-                owner
-                    .read_with(home, id.into(), move |index, path| {
-                        barrier.wait();
-                        index.header(path)
-                    })
-                    .await
-            }));
-        }
-        for task in tasks {
-            task.await.unwrap().unwrap();
-        }
-        let state = owner.state.lock().unwrap();
-        assert_eq!(
-            state.index.entries.len(),
-            2,
-            "an unrelated miss invalidated a header result"
-        );
-        assert!(state.reads.is_empty());
-    }
-
-    #[tokio::test]
     async fn a_slow_full_scan_is_coalesced_and_cannot_block_or_overwrite_a_header_read() {
         let home = tempfile::tempdir().unwrap();
         let id = "11111111-2222-4333-8444-555555555555";

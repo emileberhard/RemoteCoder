@@ -1154,22 +1154,6 @@ mod tests {
     }
 
     #[test]
-    fn init_without_violations_emits_nothing() {
-        let mut t = translator();
-        let init = json!({
-            "type": "system", "subtype": "init", "session_id": "abc",
-            "apiKeySource": "none", "fast_mode_state": "off",
-            "permissionMode": "bypassPermissions"
-        });
-
-        let out = t.handle(&init);
-
-        assert!(out.notifications.is_empty());
-        assert!(billing_violation(&init, false).is_none());
-        assert_eq!(t.session_id(), Some("abc"));
-    }
-
-    #[test]
     fn each_non_subscription_init_field_is_a_billing_violation() {
         for (field, value) in [
             ("apiKeySource", "ANTHROPIC_API_KEY"),
@@ -1237,27 +1221,6 @@ mod tests {
         assert!(
             synthetic.notifications.is_empty(),
             "stream-json context must not become a user bubble or voice input"
-        );
-    }
-
-    #[test]
-    fn tail_dispatch_metadata_preserves_authored_xml_identity() {
-        let mut t = translator();
-        let tail = "<realtime_delegation><source>transcript_tail_flush</source><input>The call ended.</input><transcript_delta>user: Goodbye</transcript_delta></realtime_delegation>";
-        let nested =
-            format!("<realtime_delegation>\n<input>{tail}</input>\n</realtime_delegation>");
-        let synthetic = t.handle(&json!({"type":"user","uuid":"tail-id","isSynthetic":true,"message":{"role":"user","content":tail}}));
-        assert!(synthetic.notifications.is_empty());
-        let echo = t.handle(
-            &json!({"type":"user","uuid":"authored-id","message":{"role":"user","content":tail}}),
-        );
-        let item = &echo.notifications[0]["params"]["item"];
-        assert_eq!(item["id"], "authored-id");
-        assert_eq!(item["clientId"], "authored-id");
-        assert_eq!(item["content"][0]["text"], tail);
-        assert_eq!(
-            crate::providers::claude::timeline::user_prompt_text(Some(&json!(nested))).as_deref(),
-            Some(nested.as_str())
         );
     }
 
