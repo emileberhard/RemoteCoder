@@ -6,44 +6,6 @@ import Testing
 struct GatewayBusyRulesTests {
     private typealias Fixture = ActiveTurnsFixture
 
-    @Test func aRetiredSessionCarriesEveryExactJobItHeld() {
-        let session = GatewayBusySession(
-            sessionID: Fixture.codexThread,
-            activeJobID: "gw-a-2",
-            processingJobIDs: ["gw-a-1", "gw-a-2"]
-        )
-        #expect(
-            TurnRegistry.decide(
-                session,
-                snapshot: Fixture.snapshot(),
-                missingSince: Fixture.observed,
-                observedAt: Fixture.confirmed
-            ) == .retire(jobIDs: ["gw-a-1", "gw-a-2"], clearsActiveTurn: true)
-        )
-    }
-
-    @Test func aMissingTurnIsConfirmedOnlyAcrossTheWholeWindow() {
-        #expect(TurnRegistry.missingObservation(since: nil, at: Fixture.observed) == .pending(since: Fixture.observed))
-        #expect(
-            TurnRegistry.missingObservation(since: Fixture.observed, at: Fixture.confirmed.addingTimeInterval(-0.001))
-                == .pending(since: Fixture.observed)
-        )
-        #expect(TurnRegistry.missingObservation(since: Fixture.observed, at: Fixture.confirmed) == .confirmed)
-    }
-
-    @Test func tombstonesAreTurnExactAndBoundedPerThread() {
-        var tombstones = CompletedTurnTombstones(limitPerThread: 2)
-        tombstones.record(threadID: "a", normalizedTurnID: "1")
-        tombstones.record(threadID: "a", normalizedTurnID: "1")
-        tombstones.record(threadID: "a", normalizedTurnID: "2")
-        #expect(tombstones.contains(threadID: "a", normalizedTurnID: "1"))
-        #expect(!tombstones.contains(threadID: "b", normalizedTurnID: "1"))
-
-        tombstones.record(threadID: "a", normalizedTurnID: "3")
-        #expect(!tombstones.contains(threadID: "a", normalizedTurnID: "1"))
-        #expect(tombstones.contains(threadID: "a", normalizedTurnID: "3"))
-    }
-
     @Test func jobIDsRoundTripBackToTheirTurn() {
         let thread = Fixture.codexThread
         let job = GatewayNotificationRouting.jobID(threadID: thread, turnID: "turn-4")
