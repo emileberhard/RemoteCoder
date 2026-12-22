@@ -71,7 +71,9 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
             withTransaction(instant) { kept.beginVisit(to: next, insets: insets) }
         }
         pages.insert(page, at: 0)
-        if let current, current !== page { fadeOut(current) }
+        if let current {
+            if current === page { crossfade?.stay() } else { fadeOut(current) }
+        }
         pages.removeAll { $0 !== page && !$0.isReturnable }
         pages.removeLast(max(0, pages.count - 1 - TranscriptPagerLimits.keptPages))
         if page.host.parent == nil { embed(page.host) }

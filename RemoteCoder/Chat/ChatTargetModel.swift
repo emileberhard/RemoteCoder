@@ -102,6 +102,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     /// that started it — so the model owns the handles and cancels them when its
     /// host is removed or reconfigured.
     @ObservationIgnored private let ownedTasks = OwnedTasks<OwnedTask>()
+    @ObservationIgnored private var launchReadThreadID: String?
     /// Supersedes pending workspace navigation when another conversation opens.
     @ObservationIgnored var onConversationNavigation: (@MainActor () -> Void)?
     @ObservationIgnored var onGatewayReconnect: (@MainActor () -> Void)?
@@ -1304,7 +1305,13 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         renderedMessages.ensureRendered(snapshot.messages)
     }
 
+    func finishLaunchRead(of threadID: String) -> Bool {
+        defer { launchReadThreadID = nil }
+        return launchReadThreadID == threadID
+    }
+
     func readLaunchConversation(_ thread: ConversationHeader) {
+        launchReadThreadID = thread.id
         ownedTasks.startConcurrent(.launchOpening) { [conversations, historyService] in
             async let stored = historyService.cachedConversation(header: thread)
             let session = await conversations.session(threadID: thread.id)

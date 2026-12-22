@@ -1442,6 +1442,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             }
             #endif
             let id = await self.target.sessionIndex.conversationID(for: thread.id) ?? ChatMessage.deterministicID(for: thread.id)
+            let opensAtLaunch = self.target.finishLaunchRead(of: thread.id)
             let previous = await self.target.conversationWarmer.prepareOpening(threadID: thread.id)
             guard !Task.isCancelled, self.isCurrentResumeLoad(loadID, threadID: thread.id) else { return .superseded }
             let session = await self.conversations.session(conversationID: id, threadID: thread.id)
@@ -1449,12 +1450,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             if previous !== session { self.target.conversationWarmer.invalidate(thread.id) }
             await self.adopt(session)
             guard self.isCurrentResumeLoad(loadID, threadID: thread.id) else { return .superseded }
-            return await self.loadResumeConversation(thread, session: session, previousOwner: previous,
+            return await self.loadResumeConversation(thread, session: session, retained: previous === session && !opensAtLaunch,
                 loadID: loadID, settingsRevision: settingsRevision, opening: opening, revisiting: revisiting)
         }
     }
 
-    private func loadResumeConversation(_ thread: ConversationHeader, session: ConversationSession, previousOwner: ConversationSession?,
+    private func loadResumeConversation(_ thread: ConversationHeader, session: ConversationSession, retained: Bool,
                                         loadID: UUID, settingsRevision: UInt64, opening: ConversationSearchOpening?, revisiting: Bool) async -> ResumeOutcome {
         let operation = AppPerformanceDiagnostics.shared.beginHistory(.opening, threadID: thread.id)
         async let settings = restoreConversationSettings(thread, loadID: loadID, revision: settingsRevision)
@@ -1463,7 +1464,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             try await session.restore()
             await publish(await session.snapshot())
             try checkResumeLoad(loadID, threadID: thread.id)
-            let location = try await loadOpeningHistory(thread, session: session, retained: previousOwner === session,
+            let location = try await loadOpeningHistory(thread, session: session, retained: retained,
                 loadID: loadID, opening: opening, revisiting: revisiting)
             if let location {
                 try await revealLocatedHistory(location, findTerm: opening?.findTerm, session: session, loadID: loadID)
@@ -1507,7 +1508,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                                     revisiting: Bool) async throws -> ConversationSearchLocation? {
         if !revisiting {
             let stored = await session.beginHistoryRead()
-            if !(retained && stored.base != nil), let cached = await historyService.cachedConversation(header: thread) {
+            let holdsLatest = stored.base.map { $0.isLoaded && $0.newer == nil } ?? false
+            if !holdsLatest, let cached = await historyService.cachedConversation(header: thread) {
                 try checkResumeLoad(loadID, threadID: thread.id)
                 await applyConversationSnapshot(cached, read: stored, from: session, source: "disk")
             }

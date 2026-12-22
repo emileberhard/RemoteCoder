@@ -128,7 +128,7 @@ struct ViewedImageStrip: View {
                 if let key = references[index] { loaded[key] = preview }
             }
             thumbnails = loaded
-            completed = references
+            if loaded.count == Set(references).count { completed = references }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
