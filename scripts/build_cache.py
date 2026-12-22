@@ -24,7 +24,6 @@ from build_support import (
 
 ADMISSION_RECLAMATION_SECONDS = 20
 MAINTENANCE_RECLAMATION_SECONDS = 300
-CACHE_INVENTORY_SECONDS = 600
 
 
 @dataclass(frozen=True)
@@ -371,7 +370,7 @@ def cache_inventory(root: Path) -> CacheInventory:
     try:
         measured = subprocess.run(
             ["du", "-kx", "-d", "4", str(root)], capture_output=True,
-            timeout=CACHE_INVENTORY_SECONDS, check=True,
+            timeout=120, check=True,
         )
         output = measured.stdout
     except subprocess.TimeoutExpired as failure:
