@@ -21,6 +21,7 @@ final class PerfMeter {
         let longestBlockMs: Double
         let frames: Int
         let hitchMs: Double
+        let fingerGapMs: Double?
         let views: Int
         let layers: Int
         let footprintMB: Double
@@ -50,6 +51,7 @@ final class PerfMeter {
     private let processUsage: ProcessUsageCall
     private let loop = PerfMainLoop()
     private var frameLink: UIUpdateLink?
+    private var fingerGap: UInt64?
     private let signposter = OSSignposter(subsystem: "RemoteCoder", category: .pointsOfInterest)
     private let window: () -> UIWindow?
 
@@ -71,6 +73,8 @@ final class PerfMeter {
     }
 
     func markCommitted() { loop.stampNow() }
+
+    func followedFinger(longestGap: UInt64) { fingerGap = longestGap }
 
     private func watchFrames() {
         guard frameLink == nil, let scene = window()?.windowScene else { return }
@@ -96,6 +100,7 @@ final class PerfMeter {
                  act: () async throws -> Void) async throws -> Sample {
         watchFrames()
         _ = await loop.quiet(for: .milliseconds(300), limit: .seconds(4))
+        fingerGap = nil
         let before = try reading()
         return try await sample(step, detail: detail, from: before, startedAt: loop.reset(), quiet: quiet, limit: limit, act: act)
     }
@@ -120,7 +125,7 @@ final class PerfMeter {
             processMegaInstructions: Double(after.processInstructions - before.processInstructions) / 1e6,
             processMs: Self.milliseconds(after.processNanoseconds - before.processNanoseconds),
             longestBlockMs: Self.milliseconds(blocks.max() ?? 0),
-            frames: loop.frames, hitchMs: Self.milliseconds(loop.lateNanoseconds),
+            frames: loop.frames, hitchMs: Self.milliseconds(loop.lateNanoseconds), fingerGapMs: fingerGap.map(Self.milliseconds),
             views: tree.views, layers: tree.layers,
             footprintMB: ProcessMetrics.megabytes(ProcessMetrics.footprint()) ?? 0,
             thermal: ProcessInfo.processInfo.thermalState.rawValue, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
