@@ -616,6 +616,9 @@ unknown-evidence protection. Unreadable, invalid, leased or incompletely
 inventoried caches remain protected. Under pressure, completed Xcode Products
 also become candidates after the two-hour compiler window when their source
 record proves an unmodified commit still available in the owning repository.
+SwiftPM `out/Products` follows the same rule. The rest of `out/` is compiler
+output, and the Codex fork-check target retires whole profile directories,
+linked binaries included.
 The same leases and open-file checks apply. Missing or modified source proof
 keeps Products protected; receipts, logs and source identity retain their
 48-hour evidence policy. Installed, current and previous release artifacts,
