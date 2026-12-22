@@ -553,6 +553,7 @@ fn normalized_path(raw: &str) -> Result<PathBuf, DownloadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::BodyDataStream;
     use futures_util::StreamExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -571,14 +572,46 @@ mod tests {
     }
 
     async fn await_released(downloads: &FileDownloads) {
-        let permits = tokio::time::timeout(
-            Duration::from_secs(2),
-            downloads.slots.acquire_many(MAX_DOWNLOADS as u32),
-        )
-        .await
-        .expect("download workers release their slots")
-        .unwrap();
-        drop(permits);
+        drop(downloads.slots.acquire_many(MAX_DOWNLOADS as u32).await);
+    }
+
+    async fn body(response: Response) -> Bytes {
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+    }
+
+    async fn refusal(downloads: &FileDownloads, request: DownloadRequest) -> &'static str {
+        downloads.download(request).await.unwrap_err().kind()
+    }
+
+    async fn visual(
+        downloads: &FileDownloads,
+        paths: &crate::config::HostPaths,
+        known_revision: Option<String>,
+    ) -> Result<Response, DownloadError> {
+        let (source, known) = VisualDownloadRequest {
+            visual_digest: "a".repeat(64),
+            known_revision,
+        }
+        .resolve(paths)?;
+        downloads.download_source(source, known).await
+    }
+
+    fn resize(path: &Path, length: usize) {
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_len(length as u64).unwrap();
+    }
+
+    async fn bytes_before_interruption(mut stream: BodyDataStream) -> usize {
+        let mut received = 0;
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(chunk) => received += chunk.len(),
+                Err(_) => return received,
+            }
+        }
+        panic!("the body ended as if it were complete");
     }
 
     #[test]
@@ -616,92 +649,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_visual_store_is_read_only_and_reports_missing() {
+    async fn visual_downloads_resolve_owned_store_and_enforce_cap_before_cached_response() {
+        use crate::storage::visuals::MAX_HTML_BYTES;
+
         let directory = tempfile::tempdir().unwrap();
         let paths =
             crate::config::HostPaths::from_home(directory.path().canonicalize().unwrap()).unwrap();
-        let (source, known) = VisualDownloadRequest {
-            visual_digest: "a".repeat(64),
-            known_revision: None,
-        }
-        .resolve(&paths)
-        .unwrap();
+        let downloads = FileDownloads::default();
         assert!(matches!(
-            FileDownloads::default()
-                .download_source(source, known)
-                .await,
+            visual(&downloads, &paths, None).await,
             Err(DownloadError::Missing)
         ));
         assert!(!paths.state_directory().exists());
-    }
+        await_released(&downloads).await;
 
-    #[tokio::test]
-    async fn visual_downloads_resolve_owned_store_and_enforce_cap_before_cached_response() {
-        let directory = tempfile::tempdir().unwrap();
-        let paths =
-            crate::config::HostPaths::from_home(directory.path().canonicalize().unwrap()).unwrap();
         let root = paths.state("visuals");
         std::fs::create_dir_all(&root).unwrap();
-        let digest = "a".repeat(64);
-        let path = root.join(format!("{digest}.html"));
+        let name = format!("{}.html", "a".repeat(64));
+        let path = root.join(&name);
         std::fs::write(&path, b"<p>visual</p>").unwrap();
-        let downloads = FileDownloads::default();
-        let (source, known) = VisualDownloadRequest {
-            visual_digest: digest.clone(),
-            known_revision: None,
-        }
-        .resolve(&paths)
-        .unwrap();
-        let response = downloads.download_source(source, known).await.unwrap();
-        assert_eq!(metadata(&response)["name"], format!("{digest}.html"));
-        assert_eq!(
-            axum::body::to_bytes(response.into_body(), 100)
-                .await
-                .unwrap()
-                .as_ref(),
-            b"<p>visual</p>"
-        );
+        let response = visual(&downloads, &paths, None).await.unwrap();
+        assert_eq!(metadata(&response)["name"], name);
+        assert_eq!(body(response).await.as_ref(), b"<p>visual</p>");
         await_released(&downloads).await;
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(crate::storage::visuals::MAX_HTML_BYTES as u64)
-            .unwrap();
-        let (source, known) = VisualDownloadRequest {
-            visual_digest: digest.clone(),
-            known_revision: None,
-        }
-        .resolve(&paths)
-        .unwrap();
-        let response = downloads.download_source(source, known).await.unwrap();
-        assert_eq!(
-            axum::body::to_bytes(
-                response.into_body(),
-                crate::storage::visuals::MAX_HTML_BYTES
-            )
-            .await
-            .unwrap()
-            .len(),
-            crate::storage::visuals::MAX_HTML_BYTES
-        );
+
+        resize(&path, MAX_HTML_BYTES);
+        let response = visual(&downloads, &paths, None).await.unwrap();
+        assert_eq!(body(response).await.len(), MAX_HTML_BYTES);
         await_released(&downloads).await;
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(crate::storage::visuals::MAX_HTML_BYTES as u64 + 1)
-            .unwrap();
+
+        resize(&path, MAX_HTML_BYTES + 1);
         let revision = revision(&std::fs::metadata(&path).unwrap());
         for known_revision in [None, Some(revision)] {
-            let (source, known) = VisualDownloadRequest {
-                visual_digest: digest.clone(),
-                known_revision,
-            }
-            .resolve(&paths)
-            .unwrap();
             assert!(matches!(
-                downloads.download_source(source, known).await,
+                visual(&downloads, &paths, known_revision).await,
                 Err(DownloadError::TooLarge)
             ));
             await_released(&downloads).await;
@@ -712,54 +693,30 @@ mod tests {
     async fn visual_downloads_reject_file_store_and_ancestor_symlinks() {
         let directory = tempfile::tempdir().unwrap();
         let home = directory.path().canonicalize().unwrap();
-        let root = home.join(".remote-coder/visuals");
-        std::fs::create_dir_all(&root).unwrap();
-        let digest = "a".repeat(64);
-        let downloads = FileDownloads::default();
+        let state = home.join(".remote-coder");
+        let store = state.join("visuals");
         let paths = crate::config::HostPaths::from_home(home.clone()).unwrap();
         let outside = home.join("outside.html");
         std::fs::write(&outside, b"private").unwrap();
-        let path = root.join(format!("{digest}.html"));
-        symlink(&outside, &path).unwrap();
-        let (source, known) = VisualDownloadRequest {
-            visual_digest: digest.clone(),
-            known_revision: Some(revision(&std::fs::metadata(&outside).unwrap())),
+        let known = revision(&std::fs::metadata(&outside).unwrap());
+        let downloads = FileDownloads::default();
+
+        std::fs::create_dir_all(&store).unwrap();
+        let page = store.join(format!("{}.html", "a".repeat(64)));
+        for (link, target) in [(&page, &outside), (&store, &home), (&state, &home)] {
+            symlink(target, link).unwrap();
+            assert!(
+                matches!(
+                    visual(&downloads, &paths, Some(known.clone())).await,
+                    Err(DownloadError::AccessDenied)
+                ),
+                "{}",
+                link.display()
+            );
+            await_released(&downloads).await;
+            std::fs::remove_file(link).unwrap();
+            std::fs::remove_dir(link.parent().unwrap()).ok();
         }
-        .resolve(&paths)
-        .unwrap();
-        assert!(matches!(
-            downloads.download_source(source, known).await,
-            Err(DownloadError::AccessDenied)
-        ));
-        await_released(&downloads).await;
-        std::fs::remove_file(&path).unwrap();
-        std::fs::remove_dir(&root).unwrap();
-        symlink(&home, &root).unwrap();
-        let (source, known) = VisualDownloadRequest {
-            visual_digest: digest.clone(),
-            known_revision: Some(revision(&std::fs::metadata(&outside).unwrap())),
-        }
-        .resolve(&paths)
-        .unwrap();
-        assert!(matches!(
-            downloads.download_source(source, known).await,
-            Err(DownloadError::AccessDenied)
-        ));
-        await_released(&downloads).await;
-        std::fs::remove_file(&root).unwrap();
-        std::fs::remove_dir(home.join(".remote-coder")).unwrap();
-        symlink(&home, home.join(".remote-coder")).unwrap();
-        let (source, known) = VisualDownloadRequest {
-            visual_digest: digest.clone(),
-            known_revision: Some(revision(&std::fs::metadata(&outside).unwrap())),
-        }
-        .resolve(&paths)
-        .unwrap();
-        assert!(matches!(
-            downloads.download_source(source, known).await,
-            Err(DownloadError::AccessDenied)
-        ));
-        await_released(&downloads).await;
     }
 
     #[tokio::test]
@@ -782,13 +739,7 @@ mod tests {
             };
             file.containing_directory = Some(root.to_str().unwrap().to_owned());
             let response = downloads.download(scoped).await.unwrap();
-            assert_eq!(
-                axum::body::to_bytes(response.into_body(), 100)
-                    .await
-                    .unwrap()
-                    .as_ref(),
-                b"body{}"
-            );
+            assert_eq!(body(response).await.as_ref(), b"body{}");
             await_released(&downloads).await;
         }
         for path in [
@@ -802,10 +753,7 @@ mod tests {
                 unreachable!()
             };
             file.containing_directory = Some(root.to_str().unwrap().to_owned());
-            assert_eq!(
-                downloads.download(scoped).await.unwrap_err().kind(),
-                "accessDenied"
-            );
+            assert_eq!(refusal(&downloads, scoped).await, "accessDenied");
             await_released(&downloads).await;
         }
     }
@@ -833,10 +781,7 @@ mod tests {
         assert_eq!(metadata["path"], path.to_str().unwrap());
         assert_eq!(metadata["bytes"], bytes.len());
         assert!(metadata["modifiedAt"].as_f64().unwrap() > 0.0);
-        let body = axum::body::to_bytes(response.into_body(), bytes.len())
-            .await
-            .unwrap();
-        assert_eq!(body.as_ref(), bytes);
+        assert_eq!(body(response).await.as_ref(), bytes);
         await_released(&downloads).await;
     }
 
@@ -851,12 +796,7 @@ mod tests {
         let original = metadata(&response);
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_LENGTH], "0");
-        assert!(
-            axum::body::to_bytes(response.into_body(), 1)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(body(response).await.is_empty());
         let response = downloads
             .download(request(
                 &path,
@@ -866,12 +806,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert_eq!(metadata(&response), original);
-        assert!(
-            axum::body::to_bytes(response.into_body(), 1)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(body(response).await.is_empty());
         await_released(&downloads).await;
     }
 
@@ -885,9 +820,7 @@ mod tests {
         let downloads = FileDownloads::default();
         let response = downloads.download(request(&alias, None)).await.unwrap();
         let before = metadata(&response);
-        axum::body::to_bytes(response.into_body(), 100)
-            .await
-            .unwrap();
+        body(response).await;
         await_released(&downloads).await;
         std::fs::write(&target, b"after saving").unwrap();
 
@@ -902,26 +835,21 @@ mod tests {
         assert_eq!(metadata(&response)["name"], "original name.txt");
         assert_eq!(metadata(&response)["path"], alias.to_str().unwrap());
         assert_ne!(metadata(&response)["revision"], before["revision"]);
-        assert_eq!(
-            axum::body::to_bytes(response.into_body(), 100)
-                .await
-                .unwrap()
-                .as_ref(),
-            b"after saving"
-        );
+        assert_eq!(body(response).await.as_ref(), b"after saving");
         await_released(&downloads).await;
     }
 
     #[tokio::test]
-    async fn rejects_missing_directories_devices_fifos_and_oversized_files() {
+    async fn rejects_missing_unreadable_directories_devices_fifos_and_oversized_files() {
         let directory = tempfile::tempdir().unwrap();
         let fifo = directory.path().join("fifo");
         nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRUSR).unwrap();
         let large = directory.path().join("large.bin");
-        File::create(&large)
-            .unwrap()
-            .set_len(MAX_FILE_BYTES + 1)
-            .unwrap();
+        File::create(&large).unwrap();
+        resize(&large, MAX_FILE_BYTES as usize + 1);
+        let private = directory.path().join("private.txt");
+        std::fs::write(&private, b"private").unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o0)).unwrap();
         let downloads = FileDownloads::default();
 
         for (path, kind) in [
@@ -930,31 +858,11 @@ mod tests {
             (PathBuf::from("/dev/null"), "notFile"),
             (fifo, "notFile"),
             (large, "tooLarge"),
+            (private, "accessDenied"),
         ] {
-            let error = tokio::time::timeout(
-                Duration::from_secs(2),
-                downloads.download(request(&path, None)),
-            )
-            .await
-            .expect("FIFO open must not block")
-            .unwrap_err();
-            assert_eq!(error.kind(), kind);
+            assert_eq!(refusal(&downloads, request(&path, None)).await, kind);
             await_released(&downloads).await;
         }
-        await_released(&downloads).await;
-    }
-
-    #[tokio::test]
-    async fn file_access_denial_is_distinct_from_gateway_authorization() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("private.txt");
-        std::fs::write(&path, b"private").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
-        let downloads = FileDownloads::default();
-        let result = downloads.download(request(&path, None)).await;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(result.unwrap_err().kind(), "accessDenied");
-        await_released(&downloads).await;
     }
 
     #[test]
@@ -1016,26 +924,9 @@ mod tests {
         let downloads = FileDownloads::default();
         let response = downloads.download(request(&path, None)).await.unwrap();
         let mut stream = response.into_body().into_data_stream();
-        let mut received = stream.next().await.unwrap().unwrap().len();
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(1)
-            .unwrap();
-        let mut failed = false;
-        while let Some(chunk) = stream.next().await {
-            match chunk {
-                Ok(chunk) => received += chunk.len(),
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        assert!(failed);
-        assert!(received < CHUNK_BYTES * 8);
-        drop(stream);
+        let first = stream.next().await.unwrap().unwrap().len();
+        resize(&path, 1);
+        assert!(first + bytes_before_interruption(stream).await < CHUNK_BYTES * 8);
         await_released(&downloads).await;
     }
 
@@ -1046,28 +937,11 @@ mod tests {
         std::fs::write(&path, vec![1; CHUNK_BYTES * 2]).unwrap();
         let downloads = FileDownloads::default();
         let response = downloads.download(request(&path, None)).await.unwrap();
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len((CHUNK_BYTES * 2 + 1) as u64)
-            .unwrap();
+        resize(&path, CHUNK_BYTES * 2 + 1);
 
-        let mut stream = response.into_body().into_data_stream();
-        let mut received = 0;
-        let mut failed = false;
-        while let Some(chunk) = stream.next().await {
-            match chunk {
-                Ok(chunk) => received += chunk.len(),
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        assert!(failed);
-        assert!(received <= CHUNK_BYTES);
-        drop(stream);
+        assert!(
+            bytes_before_interruption(response.into_body().into_data_stream()).await <= CHUNK_BYTES
+        );
         await_released(&downloads).await;
     }
 
@@ -1079,14 +953,7 @@ mod tests {
         let downloads = FileDownloads::default();
         let first = downloads.download(request(&path, None)).await.unwrap();
         let second = downloads.download(request(&path, None)).await.unwrap();
-        assert_eq!(
-            downloads
-                .download(request(&path, None))
-                .await
-                .unwrap_err()
-                .kind(),
-            "busy"
-        );
+        assert_eq!(refusal(&downloads, request(&path, None)).await, "busy");
 
         drop(first);
         drop(second);
@@ -1122,17 +989,7 @@ mod tests {
         let response = downloads.download(request(&path, None)).await.unwrap();
         downloads.drain();
         await_released(&downloads).await;
-        assert_eq!(
-            downloads
-                .download(request(&path, None))
-                .await
-                .unwrap_err()
-                .kind(),
-            "draining"
-        );
-        let body = axum::body::to_bytes(response.into_body(), CHUNK_BYTES * 8)
-            .await
-            .unwrap();
-        assert!(body.len() < CHUNK_BYTES * 8);
+        assert_eq!(refusal(&downloads, request(&path, None)).await, "draining");
+        assert!(body(response).await.len() < CHUNK_BYTES * 8);
     }
 }

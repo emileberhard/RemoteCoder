@@ -162,28 +162,6 @@ fn prune_oldest(dir: &std::path::Path, keep: usize) {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn events_land_in_the_session_file() {
-        let dir = tempfile::tempdir().expect("isolated voice log");
-        let log = VoiceLog::open_in(dir.path().to_owned(), "thread-abc").expect("log opens");
-        let path = log.path.clone();
-
-        log.event("session/start", json!({"model": "claude-fable-5"}));
-        log.event("transcript", json!({"role": "user", "text": "hej"}));
-        log.drain(Duration::from_secs(60)).await;
-
-        let content = std::fs::read_to_string(&path).expect("flushed session file");
-        let lines: Vec<Value> = content
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("valid json"))
-            .collect();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0]["event"], "session/start");
-        assert_eq!(lines[0]["model"], "claude-fable-5");
-        assert!(lines[0]["ts"].as_f64().expect("ts") > 0.0);
-        assert_eq!(lines[1]["event"], "transcript");
-    }
-
     #[test]
     fn prune_keeps_the_newest_files() {
         let dir = tempfile::tempdir().expect("isolated voice logs");
@@ -221,6 +199,8 @@ mod tests {
         assert_eq!(lines.len(), QUEUE_CAPACITY + 1);
         assert_eq!(lines[0]["event"], "log_drop");
         assert_eq!(lines[0]["dropped"], json!(5));
+        assert_eq!(lines[1]["event"], "transcript");
         assert_eq!(lines[1]["index"], json!(0));
+        assert!(lines[1]["ts"].as_f64().expect("ts") > 0.0);
     }
 }

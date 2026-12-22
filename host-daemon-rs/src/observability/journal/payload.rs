@@ -386,28 +386,23 @@ mod tests {
     }
 
     #[test]
-    fn cluster_credentials_are_redacted_in_requests_and_receipts() {
-        let mut value = json!({"method":"cluster/accept","params":{"credential":"rcp1.private"},"result":{"credential":"rcp1.reply"}});
-        redact_call_details(&mut value);
-        assert_eq!(value["params"]["credential"], "[redacted]");
-        assert_eq!(value["result"]["credential"], "[redacted]");
-    }
-
-    #[test]
     fn call_capabilities_and_briefs_are_redacted_in_requests_and_responses() {
         let payload = parse_and_elide(&json!({"id": 1, "params": {
-            "voipToken": "private-token", "_remoteCoderRootPermit":"private-permit", "request": {"to": "+46000001709", "brief": {"context": "private context"}}
-        }, "result": {"to": "+46000001709", "callId": "call-id"}}).to_string());
+            "voipToken": "private-token", "_remoteCoderRootPermit":"private-permit", "credential": "rcp1.private", "request": {"to": "+46000001709", "brief": {"context": "private context"}}
+        }, "result": {"to": "+46000001709", "callId": "call-id", "credential": "rcp1.reply"}}).to_string());
         let encoded = payload.value().to_string();
         for private in [
             "private-token",
             "private-permit",
             "+46000001709",
             "private context",
+            "rcp1.private",
+            "rcp1.reply",
         ] {
             assert!(!encoded.contains(private));
         }
         assert_eq!(payload.value()["result"]["callId"], "call-id");
+        assert_eq!(payload.value()["result"]["credential"], "[redacted]");
     }
 
     #[test]

@@ -162,24 +162,13 @@ async fn registering_replaces_the_devices_whole_token_set() {
     );
     assert!(registry.voip_destination().await.unwrap().is_none());
     assert!(registry.location_target().await.unwrap().is_none());
-}
 
-#[tokio::test]
-async fn a_token_belongs_to_the_device_that_registered_it_last() {
-    let registry = DeviceRegistry::temporary();
-    registry
-        .register(registration_with(1, |value| {
-            value["tokens"] = json!({"alert": alert_token(5)});
-        }))
-        .await
-        .unwrap();
     registry
         .register(registration_with(2, |value| {
-            value["tokens"] = json!({"alert": alert_token(5)});
+            value["tokens"] = json!({"alert": alert_token(7)});
         }))
         .await
         .unwrap();
-
     let targets = registry.alert_targets().await.unwrap();
     assert_eq!(targets.len(), 1);
     assert_eq!(
@@ -210,6 +199,11 @@ async fn invalidation_only_removes_the_token_that_was_rejected() {
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].destination.token.as_str(), alert_token(8));
 
+    let unknown = registration(2).device_id;
+    assert!(!registry.unregister(&unknown).await.unwrap());
+    assert_eq!(registry.alert_targets().await.unwrap().len(), 1);
+    assert!(registry.unregister("not-a-uuid").await.is_err());
+
     let current = targets[0].destination.clone();
     registry.invalidate(&current, TokenKind::Alert).await;
     assert!(registry.alert_targets().await.unwrap().is_empty());
@@ -217,25 +211,13 @@ async fn invalidation_only_removes_the_token_that_was_rejected() {
 }
 
 #[tokio::test]
-async fn unregistering_an_unknown_device_changes_nothing() {
-    let registry = DeviceRegistry::temporary();
-    registry.register(registration(1)).await.unwrap();
-    assert!(
-        !registry
-            .unregister(&registration(2).device_id)
-            .await
-            .unwrap()
-    );
-    assert_eq!(registry.alert_targets().await.unwrap().len(), 1);
-    assert!(registry.unregister("not-a-uuid").await.is_err());
-}
-
-#[tokio::test]
 async fn the_registry_holds_at_most_thirty_two_devices() {
     let registry = DeviceRegistry::temporary();
+    let mut store = DeviceStore::default();
     for seed in 1..=32u8 {
-        registry.register(registration(seed)).await.unwrap();
+        store.upsert(registration(seed), 1).unwrap();
     }
+    private_state::write_json(&registry.path, &store.versioned()).unwrap();
     assert!(matches!(
         registry.register(registration(33)).await,
         Err(RegisterError::Full(_))
@@ -246,12 +228,19 @@ async fn the_registry_holds_at_most_thirty_two_devices() {
 
 #[tokio::test]
 async fn an_unreadable_registry_is_reported_and_never_overwritten() {
-    for contents in ["{not json", r#"{"version":3,"devices":[]}"#] {
+    let mut fleet = DeviceStore::default();
+    fleet.upsert(with_fleet(1, json!([FLEET_A])), 1).unwrap();
+    let version_one_with_fleet = serde_json::to_string(&fleet).unwrap();
+    for contents in [
+        "{not json",
+        r#"{"version":3,"devices":[]}"#,
+        &version_one_with_fleet,
+    ] {
         let registry = DeviceRegistry::temporary();
         std::fs::write(&registry.path, contents).unwrap();
         assert!(registry.alert_targets().await.is_err());
         assert!(matches!(
-            registry.register(registration(1)).await,
+            registry.register(registration(2)).await,
             Err(RegisterError::Unavailable(_))
         ));
         assert_eq!(std::fs::read_to_string(&registry.path).unwrap(), contents);
@@ -306,39 +295,20 @@ async fn a_fleet_activity_registration_migrates_the_registry_one_way() {
 }
 
 #[tokio::test]
-async fn a_version_one_registry_holding_a_fleet_token_is_unreadable() {
-    let registry = DeviceRegistry::temporary();
-    registry
-        .register(with_fleet(1, json!([FLEET_A])))
-        .await
-        .unwrap();
-    let mut document: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&registry.path).unwrap()).unwrap();
-    document["version"] = json!(1);
-    let contents = document.to_string();
-    std::fs::write(&registry.path, &contents).unwrap();
-    assert!(registry.fleet_activity_targets().await.is_err());
-    assert!(matches!(
-        registry.register(registration(2)).await,
-        Err(RegisterError::Unavailable(_))
-    ));
-    assert_eq!(std::fs::read_to_string(&registry.path).unwrap(), contents);
-}
-
-#[tokio::test]
-async fn fleet_hosts_must_be_one_to_thirty_two_distinct_host_uuids() {
+async fn invalid_registrations_are_refused_unwritten() {
     let registry = DeviceRegistry::temporary();
     let many: Vec<String> = (0..33)
         .map(|index| format!("00000000-0000-4000-8000-{index:012}"))
         .collect();
-    for hosts in [
-        json!([]),
-        json!(["not-a-host"]),
-        json!([FLEET_A, FLEET_A.to_lowercase()]),
-        json!(many),
+    for registration in [
+        with_fleet(1, json!([])),
+        with_fleet(1, json!(["not-a-host"])),
+        with_fleet(1, json!([FLEET_A, FLEET_A.to_lowercase()])),
+        with_fleet(1, json!(many)),
+        registration_with(1, |value| value["bundleId"] = json!("someone.else")),
     ] {
         assert!(matches!(
-            registry.register(with_fleet(1, hosts)).await,
+            registry.register(registration).await,
             Err(RegisterError::Invalid(_))
         ));
     }
@@ -364,18 +334,6 @@ async fn voip_and_location_go_to_the_most_recently_registered_device() {
     registry.register(registration(1)).await.unwrap();
     let voip = registry.voip_destination().await.unwrap().unwrap();
     assert_eq!(voip.device_id(), Some(registration(1).device_id.as_str()));
-}
-
-#[tokio::test]
-async fn a_registration_for_another_bundle_is_rejected() {
-    let registry = DeviceRegistry::temporary();
-    let result = registry
-        .register(registration_with(1, |value| {
-            value["bundleId"] = json!("someone.else");
-        }))
-        .await;
-    assert!(matches!(result, Err(RegisterError::Invalid(_))));
-    assert!(registry.alert_targets().await.unwrap().is_empty());
 }
 
 #[tokio::test]

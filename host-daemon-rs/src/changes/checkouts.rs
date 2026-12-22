@@ -321,6 +321,14 @@ mod tests {
             discovery.in_folder,
             vec![home.join("kartan").to_string_lossy().into_owned()]
         );
+
+        std::fs::create_dir(home.join("care/app")).unwrap();
+        let inside = discover(Observations::default(), &home.join("care/app"), true);
+        assert_eq!(inside.worked_in.len(), 1);
+        assert_eq!(
+            inside.worked_in[0].evidence,
+            BTreeSet::from([Evidence::WorkingFolder])
+        );
     }
 
     #[test]
@@ -415,21 +423,5 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(serde_json::to_value(summary).unwrap(), fixture);
-    }
-
-    #[test]
-    fn a_working_folder_inside_a_checkout_counts_as_worked_in() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(temporary.path()).unwrap();
-        repository(&root);
-        std::fs::create_dir_all(root.join("app")).unwrap();
-
-        let discovery = discover(Observations::default(), &root.join("app"), true);
-
-        assert_eq!(discovery.worked_in.len(), 1);
-        assert_eq!(
-            discovery.worked_in[0].evidence,
-            BTreeSet::from([Evidence::WorkingFolder])
-        );
     }
 }
