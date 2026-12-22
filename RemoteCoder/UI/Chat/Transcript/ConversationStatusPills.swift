@@ -53,9 +53,9 @@ struct ConversationStatusPills: View {
                     .transition(rosterTransition)
                 }
         }
-        .animation(.smooth, value: changes?.content)
-        .animation(.smooth, value: agents != nil)
-        .animation(.smooth, value: visuals.visuals.isEmpty)
+        .animation(AppControlMotion.move, value: changes?.content)
+        .animation(AppControlMotion.move, value: agents != nil)
+        .animation(AppControlMotion.move, value: visuals.visuals.isEmpty)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.9), value: panel)
     }
 

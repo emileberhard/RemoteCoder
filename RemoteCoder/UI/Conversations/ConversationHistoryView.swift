@@ -162,7 +162,7 @@ struct ConversationHistoryView: View {
         }
         let id = UUID()
         animationID = id
-        withAnimation(.smooth(duration: 0.35)) {
+        withAnimation(AppControlMotion.move) {
             rising = ConversationSidebarItem.risingRowIDs(from: previous, to: snapshot.items)
             history.snapshot = snapshot
         } completion: {

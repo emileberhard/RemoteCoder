@@ -578,6 +578,7 @@ private struct ChatScreen: View {
                 }
             }
         }
+        .modifier(ConversationSwitchMotion(screen: screen))
         #if os(iOS)
         .onChange(of: screen.viewer.presented?.id) { _, visual in
             guard visual != nil else { return }
@@ -1077,5 +1078,21 @@ private struct ConversationAgentsProbe: View {
                 agents.observeChildren(screen.currentConversationChildren)
                 await agents.refreshIfNeeded()
             }
+    }
+}
+
+private struct ConversationSwitchMotion: ViewModifier {
+    private struct Visit: Equatable {
+        let conversation: ObjectIdentifier
+        let isLoading: Bool
+    }
+
+    let screen: ChatScreenModel
+
+    func body(content: Content) -> some View {
+        let visit = Visit(conversation: ObjectIdentifier(screen.transcriptReadingPosition), isLoading: screen.loadingTranscriptID != nil)
+        content
+            .transaction(value: visit) { $0.disablesAnimations = true }
+            .transaction { if visit.isLoading { $0.disablesAnimations = true } }
     }
 }

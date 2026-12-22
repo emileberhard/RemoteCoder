@@ -171,7 +171,7 @@ struct ChatComposerView: View {
                               minimumInlineWidth: minimumInlineWidth + LayoutMetrics.surfaceInset * 2) {
             composerSurface
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: presentation)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: presentation)
     }
 
     private var composerSurface: some View {
@@ -260,14 +260,14 @@ struct ChatComposerView: View {
                 PendingQuestionBar(prompt: prompt, action: onOpenPendingQuestion)
                     .composerControlHitRegion()
                     .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity)
             }
             attachmentStrip
             composerBar
                 .disabled(screen.currentDraft == nil || !screen.drafts.acceptsInput)
         }
-        .animation(reduceMotion ? nil : .smooth, value: screen.pendingQuestion?.itemID)
-        .animation(reduceMotion ? nil : .smooth, value: attachmentStripState)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: screen.pendingQuestion?.itemID)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: attachmentStripState)
         .environment(\.providerHealth, screen.target.providerHealth)
         .environment(\.modelSwitching, screen.modelSwitching)
         .padding(.horizontal, LayoutMetrics.surfaceInset)
@@ -454,7 +454,7 @@ struct ChatComposerView: View {
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress))
         .foregroundStyle(.primary)
-        .animation(reduceMotion ? nil : .smooth, value: screen.composerStopState == .hidden)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: screen.composerStopState == .hidden)
     }
 
     @ViewBuilder
@@ -489,7 +489,7 @@ struct ChatComposerView: View {
                 tint: usage.fillColor,
                 diameter: ComposerMetrics.iconSize
             )
-            .animation(reduceMotion ? nil : .smooth, value: usage)
+            .animation(reduceMotion ? nil : AppControlMotion.move, value: usage)
             .scaledFrame(width: ControlMetrics.minimumTarget, height: ControlMetrics.minimumTarget)
             .contentShape(.rect)
         }
@@ -650,7 +650,7 @@ struct ChatComposerView: View {
             .scrollIndicators(.hidden)
             .environment(\.chatImageSource, ChatImageSource(screen: screen))
             .defaultScrollAnchor(.trailing, for: .sizeChanges)
-            .animation(reduceMotion ? nil : .smooth,
+            .animation(reduceMotion ? nil : AppControlMotion.move,
                        value: attachmentStripState)
             .padding(.horizontal, -8)
             .composerControlHitRegion()
@@ -690,7 +690,7 @@ struct ChatComposerView: View {
                     .transition(.blurReplace)
             }
         }
-        .animation(reduceMotion ? nil : .smooth, value: isOpenInOtherClient)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: isOpenInOtherClient)
         .onChange(of: isOpenInOtherClient) { _, locked in
             guard !locked, focusAfterTakeOver else { return }
             focusAfterTakeOver = false

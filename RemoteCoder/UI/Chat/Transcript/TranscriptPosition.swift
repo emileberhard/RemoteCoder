@@ -165,7 +165,7 @@ final class TranscriptPosition {
         interaction.stop()
         follow.followLatest()
         pending = .latest
-        withAnimation(reduceMotion ? nil : .smooth) { scrollToBottom() }
+        withAnimation(reduceMotion ? nil : visibility.isFarFromLatest ? .smooth : AppControlMotion.move) { scrollToBottom() }
     }
 
     func tailGrew(showLatest: () -> Void, reduceMotion: Bool, hasNewer: Bool) {
@@ -183,7 +183,8 @@ final class TranscriptPosition {
             return
         }
         guard atRest else { return }
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { scrollToBottom() }
+        PerfBuild.count("correctLatest")
+        withAnimation(reduceMotion ? nil : AppControlMotion.move) { scrollToBottom() }
     }
 
     private func complete(_ rows: [TranscriptRow]) -> Reveal {

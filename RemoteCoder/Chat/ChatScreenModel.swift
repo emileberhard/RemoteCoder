@@ -337,9 +337,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func beginNewChat() {
-        withAnimation(.spring(duration: 0.25, bounce: 0)) {
-            messages.removeAll()
-        }
+        messages.removeAll()
         activeConversation = nil
         setActiveSessionID(nil)
         htmlVisualPreparation.cancelDemand()

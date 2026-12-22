@@ -566,7 +566,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
             }
         }
-        .animation(.smooth, value: bottomBar != nil)
+        .animation(AppControlMotion.move, value: bottomBar != nil)
     }
 
     #if os(iOS)
@@ -1058,7 +1058,7 @@ private struct ScrollToBottomButton: View {
         }
         .padding(.trailing, 16)
         .padding(.bottom, 8)
-        .animation(.smooth(duration: 0.25), value: visibility.isFarFromLatest)
+        .animation(AppControlMotion.move, value: visibility.isFarFromLatest)
     }
 }
 
@@ -1167,8 +1167,8 @@ private struct TranscriptDecorationAnimations: ViewModifier {
         let animates = energyPolicy.animatesDecorations(sceneActive: scenePhase == .active,
             visible: surfaceVisibility.isVisible, reduceMotion: reduceMotion)
         content
-            .animation(follow.isFollowingLatest && animates ? .smooth(duration: 0.25) : nil, value: latestRowID)
-            .animation(animates ? .smooth(duration: 0.3) : nil, value: expandedTimelineIDs)
+            .animation(follow.isFollowingLatest && animates ? AppControlMotion.move : nil, value: latestRowID)
+            .animation(animates ? AppControlMotion.move : nil, value: expandedTimelineIDs)
     }
 }
 
