@@ -96,6 +96,10 @@ actor GatewayIdentityMigration {
         let original = ConversationCheckpointStore(hostID: sourceID, directory: source, storage: storage,
                                                    primaryBudgetBytes: 512 * 1_024 * 1_024)
         let destination = ConversationCheckpointStore(hostID: gatewayID, storage: storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
+        defer {
+            await original.retire()
+            await destination.retire()
+        }
         let aliases = Dictionary(grouping: entries, by: \.value).mapValues { $0.map(\.key) }
         var ids = Set(entries.values)
         ids.formUnion(try await original.conversationIDs())

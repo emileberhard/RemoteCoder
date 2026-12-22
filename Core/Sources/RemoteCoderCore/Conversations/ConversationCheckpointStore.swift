@@ -1566,7 +1566,9 @@ actor ConversationCheckpointStore {
         indexTask?.cancel()
         backgroundIndexing?.cancel()
         await backgroundIndexing?.value
-        await stopWALReclamation()
+        await checkpointWALs()
+        databases.removeAll()
+        databaseRecency.removeAll()
     }
 
     private func stopWALReclamation() async {

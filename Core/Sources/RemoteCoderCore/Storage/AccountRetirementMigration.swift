@@ -200,6 +200,7 @@ enum AccountRetirementMigration {
             var replacements = conversations
             for (thread, id) in entries where replacements[id] == nil { replacements[id] = current[thread] }
             let destination = ConversationCheckpointStore(hostID: host, storage: storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
+            defer { await destination.retire() }
             try await destination.adoptRecovery(from: checkpoints, sourceID: account, conversationIDs: replacements)
             for folder in [storage.directory(for: .account(host: host, account: account)),
                            storage.root.appending(path: "conversations-v1/\(host)/accounts/\(account)")] {
@@ -234,6 +235,10 @@ enum AccountRetirementMigration {
         var replacements = progress.conversations
         let source = ConversationCheckpointStore(hostID: hostID, directory: sourceDirectory, storage: storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         let destination = ConversationCheckpointStore(hostID: hostID, storage: storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
+        defer {
+            await source.retire()
+            await destination.retire()
+        }
         var conversationIDs = Set(entries.values)
         conversationIDs.formUnion(try await source.conversationIDs())
         let threadsByID = Dictionary(grouping: entries, by: \.value).mapValues { $0.map(\.key) }
