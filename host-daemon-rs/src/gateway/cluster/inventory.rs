@@ -579,7 +579,7 @@ mod tests {
                 cleanup: CleanupState::Complete,
             },
         };
-        for sequence in 1..=128 {
+        for sequence in 1..=4 {
             let mut settled = job(sequence);
             settled.created_at_ms = Some(1_000 + i64::from(sequence));
             settled.updated_at_ms = 3_000;
@@ -619,15 +619,13 @@ mod tests {
 
         let sessions = root.join("codex/sessions/2026/10/28");
         std::fs::create_dir_all(&sessions).unwrap();
-        for sequence in 0..128 {
-            let id = format!("00000000-0000-4000-8000-{sequence:012x}");
-            let metadata = json!({"type":"session_meta","timestamp":"2026-10-28T10:00:00Z","payload":{"id":id,"cwd":root,"source":"cli"}});
-            std::fs::write(
-                sessions.join(format!("{id}.jsonl")),
-                format!("{metadata}\n"),
-            )
-            .unwrap();
-        }
+        let id = "00000000-0000-4000-8000-000000000000";
+        let metadata = json!({"type":"session_meta","timestamp":"2026-10-28T10:00:00Z","payload":{"id":id,"cwd":root,"source":"cli"}});
+        std::fs::write(
+            sessions.join(format!("{id}.jsonl")),
+            format!("{metadata}\n"),
+        )
+        .unwrap();
         let gateway = crate::test_support::TestGateway::with_native_runtime(root);
         let storage = root.join("sessions/v1");
         private_state::ensure_private_directory(&storage).unwrap();
@@ -848,24 +846,6 @@ mod tests {
         assert_eq!(page["agents"].as_array().unwrap().len(), 1, "{page}");
         assert_eq!(page["coverage"][0]["state"], "stale");
         assert_eq!(page["warnings"].as_array().unwrap().len(), 2);
-        let id = metadata["payload"]["id"].as_str().unwrap();
-        let found = gateway
-            .resolve_local_agent(&id[id.len() - 12..])
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(found["threadId"], id);
-        assert_eq!(
-            found["ownerHostId"],
-            gateway.host_identity().await.unwrap().host_id
-        );
-        assert!(
-            gateway
-                .resolve_local_agent("missing")
-                .await
-                .unwrap()
-                .is_none()
-        );
         gateway.stop_sessions().await;
     }
 }

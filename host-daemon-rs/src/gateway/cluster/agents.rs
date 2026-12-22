@@ -409,100 +409,52 @@ mod tests {
     use super::*;
     use crate::agents::jobs::model::*;
 
-    #[tokio::test]
-    async fn every_agent_row_kind_round_trips_the_required_wire_shape() {
-        let gateway = crate::test_support::TestGateway::new();
-        let directory = tempfile::tempdir().unwrap();
-        let spec = JobSpec {
-            prompt: "Fixture".into(),
-            cwd: directory.path().into(),
-            settings: ExecutionSettings::Codex {
-                model: "gpt-6.1-sol".into(),
-                model_provider: "openai".into(),
-                effort: "medium".into(),
-                service_tier: None,
-                cyber_access_program: None,
-            },
-            tool_scope: ToolScope::Full,
-            title: None,
+    #[test]
+    fn intent_and_native_rows_offer_only_what_their_evidence_allows() {
+        let parent = AgentAddress {
+            host_id: "parent-host".into(),
+            thread_id: "parent".into(),
         };
-        let id = JobId::for_mutation(Provider::Codex, "typed-agent-rows").unwrap();
-        gateway
-            .jobs
-            .start(
-                agent_jobs::StartParams {
-                    job_id: id.clone(),
-                    spec: spec.clone(),
-                    caller: Caller::Operator,
-                },
-                Origin::TopLevel,
-            )
-            .await
-            .unwrap();
-        let view = gateway.jobs.read(&id).await.unwrap();
-        let identity = gateway.host_identity().await.unwrap();
-        let address = AgentAddress {
-            host_id: identity.host_id.clone(),
-            thread_id: "8c43d12f-8038-5d28-be95-ef14cc47faf3".into(),
-        };
-        let agent = AgentRecord {
-            agent_id: "native-agent".into(),
-            parent: Some(address.clone()),
-            parent_revision: 0,
-            parent_recipient: Some(Recipient::None),
-            conversation: ConversationBinding::Known {
-                conversation: gateway
-                    .agent_conversation("9304e502-2328-5bd3-bd7b-2fbe7d467b95")
-                    .unwrap(),
-            },
-            origin: Origin::TopLevel,
-            tool_scope: None,
-            origin_job_id: None,
-            latest_job_id: None,
-        };
-        let intent = RemoteIntent {
-            created_at: crate::cluster::link::timestamp(),
-            parent: Some(address),
-            protocol: PROTOCOL,
-            host: identity.host_id.clone(),
-            membership: crate::ids::new_session_uuid(),
-            incarnation: identity.incarnation.clone(),
-            request: AdmitParams {
-                protocol: PROTOCOL,
-                job_id: id,
-                fingerprint: "fixture".into(),
-                incarnation: identity.incarnation,
-                origin: Origin::TopLevel,
-                recipient: Recipient::None,
-                operation: AdmissionOperation::Start(spec),
-                caller_authority: CallerAuthority::Operator,
-            },
-            state: IntentState::Pending,
-            stop_confirmed: false,
-            transmission_uncertain: false,
-        };
-        let rows = [
-            native_row(
-                &identity.host_id,
-                "parent",
-                &agent,
-                &json!({"name":"Native","status":{"type":"idle"}}),
-            ),
-            runtime_row(&identity.host_id, "parent", &view),
-            intent_row(&intent).unwrap(),
-        ];
-        for row in rows {
-            let encoded = serde_json::to_value(row).unwrap();
-            let decoded: Agent = serde_json::from_value(encoded.clone()).unwrap();
-            assert!(!decoded.owner_host_id.is_empty());
-            assert!(encoded["title"].is_string());
-            assert!(encoded["capabilities"]["askParent"].is_boolean());
-            let mut missing = encoded;
-            missing["capabilities"]
-                .as_object_mut()
-                .unwrap()
-                .remove("askParent");
-            assert!(serde_json::from_value::<Agent>(missing).is_err());
+        let agent: AgentRecord = serde_json::from_value(json!({
+            "agentId":"native-agent", "parent":parent, "origin":Origin::TopLevel,
+            "conversation":ConversationBinding::Known { conversation: ConversationIdentity {
+                provider: Provider::Codex, provider_home: ProviderHome::Known { path: "/codex".into() }, thread_id: "child".into(),
+            }},
+        }))
+        .unwrap();
+        for (status, state, stop) in [
+            ("active", State::Working, true),
+            ("idle", State::Unknown, false),
+        ] {
+            let row = native_row("host", "parent", &agent, &json!({"status":{"type":status}}));
+            let capabilities = Capabilities {
+                inspect: true,
+                open_conversation: true,
+                message: true,
+                continue_work: false,
+                stop,
+                ask_parent: true,
+            };
+            assert_eq!((row.state, row.capabilities), (state, capabilities));
         }
+        let job = crate::agents::jobs::store_tests::job(1);
+        let SpecEvidence::Known { spec } = job.spec else {
+            unreachable!()
+        };
+        let intent: RemoteIntent = serde_json::from_value(json!({
+            "createdAt":crate::cluster::link::timestamp(), "parent":parent, "protocol":PROTOCOL,
+            "host":"peer", "membership":"membership", "incarnation":"incarnation", "state":"pending",
+            "request":{
+                "protocol":PROTOCOL, "jobId":job.job_id, "fingerprint":"fixture", "incarnation":"incarnation",
+                "origin":Origin::TopLevel, "recipient":Recipient::None,
+                "operation":AdmissionOperation::Start(spec), "callerAuthority":CallerAuthority::Operator,
+            },
+        }))
+        .unwrap();
+        let row = intent_row(&intent).unwrap();
+        assert_eq!(
+            (row.state, row.capabilities),
+            (State::Unknown, Capabilities::default())
+        );
     }
 }

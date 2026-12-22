@@ -7,7 +7,6 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::gateway::Gateway;
-use crate::gateway::calls::CallRecord;
 use crate::observability::journal::Journal;
 use crate::providers::claude::settings::{ClaudeSettings, ClaudeTestSettings};
 use crate::providers::codex::daemon::CodexAppServer;
@@ -492,10 +491,6 @@ pub(crate) async fn serve(router: axum::Router) -> (SocketAddr, tokio::task::Joi
         axum::serve(listener, router).await.expect("test server");
     });
     (address, task)
-}
-
-pub(crate) async fn seed_call(gateway: &Gateway, record: CallRecord) {
-    gateway.seed_call_for_test(record).await;
 }
 
 pub(crate) enum LifecycleMode {

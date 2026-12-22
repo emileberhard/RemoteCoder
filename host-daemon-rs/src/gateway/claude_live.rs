@@ -134,9 +134,9 @@ mod tests {
     }
 
     #[test]
-    fn live_checkpoint_encoded_capacity_counts_escaping_without_returning_a_partial_prefix() {
-        let snapshot =
-            json!({"liveItems":[{"text":"\0".repeat(HISTORY_PAGE_RESPONSE_BUDGET / 6)}]});
+    fn a_live_checkpoint_oversized_by_escaping_is_unknown_and_never_partial() {
+        let text = "x".repeat(HISTORY_PAGE_RESPONSE_BUDGET - 600) + &"\0".repeat(200);
+        let snapshot = json!({"liveItems":[{"text":text}]});
         let unknown = bounded_checkpoint(snapshot, "claude_a").unwrap();
         assert_eq!(unknown["status"], "unknown");
         assert_eq!(unknown["reason"]["kind"], "capacity");

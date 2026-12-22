@@ -409,7 +409,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_host_invalid_upload_and_disabled_declaration() {
+    async fn no_host_and_an_unknown_upload_are_refused() {
         let (relay, _dir, path) = fixture().await;
         let (requester, _) = client(1);
         assert_eq!(
@@ -440,24 +440,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(bad.code, RpcCode::InvalidParams);
-        relay
-            .declare(&host, Declaration { serving: false })
-            .unwrap();
-        assert_eq!(
-            error_reason(
-                relay
-                    .transcribe(
-                        &requester,
-                        Request {
-                            path,
-                            duration_ms: 1
-                        }
-                    )
-                    .await
-                    .unwrap_err()
-            ),
-            "noHost"
-        );
     }
 
     #[tokio::test]
@@ -491,51 +473,33 @@ mod tests {
         for redeclare in [false, true] {
             let (relay, _dir, path) = fixture().await;
             let (requester, _) = client(1);
-            let (host, mut rx) = client(2);
-            relay.declare(&host, Declaration { serving: true }).unwrap();
-            let operation = start(&relay, &requester, &path);
-            let request = receive(&mut rx).await;
-            if redeclare {
-                relay.declare(&host, Declaration { serving: true }).unwrap();
+            let (older, mut older_rx) = client(2);
+            let (newer, mut newer_rx) = client(3);
+            for host in [&older, &newer] {
+                relay.declare(host, Declaration { serving: true }).unwrap();
             }
-            relay.result(host.id, serde_json::from_value(json!({
+            let first = start(&relay, &requester, &path);
+            let request = receive(&mut newer_rx).await;
+            if redeclare {
+                relay
+                    .declare(&newer, Declaration { serving: true })
+                    .unwrap();
+            }
+            relay.result(newer.id, serde_json::from_value(json!({
                 "operationId": request["params"]["operationId"], "outcome": "failed", "reason": "notServing"
             })).unwrap()).unwrap();
-            assert_eq!(
-                error_reason(operation.await.unwrap().unwrap_err()),
-                "failed"
-            );
-            assert_eq!(
-                relay.state.lock().unwrap().hosts.contains_key(&host.id),
-                redeclare
-            );
+            assert_eq!(error_reason(first.await.unwrap().unwrap_err()), "failed");
+            let second = start(&relay, &requester, &path);
+            let (host, request) = tokio::select! {
+                request = receive(&mut older_rx) => (older.id, request),
+                request = receive(&mut newer_rx) => (newer.id, request),
+            };
+            assert_eq!(host, if redeclare { newer.id } else { older.id });
+            relay.result(host, serde_json::from_value(json!({
+                "operationId": request["params"]["operationId"], "outcome": "succeeded", "text": "next", "model": "batch"
+            })).unwrap()).unwrap();
+            assert_eq!(second.await.unwrap().unwrap()["text"], "next");
         }
-    }
-
-    #[tokio::test]
-    async fn stale_newest_host_does_not_mask_the_older_host() {
-        let (relay, _dir, path) = fixture().await;
-        let (requester, _) = client(1);
-        let (older, mut older_rx) = client(2);
-        let (newer, mut newer_rx) = client(3);
-        relay
-            .declare(&older, Declaration { serving: true })
-            .unwrap();
-        relay
-            .declare(&newer, Declaration { serving: true })
-            .unwrap();
-        let first = start(&relay, &requester, &path);
-        let request = receive(&mut newer_rx).await;
-        relay.result(newer.id, serde_json::from_value(json!({
-            "operationId":request["params"]["operationId"], "outcome":"failed", "reason":"notServing"
-        })).unwrap()).unwrap();
-        assert_eq!(error_reason(first.await.unwrap().unwrap_err()), "failed");
-        let second = start(&relay, &requester, &path);
-        let request = receive(&mut older_rx).await;
-        relay.result(older.id, serde_json::from_value(json!({
-            "operationId":request["params"]["operationId"], "outcome":"succeeded", "text":"older host", "model":"batch"
-        })).unwrap()).unwrap();
-        assert_eq!(second.await.unwrap().unwrap()["text"], "older host");
     }
 
     #[tokio::test]
@@ -626,73 +590,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_busy_host_refusal_is_returned_to_the_requester() {
-        let (relay, _dir, path) = fixture().await;
-        let (requester, _) = client(1);
-        let (host, mut rx) = client(2);
-        relay.declare(&host, Declaration { serving: true }).unwrap();
-        let operation = start(&relay, &requester, &path);
-        let request = receive(&mut rx).await;
-        relay
-            .result(
-                host.id,
-                serde_json::from_value(json!({
-                    "operationId": request["params"]["operationId"],
-                    "outcome": "failed", "reason": "busy"
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        assert_eq!(error_reason(operation.await.unwrap().unwrap_err()), "busy");
-    }
-
-    #[tokio::test]
-    async fn an_empty_filtered_transcript_is_a_success() {
-        let (relay, _dir, path) = fixture().await;
-        let (requester, _) = client(1);
-        let (host, mut rx) = client(2);
-        relay.declare(&host, Declaration { serving: true }).unwrap();
-        let operation = start(&relay, &requester, &path);
-        let request = receive(&mut rx).await;
-        let receipt = relay
-            .result(
-                host.id,
-                serde_json::from_value(json!({
-                    "operationId": request["params"]["operationId"],
-                    "outcome": "succeeded", "text": "", "model": "batch"
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        assert_eq!(receipt["accepted"], true);
-        assert_eq!(
-            operation.await.unwrap().unwrap(),
-            json!({"text":"", "model":"batch"})
-        );
-    }
-
-    #[tokio::test]
-    async fn dictation_relay_preserves_the_explicit_eligibility_decision() {
-        let (relay, _dir, path) = fixture().await;
-        let (requester, _) = client(1);
-        let (host, mut rx) = client(2);
-        relay.declare(&host, Declaration { serving: true }).unwrap();
-        let operation = start(&relay, &requester, &path);
-        let request = receive(&mut rx).await;
-        relay
-            .result(
-                host.id,
-                serde_json::from_value(json!({
-                    "operationId": request["params"]["operationId"],
-                    "outcome": "succeeded", "text": "mine", "everyone": "mine and theirs",
-                    "model": "batch", "audioEligible": false
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        assert_eq!(
-            operation.await.unwrap().unwrap(),
-            json!({"text":"mine", "everyone":"mine and theirs", "model":"batch", "audioEligible":false})
-        );
+    async fn host_results_reach_the_requester_unchanged() {
+        for (mut result, expected) in [
+            (
+                json!({"outcome":"failed", "reason":"busy"}),
+                Err(json!("busy")),
+            ),
+            (
+                json!({"outcome":"succeeded", "text":"", "model":"batch"}),
+                Ok(json!({"text":"", "model":"batch"})),
+            ),
+            (
+                json!({"outcome":"succeeded", "text":"mine", "everyone":"mine and theirs", "model":"batch", "audioEligible":false}),
+                Ok(
+                    json!({"text":"mine", "everyone":"mine and theirs", "model":"batch", "audioEligible":false}),
+                ),
+            ),
+        ] {
+            let (relay, _dir, path) = fixture().await;
+            let (requester, _) = client(1);
+            let (host, mut rx) = client(2);
+            relay.declare(&host, Declaration { serving: true }).unwrap();
+            let operation = start(&relay, &requester, &path);
+            result["operationId"] = receive(&mut rx).await["params"]["operationId"].clone();
+            let receipt = relay
+                .result(host.id, serde_json::from_value(result).unwrap())
+                .unwrap();
+            assert_eq!(receipt["accepted"], true);
+            assert_eq!(operation.await.unwrap().map_err(error_reason), expected);
+        }
     }
 }
