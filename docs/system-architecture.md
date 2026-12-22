@@ -285,8 +285,9 @@ that follows it, on the next main-actor turn.
 Reduce Motion removes their travel and the sidebar parallax. A request that
 arrives during a drag ends that drag's control, so a later finger lift cannot
 reopen a drawer that a selection closed. A drag that begins from the closed
-state leaves the settled-closed state at once, which arranges the list one time
-and pauses preparing earlier messages. `isOpen` changes only after the release.
+state leaves the settled-closed state at once, which pauses preparing earlier
+messages. `isOpen` changes only after the release and arranges the list behind
+the slide. A drag still held after 120 ms arranges it under the finger.
 Switching conversations from the drawer is refused while the composer is
 recording: the drawer stays open, plays `refused` feedback and shows a transient
 notice in its bottom status area. The recording waveform is not a decoration and
