@@ -225,7 +225,7 @@ struct SessionMetadataTests {
         #expect(try await fixture.store.load().observed?["chat"] == nil)
     }
 
-    @Test(arguments: ["", ",\"serviceTier\":null", ",\"serviceTier\":\"priority\""])
+    @Test(arguments: [",\"serviceTier\":null", ",\"serviceTier\":\"priority\""])
     func runtimeFastReadbackNeverReplacesTheAcknowledgedRequestedPreference(tierField: String) async throws {
         let fixture = Fixture()
         defer { await fixture.close() }

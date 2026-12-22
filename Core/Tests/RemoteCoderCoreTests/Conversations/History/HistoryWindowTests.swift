@@ -190,13 +190,4 @@ struct HistoryWindowTests {
         #expect(ids(window) == ["e0", "e1", "e2"])
         #expect(window.turn("a")?.entries[1].item == .agentMessage(id: "e1", text: "final"))
     }
-
-    @Test func aRoundTripRebuildsTurnsAndEdges() throws {
-        var window = HistoryWindow()
-        window.apply(update([entry("b1", turn: "b"), entry("a1", turn: "a")], next: "c1", placement: .tail, turns: [turn("b"), turn("a")]))
-        let decoded = try JSONDecoder().decode(HistoryWindow.self, from: JSONEncoder().encode(window))
-        #expect(ids(decoded) == ["a1", "b1"])
-        #expect(decoded.turn("a")?.metadata?.id == "a")
-        #expect(decoded.olderEdge == window.olderEdge)
-    }
 }

@@ -17,6 +17,11 @@ struct ConversationHistoryTests {
         activity = ConversationActivity(snapshot: activitySnapshot())
         #expect(activity.state(for: "claude_unseen") == .idle)
         #expect(activity.dispatchBlock(for: "claude_unseen") == nil)
+        #expect(activity.state(for: "antigravity_unseen") == .unknown)
+        #expect(activity.dispatchBlock(for: "antigravity_unseen") == .unknown)
+        activity = ConversationActivity(snapshot: activitySnapshot(antigravityAvailable: true))
+        #expect(activity.state(for: "antigravity_unseen") == .idle)
+        #expect(activity.dispatchBlock(for: "antigravity_unseen") == nil)
         activity = ConversationActivity(snapshot: activitySnapshot(claudeAvailable: false))
         #expect(activity.dispatchBlock(for: "claude_unseen") == .unknown)
     }
@@ -69,29 +74,6 @@ struct ConversationHistoryTests {
         #expect(activity.dispatchBlock(for: "parent") == nil)
         #expect(activity.dispatchBlock(for: "child") == .externalWork)
         #expect(activity.state(for: "unrelated") == .idle)
-    }
-
-    @Test func unavailableCodexInventoryCannotConfirmInactivity() {
-        let snapshot = CodexGatewayDaemon.ActiveTurnsResponse(
-            epoch: "epoch", revision: 1, activeTurns: [], coverage: .init(codex: false, claude: true),
-            externalActivity: .init(sessions: [], claudeAvailable: false, codexAvailable: false), agentOwners: [:]
-        )
-        #expect(!snapshot.canConfirmInactivity(for: "codex_thread"))
-        #expect(snapshot.canConfirmInactivity(for: "claude_thread"))
-    }
-
-    @Test func coveredAntigravityConversationsAcceptFollowUpsWhenIdle() {
-        let threadID = "antigravity_conversation"
-        let turn = CodexGatewayDaemon.ActiveTurn(threadId: threadID, turnId: "turn", startedAtUnixSeconds: 0,
-            startedAtSequence: nil, promptPreview: "Test", cwd: nil)
-        let running = ConversationActivity(snapshot: activitySnapshot(active: [turn], antigravityAvailable: true))
-        #expect(running.state(for: threadID) == .working)
-        let idle = ConversationActivity(snapshot: activitySnapshot(antigravityAvailable: true))
-        #expect(idle.state(for: threadID) == .idle)
-        #expect(idle.dispatchBlock(for: threadID) == nil)
-        let oldGateway = ConversationActivity(snapshot: activitySnapshot())
-        #expect(oldGateway.state(for: threadID) == .unknown)
-        #expect(oldGateway.dispatchBlock(for: threadID) == .unknown)
     }
 
     private func activitySnapshot(

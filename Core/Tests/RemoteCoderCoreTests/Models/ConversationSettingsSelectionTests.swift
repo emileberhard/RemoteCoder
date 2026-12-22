@@ -167,7 +167,7 @@ struct ConversationSettingsSelectionTests {
         var selection = fresh()
         let thread = try ThreadFixture.basic("claude_1", updatedAt: 1000, fields: ["model": "opus", "reasoningEffort": "low"])
         let saved = ConversationMetadata(sessionID: "claude_1", modelID: "sonnet", reasoningSelectionID: "effort-high",
-                                         fastModeEnabled: false, source: .selection, updatedAt: Date(timeIntervalSince1970: 2000))
+                                         fastModeEnabled: false, source: .selection, updatedAt: Date(timeIntervalSince1970: 1000.75))
         #expect(selection.restore(from: thread, saved: saved, resolveOption: resolve) == .savedSelection)
         #expect(selection.model == (try claude(ClaudeModelCatalog.sonnetModelID)))
         #expect(selection.reasoning == .effort(.high))

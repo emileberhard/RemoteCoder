@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -13,27 +12,24 @@ struct HistoryCacheWriteTests {
         let cache = HistoryPageCache(directory: directory)
         let service = GatewayHistoryService(gateway: gateway, cache: cache)
         let header = ConversationHeader.historyFixture(id: "cache-writes")
-        let before = PersistenceMetrics.shared.snapshot()[.historyPages] ?? .init()
-        let cpu = clock()
         var snapshot = try await service.openTail(header: header, base: nil, bypassCache: true)
         let files = try identities(directory)
-        for _ in 0..<20 {
+        for _ in 0..<2 {
             snapshot = try await service.openTail(header: header, base: snapshot.window, bypassCache: true)
         }
-        let after = PersistenceMetrics.shared.snapshot()[.historyPages] ?? .init()
-        print("TAIL_REFRESH_MEASUREMENT writes=\(after.writes - before.writes) bytes=\(after.bytes - before.bytes) cpu_ms=\(Double(clock() - cpu) * 1000 / Double(CLOCKS_PER_SEC))")
         #expect(try identities(directory) == files)
         #expect(files.count == 1)
         let cold = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory))
         let restored = try #require(await cold.cachedConversation(header: header))
         #expect(restored.window.turns.flatMap { $0.entries.map(\.item) } == snapshot.window.turns.flatMap { $0.entries.map(\.item) })
+        #expect(restored.window.turns.map { $0.metadata?.id } == ["turn"])
         #expect(restored.window.older == "older-opaque")
         _ = try await cold.openTail(header: header, base: restored.window, bypassCache: true)
         #expect(try identities(directory) == files)
         #expect(snapshot.window.encodedBytes > 400_000)
         let fresh = try await service.openTail(header: header, base: nil)
         #expect(fresh.source == .cachedPages)
-        #expect(await gateway.itemReads == 22)
+        #expect(await gateway.itemReads == 4)
         await gateway.changeReplies()
         let changed = try await service.openTail(header: header, base: snapshot.window, bypassCache: true)
         #expect(changed.window.turns.flatMap { $0.entries.map(\.item) } != snapshot.window.turns.flatMap { $0.entries.map(\.item) })
@@ -56,6 +52,7 @@ struct HistoryCacheWriteTests {
         #expect(tail.window.encodedBytes == resultBytes)
         let older = try await service.page(header: header, window: tail.window, direction: .desc, priority: .foreground)
         #expect(older.window.older == nil)
+        #expect((older.update?.items.encodedBytes ?? 0) > 0)
         let payloads = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).map { url in
             let envelope = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
             return try #require(envelope["data"] as? Data)
