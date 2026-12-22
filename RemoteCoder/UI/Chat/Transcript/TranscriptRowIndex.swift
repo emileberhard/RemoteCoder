@@ -1,4 +1,3 @@
-#if os(macOS)
 import OSLog
 import SwiftUI
 
@@ -18,21 +17,21 @@ struct TranscriptRowIndex {
     private static let logger = AppLogger(category: "Transcript")
     private let rows: [Row]
     private let positions: [String: Int]
-    private let shortRunway: [Bool]
+    private let longRunwayStart: Int
     let latestEnd: CGFloat?
 
-    init?(rows: [Row], bounds: CGRect) {
+    init?(rows: [Row], bounds: CGRect, following previous: TranscriptRowIndex?) {
         let span = PerfBuild.span("native.index"); defer { span.end() }
         guard bounds.minY.isFinite, bounds.maxY.isFinite, bounds.width.isFinite,
               bounds.width > 0, bounds.height.isFinite, bounds.height >= 0 else {
             Self.reject("invalid document dimensions")
             return nil
         }
-        var positions: [String: Int] = [:]
+        let known = previous.flatMap { previous in
+            previous.rows.count == rows.count && zip(previous.rows, rows).allSatisfy { $0.id == $1.id } ? previous.positions : nil
+        }
+        var positions = known ?? [:]
         var previousEnd = bounds.minY
-        var shortRunway: [Bool] = []
-        var turns = 0
-        var cost = 0
         for (position, row) in rows.enumerated() {
             guard row.minY.isFinite, row.maxY.isFinite, row.maxY >= row.minY else {
                 Self.reject("invalid row dimensions at \(position): \(row.minY)...\(row.maxY)")
@@ -46,29 +45,27 @@ struct TranscriptRowIndex {
                 Self.reject("row exceeds document at \(position): \(row.maxY) > \(bounds.maxY), top \(bounds.minY), height \(bounds.height)")
                 return nil
             }
-            guard row.mountCost >= 0 else {
-                Self.reject("negative row budget at \(position)")
-                return nil
-            }
-            guard positions[row.id] == nil else {
+            guard known != nil || positions.updateValue(position, forKey: row.id) == nil else {
                 Self.reject("duplicate row identity")
                 return nil
             }
-            shortRunway.append(TranscriptRow.runwayIsShort(turns: turns, cost: cost))
-            turns += row.startsTurn ? 1 : 0
-            let (nextCost, overflow) = cost.addingReportingOverflow(row.mountCost)
-            guard !overflow else {
-                Self.reject("row budget overflow")
-                return nil
-            }
-            cost = nextCost
-            positions[row.id] = position
             previousEnd = row.maxY
         }
         self.rows = rows
         self.positions = positions
-        self.shortRunway = shortRunway
+        longRunwayStart = Self.longRunwayStart(in: rows)
         latestEnd = rows.last(where: { $0.role != .bottom })?.maxY
+    }
+
+    private static func longRunwayStart(in rows: [Row]) -> Int {
+        var turns = 0
+        var cost = 0
+        for (position, row) in rows.enumerated() {
+            guard TranscriptRow.runwayIsShort(turns: turns, cost: cost) else { return position }
+            turns += row.startsTurn ? 1 : 0
+            cost += row.mountCost
+        }
+        return rows.count
     }
 
     private static func reject(_ reason: String) {
@@ -89,7 +86,7 @@ struct TranscriptRowIndex {
             guard row.role != .bottom else { continue }
             let intersection = min(row.maxY, viewport.maxY) - max(row.minY, viewport.minY)
             if intersection > 0, intersection >= 0.01 * min(row.maxY - row.minY, viewport.height) {
-                if isRunwayShort == nil { isRunwayShort = shortRunway[position] }
+                if isRunwayShort == nil { isRunwayShort = position < longRunwayStart }
                 ids.insert(row.id)
             }
         }
@@ -134,6 +131,13 @@ struct TranscriptRowIndex {
         return viewport.minY
     }
 
+    var first: Row? { rows.first }
+    var last: Row? { rows.last }
+    func row(after y: CGFloat) -> Row? {
+        let position = firstRow(endingAfter: y)
+        return rows.indices.contains(position + 1) ? rows[position + 1] : nil
+    }
+
     func row(for id: String) -> Row? { positions[id].map { rows[$0] } }
     func rows(in viewport: CGRect) -> ArraySlice<Row> { intersecting(viewport) }
 
@@ -160,4 +164,3 @@ struct TranscriptRowIndex {
         return rows[start..<end]
     }
 }
-#endif

@@ -9,7 +9,7 @@ struct TranscriptFollowStateTests {
             state.userScrollMoved(atBottom: true)
             #expect(state.isUserScrolling)
             #expect(state.isFollowingLatest)
-            let refollowed = state.endUserScroll(at: .latest, of: [])
+            let refollowed = state.endUserScroll(at: .latest, endsAtNewerEdge: false)
             #expect(refollowed)
             #expect(state.isFollowingLatest)
         }
@@ -20,7 +20,7 @@ struct TranscriptFollowStateTests {
         state.beginUserScroll()
         state.userScrollMoved(atBottom: false)
         #expect(!state.isFollowingLatest)
-        let refollowed = state.endUserScroll(at: .reading, of: [])
+        let refollowed = state.endUserScroll(at: .reading, endsAtNewerEdge: false)
         #expect(!refollowed)
         #expect(!state.isUserScrolling)
         #expect(!state.isFollowingLatest)
@@ -32,13 +32,13 @@ struct TranscriptFollowStateTests {
         var state = TranscriptFollowState()
         state.beginUserScroll()
         state.userScrollMoved(atBottom: false)
-        let near = state.endUserScroll(at: .nearby, of: [])
+        let near = state.endUserScroll(at: .nearby, endsAtNewerEdge: false)
         #expect(!near)
         #expect(!state.isFollowingLatest)
         #expect(state.waitsForGrowth)
         state.beginUserScroll()
         #expect(!state.waitsForGrowth)
-        let reading = state.endUserScroll(at: .reading, of: [])
+        let reading = state.endUserScroll(at: .reading, endsAtNewerEdge: false)
         #expect(!reading)
         #expect(!state.waitsForGrowth)
     }
@@ -53,8 +53,7 @@ struct TranscriptFollowStateTests {
         var state = TranscriptFollowState()
         state.beginUserScroll()
         state.userScrollMoved(atBottom: false)
-        let items = [ChatStreamItem.historyEdge(HistoryEdge(kind: .newer, cursor: "later"))]
-        let refollowed = state.endUserScroll(at: .latest, of: items)
+        let refollowed = state.endUserScroll(at: .latest, endsAtNewerEdge: true)
         #expect(!refollowed)
         #expect(!state.isFollowingLatest)
     }

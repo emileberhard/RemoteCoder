@@ -1231,8 +1231,8 @@ fileprivate final class ScrollBench {
                                             mountCost: 150, minY: 0, maxY: 1_100)
         let bounds = CGRect(x: 0, y: 0, width: 836, height: 1_200)
         let viewport = CGRect(x: 0, y: 500, width: 836, height: 100)
-        guard let before = TranscriptRowIndex(rows: [beforeRow], bounds: bounds),
-              let after = TranscriptRowIndex(rows: [afterRow], bounds: bounds),
+        guard let before = TranscriptRowIndex(rows: [beforeRow], bounds: bounds, following: nil),
+              let after = TranscriptRowIndex(rows: [afterRow], bounds: bounds, following: nil),
               let anchor = before.preservationAnchor(in: viewport, among: ["reading"], layout: nil),
               after.origin(preserving: anchor, viewport: viewport) == 500,
               after.origin(reflowing: anchor, viewport: viewport) == 550,

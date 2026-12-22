@@ -858,11 +858,10 @@ entrypoint linked above.
   the mechanism: identity, mounting window, scroll intent, follow mode, edge rows
   and rendering. Read it before changing layout or scrolling. This file keeps only
   what must not come back:
-  - `ChatTranscriptView` prepares history. On iOS its per-visit `TranscriptPosition`
-    alone changes the mounted window and issues scrolls. A native touch owns
-    the viewport even while SwiftUI reports idle. After waiting, plan again
-    from the current projection. Keep the measured status control height above
-    the visit's scroll surface.
+  - `ChatTranscriptView` builds rows and forwards history demand. On iOS the
+    page's `TranscriptScrollContainer` alone decides which rows are hosted,
+    where they stand and when the content moves; the model never waits for
+    scroll rest. Keep the measured status control height above the page.
     On Mac `AppKitTranscriptContainer` owns the native scroll surface and
     transient geometry keyed by transcript identity. The identity changes
     only on explicit switches (resume, fork, new chat), never when a draft gains a
@@ -876,33 +875,31 @@ entrypoint linked above.
     resting short of the arrow threshold waits for actual tail growth.
     Keep the reader still once the arrow appears. Mac retains its session
     bookmark and top-anchored send.
-  - iOS keeps its eager, bounded `TranscriptLayout`, never `LazyVStack`:
-    SwiftUI lazy estimates previously stranded tall transcripts in blank space.
-    Mac passes the bounded loaded source to native logical geometry and hosts
-    only the viewport/overscan and active owners. Its explicit estimates are
-    corrected by the native scroll owner; never eagerly measure the loaded
-    history to populate the height cache.
+  - Neither app uses `LazyVStack` or a SwiftUI document layout: SwiftUI's lazy
+    estimates stranded tall transcripts in blank space, and an eager stack can
+    only grow while nothing moves. The containers take the bounded loaded
+    window as logical geometry and host only the viewport, its runway and
+    active owners. Never eagerly measure the loaded history to populate heights.
+  - On iOS, content above the reader grows into negative content coordinates.
+    `contentInset.top` opens that range and `commitGeometry` keeps the still
+    row's coordinate, so an insertion writes no offset and cannot stop a flick
+    or a drag. Never shift the offset to compensate for inserted rows, never call
+    `setContentOffset(_:animated: false)` while the content moves (it kills the
+    flick), and keep one screen of open range above an older edge: extending the
+    range while a finger holds the content past its end makes it jump.
   - Do not reintroduce per-delta SwiftUI scroll corrections, persistent pixel
-    anchors or competing scroll owners. iOS retains identity-based
-    `ScrollPosition`, without content-offset writes, `scrollTo(edge:)` or nested
-    scroll-target layouts. `TranscriptScrollInteraction` observes native motion
-    and stops it for explicit navigation. Measure tail growth in local size.
+    anchors or competing scroll owners.
     On Mac the container alone writes clip bounds for commands, committed
     size-change follow and canonical-row restoration after layout. Its index
     and offsets remain unobserved. Composer paging uses `TranscriptScrollHalt`
     to reach that same container and notify policy once before moving.
-  - On iOS, SwiftUI can report `.animating` for an interrupted programmatic
-    scroll and never report `.idle`, which leaves every row "scrolling" and
-    blocks HTML visual admission. `phaseChanged` ends an unanswered
-    `.animating` after `TranscriptPosition.animationSettle`; keep it until
-    [tracker #794](https://github.com/emileberhard/tracker/issues/794) is resolved.
-  - Visibility has one owner per platform: one `onScrollTargetVisibilityChange`
-    on iOS, and the container's bounded row index on Mac. iOS retains its four
-    scroll-geometry projections and reading-row/latest-edge observers.
-    Recording reading frames in `TranscriptLayout` instead was measured and
-    rejected (2026-10-20): reading a `LayoutValueKey` there makes SwiftUI
-    re-measure every row on each parent update (6 to 120 per scroll loop),
-    which cancels the AttributeGraph time saved. Mac
+  - iOS mounts rows by time, not by count: visible rows first, then the nearest
+    ones, until a frame's budget is spent. Rows wait for their prepared render,
+    never for scroll rest. A streaming publication updates its own row's host.
+    A page leaving the window keeps its hosts, so a return rebuilds nothing. New environment dependencies of a row belong in
+    `TranscriptHostEnvironment`; safe areas arrive through `setInsets` and
+    rebuild no row.
+  - Visibility has one owner per platform, the container's bounded row index. Mac
     owns a `TranscriptLogicalRow` per loaded row and one `NSHostingView` per
     admitted `TranscriptRow.id`, diffed by
     `TranscriptRowInputs`. Unchanged inputs keep their roots. Each row reports
@@ -948,8 +945,7 @@ entrypoint linked above.
     hosts or 4 ms of measured synchronous work per display frame. One fenced
     task prepares at most 32 desired message renders. No idle full-window
     preload or SwiftUI reveal barrier remains. Commands require the target's
-    current host measurement, not an older cached height. iOS retains its
-    idle-only batches and following budget.
+    current host measurement, not an older cached height.
   - `TranscriptRowPresentation` retains code folding, timeline expansion,
     Mermaid source choice and question presentation while a logical row stays
     loaded. Answer drafts remain in `QuestionEditor`. Active presentations,
@@ -2198,6 +2194,8 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
 - **Voice messages.** ComposerDocument owns recording runs. Only removal or
   conversion may replace one. ConversationProjection derives playback IDs
   from canonical items. VoiceMessagePlayback owns a single active player.
+  The transcript row owns each player and keeps its host mounted while it plays,
+  so scrolling past a playing message does not stop it.
   File reads, verification, waveform scanning and decoding stay off the main actor.
 - **Saved recordings.** Every dictation is written as it is spoken to
   SpeechKit's `DictationRecordingStore` (`DictationRecordingStore.app` in

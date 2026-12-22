@@ -60,7 +60,7 @@ struct HTMLVisualFixture: View {
                 if let source = fixture.source {
                     ZStack(alignment: .topLeading) {
                         HTMLVisualPreparationHost()
-                        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition,
+                        ChatTranscriptView(conversation: nil, stream: fixture.stream, readingPosition: fixture.readingPosition,
                             rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope,
                             retainedSurfaces: nil, renderedMessages: fixture.renderedMessages,
                             forkBoundaries: [:], editBases: [:], scrollToRow: fixture.request,
@@ -144,7 +144,7 @@ private final class HTMLVisualFixtureModel {
             VisualMicrophone(defaults: defaults) { VisualMicrophone.systemAllowsRequest }
         })
     let width = HTMLVisualFixtureModel.argument("-html-visual-fixture-width").flatMap(Double.init).map { CGFloat($0) }
-    private(set) var items: [ChatStreamItem] = []
+    private(set) var stream = TranscriptStream.empty
     private(set) var source: HTMLVisualSource?
     private(set) var failure: String?
     private(set) var request: TranscriptRowRequest?
@@ -152,13 +152,13 @@ private final class HTMLVisualFixtureModel {
     @ObservationIgnored private let conversationID = UUID()
     @ObservationIgnored private var documents: [HTMLVisualFixtureDocument] = []
     @ObservationIgnored private var transcript: [ChatMessage]?
-    @ObservationIgnored private var deferred: [ChatStreamItem]?
+    @ObservationIgnored private var deferred: TranscriptStream?
 
     func open() {
         guard let deferred else { return }
         self.deferred = nil
-        items = deferred
-        AppLogger(category: "HTMLVisual").notice("html visual fixture ready rows=\(deferred.count) uptime=\(ProcessInfo.processInfo.systemUptime)")
+        stream = deferred
+        AppLogger(category: "HTMLVisual").notice("html visual fixture ready rows=\(deferred.items.count) uptime=\(ProcessInfo.processInfo.systemUptime)")
     }
     @ObservationIgnored private var revision: UInt64 = 0
 
@@ -195,7 +195,7 @@ private final class HTMLVisualFixtureModel {
             await renderedMessages.prepare(messages)
             try Task.checkCancellation()
             let known = Dictionary(documents.map { ($0.reference, $0.title) }, uniquingKeysWith: { first, _ in first })
-            let next = messages.flatMap { message -> [ChatStreamItem] in
+            let items = messages.flatMap { message -> [ChatStreamItem] in
                 let publications = textOnly ? [] : HTMLVisualReference.standaloneReferences(inMarkdown: message.text)
                 return [.message(message)] + publications.enumerated().compactMap { offset, reference -> ChatStreamItem? in
                     guard let title = known[reference] else { return nil }
@@ -205,17 +205,18 @@ private final class HTMLVisualFixtureModel {
                 }
             }
             revision += 1
+            let next = TranscriptStream(items, following: stream)
             let snapshot = ConversationSnapshot(conversationID: conversationID, ownerID: conversationID,
-                threadID: "html-visual-fixture", revision: revision, messages: messages, timelines: [], items: next,
-                lastTurnCompletedAt: nil, presentationRows: TranscriptPresentationRows(rowIDs: Set(next.map(\.id))))
+                threadID: "html-visual-fixture", revision: revision, messages: messages, timelines: [], stream: next,
+                lastTurnCompletedAt: nil, presentationRows: TranscriptPresentationRows(rowIDs: Set(items.map(\.id))))
             rowPresentations.prepareSource(snapshot, readingPosition: readingPosition)
-            if ProcessInfo.processInfo.arguments.contains("-html-visual-fixture-defer") && items.isEmpty {
+            if ProcessInfo.processInfo.arguments.contains("-html-visual-fixture-defer") && stream.items.isEmpty {
                 deferred = next
                 return
             }
-            items = next
+            stream = next
             failure = nil
-            AppLogger(category: "HTMLVisual").notice("html visual fixture ready rows=\(next.count) uptime=\(ProcessInfo.processInfo.systemUptime)")
+            AppLogger(category: "HTMLVisual").notice("html visual fixture ready rows=\(items.count) uptime=\(ProcessInfo.processInfo.systemUptime)")
             if request == nil {
                 switch Self.argument("-html-visual-fixture-start") {
                 case "bottom": break
@@ -230,8 +231,8 @@ private final class HTMLVisualFixtureModel {
     }
 
     func show(_ index: Int, anchor: UnitPoint = .top, motion: TranscriptRowRequest.Motion = .instant) {
-        guard items.indices.contains(index) else { return }
-        request = TranscriptRowRequest(rowID: items[index].id, anchor: anchor, motion: motion)
+        guard stream.items.indices.contains(index) else { return }
+        request = TranscriptRowRequest(rowID: stream.items[index].id, anchor: anchor, motion: motion)
     }
 
     func drive() async {
@@ -257,6 +258,7 @@ private final class HTMLVisualFixtureModel {
     private func checkFold(at index: Int) async {
         let logger = AppLogger(category: "HTMLVisual")
         readingPosition.capture(scope: readingScope)
+        var items = stream.items
         guard items.indices.contains(index), case .visual(var row) = items[index], row.placement == .latest,
               let before = readingPosition.anchor, let reader = items.firstIndex(where: { $0.id == before.rowID }),
               index < reader else {
@@ -265,6 +267,7 @@ private final class HTMLVisualFixtureModel {
         }
         row.placement = .earlier
         items[index] = .visual(row)
+        stream = TranscriptStream(items, following: stream)
         try? await Task.sleep(for: .milliseconds(500))
         readingPosition.capture(scope: readingScope)
         let preserved = before.matchesDisplayedPoint(readingPosition.anchor)

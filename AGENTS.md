@@ -355,15 +355,14 @@ measurably beat SwiftUI.
   unchanged, and stops when the last cover clears. On iPhone those ticks also
   drive store-owned word haptic marks through `HapticService`'s separate streaming
   player; ineligible frames flush marks and never replay them.
-- Each observation has one owner. Transcript visibility comes from a single
-  `onScrollTargetVisibilityChange` on iOS and `AppKitTranscriptContainer`'s
-  bounded native row index on Mac; do not add per-row visibility tracking.
-  iPhone HTML occurrences track visibility only for first live-page admission;
-  transcript visibility and already-live page retention remain row-owned. The
-  iOS transcript stays eager and windowed. Mac virtualizes separate row hosts
-  over bounded logical geometry, with native estimate correction and stable
-  coordinates. Cached-height placement must not remeasure or replace unchanged
-  roots. Read
+- Each observation has one owner. Transcript visibility comes from the bounded
+  row index of the native container: `TranscriptScrollContainer` on iOS and
+  `AppKitTranscriptContainer` on Mac. Do not add per-row visibility tracking.
+  Both containers give each `TranscriptRow` near the viewport its own hosting
+  view over logical geometry for the whole loaded window. A row the reader can
+  see never changes its content coordinate: rows arriving, folding or measuring
+  above it extend the content upward, and only rows below it move. Placement
+  must not remeasure or replace unchanged roots. Read
   `docs/system-architecture.md` (*History and live state*) for the mechanism and
   the prohibitions in `RemoteCoder/AGENTS.md` before changing layout or
   scrolling.
@@ -643,7 +642,7 @@ Performance and responsiveness:
 - [Improving app responsiveness](https://developer.apple.com/documentation/xcode/improving-app-responsiveness) and [Understanding hangs in your app](https://developer.apple.com/documentation/xcode/understanding-hangs-in-your-app)
 - [Improving your app's performance](https://developer.apple.com/documentation/xcode/improving-your-app-s-performance), Apple's performance hub
 - WWDC26 [Profile, fix, and verify: Improve app responsiveness with Instruments](https://developer.apple.com/videos/play/wwdc2026/268/), WWDC25 [Optimize SwiftUI performance with Instruments](https://developer.apple.com/videos/play/wwdc2025/306/), WWDC23 [Demystify SwiftUI performance](https://developer.apple.com/videos/play/wwdc2023/10160/)
-- WWDC26 [Dive into lazy stacks and scrolling with SwiftUI](https://developer.apple.com/videos/play/wwdc2026/321/): general background; iOS stays eager and Mac owns native virtualization as described in `RemoteCoder/AGENTS.md`
+- WWDC26 [Dive into lazy stacks and scrolling with SwiftUI](https://developer.apple.com/videos/play/wwdc2026/321/): general background; both apps own native row virtualization as described in `RemoteCoder/AGENTS.md`
 
 State and concurrency:
 - [Observation](https://developer.apple.com/documentation/observation) and [Managing model data in your app](https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app)

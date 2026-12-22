@@ -253,17 +253,39 @@ function checkItemEvents(events, threadId, turnId) {
 }
 
 async function checkHistory(client, threadId, expected, sortDirection, turnId) {
-    const data = [];
-    let cursor;
-    do {
-        const page = await client.call("thread/items/list", { threadId, turnId, sortDirection, limit: 2, cursor });
-        assert(page.data.every(item => !("startedAtOrdinal" in item)));
-        data.push(...page.data.map(item => item.turnId));
-        assert(data.length < 100);
-        assert(!page.nextCursor || page.nextCursor !== cursor);
-        cursor = page.nextCursor;
-    } while (cursor);
-    assert.deepEqual(data.filter((id, i) => id !== data[i - 1]), expected);
+    const pages = async (direction, start) => {
+        const read = [];
+        let cursor = start;
+        do {
+            const page = await client.call("thread/items/list", { threadId, turnId, sortDirection: direction, limit: 2, cursor });
+            assert(page.data.every(item => !("startedAtOrdinal" in item)));
+            read.push(page);
+            assert(read.length < 50);
+            assert(!page.nextCursor || page.nextCursor !== cursor);
+            cursor = page.nextCursor;
+        } while (cursor);
+        return read;
+    };
+    const forward = await pages(sortDirection);
+    const data = forward.flatMap(page => page.data);
+    const turns = data.map(item => item.turnId);
+    assert.deepEqual(turns.filter((id, i) => id !== turns[i - 1]), expected);
+    const ids = data.map(entry => entry.item.id);
+    let seen = 0;
+    let oneWay = 0;
+    for (const page of forward) {
+        const start = seen;
+        seen += page.data.length;
+        if (!page.backwardsCursor) {
+            oneWay += 1;
+            continue;
+        }
+        const back = (await pages(sortDirection === "asc" ? "desc" : "asc", page.backwardsCursor))
+            .flatMap(page => page.data.map(entry => entry.item.id)).reverse();
+        assert([ids.slice(0, start), ids.slice(0, start + 1)].some(read => JSON.stringify(read) === JSON.stringify(back)),
+            `Reading back from item ${start} returned ${back.length} items`);
+    }
+    assert(oneWay <= 1, `${oneWay} of ${forward.length} pages cannot be read the other way`);
 }
 
 async function codexOrigin() {

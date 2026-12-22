@@ -36,7 +36,7 @@ struct HistoryEntryPointFenceTests {
         var window = HistoryWindow()
         window.apply(.init(items: .init(elements: [.init(turnId: "turn", item: .agentMessage(id: "cached", text: "old"),
             startedAtOrdinal: 1, isComplete: true)], older: nil, newer: nil, fetchedAt: .now), placement: .tail, metadata: []))
-        let key = HistoryPageKey(hostID: "host", provider: "native", threadID: header.id, generation: 0, request: "native-v4:tail")
+        let key = HistoryPageKey(hostID: "host", provider: "native", threadID: header.id, generation: 0, request: "native-v5:tail")
         let startedAt = ContinuousClock.now
         try await cache.store(try JSONEncoder().encode(window), for: key, startedAt: startedAt, readStartedAt: startedAt)
         let executor = ManualTaskExecutor()

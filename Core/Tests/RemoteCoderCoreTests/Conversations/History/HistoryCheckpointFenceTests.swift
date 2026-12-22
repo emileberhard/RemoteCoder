@@ -32,7 +32,7 @@ struct HistoryCheckpointFenceTests {
         try await executor.waitForJob()
         let firstKey = HistoryPageKey(hostID: "host", provider: "native", threadID: header.id,
             generation: UInt64(bitPattern: header.updatedAt),
-            request: "native-v4:thread/items/list{\"cursor\":\"first\",\"limit\":50,\"sortDirection\":\"desc\",\"threadId\":\"checkpoint\"}")
+            request: "native-v5:thread/items/list{\"cursor\":\"first\",\"limit\":50,\"sortDirection\":\"desc\",\"threadId\":\"checkpoint\"}")
         let storedFirstPage = Task(priority: .high) { await cache.value(for: firstKey, now: Date(timeIntervalSince1970: 1_000)) }
         try #require(await storedFirstPage.value != nil)
         let invalidation = Task(priority: .high) { await service.invalidate(threadID: header.id) }

@@ -1551,7 +1551,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             window.crossfade.leave(for: address.flatMap { address in
                 guard let screen = window.selectedScreen, screen.executionTarget == address.target else { return nil }
                 return screen.showablePresentation(threadID: address.threadID)
-                    .map { TranscriptCrossfade.Destination(conversation: address, items: $0.items) }
+                    .map { TranscriptCrossfade.Destination(conversation: address, stream: $0.stream) }
             })
             defer { if window.selectedScreen?.transcriptReadingPosition === leaving { window.crossfade.stay() } }
             #endif

@@ -10,12 +10,6 @@ struct TranscriptReadingLayout: Equatable, Sendable {
 }
 
 struct TranscriptReadingAnchor: Equatable, Sendable {
-    struct Alignment: Equatable, Sendable {
-        let fraction: CGFloat
-        let isClamped: Bool
-    }
-
-    private static let maximumAlignment: CGFloat = 2
     let rowID: String
     let rowOffset: CGFloat
     let rowFraction: CGFloat
@@ -52,27 +46,6 @@ struct TranscriptReadingAnchor: Equatable, Sendable {
         let reflows = self.layout.map { $0 != layout } ?? false
         let offset = reflows || rowOffset >= row.height ? rowFraction * row.height : rowOffset
         return row.minY + offset - viewportFraction * viewport.height
-    }
-
-    var identityAlignment: CGFloat? {
-        let alignment = alignment
-        guard abs(viewportHeight - rowHeight) > 0.5, !alignment.isClamped else { return nil }
-        return alignment.fraction
-    }
-
-    var alignment: Alignment {
-        Self.alignment(rowOffset: rowOffset, viewportFraction: viewportFraction,
-                       rowHeight: rowHeight, viewportHeight: viewportHeight)
-    }
-
-    private static func alignment(rowOffset: CGFloat, viewportFraction: CGFloat,
-                                  rowHeight: CGFloat, viewportHeight: CGFloat) -> Alignment {
-        let space = viewportHeight - rowHeight
-        let displacement = viewportFraction * viewportHeight - rowOffset
-        guard space != 0 else { return Alignment(fraction: 0, isClamped: displacement != 0) }
-        let required = displacement / space
-        let fraction = min(Self.maximumAlignment, max(-Self.maximumAlignment, required))
-        return Alignment(fraction: fraction, isClamped: fraction != required)
     }
 }
 

@@ -92,6 +92,23 @@ struct HistoryWindowTests {
         #expect(window.olderEdge == HistoryEdge(kind: .older, cursor: "older-19"))
     }
 
+    @Test func aWindowKeepsTheLatestMessagesWhenNothingCanReadThemAgain() {
+        func page(_ index: Int) -> [HistoryWindow.Entry] {
+            (0..<100).reversed().map { entry("p\(index)-\($0)", turn: "t\(index)") }
+        }
+        var window = HistoryWindow()
+        window.apply(update(page(0), next: "older-0", placement: .tail))
+        for index in 1...20 {
+            window.apply(update(page(index), next: "older-\(index)", placement: .older("older-\(index - 1)")))
+        }
+        for index in 21...40 {
+            window.apply(update(page(index), next: "older-\(index)", backwards: "newer-\(index)", placement: .older("older-\(index - 1)")))
+            if index < 40 { #expect(window.turns.last?.id == "t0" && window.newerEdge == nil) }
+        }
+        #expect(window.turns.last?.id == "t21")
+        #expect(window.newerEdge == HistoryEdge(kind: .newer, cursor: "newer-21"))
+    }
+
     @Test func speculativeReadsHaveRoomOnlyInTheFirstHalfOfTheWindow() {
         func page(_ index: Int) -> [HistoryWindow.Entry] {
             (0..<100).reversed().map { entry("p\(index)-\($0)", turn: "t\(index)") }

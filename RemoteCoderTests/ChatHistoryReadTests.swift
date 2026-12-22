@@ -118,6 +118,23 @@ struct ChatHistoryReadTests {
         #expect(await gateway.pageReads > pages)
     }
 
+    @Test(.timeLimit(.minutes(1))) func anEarlierPageStillOnItsWayCannotReplaceTheLatestMessagesJumpedTo() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let (chat, gateway) = try await openInProcess(fixture, entries: 240)
+        defer { await gateway.releaseHeldRead() }
+        let shown = chat.messages.map(\.text)
+        await gateway.holdNextRead(.page)
+        let read = try #require(chat.historyEdges.load(.older))
+        await gateway.waitForHeldRead()
+        chat.historyEdges.showLatest()
+        #expect(chat.historyEdges.isIdle)
+        await gateway.releaseHeldRead()
+        await read.value
+        #expect(chat.messages.map(\.text) == shown)
+        #expect(chat.historyEdgeStatus[.older] == nil)
+    }
+
     @Test(.timeLimit(.minutes(2))) func jumpingToTheLatestReadsTheGatewayTailEvenWhileItsPagesAreCached() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
@@ -140,18 +157,18 @@ struct ChatHistoryReadTests {
         let older = await session.snapshot()
         try #require(older.items.endsAtNewerHistoryEdge)
         chat.showTranscript(identity: "return", threadID: threadID)
-        #expect(chat.presentedTranscriptItems.isEmpty)
+        #expect(chat.presentedStream.items.isEmpty)
         _ = chat.beginResumeLoad(threadID: threadID)
         await chat.adopt(session)
-        #expect(chat.presentedTranscriptItems.isEmpty)
+        #expect(chat.presentedStream.items.isEmpty)
         #expect(chat.endsAtNewerHistoryEdge)
         #expect(chat.streamItems.count == older.items.count)
         chat.finishResumeLoad()
         chat.historyEdges.retainFailedOpening()
-        #expect(chat.presentedTranscriptItems.endsAtNewerHistoryEdge)
+        #expect(chat.presentedStream.items.endsAtNewerHistoryEdge)
         #expect(chat.historyEdgeStatus[.newer] == .failed)
         _ = chat.beginResumeLoad(threadID: threadID)
-        #expect(chat.presentedTranscriptItems.isEmpty)
+        #expect(chat.presentedStream.items.isEmpty)
         let read = await session.beginHistoryRead()
         let history = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(
             directory: fixture.temporaryStorage.storage.root.appending(path: "return-pages")))
@@ -159,7 +176,7 @@ struct ChatHistoryReadTests {
         await chat.applyConversationSnapshot(tail, read: read, from: session, source: "gateway")
         chat.finishResumeLoad()
         #expect(chat.messages.last?.text == "Message 2099")
-        #expect(!chat.presentedTranscriptItems.endsAtNewerHistoryEdge)
+        #expect(!chat.presentedStream.items.endsAtNewerHistoryEdge)
     }
 
     @Test(.timeLimit(.minutes(2))) func aFailedJumpToTheLatestReadsTheGatewayTailAgainAfterBackgrounding() async throws {
@@ -170,7 +187,7 @@ struct ChatHistoryReadTests {
         await gateway.failPages(true)
         chat.historyEdges.showLatest()
         #expect(chat.historyEdges.isSeekingLatest)
-        #expect(chat.presentedTranscriptItems.isEmpty)
+        #expect(chat.presentedStream.items.isEmpty)
         #expect(chat.endsAtNewerHistoryEdge)
         await chat.historyEdges.drain()
         try #require(chat.alert?.message != nil)
@@ -207,7 +224,7 @@ struct ChatHistoryReadTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func evictionDuringPagingRetainsTheFailedEdgeForRetry() async throws {
-        let gateway = try await servingUserHistory(entries: 120)
+        let gateway = try await servingUserHistory(entries: 400)
         let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
         defer { await gateway.releaseHeldPage(); await fixture.cleanUp(); await gateway.stop() }
         let chat = try await open(fixture)
@@ -311,7 +328,7 @@ struct ChatHistoryReadTests {
 
     private func open(_ fixture: WorkspaceFixture) async throws -> ChatScreenModel {
         let chat = try await beginOpening(fixture)
-        try #require(await waitUntil { chat.loadingTranscriptID == nil && chat.activeSessionID == threadID && !chat.messages.isEmpty },
+        try #require(await waitUntil { chat.loadingTranscriptID == nil && chat.activeSessionID == threadID && !chat.messages.isEmpty && chat.historyEdges.isIdle },
             "loading=\(chat.loadingTranscriptID ?? "none") messages=\(chat.messages.count) error=\(chat.alert?.message ?? "none")")
         return chat
     }

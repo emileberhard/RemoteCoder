@@ -1,5 +1,16 @@
 import Foundation
+import Observation
 import QuartzCore
+
+@MainActor
+@Observable
+private final class RenderedMessageEntry {
+    private(set) var rendered: RenderedMessage?
+    @ObservationIgnored var sourceBytes = 0
+    var unobserved: RenderedMessage? { _rendered }
+
+    func replace(with presentation: RenderedMessage?) { rendered = presentation }
+}
 
 /// One worker owns parsing and highlighting. Obsolete work may finish, but can
 /// never overwrite a newer request or publish after retirement.
@@ -16,17 +27,14 @@ final class RenderedMessageStore {
     typealias Renderer = @Sendable ([Input]) async -> [(UUID, RenderedMessage)]
     private struct Request: Equatable { let text: String; let inline: InlineMessageContent?; let isStreaming: Bool }
 
-    private typealias Entry = RenderedMessageEntry<RenderedMessage>
-
     // Readers observe only their own entry, so a render, insertion or eviction
     // invalidates only the bubbles showing that message.
-    private var entries: [UUID: Entry] = [:]
+    private var entries: [UUID: RenderedMessageEntry] = [:]
     private var wordHaptics: [UUID: StreamingWordHaptics] = [:]
     private var sourceBytes = 0
-    private var presentedIDs: Set<UUID> = []
+    var presentedIDs: () -> Set<UUID> = { [] }
 
     subscript(id: UUID) -> RenderedMessage? { entry(id).rendered }
-    func hasPresentation(for id: UUID) -> Bool { entry(id).isPresent }
     func hasPendingWordHaptics(for id: UUID) -> Bool { wordHaptics[id]?.hasPending == true }
 
     func dropPendingWordHaptics(for id: UUID) { wordHaptics[id]?.discard() }
@@ -111,17 +119,17 @@ final class RenderedMessageStore {
         }
     }
 
-    private func tailIsReady(_ messages: [ChatMessage]) -> Bool {
-        isRetired || messages.allSatisfy { isRendered($0) }
-    }
+    private func tailIsReady(_ messages: [ChatMessage]) -> Bool { messages.allSatisfy { isReady($0) } }
+
+    func isReady(_ message: ChatMessage) -> Bool { isRetired || isRendered(message) }
 
     func isRendered(_ message: ChatMessage) -> Bool {
-        entries[message.id]?.rendered != nil
+        entries[message.id]?.unobserved != nil
     }
 
-    private func entry(_ id: UUID) -> Entry {
+    private func entry(_ id: UUID) -> RenderedMessageEntry {
         if let entry = entries[id] { return entry }
-        let entry = Entry()
+        let entry = RenderedMessageEntry()
         entries[id] = entry
         insertionOrder.append(id)
         return entry
@@ -138,14 +146,13 @@ final class RenderedMessageStore {
     func ensureRendered(_ messages: [ChatMessage]) {
         guard !isRetired else { return }
         for message in messages {
-            let request = Request(text: message.text, inline: message.inlineContent, isStreaming: message.isStreaming)
-            if let rendered = entries[message.id]?.rendered, rendered.sourceText == request.text,
-               rendered.inline?.source == request.inline,
-               rendered.isStreaming == request.isStreaming {
-                requested.removeValue(forKey: message.id)
-                pending.removeValue(forKey: message.id)
+            if let rendered = entries[message.id]?.unobserved, rendered.isStreaming == message.isStreaming,
+               rendered.sourceText == message.text, rendered.inline?.source == message.inlineContent {
+                if !requested.isEmpty { requested.removeValue(forKey: message.id) }
+                if !pending.isEmpty { pending.removeValue(forKey: message.id) }
                 continue
             }
+            let request = Request(text: message.text, inline: message.inlineContent, isStreaming: message.isStreaming)
             guard requested[message.id] != request else { continue }
             requested[message.id] = request
             if pending[message.id] == nil { queue.append(message.id) }
@@ -157,17 +164,12 @@ final class RenderedMessageStore {
 
     /// Drop reusable presentations, never the visible conversation's last-good
     /// values or pending renders. An in-flight user request may still complete.
-    func trim(keeping ids: Set<UUID>) {
-        let ids = ids.union(presentedIDs)
+    func trim() {
+        let ids = presentedIDs()
         let removed = insertionOrder.filter { !ids.contains($0) }
         guard !removed.isEmpty else { return }
         removed.forEach(remove)
         insertionOrder.removeAll { !ids.contains($0) }
-    }
-
-    func retainPresented(_ ids: Set<UUID>) {
-        presentedIDs = ids
-        evictIfNeeded()
     }
 
     func retire() {
@@ -179,7 +181,7 @@ final class RenderedMessageStore {
         wordHaptics.removeAll()
         insertionOrder.removeAll()
         sourceBytes = 0
-        presentedIDs.removeAll()
+        presentedIDs = { [] }
         requested.removeAll()
         pending.removeAll()
         queue.removeAll()
@@ -195,7 +197,7 @@ final class RenderedMessageStore {
             let input = ids.compactMap { id -> Input? in
                 guard let request = pending.removeValue(forKey: id) else { return nil }
                 return Input(id: id, text: request.text, inline: request.inline, isStreaming: request.isStreaming,
-                             previous: entries[id]?.rendered)
+                             previous: entries[id]?.unobserved)
             }
             guard !input.isEmpty else { continue }
             let rendered = await renderer(input)
@@ -211,7 +213,7 @@ final class RenderedMessageStore {
         let rendered = messages.map { message in
             requested[message.id] = Request(text: message.text, inline: message.inlineContent, isStreaming: message.isStreaming)
             return (message.id, RenderedMessage.render(text: message.text, inline: message.inlineContent,
-                                                       isStreaming: message.isStreaming, previous: entries[message.id]?.rendered,
+                                                       isStreaming: message.isStreaming, previous: entries[message.id]?.unobserved,
                                                        highlighting: &highlighting))
         }
         publish(rendered)
@@ -233,7 +235,7 @@ final class RenderedMessageStore {
             #if RC_PERF_HARNESS
             PerfBuild.count("renderPublish")
             #endif
-            let previous = entry.rendered
+            let previous = entry.unobserved
             let published = message.publishing(after: previous, at: now)
             entry.replace(with: published)
             #if os(iOS)
@@ -249,8 +251,9 @@ final class RenderedMessageStore {
         for waiter in waiters.values { waiter.yield() }
     }
 
-    private func evictIfNeeded() {
+    func evictIfNeeded() {
         guard entries.count > Self.maxEntries || sourceBytes > Self.maxSourceBytes else { return }
+        let presentedIDs = presentedIDs()
         var reusableCount = entries.count
         var reusableBytes = sourceBytes
         for id in presentedIDs {

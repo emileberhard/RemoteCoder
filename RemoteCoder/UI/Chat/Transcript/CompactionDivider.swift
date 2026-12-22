@@ -2,7 +2,6 @@ import SwiftUI
 
 struct CompactionDivider: View {
     let marker: CompactionMarker
-    let visibility: TranscriptVisibility
     let refresh: (() -> Void)?
     @InterfaceScaledMetric(relativeTo: .caption) private var labelHeight = 20.0
     @Environment(\.interfaceScale) private var interfaceScale
@@ -11,6 +10,7 @@ struct CompactionDivider: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appEnergyPolicy) private var energyPolicy
     @Environment(\.surfaceVisibility) private var surfaceVisibility
+    @Environment(\.transcriptRowVisibility) private var rowVisibility
 
     #if os(macOS)
     @Environment(\.transcriptSurfaceActivity) private var surfaceActivity
@@ -26,7 +26,7 @@ struct CompactionDivider: View {
                 HStack(spacing: 6) {
                     if marker.compaction.isActive {
                         if energyPolicy.animatesDecorations(sceneActive: scenePhase == .active,
-                            visible: surfaceVisibility.isVisible && visibility.shows(rowID: marker.id), reduceMotion: reduceMotion) {
+                            visible: surfaceVisibility.isVisible && rowVisibility?.isVisible == true, reduceMotion: reduceMotion) {
                             ProgressView().controlSize(.small).accessibilityHidden(true)
                         } else {
                             Image(systemName: "ellipsis").accessibilityHidden(true)

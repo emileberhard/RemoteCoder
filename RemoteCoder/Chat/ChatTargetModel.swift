@@ -526,6 +526,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         self.directories = hostServices.directories
         self.availability = HostAvailabilityTracker(hostID: host.id, defaults: chatDefaults)
         _ = lifecycle.handle(.browserDictationHost(browserDictationRole?.enabled == true))
+        renderedMessages.presentedIDs = { [weak self] in self?.presentedRenderIDs ?? [] }
         startCodexModelCacheLoad()
     }
 
@@ -1345,15 +1346,13 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         else { warmConversationsIfIdle() }
     }
 
-    func retainPresentedRenders() {
-        renderedMessages.retainPresented(Set(presentingScreens.flatMap(\.renderWindowIDs)))
-    }
+    private var presentedRenderIDs: Set<UUID> { Set(presentingScreens.flatMap(\.renderWindowIDs)) }
 
     func releaseReusableCaches() {
         ownedTasks.cancel(.warmConversations)
         hostServices.imagePreviews.releaseReusableCaches()
         recentConversations.removeAll(keeping: shownThreadIDs)
-        renderedMessages.trim(keeping: Set(presentingScreens.flatMap(\.renderWindowIDs)))
+        renderedMessages.trim()
     }
 
     func cancelConversationWarming() {

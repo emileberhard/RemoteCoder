@@ -719,15 +719,10 @@ final class PerfHarness {
         let client = model.target.gatewayClient
         begin(label: label, commandID: commandID)
         windowTask = Task.detached(priority: .userInitiated) {
-            let clock = ContinuousClock()
-            let start = clock.now
+            let start = ContinuousClock.now
             let bytes = frames.reduce(0) { $0 + $1.text.utf8.count }
-            for frame in frames {
-                try? await Task.sleep(until: start + .seconds(frame.offset / speed), clock: clock)
-                guard !Task.isCancelled else { return }
-                await client.perfInjectNotificationFrame(frame.text)
-            }
-            let streamed = start.duration(to: clock.now)
+            do { try await PerfReplayFrame.play(frames, into: client, speed: speed) } catch { return }
+            let streamed = start.duration(to: .now)
             try? await Task.sleep(for: .seconds(tail))
             await MainActor.run {
                 PerfHarness.shared.endWindow(commandID: commandID, extra: [

@@ -94,24 +94,6 @@ struct TurnOutcome: Sendable, Equatable {
 }
 
 extension [ChatStreamItem] {
-    func differsOnlyInStreamingText(from previous: [ChatStreamItem]) -> Bool {
-        count == previous.count && zip(previous, self).allSatisfy { old, new in
-            guard case .message(var shown) = old, case .message(let next) = new, shown.isStreaming, next.isStreaming else {
-                return old == new
-            }
-            shown.text = next.text
-            return shown == next
-        }
-    }
-
-    func continues(_ previous: [ChatStreamItem]) -> Bool {
-        let shared = Swift.max(1, Swift.max(previous.count, count) - Self.liveStep)
-        guard previous.count >= shared, count >= shared else { return false }
-        return (0..<shared).allSatisfy { self[$0].id == previous[$0].id }
-    }
-
-    private static var liveStep: Int { 3 }
-
     var endsAtNewerHistoryEdge: Bool {
         if case .historyEdge(let edge) = last { edge.kind == .newer } else { false }
     }

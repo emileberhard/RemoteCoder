@@ -4,7 +4,7 @@ import UIKit
 struct TranscriptPager<Content: View>: View {
     let conversation: ConversationAddress?
     let visit: TranscriptReadingPosition
-    let items: [ChatStreamItem]
+    let stream: TranscriptStream
     let renderedMessages: RenderedMessageStore
     let content: TranscriptPageContent<Content>
 
@@ -58,7 +58,7 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
 
     func show(_ next: TranscriptPager<Content>, insets: EdgeInsets, transaction: Transaction) {
         if let shown = turnedFrom ?? pages.first, shown.visit === next.visit {
-            withTransaction(transaction) { shown.update(to: next, insets: insets) }
+            withTransaction(transaction) { shown.update(to: next, insets: insets, animation: transaction.animation) }
             return
         }
         let turned = turnedFrom != nil
@@ -138,9 +138,9 @@ private enum TranscriptPagerLimits {
 private final class TranscriptPage<Content: View> {
     private(set) var visit: TranscriptReadingPosition
     private var conversation: ConversationAddress?
-    private var items: [ChatStreamItem]
+    private var stream: TranscriptStream
     private let renderedMessages: RenderedMessageStore
-    private let position = TranscriptPosition()
+    private let container = TranscriptScrollContainer()
     private let inputs: TranscriptPageInputs<Content>
     let host: UIHostingController<TranscriptPageRoot<Content>>
 
@@ -149,23 +149,29 @@ private final class TranscriptPage<Content: View> {
     init(showing pager: TranscriptPager<Content>, insets: EdgeInsets) {
         visit = pager.visit
         conversation = pager.conversation
-        items = pager.items
+        stream = pager.stream
         renderedMessages = pager.renderedMessages
         inputs = TranscriptPageInputs(content: pager.content, insets: insets)
-        host = UIHostingController(rootView: TranscriptPageRoot(inputs: inputs, position: position))
+        container.setInsets(UIEdgeInsets(insets), animation: nil)
+        host = UIHostingController(rootView: TranscriptPageRoot(inputs: inputs, container: container))
         host.safeAreaRegions = []
     }
 
+    isolated deinit { container.retire() }
+
     func isReady(for destination: TranscriptCrossfade.Destination) -> Bool {
-        isReturnable && conversation == destination.conversation && position.restsAtLatest && !items.isEmpty
-            && destination.items.differsOnlyInStreamingText(from: items)
+        isReturnable && conversation == destination.conversation && container.restsAtLatest && !stream.items.isEmpty
+            && destination.stream == stream
     }
 
-    func takeInsets(of page: TranscriptPage) { inputs.show(inputs.content, insets: page.inputs.insets) }
+    func takeInsets(of page: TranscriptPage) {
+        container.setInsets(UIEdgeInsets(page.inputs.insets), animation: nil)
+        inputs.show(inputs.content, insets: page.inputs.insets)
+    }
 
     func messagesCopy(in view: UIView) -> UIView? {
-        guard let messages = position.interaction.scrollView, let copy = messages.snapshotView(afterScreenUpdates: false) else { return nil }
-        copy.frame = messages.convert(messages.bounds, to: view)
+        guard let copy = container.snapshotView(afterScreenUpdates: false) else { return nil }
+        copy.frame = container.convert(container.bounds, to: view)
         copy.layer.mask = headerShade(over: copy.bounds)
         return copy
     }
@@ -184,16 +190,18 @@ private final class TranscriptPage<Content: View> {
         isReturnable && conversation == pager.conversation && renderedMessages === pager.renderedMessages
     }
 
-    func update(to pager: TranscriptPager<Content>, insets: EdgeInsets) {
+    func update(to pager: TranscriptPager<Content>, insets: EdgeInsets, animation: Animation?) {
         conversation = pager.conversation
-        items = pager.items
+        stream = pager.stream
+        container.setInsets(UIEdgeInsets(insets), animation: animation)
         inputs.show(pager.content, insets: insets)
     }
 
     func beginVisit(to pager: TranscriptPager<Content>, insets: EdgeInsets) {
         visit = pager.visit
-        items = pager.items
-        position.beginVisit(showing: pager.items)
+        stream = pager.stream
+        container.setInsets(UIEdgeInsets(insets), animation: nil)
+        container.beginVisit()
         inputs.show(pager.content, insets: insets)
     }
 }
@@ -217,12 +225,12 @@ private final class TranscriptPageInputs<Content: View> {
 
 private struct TranscriptPageRoot<Content: View>: View {
     let inputs: TranscriptPageInputs<Content>
-    let position: TranscriptPosition
+    let container: TranscriptScrollContainer
 
     var body: some View {
         TranscriptPageBody(content: inputs.content)
             .safeAreaPadding(inputs.insets)
-            .environment(position)
+            .environment(\.transcriptScroll, container)
     }
 }
 
@@ -230,4 +238,10 @@ private struct TranscriptPageBody<Content: View>: View {
     let content: TranscriptPageContent<Content>
 
     var body: some View { content.build() }
+}
+
+private extension UIEdgeInsets {
+    init(_ insets: EdgeInsets) {
+        self.init(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
+    }
 }

@@ -44,14 +44,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private(set) var changeSummary: ChangeSummaryModel?
     private(set) var contextWindowUsage: ContextWindowUsage?
     private(set) var compaction: ConversationCompaction?
-    @ObservationIgnored private var preparingRenderWindows: [UUID: Set<UUID>] = [:]
+    @ObservationIgnored private var preparingRenderWindows: [UUID: [ChatMessage]] = [:]
     @ObservationIgnored private(set) var messages: [ChatMessage] = [] {
-        didSet { target.retainPresentedRenders() }
+        didSet { renderedMessages.evictIfNeeded() }
     }
 
-    var renderWindowIDs: Set<UUID> {
-        Set(messages.map(\.id)).union(preparingRenderWindows.values.flatMap { $0 })
-    }
+    var renderWindowIDs: [UUID] { messages.map(\.id) + preparingRenderWindows.values.joined().map(\.id) }
     private var projectedForkBoundaries: [UUID: ForkBoundary] = [:]
     var forkBoundaries: [UUID: ForkBoundary] {
         guard let activeSessionID else { return projectedForkBoundaries.filter { $0.value.isTurnEnd } }
@@ -72,38 +70,39 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
     var isComposerFocused = false
     private(set) var composerSends = 0
-    @ObservationIgnored private var currentStreamItems: [ChatStreamItem] = []
-    private(set) var streamItems: [ChatStreamItem] {
+    @ObservationIgnored private var currentStream = TranscriptStream.empty
+    private(set) var stream: TranscriptStream {
         get {
-            access(keyPath: \.streamItems)
-            return currentStreamItems
+            access(keyPath: \.stream)
+            return currentStream
         }
         set {
-            if newValue.differsOnlyInStreamingText(from: currentStreamItems) {
-                currentStreamItems = newValue
-            } else if currentStreamItems.isEmpty || newValue.isEmpty {
-                withMutation(keyPath: \.streamItems) { currentStreamItems = newValue }
+            if newValue == currentStream {
+                currentStream = newValue
+            } else if currentStream.items.isEmpty || newValue.items.isEmpty {
+                withMutation(keyPath: \.stream) { currentStream = newValue }
             } else {
                 var arrival = Transaction()
-                arrival.disablesAnimations = loadingTranscriptID != nil || !newValue.continues(currentStreamItems)
+                arrival.disablesAnimations = loadingTranscriptID != nil || !newValue.continues(currentStream)
                 withTransaction(arrival) {
-                    withMutation(keyPath: \.streamItems) { currentStreamItems = newValue }
+                    withMutation(keyPath: \.stream) { currentStream = newValue }
                 }
             }
         }
     }
+    var streamItems: [ChatStreamItem] { stream.items }
 
-    var presentedTranscriptItems: [ChatStreamItem] {
-        let items = streamItems
+    var presentedStream: TranscriptStream {
+        let stream = self.stream
         #if os(iOS)
-        if items.endsAtNewerHistoryEdge,
-           (loadingTranscriptID != nil && searchResumeID == nil) || historyEdges.isSeekingLatest { return [] }
+        if stream.items.endsAtNewerHistoryEdge,
+           (loadingTranscriptID != nil && searchResumeID == nil) || historyEdges.isSeekingLatest { return .empty }
         #endif
-        return items
+        return stream
     }
 
     var isLoadingPresentedTranscript: Bool {
-        (loadingTranscriptID != nil || historyEdges.isSeekingLatest) && presentedTranscriptItems.isEmpty
+        (loadingTranscriptID != nil || historyEdges.isSeekingLatest) && presentedStream.items.isEmpty
     }
 
     private(set) var canPrefetchOlderHistory = false
@@ -184,7 +183,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func showPreview(_ previewMessages: [ChatMessage]) {
         messages = previewMessages
-        streamItems = previewMessages.map(ChatStreamItem.message)
+        stream = TranscriptStream(previewMessages.map(ChatStreamItem.message))
     }
 
     #if DEBUG
@@ -388,7 +387,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         messages = []
         projectedForkBoundaries = [:]
         projectedEditBases = [:]
-        streamItems = []
+        stream = .empty
         canPrefetchOlderHistory = false
         pendingQuestion = nil
         questionPrompts = [:]
@@ -403,7 +402,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     func showablePresentation(threadID: String) -> RecentConversationCache.Presentation? {
         guard let presentation = target.recentPresentation(threadID: threadID) else { return nil }
         #if os(iOS)
-        guard !presentation.items.endsAtNewerHistoryEdge else { return nil }
+        guard !presentation.stream.items.endsAtNewerHistoryEdge else { return nil }
         #endif
         return renderedMessages.hasOpeningRendered(presentation.messages) ? presentation : nil
     }
@@ -413,7 +412,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         messages = presentation.messages
         projectedForkBoundaries = presentation.forkBoundaries
         projectedEditBases = presentation.editBases
-        streamItems = presentation.items
+        stream = presentation.stream
         visuals = presentation.visuals
         renderedMessages.ensureRendered(presentation.messages)
         showsRecentPresentation = true
@@ -460,11 +459,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             return
         }
         let preparationID = UUID()
-        preparingRenderWindows[preparationID] = Set(snapshot.messages.map(\.id))
-        target.retainPresentedRenders()
+        preparingRenderWindows[preparationID] = snapshot.messages
         defer {
             preparingRenderWindows.removeValue(forKey: preparationID)
-            target.retainPresentedRenders()
+            renderedMessages.evictIfNeeded()
         }
         if streamItems.isEmpty || showsRecentPresentation {
             await renderedMessages.prepareOpening(snapshot.messages)
@@ -484,7 +482,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         messages = snapshot.messages
         projectedForkBoundaries = snapshot.forkBoundaries
         projectedEditBases = snapshot.editBases
-        streamItems = snapshot.items
+        stream = snapshot.stream
         if visuals != snapshot.visuals {
             visuals = snapshot.visuals
             if viewer.resolve(in: visuals) == nil { closeVisual() }
@@ -519,7 +517,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let previous = presentation
         presentation = next
         if next.presented != previous.presented {
-            target.retainPresentedRenders()
+            renderedMessages.evictIfNeeded()
             if next.presented { renderedMessages.ensureRendered(messages) }
             presentedChanged(next.presented)
         }
@@ -643,9 +641,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var endsAtNewerHistoryEdge: Bool { streamItems.endsAtNewerHistoryEdge }
 
-    var loadedTurnCount: Int {
-        streamItems.count(where: { if case .message(let message) = $0 { message.role == .user } else { false } })
-    }
+    var loadedRowCount: Int { streamItems.count }
 
     func hasHistoryEdge(_ kind: HistoryEdge.Kind) -> Bool {
         streamItems.contains { if case .historyEdge(let edge) = $0 { edge.kind == kind } else { false } }
@@ -653,10 +649,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func presentsTranscript(_ identity: String) -> Bool {
         transcriptIdentity == identity
-    }
-
-    func prepareRenderedMessages() async {
-        await renderedMessages.prepare(messages)
     }
 
     func historyReadFailed(_ message: String) {

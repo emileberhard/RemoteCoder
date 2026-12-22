@@ -57,7 +57,6 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         #expect(!restored.isFollowingLatest)
         #expect(saved.rowID == rowID)
         #expect(saved.origin(rowMinY: -2_000, viewportHeight: 500) == -1_876.5)
-        #expect(saved.alignment.fraction == 0.4116666666666667)
         #expect(await registry.session(threadID: "reading").readingPosition === restored)
         await registry.invalidate(threadID: "reading")
         await registry.invalidate(threadID: "away")
@@ -184,7 +183,7 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         }
         weak let position = original?.readingPosition
         weak let rowStates = original?.rowPresentations
-        let rowID = cache.presentation(threadID: "evicted")?.items.first?.id
+        let rowID = cache.presentation(threadID: "evicted")?.stream.items.first?.id
         weak let expandedState = rowID.flatMap { original?.rowPresentations.state(for: $0) }
         expandedState?.setCodeExpanded(0, expanded: true, isStreaming: false)
         original = nil
@@ -200,34 +199,6 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         await registry.invalidate(threadID: "evicted")
         for index in 0..<20 { await registry.invalidate(threadID: "other-\(index)") }
     }
-    @Test func readingTargetsClampAtBothBandEdgesAndEqualHeight() throws {
-        let viewport = CGRect(x: 0, y: 0, width: 600, height: 500)
-        let cases: [(CGFloat, CGFloat, CGFloat, Bool)] = [
-            (-100, 449, -1.9607843137254901, false),
-            (-100, 450, -2, false),
-            (-100, 451, -2, true),
-            (-100, 499.75, -2, true),
-            (-100, 500, 0, true),
-            (-100, 500.25, 2, true),
-            (-100, 549, 2, true),
-            (-100, 550, 2, false),
-            (-100, 551, 1.9607843137254901, false),
-            (0, 500, 0, false),
-            (100, 450, 2, false),
-            (100, 451, 2, true),
-            (100, 549, -2, true),
-            (100, 550, -2, false),
-        ]
-        for (rowY, rowHeight, expected, isClamped) in cases {
-            let anchor = try #require(TranscriptReadingAnchor(rowID: "reply",
-                frame: CGRect(x: 0, y: rowY, width: 600, height: rowHeight), viewport: viewport))
-            let actual = anchor.alignment
-            #expect(abs(actual.fraction - expected) < 1e-12)
-            #expect(abs(actual.fraction) <= 2)
-            #expect(actual.isClamped == isClamped)
-        }
-    }
-
     @Test func aSwitchCapturesItsOwnWindowAfterAnotherWindowHasScrolled() throws {
         let position = TranscriptReadingPosition()
         let firstScope = UUID()

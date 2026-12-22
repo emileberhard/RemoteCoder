@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 struct PerfJourney: Decodable {
-    enum Step: String, Decodable { case drawer, open, newChat, type }
+    enum Step: String, Decodable { case drawer, open, newChat, type, watch, watchType, history }
 
     let host: UUID
     let threads: [String]
@@ -12,6 +12,9 @@ struct PerfJourney: Decodable {
     let arms: [String]
     let graphTraceLevel: UInt32?
     let lingerSeconds: Double?
+    let recording: String?
+    let flicks: Int?
+    let flickPauseMs: Int?
 
     static let requested: PerfJourney? = {
         let arguments = ProcessInfo.processInfo.arguments
@@ -24,7 +27,7 @@ struct PerfJourney: Decodable {
 
 @MainActor
 final class PerfJourneyRun {
-    private enum Failure: Error { case notLoaded(String), noComposer, drewNoFrame(String) }
+    private enum Failure: Error { case notLoaded(String), noComposer, noRecording, drewNoFrame(String) }
 
     private let journey: PerfJourney
     private let harness: PerfHarness
@@ -57,14 +60,13 @@ final class PerfJourneyRun {
                         self.arm = arm
                         try PerfBuild.apply(arm)
                         workspace.keyWindow.crossfade.pages?.releaseKeptPages()
-                        try await show(journey.threads[1])
-                        try await show(journey.threads[0])
+                        for thread in journey.threads.prefix(2).reversed() { try await show(thread) }
                     }
                     for step in journey.steps { try await perform(step) }
                 }
             }
             trace?.stop()
-            print("PERF-DONE")
+            print("PERF-DONE footprintMB=\(ProcessMetrics.megabytes(ProcessMetrics.footprint()) ?? 0)")
         } catch { print("PERF-FAILED \(error)") }
         fflush(stdout)
         try? await Task.sleep(for: .seconds(journey.lingerSeconds ?? 0))
@@ -95,16 +97,68 @@ final class PerfJourneyRun {
         case .type:
             guard let composer = composer() else { throw Failure.noComposer }
             try await measure { try await meter.measure("keyboard") { composer.becomeFirstResponder() } }
-            let text = "How does this feel now"
-            try await measure { try await meter.measure("type") {
-                for character in text {
-                    composer.insertText(String(character))
-                    try await Task.sleep(for: .milliseconds(80))
-                }
-            } }
-            for _ in text { composer.deleteBackward() }
+            try await measure { try await meter.measure("type") { try await type("How does this feel now", into: composer) } }
             composer.resignFirstResponder()
+        case .watch:
+            let frames = try await recordedFrames()
+            try await measure { try await meter.measure("watch", limit: .seconds(8)) { try await play(frames) } }
+        case .watchType:
+            guard let composer = composer() else { throw Failure.noComposer }
+            composer.becomeFirstResponder()
+            let frames = try await recordedFrames()
+            try await measure { try await meter.measure("watch-type", limit: .seconds(8)) {
+                async let playing: Void = play(frames)
+                try await type(String(repeating: "How does this feel now ", count: 4), into: composer)
+                try await playing
+            } }
+            composer.resignFirstResponder()
+        case .history:
+            for thread in journey.threads.dropFirst() + [journey.threads[0]] { try await scrollBack(in: thread) }
         }
+    }
+
+    private func type(_ text: String, into composer: UITextView) async throws {
+        for character in text {
+            composer.insertText(String(character))
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        for _ in text { composer.deleteBackward() }
+    }
+
+    private func recordedFrames() async throws -> [PerfReplayFrame] {
+        guard let recording = journey.recording else { throw Failure.noRecording }
+        return try await PerfReplayFrame.load(PerfHarness.directory.appending(path: recording),
+                                              targetThread: journey.threads[0], suffix: "-perf\(UUID().uuidString)")
+    }
+
+    private func play(_ frames: [PerfReplayFrame]) async throws {
+        guard let client = workspace.selectedScreen?.target.gatewayClient else { throw Failure.notLoaded(journey.threads[0]) }
+        try await PerfReplayFrame.play(frames, into: client)
+    }
+
+    private func scrollBack(in thread: String) async throws {
+        if harness.isSidebarOpen { try await moveSidebar(open: false) }
+        try await show(thread)
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+              let screen = workspace.selectedScreen else { throw Failure.notLoaded(thread) }
+        let probe = try PerfScrollProbe(window: window) { screen.hasHistoryEdge(.older) }
+        probe.returnToLatest()
+        try await Task.sleep(for: .milliseconds(500))
+        let finger = PerfFinger(window: window)
+        let before = screen.presentedStream.items.count
+        let x = window.bounds.midX
+        try await measure { try await meter.measure("history", detail: String(thread.suffix(8)), limit: .seconds(3)) {
+            let started = ContinuousClock.now
+            probe.start()
+            for _ in 0..<(journey.flicks ?? 14) {
+                await finger.drag(from: CGPoint(x: x, y: 260), to: CGPoint(x: x, y: 640), seconds: 0.11)
+                try await Task.sleep(for: .milliseconds(journey.flickPauseMs ?? 280))
+            }
+            try await Task.sleep(for: .milliseconds(1_200))
+            let elapsed = (ContinuousClock.now - started) / .seconds(1)
+            let report = probe.finish(thread: thread, arm: arm, seconds: elapsed, rowsBefore: before, rowsAfter: screen.presentedStream.items.count)
+            print("PERF-SCROLL " + String(decoding: try JSONEncoder().encode(report), as: UTF8.self))
+        } }
     }
 
     private func moveSidebar(open: Bool) async throws {

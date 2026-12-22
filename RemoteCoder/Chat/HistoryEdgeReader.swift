@@ -7,12 +7,11 @@ protocol HistoryEdgeHost: AnyObject {
     var historyReadTarget: HistoryEdgeReader.Target? { get }
     var endsAtNewerHistoryEdge: Bool { get }
     var canPrefetchOlderHistory: Bool { get }
-    var loadedTurnCount: Int { get }
+    var loadedRowCount: Int { get }
     func hasHistoryEdge(_ kind: HistoryEdge.Kind) -> Bool
     func presentsTranscript(_ identity: String) -> Bool
     func applyConversationSnapshot(_ snapshot: GatewayHistoryService.ConversationSnapshot,
                                    read: ConversationState.HistoryRead, from owner: ConversationSession, source: String) async
-    func prepareRenderedMessages() async
     func historyReadFailed(_ message: String)
 }
 
@@ -33,11 +32,13 @@ final class HistoryEdgeReader {
 
     private struct Read {
         let request: Request
+        let priority: HistoryReadScheduler.Priority
         let task: Task<Void, Never>
     }
 
     nonisolated static let turnBatch = 25
     private static let prefetchPageLimit = 8
+    private static let prefetchedRows = 150
     private static let prefetchDwell = Duration.seconds(1)
 
     private(set) var status: [HistoryEdge.Kind: HistoryEdge.Status] = [:]
@@ -92,9 +93,18 @@ final class HistoryEdgeReader {
     }
 
     func showLatest() {
+        cancelOlderRead()
         guard tailRecovery.pending == .latest || host?.endsAtNewerHistoryEdge == true else { return }
         tailRecovery.request(.latest)
         read(.newer, request: .latest, priority: .foreground, failure: .failed)
+    }
+
+    private func cancelOlderRead() {
+        deferredLoads.remove(.older)
+        guard let older = reads[.older], older.priority == .foreground else { return }
+        older.task.cancel()
+        reads[.older] = nil
+        status[.older] = nil
     }
 
     func prefetchEarlier() {
@@ -121,7 +131,7 @@ final class HistoryEdgeReader {
     private func continuePrefetch() {
         guard !transcriptCovered else { return }
         guard prefetchPagesLeft > 0, allowsPrefetch, !AppEnergyPolicy.current.conservesEnergy,
-              let host, host.canPrefetchOlderHistory, host.loadedTurnCount < Self.turnBatch else {
+              let host, host.canPrefetchOlderHistory, host.loadedRowCount < Self.prefetchedRows else {
             prefetchPagesLeft = 0
             return
         }
@@ -208,8 +218,9 @@ final class HistoryEdgeReader {
                     snapshot = try await self.historyService.openTail(header: thread, base: read.base, priority: priority, bypassCache: true)
                 }
                 try Task.checkCancellation()
+                let applying = PerfBuild.span("history.apply")
                 await self.host?.applyConversationSnapshot(snapshot, read: read, from: session, source: "paging")
-                if self.host?.presentsTranscript(identity) == true { await self.host?.prepareRenderedMessages() }
+                applying.end()
                 if case .reload = kind, self.host?.hasHistoryEdge(kind) == true { outcome = failure }
                 loadedTail = request == .reload || request == .latest
             } catch {
@@ -232,7 +243,7 @@ final class HistoryEdgeReader {
             self.status[kind] = nil
             if let failureMessage, !defersFailure { self.host?.historyReadFailed(failureMessage) }
         }
-        reads[kind] = Read(request: request, task: task)
+        reads[kind] = Read(request: request, priority: priority, task: task)
         return task
     }
 }

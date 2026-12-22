@@ -104,7 +104,7 @@ struct ConversationTranscriptView: View {
     private var transcript: some View {
         ChatTranscriptView(
             conversation: screen.openAddress,
-            items: screen.presentedTranscriptItems,
+            stream: screen.presentedStream,
             readingPosition: screen.transcriptReadingPosition,
             rowPresentations: screen.transcriptRowPresentations,
             readingScope: screen.transcriptSurfaceID,
