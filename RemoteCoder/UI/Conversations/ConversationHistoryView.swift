@@ -84,8 +84,9 @@ struct ConversationHistoryView: View {
                 undo = nil
             }
             .task {
-                for await restsClosed in Observations({ @MainActor [drawer = cover.drawer] in drawer.isSettledClosed })
-                where restsClosed || !cover.drawer.isOpen {
+                for await _ in Observations({ @MainActor [workspace, drawer = cover.drawer] in
+                    (drawer.isSettledClosed, workspace.models.map(\.conversationList.isRestoring))
+                }) where !cover.drawer.isOpen {
                     await prepareForOpening()
                 }
             }

@@ -263,6 +263,11 @@ same admitted work to drain before reopening intake and activating the existing
 reconnect path. Quit Anyway keeps intake closed and accepts incomplete work.
 A SIGTERM, as the installers send, gets no alert and dismisses one already
 shown: it waits up to sixty seconds, then quits as Quit Anyway would.
+The quit holds a latency-critical process activity until the process exits or
+Keep Open finishes draining. macOS throttles the disk access of an app that has
+been hidden for about thirty seconds, so while builds use the disk one small
+checkpoint commit can take over a minute. A user-initiated activity alone keeps
+that throttle; `latencyCritical` lifts it, also for a commit already running.
 Both the
 failure and the chosen outcome are logged. Real target retirement remains
 terminal and independent of reversible quit quiescing.
