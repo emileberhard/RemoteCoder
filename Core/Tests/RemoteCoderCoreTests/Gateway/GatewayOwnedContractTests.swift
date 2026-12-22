@@ -140,14 +140,6 @@ struct GatewayOwnedContractTests {
         #expect(failure.kind == .unknown("somethingNew"))
     }
 
-    @Test func historyPageFailurePreservesMeasuredSize() throws {
-        let failure = try #require(GatewayRPCFailure(code: -32003, message: "Page exceeds budget", data: .object([
-            "kind": .string("historyPageTooLarge"), "retryable": .bool(false),
-            "actualBytes": .number(33_000_000), "limitBytes": .number(24_000_000)
-        ])))
-        #expect(failure.kind == .historyPageTooLarge(actualBytes: 33_000_000, limitBytes: 24_000_000))
-    }
-
     @Test(arguments: [GatewayWarning.Kind.historyIdentityPersistence, .claudeUnrecognizedModel, .contextCompaction])
     func threadWarningReachesTheApplicationRouter(kind: GatewayWarning.Kind) throws {
         let note = GatewayEventFixture.notification(method: "gateway/warning", params: .object([

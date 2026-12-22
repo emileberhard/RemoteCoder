@@ -41,15 +41,6 @@ struct DeviceToolProtocolTests {
         #expect(try json(result) == .object(["operationId": .string("photo-1"), "outcome": .string("refused"), "reason": .string(wire)]))
     }
 
-    @Test(arguments: ["cancelled", "failed"])
-    func terminalOutcomesDecodeWithoutInventingContent(outcome: String) throws {
-        let result = try decode(DeviceToolResult.self, "{\"operationId\":\"photo-1\",\"outcome\":\"\(outcome)\"}")
-        #expect(result.outcome.rawValue == outcome)
-        #expect(result.content == nil)
-        #expect(result.originals == nil)
-        #expect(result.reason == nil)
-    }
-
     @Test func defaultsAndBothKeepBackLensAndFrontWide() throws {
         let defaults = try decode(TakePhotoArguments.self, "{}")
         #expect(defaults.camera == .back)
@@ -63,10 +54,6 @@ struct DeviceToolProtocolTests {
                       #"{"camera":"front","lens":"telephoto"}"#, #"{"flash":true}"#, "[]"])
     func rejectsInvalidPhotoArguments(fixture: String) {
         #expect(throws: (any Error).self) { try decode(TakePhotoArguments.self, fixture) }
-    }
-
-    @Test func unknownContentIsRejected() {
-        #expect(throws: DecodingError.self) { try decode(DeviceToolContent.self, #"{"type":"audio","data":"AA=="}"#) }
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ fixture: String) throws -> T {

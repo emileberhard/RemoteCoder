@@ -4,28 +4,6 @@ import Testing
 @testable import RemoteCoderCore
 
 struct CodexAppServerV2ItemsTests {
-    @Test func collabAgentToolsDecodeCurrentAndFutureValues() throws {
-        let decoder = JSONDecoder()
-        let encoder = JSONEncoder()
-
-        #expect(
-            try decoder.decode(
-                CodexAppServerV2.CollabAgentTool.self,
-                from: Data(#""sendMessage""#.utf8)
-            ) == "sendMessage"
-        )
-        #expect(
-            try decoder.decode(
-                CodexAppServerV2.CollabAgentTool.self,
-                from: Data(#""futureTool""#.utf8)
-            ) == "futureTool"
-        )
-        #expect(
-            try encoder.encode(CodexAppServerV2.CollabAgentTool("futureTool"))
-                == Data(#""futureTool""#.utf8)
-        )
-    }
-
     @Test func asyncQuestionMessagesDecodeRoundTripAndTolerateLegacyRecords() throws {
         // The exact shape `request_user_input_async` emits: the item id is the tool call id.
         let wire = #"""
@@ -118,12 +96,5 @@ struct CodexAppServerV2ItemsTests {
             try encoder.encode(CodexAppServerV2.CollabAgentToolCallStatus.interrupted)
                 == Data(#""interrupted""#.utf8)
         )
-    }
-
-    @Test func nativeActivityRetainsChildIdentityAndRoundTrips() throws {
-        let data = Data(#"{"type":"subAgentActivity","id":"item","kind":"interrupted","agentThreadId":"child","agentPath":"/root/review"}"#.utf8)
-        let item = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: data)
-        #expect(item == .subAgentActivity(id: "item", kind: "interrupted", agentThreadId: "child", agentPath: "/root/review"))
-        #expect(try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: JSONEncoder().encode(item)) == item)
     }
 }

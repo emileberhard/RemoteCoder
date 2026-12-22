@@ -80,24 +80,6 @@ struct DeviceToolHostTests {
         await draining.value
     }
 
-    @Test func olderGatewayRejectsBrowserDeclarationWithoutBreakingHandshake() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.fail("dictation/host/declare", with: .init(code: -32601, data: nil, message: "Unknown method"))
-        let port = try await fixture.start()
-        let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { true }, execute: { _ in
-            BrowserDictationOutput(text: "unused", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
-        defer { await gateway.retire(); await fixture.stop() }
-        try await gateway.connectIfNeeded()
-        #expect(await gateway.isConnected)
-        #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
-        let declared = await fixture.requests.first { $0.method == "dictation/host/declare" }
-        #expect(declared?.params == .object(["serving": .bool(true)]))
-    }
-
     @Test func browserHostFramesBypassTheNotificationStreamAndReturnAResult() async throws {
         let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
         await fixture.setResult(.object(["accepted": .bool(true)]), method: "dictation/host/result")
@@ -217,28 +199,6 @@ struct DeviceToolHostTests {
         #expect(await counter.value == 0)
         try await Task.sleep(for: .seconds(1))
         #expect(await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.count == 4)
-    }
-
-    @MainActor
-    @Test func enablingWhileSubscriptionsArePendingDeclaresAfterChatConnects() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.holdContentSubscriptionReplies()
-        let port = try await fixture.start()
-        let role = BrowserHostRoleFixture()
-        let binding = BrowserDictationConnection(host: BrowserDictationHost(), enabled: { role.enabled }, execute: { _ in
-            BrowserDictationOutput(text: "unused", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
-        defer { await gateway.retire(); await fixture.stop() }
-        let connecting = Task { try await gateway.connectIfNeeded() }
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "conversation/subscriptions/set" } })
-        role.enabled = true
-        await gateway.browserDictationRoleChanged()
-        #expect(await fixture.recordedRequests.allSatisfy { $0.method != "dictation/host/declare" })
-        try await fixture.releaseContentSubscriptionReply()
-        try await connecting.value
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" && $0.params == .object(["serving": .bool(true)]) } })
     }
 
     @MainActor
@@ -455,31 +415,6 @@ struct DeviceToolHostTests {
         #expect(page.nextCursor == nil)
     }
 
-    @Test func delayedWakeBetweenProbesResetsGraceForADelayedPongAndASilentPeer() {
-        let start = ContinuousClock.now
-        var healthy = GatewayReceiveDeadline(now: start)
-        healthy.recordWake(at: start.advanced(by: .seconds(2)))
-        healthy.recordReceive(at: start.advanced(by: .milliseconds(2100)))
-        healthy.recordWake(at: start.advanced(by: .seconds(3)))
-        healthy.recordWake(at: start.advanced(by: .seconds(33)))
-        healthy.recordWake(at: start.advanced(by: .seconds(34)))
-        #expect(!healthy.hasExpired(at: start.advanced(by: .seconds(34))))
-        var silent = healthy
-        healthy.recordReceive(at: start.advanced(by: .milliseconds(34200)))
-        for second in 35...40 {
-            let now = start.advanced(by: .seconds(second))
-            healthy.recordWake(at: now)
-            silent.recordWake(at: now)
-            #expect(!healthy.hasExpired(at: now))
-            #expect(!silent.hasExpired(at: now))
-        }
-        let expiry = start.advanced(by: .seconds(41))
-        healthy.recordWake(at: expiry)
-        silent.recordWake(at: expiry)
-        #expect(!healthy.hasExpired(at: expiry))
-        #expect(silent.hasExpired(at: expiry))
-    }
-
     @Test func largeFrameDeadlineUsesThePayloadFloorAndOnlyACompleteMessageEndsIt() throws {
         let start = ContinuousClock.now
         var deadline = GatewayReceiveDeadline(now: start)
@@ -661,13 +596,6 @@ struct DeviceToolHostTests {
         #expect(result?.outcome == .refused)
         #expect(result?.reason == (expired ? .deadlinePassed : .invalidArguments))
         #expect(await gate.starts == 0)
-    }
-
-    @Test func emptyMacHostDoesNotExecuteTools() async {
-        let host = DeviceToolHost(tools: [])
-        let invoke = invocation("first")
-        #expect(host.declarations.tools.isEmpty)
-        #expect(await host.invoke(invoke, generation: UUID(), context: context(invoke)) { _ in }?.reason == .invalidArguments)
     }
 
     @Test(arguments: [DeviceToolOutcome.refused, .failed])

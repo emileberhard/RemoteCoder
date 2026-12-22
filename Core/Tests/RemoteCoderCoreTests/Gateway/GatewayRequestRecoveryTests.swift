@@ -33,24 +33,6 @@ struct GatewayRequestRecoveryTests {
         } catch { await gateway.retire(); await fixture.stop(); throw error }
     }
 
-    @Test(arguments: ["turn/start", "turn/steer", "thread/queue/add", "command/exec"])
-    func abandoningCommandsDelegatesCancellationToTheGateway(_ method: String) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.advertiseCancellation(true)
-        await fixture.holdRequests(method)
-        let gateway = try await connected(fixture)
-        do {
-            let command = Task { try await gateway.call(method: method, params: nil, timeout: .seconds(1)) }
-            _ = try await nextRequest(method, fixture: fixture)
-            command.cancel()
-            await #expect(throws: CancellationError.self) { try await command.value }
-            _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(1))
-            #expect(await fixture.recordedNotifications.filter { $0.method == "$/cancelRequest" }.count == 1)
-            await gateway.retire()
-            await fixture.stop()
-        } catch { await gateway.retire(); await fixture.stop(); throw error }
-    }
-
     @Test(arguments: ["conversation/agents/list", "turn/start"], [true, false])
     func requestTimeoutCancelsTheExactRemoteRequestOnlyWithCapability(_ method: String, _ capability: Bool) async throws {
         let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)

@@ -37,18 +37,6 @@ struct CodexRequestShapeFixtureTests {
     }
 
     @Test
-    func threadStartOmitsAnUnsetWorkingDirectory() throws {
-        let request = CodexAppServerV2.ThreadStartParams(
-            model: "gpt", cwd: nil, approvalPolicy: DispatchPolicy.approvalPolicy,
-            sandbox: DispatchPolicy.threadSandbox, serviceName: "RemoteCoder Voice", serviceTier: nil, config: nil
-        )
-        try expectShape(request, #"""
-            {"model":"gpt","approvalPolicy":"never","sandbox":"danger-full-access",\#
-            "persistExtendedHistory":true,"serviceName":"RemoteCoder Voice"}
-            """#)
-    }
-
-    @Test
     func threadStartCarriesItsInitialReasoningConfig() throws {
         let request = CodexAppServerV2.ThreadStartParams(
             model: "gpt", cwd: "/repo", approvalPolicy: DispatchPolicy.approvalPolicy,

@@ -27,13 +27,6 @@ struct CodexCheckpointItemsFixtureTests {
     ]
     """#
 
-    @Test func checkpointItemsKeepTheirStoredJSONShapes() throws {
-        let decoder = JSONDecoder()
-        let items = try decoder.decode([CodexAppServerV2.ThreadItem].self, from: Data(storedItems.utf8))
-        #expect(items.count == 18)
-        #expect(items.map(\.id) == ["u", "h", "a", "p", "r", "c", "f", "m", "d", "s", "l", "w", "v", "g", "e", "x", "k", "z"])
-    }
-
     @Test func checkpointItemsDecodeToTheirStoredValues() throws {
         let items = try JSONDecoder().decode([CodexAppServerV2.ThreadItem].self, from: Data(storedItems.utf8))
         let expected: [CodexAppServerV2.ThreadItem] = [

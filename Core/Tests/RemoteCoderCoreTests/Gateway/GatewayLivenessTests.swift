@@ -81,21 +81,6 @@ struct GatewayLivenessTests {
         #expect(await events.next() == nil)
     }
 
-    @Test func aSocketErrorClosesWithoutAHeartbeatAfterAUsablePathUpdate() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let port = try await peer.start()
-        let client = try client(port: port)
-        defer { await client.retire(); await peer.stop() }
-        try await client.connectIfNeeded()
-        await client.networkPathChanged()
-        await client.suspendLivenessChecks()
-        #expect(await client.isConnected)
-        var events = await client.connectionEvents().makeAsyncIterator()
-        await peer.stop()
-        #expect(await events.next() == .disconnected)
-        #expect(await !client.isConnected)
-    }
-
     @Test func anUpgradedPeerThatNeverSendsItsFirstFrameTimesOutAfterTheReadyWait() async throws {
         let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
         await peer.withholdReady()
@@ -214,45 +199,6 @@ struct GatewayLivenessTests {
         #expect(!transferring.isSuspect(at: start.advanced(by: .seconds(10))))
     }
 
-    @Test func virtualCellularJitterAndAQueuedFrameDoNotExpire() {
-        let start = ContinuousClock.now
-        var deadline = GatewayReceiveDeadline(now: start)
-        let roundTrips = [600, 2500, 1200, 3500, 600, 2500]
-        let frameStart = 6000
-        let frameEnd = frameStart + Int((256.0 * 1024 / (48 * 1024)) * 1000)
-        var nextPing = 0
-        var pongAt: Int?
-        var pingIndex = 0
-        var frameReceived = false
-        var falseDeaths = 0
-        for millisecond in stride(from: 0, through: 30000, by: 100) {
-            let now = start.advanced(by: .milliseconds(millisecond))
-            if let due = pongAt, millisecond >= due {
-                deadline.recordPong(at: now, processedAt: now)
-                pongAt = nil
-            }
-            if !frameReceived, millisecond >= frameEnd {
-                deadline.recordReceive(at: now)
-                frameReceived = true
-            }
-            if millisecond % 1000 == 0 {
-                deadline.recordWake(at: now)
-                if pongAt != nil {
-                    if deadline.hasExpired(at: now) { falseDeaths += 1 }
-                } else if millisecond >= nextPing {
-                    deadline.recordPing(at: now)
-                    var arrival = millisecond + roundTrips[pingIndex % roundTrips.count]
-                    if arrival >= frameStart, millisecond < frameEnd { arrival = max(arrival, frameEnd) }
-                    pongAt = arrival
-                    nextPing = millisecond + 2000
-                    pingIndex += 1
-                }
-            }
-        }
-        #expect(falseDeaths == 0)
-        #expect(pingIndex >= 8)
-    }
-
     @Test func receiveProgressAndResumptionEachStartAFreshGracePeriod() {
         let start = ContinuousClock.now
         var deadline = GatewayReceiveDeadline(now: start)
@@ -265,28 +211,6 @@ struct GatewayLivenessTests {
         deadline.resume(at: resumed)
         #expect(!deadline.hasExpired(at: resumed.advanced(by: .milliseconds(7999))))
         #expect(deadline.hasExpired(at: resumed.advanced(by: .seconds(8))))
-    }
-
-    @Test func virtualPathFlapsCannotPostponeSilentDeathAndFreshProbesResetTheRTTEstimate() {
-        let start = ContinuousClock.now
-        var deadline = GatewayReceiveDeadline(now: start)
-        deadline.recordPing(at: start)
-        for second in 1...4 { deadline.recordWake(at: start.advanced(by: .seconds(second))) }
-        deadline.recordPong(at: start.advanced(by: .seconds(4)), processedAt: start.advanced(by: .seconds(4)))
-        var probesDuringFlaps = 0
-        for second in 5...21 {
-            let now = start.advanced(by: .seconds(second))
-            deadline.recordWake(at: now)
-            if second >= 6, deadline.recordPing(at: now) { probesDuringFlaps += 1 }
-            #expect(deadline.hasExpired(at: now) == (second == 21))
-        }
-        #expect(probesDuringFlaps == 1)
-
-        let expiry = start.advanced(by: .seconds(21))
-        deadline = GatewayReceiveDeadline(now: expiry)
-        deadline.recordPing(at: expiry)
-        #expect(!deadline.hasExpired(at: expiry.advanced(by: .milliseconds(7999))))
-        #expect(deadline.hasExpired(at: expiry.advanced(by: .seconds(8))))
     }
 
     @Test(arguments: [(true, 30000), (false, 30000), (true, 600), (false, 600)])

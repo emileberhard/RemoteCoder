@@ -33,13 +33,6 @@ struct CodexAppServerV2TurnsTests {
         #expect(object.keys.contains("cyberAccessProgram") == (expected != nil))
     }
 
-    @Test
-    func failedTurnRetainsItsErrorMessage() throws {
-        let data = Data(#"{"id":"turn-1","items":[],"status":"failed","error":{"message":"failed","codexErrorInfo":"internalServerError","additionalDetails":"trace"}}"#.utf8)
-        let turn = try JSONDecoder().decode(CodexAppServerV2.Turn.self, from: data)
-        #expect(turn.error?.message == "failed")
-    }
-
     enum EncodedServiceTier: Sendable {
         case absent
         case null

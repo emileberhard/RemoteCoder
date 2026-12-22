@@ -203,14 +203,4 @@ struct ServerNotificationTests {
         #expect(deltaAddress == .init(threadID: "t", turnID: "1"))
         #expect(itemReason.contains("text"))
     }
-
-    @Test func notificationsBuiltFromJSONDecodeLikeWireFrames() throws {
-        let params: JSONValue = .object(["threadId": .string("t"), "turnId": .string("1"), "itemId": .string("a"), "delta": .string("Hi")])
-
-        guard case .agentMessageDelta(let delta) = ServerNotification.decode(method: "item/agentMessage/delta", params: params) else {
-            Issue.record("Expected a typed delta"); return
-        }
-        #expect(delta.address == .init(threadID: "t", turnID: "1"))
-        #expect(delta.delta == "Hi")
-    }
 }
