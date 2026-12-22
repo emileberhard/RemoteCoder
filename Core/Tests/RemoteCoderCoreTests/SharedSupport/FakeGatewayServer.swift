@@ -2,7 +2,11 @@ import CryptoKit
 import Foundation
 import Network
 import Testing
+#if canImport(RemoteCoderCore)
+@testable import RemoteCoderCore
+#else
 @testable import RemoteCoder
+#endif
 
 actor FakeGatewayServer {
     private struct Request {
@@ -39,10 +43,6 @@ actor FakeGatewayServer {
     private let listener: NWListener
     private var thread: JSONValue
     private var metadata: JSONValue = .array([])
-    private var listedThreads: [JSONValue]?
-    private var holdsThreadList = false
-    private var heldThreadList: CheckedContinuation<Void, Never>?
-    private var threadListArrival: CheckedContinuation<Void, Never>?
     private var peers: [ObjectIdentifier: Peer] = [:]
     private var ready: CheckedContinuation<Int, Error>?
     private var deliveries: [Delivery] = []
@@ -86,9 +86,6 @@ actor FakeGatewayServer {
     private(set) var routerHTTPRequests: [(method: String, path: String, body: Data)] = []
     private var directory: AccountDirectoryResponse?
     private var httpFixtures: [String: (status: String, body: Data)] = [:]
-    private var holdsAgents = false
-    private var heldAgents: CheckedContinuation<Void, Never>?
-
     private var heldMethod: String?
     private var heldRequest: CheckedContinuation<Void, Never>?
     private var servesVisuals = false
@@ -108,14 +105,6 @@ actor FakeGatewayServer {
 
     func refuseVisualWrites() { refusesVisualWrites = true }
 
-    func holdAgents() { holdsAgents = true }
-
-    func releaseAgents() {
-        holdsAgents = false
-        heldAgents?.resume()
-        heldAgents = nil
-    }
-
     var turnStarts: [TurnStart] { deliveries.filter { $0.method == "turn/start" }.map(\.input) }
     var steers: [TurnStart] { deliveries.filter { $0.method == "turn/steer" }.map(\.input) }
     func requests(_ method: String) -> [JSONValue] {
@@ -126,9 +115,6 @@ actor FakeGatewayServer {
             from: JSONEncoder().encode(CodexAppServerV2.ModelListResponse(data: models, nextCursor: nil)))
     }
 
-    func setListedThreads(_ headers: [ConversationHeader]) throws {
-        listedThreads = try headers.map { try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(CodexAppServerV2.ThreadReadResponse($0).thread)) }
-    }
     func waitForRequest(_ method: String) async {
         if recordedRequests.contains(where: { $0.method == method }) { return }
         await withCheckedContinuation { requestWaiters[method, default: []].append($0) }
@@ -240,15 +226,6 @@ actor FakeGatewayServer {
 
     func serveHistory(_ entries: [CodexAppServerV2.ThreadItemsListResponse.Entry]) { history = entries }
     func holdThreadRead() { holdsThreadRead = true }
-    func holdThreadList() { holdsThreadList = true }
-    func waitForHeldThreadList() async {
-        if heldThreadList == nil { await withCheckedContinuation { threadListArrival = $0 } }
-    }
-    func releaseHeldThreadList() {
-        holdsThreadList = false
-        heldThreadList?.resume()
-        heldThreadList = nil
-    }
     func waitForHeldThreadRead() async {
         if heldThreadRead == nil { await withCheckedContinuation { threadReadArrival = $0 } }
     }
@@ -529,9 +506,6 @@ actor FakeGatewayServer {
         if method == heldMethod, heldRequest == nil {
             await withCheckedContinuation { heldRequest = $0 }
         }
-        if method == "conversation/agents/list", holdsAgents {
-            await withCheckedContinuation { heldAgents = $0 }
-        }
         if method == "thread/read", holdsThreadRead {
             await withCheckedContinuation { heldThreadRead = $0; threadReadArrival?.resume(); threadReadArrival = nil }
         }
@@ -580,8 +554,6 @@ actor FakeGatewayServer {
         case "conversation/metadata/read": .object(["entries": metadata])
         case "conversation/agents/list": .object(["agents": .array([]), "revision": .string("1"), "warnings": .array([])])
         case "model/list": models
-        case "thread/list": listedThreads.map { .object(["data": .array($0), "nextCursor": .null]) }
-        case "claude/thread/list": listedThreads.map { _ in .object(["data": .array([]), "nextCursor": .null]) }
         case "daemon/activeTurns":
             .object(["epoch": .string("fake-epoch"), "revision": .number(1), "activeTurns": .array(activeTurns()),
                      "coverage": .object(["codex": .bool(true), "claude": .bool(true)]),
@@ -596,9 +568,6 @@ actor FakeGatewayServer {
             .object(["status": .string(activeTurnID == nil ? "applied" : "nextTurn"),
                      "currentTurnId": activeTurnID.map(JSONValue.string) ?? .null, "warning": .null])
         default: nil
-        }
-        if method == "thread/list", holdsThreadList {
-            await withCheckedContinuation { heldThreadList = $0; threadListArrival?.resume(); threadListArrival = nil }
         }
         var failure: JSONValue?
         if method == "visual/state/write", refusesVisualWrites {

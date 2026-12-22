@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import RemoteCoder
+@testable import RemoteCoderCore
 
 @MainActor
 struct GatewayConnectionEventTests {

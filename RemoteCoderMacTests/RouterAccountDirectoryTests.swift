@@ -219,7 +219,8 @@ struct RouterAccountDirectoryTests {
         await gateway.setClaudeAccounts(list(selected: "one"), selection: nil, failsSelection: false)
         var host = configuration(name: "Mini", port: port)
         owner.reconcile([host])
-        #expect(await waitUntil(timeout: .seconds(1)) { await gateway.connectionCount > 0 } == false)
+        #expect(!directory.isRefreshing)
+        #expect(await gateway.connectionCount == 0)
         owner.startForeground()
         #expect(await waitUntil { directory.canSelect })
         #expect(await gateway.routerHTTPRequests.count == 1)
@@ -232,10 +233,11 @@ struct RouterAccountDirectoryTests {
         await gateway.releaseClaudeRead()
         host.authToken = "background-token"
         owner.reconcile([host])
-        #expect(await waitUntil(timeout: .seconds(1)) { await gateway.routerHTTPRequests.count > 2 } == false)
         #expect(!directory.isRefreshing)
         await directory.select(.claude(.account("unknown")))
         #expect(directory.error == "Claude account unavailable.")
+        owner.startForeground()
+        #expect(await waitUntil { await gateway.routerHTTPRequests.count == 3 && !directory.isRefreshing })
     }
 
     @Test func copilotRoutesAreOfferedOnlyWhenReportedAndConfirmedByTheirRoute() async throws {

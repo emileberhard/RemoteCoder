@@ -117,4 +117,8 @@ struct RealtimeVoiceContextTests {
         #expect(explicitOff.speedState.remembered == .standard)
     }
 
+    @Test func theSavedSpeedFillsOnlyAnUnknownPreference() {
+        #expect(ConversationSpeedState.readback(nil, remembered: nil).restoringPreference(.fast) == .readback(nil, remembered: .fast))
+        #expect(ConversationSpeedState.selection(.standard).restoringPreference(.fast) == .selection(.standard))
+    }
 }

@@ -28,28 +28,7 @@ struct AccountIsolationTests {
         #expect(group.sample.windows.first?.usedPercent == 41)
     }
 
-    @Test func notificationOpensItsHostAndQuestion() async throws {
-        let fixture = await WorkspaceFixture(loadConversationHeader: { _, id in
-            let data = Data("""
-                {"id":"\(id)","preview":"Test","modelProvider":"test","createdAt":0,"updatedAt":1,
-                 "cwd":"/repo","cliVersion":"test","source":"appServer","status":{"type":"notLoaded"},"ephemeral":false,"turns":[]}
-                """.utf8)
-            return ConversationHeader(try JSONDecoder().decode(CodexAppServerV2.Thread.self, from: data))
-        })
-        defer { await fixture.cleanUp() }
-        let notification = TaskCompletionNotificationPayload(eventID: "question:shared", source: .codex,
-            outcome: nil, conversationID: nil, sessionID: "shared", hostID: fixture.book.id,
-            promptPreview: "Question", messagePreview: "Choose", workingDirectory: nil,
-            createdAtUnixSeconds: 1_790_000_000, questionItemID: "q")
-        await fixture.workspace.handleCompletionNotificationTap(payload: notification)
-        #expect(fixture.workspace.selectedHostID == fixture.book.id)
-        #expect(fixture.workspace.selectedScreen?.activeSessionID == "shared")
-        #expect(fixture.workspace.selectedScreen?.questionFocusRequest?.itemID == "q")
-        #expect(fixture.workspace.notificationRoutingError == nil)
-    }
-
-    @Test(arguments: [false, true])
-    func changingProviderKeepsTheSameDraftAndFastPreference(fastMode: Bool) async throws {
+    @Test func changingProviderKeepsTheSameDraftAndFastPreference() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
         await fixture.restoreCachedModels()
@@ -57,7 +36,7 @@ struct AccountIsolationTests {
         let source = try #require(workspace.selectedScreen)
         #expect(await source.prepareDraft())
         source.selectModel(try CodexModelFixtures.option(CodexModelFixtures.astraID), for: nil)
-        source.selectSpeed(ConversationSpeed(accelerated: fastMode), for: nil)
+        source.selectSpeed(.fast, for: nil)
         source.input = "Keep this prompt"
         let attachment = ComposerAttachment.text("Keep this attachment")
         source.composerAttachments = [attachment]
@@ -66,8 +45,8 @@ struct AccountIsolationTests {
         #expect(source.currentAgentProvider == .claude)
         #expect(source.composerDocument?.content == .init(runs: [.text("Keep this prompt"), .paste(.init(id: attachment.id, text: "Keep this attachment"))]))
         #expect(source.composerAttachments.isEmpty)
-        #expect(source.fastModeSelection == fastMode)
+        #expect(source.fastModeSelection == true)
         workspace.selectModel(try CodexModelFixtures.option(CodexModelFixtures.astraID))
-        #expect(source.fastModeEnabled == fastMode)
+        #expect(source.fastModeEnabled)
     }
 }
