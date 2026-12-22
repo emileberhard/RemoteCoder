@@ -7,7 +7,6 @@ struct TranscriptScrollEvents {
     var phaseChanged: (ScrollPhase) -> Void = { _ in }
     var viewportChanged: (CGSize) -> Void = { _ in }
     var followedGrowth: () -> Void = {}
-    var backgroundTapped: () -> Void = {}
 }
 
 @MainActor
@@ -98,10 +97,6 @@ final class TranscriptScrollContainer: UIScrollView {
         topEdgeEffect.style = .soft
         bottomEdgeEffect.style = .soft
         addSubview(rowsView)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-        tap.cancelsTouchesInView = false
-        tap.delegate = self
-        addGestureRecognizer(tap)
         for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(editingBegan), name: name, object: nil)
         }
@@ -697,8 +692,6 @@ final class TranscriptScrollContainer: UIScrollView {
     }
     #endif
 
-    @objc private func tapped() { events.backgroundTapped() }
-
     @objc private func editingBegan(_ notification: Notification) {
         guard let view = notification.object as? UIView, view.isDescendant(of: rowsView) else { return }
         editedView = view
@@ -753,11 +746,6 @@ extension TranscriptScrollContainer: UIScrollViewDelegate {
         reveal(first.id, anchor: .top, animated: true)
         return false
     }
-}
-
-extension TranscriptScrollContainer: UIGestureRecognizerDelegate {
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
 private final class TranscriptRowsView: UIView {
