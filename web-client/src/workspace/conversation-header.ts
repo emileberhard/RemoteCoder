@@ -111,10 +111,10 @@ export function replaysFromGatewayHistory(header: ConversationHeader) {
     ? header.switching.observationMode === "gateway"
     : providerTraits(header.provider).replaysFromGatewayHistory;
 }
-export function forksAtTurnBoundaries(header: ConversationHeader) {
+export function forksAtTurnBoundaries(header: ConversationHeader, forksItems: boolean) {
   return header.switching?.switched
     ? header.switching.actions.has("fork")
-    : providerTraits(header.provider).forksAtTurnBoundaries;
+    : forksItems || providerTraits(header.provider).forksAtTurnBoundaries;
 }
 export function subscribesToGatewayContent(header: ConversationHeader) {
   return header.switching ? header.switching.observationMode === "gateway" : header.provider === "claude";

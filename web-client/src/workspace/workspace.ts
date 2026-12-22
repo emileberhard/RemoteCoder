@@ -24,7 +24,6 @@ import {
   type Host,
   identifier,
   object,
-  optionalString,
   type Provider,
   type QuestionRecord,
   questionEnvelope,
@@ -84,7 +83,7 @@ import {
 } from "./conversation-search";
 import type { Conversation, ConversationSession, Renderer, RequestCard } from "./conversation-session";
 import { ConversationSessions } from "./conversation-sessions";
-import { ConversationSettingsSelection } from "./conversation-settings-selection";
+import { ConversationSettingsSelection, selectionSettings } from "./conversation-settings-selection";
 import { ConversationSidebarModel } from "./conversation-sidebar-model";
 import { type ConversationSidebarSnapshot, conversationTitle } from "./conversation-sidebar-projection";
 import { DirectoryPickerModel } from "./directory-picker-model";
@@ -109,12 +108,6 @@ import { SyncedPreferenceExchange } from "./synced-preference-exchange";
 import { TurnDispatcher } from "./turn-dispatcher";
 import { type VisualIdentity, VisualPages } from "./visual-pages";
 
-function itemForkSupported(
-  forks: Readonly<{ codex: boolean; claude: boolean }> | undefined,
-  provider: Provider,
-) {
-  return provider === "codex" || provider === "claude" ? forks?.[provider] === true : false;
-}
 const featureActions: Partial<Record<AntigravityFeature, SwitchAction>> = {
   fork: "fork",
   compaction: "compact",
@@ -122,6 +115,7 @@ const featureActions: Partial<Record<AntigravityFeature, SwitchAction>> = {
   changes: "changes",
   queue: "queue",
 };
+export type MessageEdit = Readonly<{ turnId: string; lastTurnId: string | null; text: string }>;
 export type Snapshot = {
   hosts: HostState[];
   selectedHostId?: string;
@@ -1244,21 +1238,25 @@ export class Workspace {
   forkFrom(address: Address, turnId: string, itemId?: string) {
     return this.forkThrough(address, turnId, itemId);
   }
-  editAsFork(address: Address, text: string, lastTurnId: string | null) {
+  async editAsFork(address: Address, edit: MessageEdit) {
     const conversation = this.selectedConversation;
     if (!conversation || addressKey(conversation.address) !== addressKey(address))
       throw new Error("Open the conversation before editing its message");
+    const { text, turnId, lastTurnId } = edit;
     const { model, provider, effort, fast, serviceTier } = this.draft;
+    const selected = this.selection;
+    const answered = conversation.header.switching?.switched
+      ? await this.hosts
+          .answeringSelection(this.hosts.get(address), address.threadId, turnId)
+          .catch(() => undefined)
+      : undefined;
+    if (selected !== this.selection) return;
     this.newConversation();
     this.updateDraft({
       text,
       attachments: [],
       cwd: conversation.header.cwd,
-      model,
-      provider,
-      effort,
-      fast,
-      serviceTier,
+      ...(answered ? selectionSettings(answered) : { model, provider, effort, fast, serviceTier }),
       ...(lastTurnId ? { forkPoint: { threadId: address.threadId, lastTurnId } } : {}),
     });
   }
@@ -1266,47 +1264,12 @@ export class Workspace {
     if (!this.supports(address, "fork")) throw new Error(actionUnavailable);
     if (
       lastItemId &&
-      !itemForkSupported(
-        await this.hostDirectories(address.hostId).resolveItemForks(),
-        this.forkProvider(address),
-      )
+      (await this.hostDirectories(address.hostId).resolveItemForks())?.[this.itemForkCapability(address)] !==
+        true
     )
       throw new Error("This host can't fork from a message inside a turn. Update its runtime to fork here.");
     const host = this.hosts.get(address);
     const selection = this.selection;
-    if (lastTurnId && !lastItemId) {
-      let cursor: string | null = null;
-      let completed = false;
-      for (let page = 0; page < 3; page++) {
-        const response = object(
-          await host.rpc.call(
-            "thread/turns/list",
-            {
-              threadId: address.threadId,
-              sortDirection: "desc",
-              itemsView: "notLoaded",
-              limit: 100,
-              ...(cursor ? { cursor } : {}),
-            },
-            { signal: host.controller.signal },
-          ),
-        );
-        if (!this.hosts.present(host)) return;
-        const turn = array(response.data, 100)
-          .map(object)
-          .find((turn) => turn.id === lastTurnId);
-        if (turn) {
-          completed = turn.status === "completed";
-          break;
-        }
-        cursor = optionalString(response.nextCursor);
-        if (!cursor) break;
-      }
-      if (!completed)
-        throw new Error(
-          "Only a completed turn can be forked from this reply. Refresh its history and try again.",
-        );
-    }
     const result = object(
       await host.rpc.call(
         "thread/fork",
@@ -1331,11 +1294,9 @@ export class Workspace {
       this.hosts.get(address).threads.find((thread) => thread.id === address.threadId)
     )?.switching;
   }
-  private forkProvider(address: Address) {
+  private itemForkCapability(address: Address) {
     const switching = this.switchHeaderAt(address);
-    return switching?.switched
-      ? switching.selection.provider
-      : threadProvider(this.hosts.get(address), address.threadId);
+    return switching?.switched ? "antigravity" : threadProvider(this.hosts.get(address), address.threadId);
   }
   readonly supports = (address: Address, feature: AntigravityFeature) => {
     const action = featureActions[feature];
@@ -1367,10 +1328,8 @@ export class Workspace {
     this.directoryOwners.get(hostId)?.directories.claudeQueue === true;
   readonly supportsItemForks = (address: Address) =>
     allowsAction(this.switchHeaderAt(address), "fork") !== false &&
-    itemForkSupported(
-      this.directoryOwners.get(address.hostId)?.directories.itemForks,
-      this.forkProvider(address),
-    );
+    this.directoryOwners.get(address.hostId)?.directories.itemForks?.[this.itemForkCapability(address)] ===
+      true;
   readonly homePath = (hostId: string) => {
     const state = this.directoryOwners.get(hostId)?.directories.home;
     return state?.status === "ready" ? state.value : undefined;

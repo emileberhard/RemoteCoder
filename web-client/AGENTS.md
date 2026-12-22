@@ -84,7 +84,11 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
   action, true for a listed one on a switched chat, and otherwise leaves it to
   the harness. `Workspace.supports` maps fork, compaction, voice, changes and
   queue onto them, and a refused operation says `actionUnavailable`. A fork
-  takes its identity from the returned thread. Only an unswitched Codex chat
+  takes its identity from the returned thread. Turn and item forks of a switched
+  or Gemini chat need `host/info.antigravityItemFork`. Edit as Fork in a switched
+  chat drafts with the model that answered (`HostServices.answeringSelection`), and
+  `TurnDispatcher.chooseInFork` saves the draft's choice in the fork before its
+  first input. Only an unswitched Codex chat
   offers the desktop link.
 - The picker, including Voice Mode's for harnesses that support voice, lists
   every harness for a chat whose header allows `switch` and saves through

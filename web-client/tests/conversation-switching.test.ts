@@ -93,7 +93,7 @@ test("the thread's rcConversation owns provider, model, effort and observation",
   expect(thread.reasoningEffort).toBe("high");
   expect(replaysFromGatewayHistory(thread)).toBe(true);
   expect(subscribesToGatewayContent(thread)).toBe(true);
-  expect(forksAtTurnBoundaries(thread)).toBe(false);
+  expect(forksAtTurnBoundaries(thread, true)).toBe(false);
 });
 
 test("a thread without rcConversation keeps the provider it was read with", () => {
@@ -580,6 +580,62 @@ test("a switched chat without fork, compaction or voice refuses them with one ex
   await expect(workspace.prepareVoiceConversation()).rejects.toThrow("Not available in this chat.");
   workspace.updateDraft({ text: "/compact" });
   await expect(workspace.send()).rejects.toThrow("Not available in this chat.");
+});
+
+test("editing in a switched chat forks with the model that answered, or the one picked before sending", async () => {
+  const forkSelection = { ...codexSelection, provider: "claude", model: "sonnet", effort: "high" };
+  const forked = {
+    ...switchedChat,
+    threadId: "forked",
+    revision: 1,
+    selection: forkSelection,
+    actions: [...switchedChat.actions, "fork"],
+  };
+  for (const [picked, expectedSave] of [
+    [false, undefined],
+    [true, { provider: "codex", model: "test-model" }],
+  ] as const) {
+    const saves: Record<string, unknown>[] = [];
+    const { workspace, harness } = await openSwitchedChat();
+    const previous = harness.handler;
+    harness.handler = (method, params) => {
+      if (method === "conversation/resolve" && params.turnId === "t2")
+        return { ...switchedChat, turnSelection: forkSelection };
+      if (method === "thread/fork") return { thread: { ...header("forked"), rcConversation: forked } };
+      if (method === "conversation/settings/update") {
+        saves.push(params);
+        return {
+          status: "saved",
+          conversation: { ...forked, revision: 2, selection: params.selection },
+        };
+      }
+      return previous?.(method, params);
+    };
+    await workspace.editAsFork(switchedAddress, { turnId: "t2", lastTurnId: "t1", text: "Try again" });
+    expect(workspace.draft).toMatchObject({
+      text: "Try again",
+      provider: "claude",
+      model: "sonnet",
+      effort: "high",
+      forkPoint: { threadId: "claude_switched", lastTurnId: "t1" },
+    });
+    if (picked)
+      await workspace.chooseModel(
+        workspace.choices().find((choice) => choice.provider === "codex" && choice.id === "test-model"),
+      );
+    await workspace.send();
+    expect(harness.calls.find((call) => call.method === "thread/fork")?.params).toMatchObject({
+      threadId: "claude_switched",
+      lastTurnId: "t1",
+    });
+    if (expectedSave)
+      expect(saves).toMatchObject([{ threadId: "forked", expectedRevision: 1, selection: expectedSave }]);
+    else expect(saves).toEqual([]);
+    expect(harness.calls.find((call) => call.method === "conversation/input/submit")?.params).toMatchObject({
+      threadId: "forked",
+      expectedRevision: picked ? 2 : 1,
+    });
+  }
 });
 
 test("a selection save that loses its connection is resent with the same request until it resolves", async () => {

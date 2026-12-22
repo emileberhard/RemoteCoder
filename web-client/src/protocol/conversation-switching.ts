@@ -87,6 +87,33 @@ export function switchSelection(value: unknown): SwitchSelection {
   };
 }
 
+export function chosenSelection(
+  current: SwitchSelection,
+  choice: Readonly<{ provider: Provider; id: string; modelProvider?: string | null }>,
+  effort: string,
+  serviceTier: string | null | undefined,
+): SwitchSelection {
+  return {
+    provider: choice.provider,
+    model: choice.id,
+    effort: effort || null,
+    route: choice.modelProvider ?? null,
+    serviceTier: serviceTier === undefined ? current.serviceTier : serviceTier,
+    summary: choice.provider === current.provider ? current.summary : null,
+  };
+}
+
+export function sameSelection(left: SwitchSelection, right: SwitchSelection): boolean {
+  return (
+    left.provider === right.provider &&
+    left.model === right.model &&
+    left.effort === right.effort &&
+    left.route === right.route &&
+    left.serviceTier === right.serviceTier &&
+    left.summary === right.summary
+  );
+}
+
 export function switchHeader(value: unknown): SwitchHeader {
   const record = object(value);
   const mode = string(record.observationMode);

@@ -373,8 +373,9 @@ export function Transcript({
   const questions = conversation.questions;
   const marks = workspace.conversationMarks(conversation.address)?.marks;
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
-  const forks = forksAtTurnBoundaries(conversation.header);
-  const edits = editBases(conversation);
+  const forksItems = workspace.supportsItemForks(conversation.address);
+  const forks = forksAtTurnBoundaries(conversation.header, forksItems);
+  const edits = editBases(conversation, forksItems);
   const renderRow = (
     row: Row,
     reply = false,
@@ -426,7 +427,7 @@ export function Transcript({
           forkItem={
             !turnEnd &&
             forks &&
-            workspace.supportsItemForks(conversation.address) &&
+            forksItems &&
             row.entry.isComplete === true &&
             row.entry.item.type === "agentMessage" &&
             row.entry.item.delivery !== "async" &&
