@@ -101,7 +101,7 @@ struct QuestionReadCoordinatorTests {
             replica.requestAddedScopes(Set((0..<16).map { "\(batch)-\($0)" }))
             #expect(await waitUntil { await remote.count == batch + 1 })
             await remote.completeWithPendingQuestions(askedAtMs: 1_000)
-            #expect(await waitUntil { replica.pendingAskTimesByThreadID["\(batch)-15"] != nil })
+            #expect(await waitUntil { replica.pendingAskTimesByThreadID.count == (batch + 1) * 16 })
         }
         replica.requestAddedScopes(["2-0"])
         #expect(Set(replica.pendingAskTimesByThreadID.keys) == ["2-0"])
