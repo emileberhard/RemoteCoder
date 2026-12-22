@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(RemoteCoderCore)
+@testable import RemoteCoderCore
+#else
 @testable import RemoteCoder
+#endif
 
 @MainActor
 final class HapticFixture {
@@ -7,6 +11,7 @@ final class HapticFixture {
     var callActive = false
     let native = RecordingNativeHapticPlayer()
     var players: [RecordingHapticPlayer] = []
+    var streamingPlayers: [RecordingStreamingHapticPlayer] = []
     lazy var service = makeService()
 
     func makeService(supportsHaptics: Bool = true) -> HapticService {
@@ -16,7 +21,11 @@ final class HapticFixture {
                                         let player = RecordingHapticPlayer()
                                         self?.players.append(player)
                                         return player
-                                    }, makeStreamingPlayer: { SilentStreamingHapticPlayer() })
+                                    }, makeStreamingPlayer: { [weak self] in
+                                        let player = RecordingStreamingHapticPlayer()
+                                        self?.streamingPlayers.append(player)
+                                        return player
+                                    })
         service.attach(native)
         service.bindCallState { [weak self] in self?.callActive == true }
         return service
@@ -42,17 +51,22 @@ final class RecordingHapticPlayer: HapticInteractionPlaying {
 }
 
 @MainActor
-final class SilentStreamingHapticPlayer: HapticStreamingPlaying {
-    func prepare(canPlay: @escaping @MainActor () -> Bool) {}
-    func play(punch: Float) {}
-    func cancel() {}
+final class RecordingStreamingHapticPlayer: HapticStreamingPlaying {
+    var punches: [Float] = []
+    var cancelled = false
+    var isEligible: @MainActor () -> Bool = { false }
+
+    func prepare(canPlay: @escaping @MainActor () -> Bool) { isEligible = canPlay }
+    func play(punch: Float) { punches.append(punch) }
+    func cancel() { cancelled = true }
 }
 
 @MainActor
 final class RecordingNativeHapticPlayer: HapticNativePlaying {
     var events: [HapticRecipe] = []
+    var releases = 0
 
     func prepare(_ recipe: HapticRecipe) {}
     func play(_ event: HapticEvent) { events.append(event.recipe) }
-    func release() {}
+    func release() { releases += 1 }
 }

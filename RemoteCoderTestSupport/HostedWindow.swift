@@ -22,6 +22,35 @@ final class HostedWindow {
         previousWindow?.makeKey()
     }
 }
+
+@MainActor
+func layOut(_ view: UIView, frames: Int) async {
+    for _ in 0..<frames {
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        await DisplayFrame.next()
+    }
+}
+
+@MainActor
+private final class DisplayFrame: NSObject {
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    static func next() async {
+        let frame = DisplayFrame()
+        let link = CADisplayLink(target: frame, selector: #selector(shown))
+        await withCheckedContinuation {
+            frame.continuation = $0
+            link.add(to: .main, forMode: .common)
+        }
+        link.invalidate()
+    }
+
+    @objc private func shown() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
 #else
 import AppKit
 

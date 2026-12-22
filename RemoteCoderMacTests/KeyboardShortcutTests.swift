@@ -6,9 +6,7 @@ import Testing
 @MainActor
 struct KeyboardShortcutTests {
     @Test func customAndClearedShortcutsSurviveReloadAndRestore() throws {
-        let domain = "KeyboardShortcutTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let defaults = InMemoryDefaults()
         let preferences = ChatKeyboardShortcuts(defaults: defaults)
         #expect(preferences.shortcut(for: .toggleSidebar) == KeyboardShortcut("b"))
         #expect(preferences.shortcut(for: .toggleInspector) == KeyboardShortcut("b", modifiers: [.command, .option]))
@@ -27,9 +25,7 @@ struct KeyboardShortcutTests {
     }
 
     @Test func conflictsIncludeDefaultsAndCustomBindingsRegardlessOfLocalization() throws {
-        let domain = "KeyboardShortcutTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let defaults = InMemoryDefaults()
         let preferences = ChatKeyboardShortcuts(defaults: defaults)
         #expect(preferences.conflict(for: KeyboardShortcut("b", localization: .custom), excluding: .newChat) == .toggleSidebar)
         #expect(preferences.conflict(for: KeyboardShortcut("b"), excluding: .toggleSidebar) == nil)
@@ -53,5 +49,4 @@ struct KeyboardShortcutTests {
         #expect(modifiedBackspace.key == .delete)
         #expect(modifiedBackspace.modifiers == .command)
     }
-
 }

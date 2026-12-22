@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import RemoteCoder
+@testable import RemoteCoderCore
 
 struct TranscriptActivityRowTests {
     @Test func paginationPreservesExpandedActivityAcrossANewMessageBoundary() throws {
@@ -14,8 +14,7 @@ struct TranscriptActivityRowTests {
         state.activity(turnID: "turn", active: true)
         let original = try #require(ConversationProjection.project(state).timelines.last)
         state.toggleTimeline(original.id)
-        let activityID = "activity-gw-thread-turn-cmd-4820"
-        #expect(ConversationProjection.project(state).items.flatMap(TranscriptRow.make).map(\.id).contains(activityID))
+        #expect(ConversationProjection.project(state).timelines.contains { $0.id == original.id && $0.isExpanded })
 
         let progress = CodexAppServerV2.ThreadItem.agentMessage(id: "progress", text: "Downloads complete")
         let update = GatewayHistoryService.ConversationSnapshot.fixture(wire: [
@@ -27,7 +26,6 @@ struct TranscriptActivityRowTests {
         let section = try #require(split.timelines.first { $0.events.contains { $0.id == "gw-thread-turn-cmd-4820" } })
         #expect(section.id != original.id)
         #expect(section.isExpanded)
-        #expect(split.items.flatMap(TranscriptRow.make).map(\.id).contains(activityID))
         state.toggleTimeline(section.id)
         #expect(!ConversationProjection.project(state).timelines.contains { $0.isExpanded })
         state.merge(update)

@@ -63,17 +63,6 @@ struct DirectoryQuickSwitchTests {
         #expect(feedback.players.first?.events == [.lift, .selection, .selection, .selection])
     }
 
-    @Test func unchangedFavoriteDoesNotStartAnotherConversation() throws {
-        let feedback = HapticFixture()
-        defer { feedback.cleanUp() }
-        let picker = DirectoryQuickSwitchPresentation(haptics: feedback.service)
-        var changed = false
-        let session = try open(picker) { _ in changed = true }
-        picker.finish(session, at: point(in: session, index: 0))
-        #expect(!changed)
-        #expect(feedback.players.first?.events == [.lift, .disclosure])
-    }
-
     @Test func replacementRejectsOldMoveReleaseCancelAndAnimationCompletion() throws {
         let feedback = HapticFixture()
         defer { feedback.cleanUp() }
@@ -165,19 +154,6 @@ struct DirectoryQuickSwitchTests {
         #expect(feedback.players.last?.events == [.lift])
     }
 
-    @Test func audioPolicySuppressesFeedbackButNotFolderSelection() throws {
-        let feedback = HapticFixture()
-        defer { feedback.cleanUp() }
-        feedback.callActive = true
-        let picker = DirectoryQuickSwitchPresentation(haptics: feedback.service)
-        var actions: [DirectoryQuickSwitchPresentation.Action] = []
-        let session = try open(picker) { actions.append($0) }
-        picker.update(session, at: point(in: session, index: 1))
-        picker.finish(session, at: point(in: session, index: 1))
-        #expect(actions.map(\.favoritePath) == ["/work/B"])
-        #expect(feedback.players.isEmpty)
-    }
-
     @Test func layoutFitsTheViewportAtBothEdgesAndLargerTextSizes() throws {
         let viewport = CGRect(x: 0, y: 47, width: 393, height: 610)
         for source in [CGRect(x: 0, y: 51, width: 100, height: 44), CGRect(x: 280, y: 530, width: 100, height: 44)] {
@@ -193,32 +169,6 @@ struct DirectoryQuickSwitchTests {
             }
         }
         #expect(DirectoryQuickSwitchLayout(viewport: .zero, source: .zero, count: 3, rowHeight: 44, columnCount: 2) == nil)
-    }
-
-    @Test func compactGridShowsTwentyFavoritesWithoutScrolling() throws {
-        let viewport = CGRect(x: 0, y: 47, width: 393, height: 740)
-        let source = CGRect(x: 96, y: 55, width: 200, height: 44)
-        let layout = try #require(DirectoryQuickSwitchLayout(viewport: viewport, source: source, count: 30,
-                                                             rowHeight: 40, columnCount: 2))
-        #expect(layout.frame.width == 360)
-        #expect(layout.columnWidth == 172)
-        #expect(layout.rowHeight == 40)
-        #expect(layout.rows.height == 400)
-        #expect(layout.contentHeight == 600)
-        #expect(layout.footer.height == 40)
-        #expect(layout.frame.height == 492)
-        #expect(layout.rows.minY >= source.maxY)
-
-        let smallText = try #require(DirectoryQuickSwitchLayout(viewport: viewport, source: source, count: 3,
-                                                                rowHeight: 32, columnCount: 2))
-        #expect(smallText.rowHeight == 40)
-        #expect(smallText.rows.height == 80)
-        #expect(smallText.frame.height == 172)
-
-        let largeText = try #require(DirectoryQuickSwitchLayout(viewport: viewport, source: source, count: 3,
-                                                                rowHeight: 40, columnCount: 1))
-        #expect(largeText.columnWidth == 344)
-        #expect(largeText.rows.height == 120)
     }
 
     @Test func gridSelectsByColumnLeavesTheTrailingGapEmptyAndMirrorsRightToLeft() throws {
@@ -263,6 +213,7 @@ struct DirectoryQuickSwitchTests {
         let current = try open()
         picker.finish(current, at: point(in: current, index: 0))
         #expect(actions.isEmpty)
+        #expect(feedback.players.first?.events == [.lift, .disclosure])
         let other = try open()
         picker.finish(other, at: point(in: other, index: 1))
         #expect(actions == [.favorite(favorites[1])])

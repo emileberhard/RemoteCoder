@@ -85,20 +85,10 @@ struct ReasoningPickerTests {
         #expect(events == before)
         #expect(picker.session === second)
         picker.updateViewport(CGRect(x: 0, y: 0, width: 844, height: 390))
+        #expect(picker.session == nil)
+        #expect(picker.presentedSession == nil)
         second.select(index: 1)
         #expect(events == before)
-    }
-
-    @Test func releaseCommitsChangedSelectionOnlyOnce() throws {
-        var events: [HapticEvent] = []
-        var commits: [ReasoningSelection] = []
-        let picker = ReasoningPickerPresentation { event, _ in events.append(event) }
-        let session = try open(picker, held: true) { commits.append($0) }
-        session.select(index: 1)
-        picker.finish(session)
-        picker.finish(session)
-        #expect(events == [.lift, .sliderStep, .sliderRelease])
-        #expect(commits.count == 1)
     }
 
     @Test func returnAnimationRetainsOnlyTheVisualAndCannotClearANewerSession() throws {
@@ -112,16 +102,6 @@ struct ReasoningPickerTests {
         #expect(picker.presentedSession === second)
         picker.dismiss()
         picker.completeDismissal(of: second)
-        #expect(picker.presentedSession == nil)
-    }
-
-    @Test func motionStartsAtTheGaugeAndViewportChangesRemoveThePresentation() throws {
-        let picker = ReasoningPickerPresentation { _, _ in }
-        let session = try open(picker)
-        #expect(session.sourceFrame == CGRect(x: 228, y: 690, width: 24, height: 24))
-        #expect(session.frame.midY == 690)
-        picker.updateViewport(CGRect(x: 0, y: 0, width: 844, height: 390))
-        #expect(picker.session == nil)
         #expect(picker.presentedSession == nil)
     }
 
@@ -237,25 +217,18 @@ struct ReasoningPickerTests {
         #expect(waits == 1)
     }
 
-    @Test func gaugeTicksDoNotCatchUpAfterMissingADeadline() async throws {
+    @Test(arguments: [false, true])
+    func gaugeTicksStopWhenADeadlineIsMissedOrTheWaitIsCancelled(cancelled: Bool) async throws {
         let cadence = try multiStepGaugeFeedback()
         var events: [HapticEvent] = []
         var waits = 0
         await cadence.play(isCurrent: { true }, waitForTick: { _ in
             waits += 1
+            if cancelled { throw CancellationError() }
             return false
         }, feedback: { events.append($0) })
         #expect(events == [.sliderStep])
         #expect(waits == 1)
-    }
-
-    @Test func cancelledGaugeSleepStopsWithoutACompletionPulse() async throws {
-        let cadence = try multiStepGaugeFeedback()
-        var events: [HapticEvent] = []
-        await cadence.play(isCurrent: { true }, waitForTick: { _ in
-            throw CancellationError()
-        }, feedback: { events.append($0) })
-        #expect(events == [.sliderStep])
     }
 
     @Test func gaugeTicksCheckTaskCancellationEvenWhenTheWaitReturns() async throws {

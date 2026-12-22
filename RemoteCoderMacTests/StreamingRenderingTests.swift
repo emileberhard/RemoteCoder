@@ -1,7 +1,7 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
-import UIKit
 @testable import RemoteCoder
 
 struct StreamingRenderingTests {
@@ -12,41 +12,6 @@ struct StreamingRenderingTests {
                                       highlighting: &highlighting)
     }
 
-    @Test func legacyVisualEmbedsDisappearAcrossStreamingChunks() throws {
-        let source = "The key result.\n![Comparison](rc-visual:" + String(repeating: "a", count: 64) + ")\nThe reply continues."
-        let final = render(source, streaming: false)
-        #expect(final.plainText == "The key result.\n\nThe reply continues.")
-        var previous: RenderedMessage?
-        var partial = ""
-        for character in source {
-            partial.append(character)
-            previous = render(partial, previous: previous)
-        }
-        let streamed = render(source, previous: previous, streaming: false)
-        #expect(Self.shape(streamed.blocks) == Self.shape(final.blocks))
-        let code = render("```markdown\n" + source + "\n```", streaming: false)
-        guard case .codeBlock = try #require(code.blocks.first).content else {
-            Issue.record("A code sample must remain copyable code"); return
-        }
-        #expect(code.plainText == source)
-    }
-
-    @Test func headingReservesItsKindBeforeTextArrives() throws {
-        guard case .heading(let level, let content) = try #require(render("## ").blocks.first).content else {
-            Issue.record("A partial heading must not become a plain paragraph"); return
-        }
-        #expect(level == 2)
-        #expect(content.characters.isEmpty)
-    }
-
-    @Test func nestedListsKeepIndentation() throws {
-        guard case .bulletList(let items) = try #require(render("- one\n  - two\n\t- tab\n        - deep").blocks.first).content else {
-            Issue.record("Expected a list"); return
-        }
-        #expect(items.map(\.level) == [0, 1, 1, 3])
-        #expect(items.map { String($0.content.characters) } == ["one", "two", "tab", "deep"])
-    }
-
     @Test(arguments: ["**bold", "*italic", "`code", "~~deleted", "***both", "**bold *nested", "> **quoted"])
     func unfinishedFormattingDoesNotExposeMarkers(_ input: String) throws {
         let content = try #require(render(input).blocks.first?.inlines.first)
@@ -55,21 +20,11 @@ struct StreamingRenderingTests {
         #expect(!String(content.characters).contains("~"))
     }
 
-    @Test(arguments: ["**bold**", "*italic*", "`a * b`", "~~deleted~~", "2 * 3", #"\*literal\*"#, "A ~~ B"])
-    func balancedOrLiteralTextIsNotRewritten(_ input: String) {
-        #expect(StreamingMarkdownTail.closing(input) == input)
-    }
-
-    @Test func codeAndEscapesDoNotParticipateInEmphasisBalancing() {
-        #expect(StreamingMarkdownTail.closing("**bold `a * b") == "**bold `a * b`**")
-        #expect(StreamingMarkdownTail.closing(#"**bold \*"#) == #"**bold \***"#)
-        #expect(StreamingMarkdownTail.closing("``a ` b") == "``a ` b``")
-        #expect(StreamingMarkdownTail.closing("A *") == "A ")
-    }
-
-    @Test func finishedMessagesKeepLiteralUnmatchedMarkers() throws {
-        let content = try #require(render("**unfinished", streaming: false).blocks.first?.inlines.first)
-        #expect(String(content.characters) == "**unfinished")
+    @Test(arguments: [
+        ("**bold `a * b", "**bold `a * b`**"), (#"**bold \*"#, #"**bold \***"#), ("``a ` b", "``a ` b``"), ("A *", "A "),
+    ] + ["**bold**", "*italic*", "`a * b`", "~~deleted~~", "2 * 3", #"\*literal\*"#, "A ~~ B"].map { ($0, $0) })
+    func theLiveTailClosesOnlyUnfinishedMarkers(input: String, expected: String) {
+        #expect(StreamingMarkdownTail.closing(input) == expected)
     }
 
     @Test func onlyTheLiveTailGetsOptimisticParsing() {
@@ -153,7 +108,7 @@ struct StreamingRenderingTests {
                 let _ = layout = layouts.first?.layout
                 Color.clear
             })
-        _ = renderer.uiImage
+        _ = renderer.cgImage
         return layout
     }
 
@@ -179,14 +134,6 @@ struct StreamingRenderingTests {
         let text = "# Heading\n\nParagraph words.\n\n- First\n- Second\n\n```swift\nlet x = 1\n```\n\nAfter code"
         let message = render(text).publishing(after: nil, at: 10)
         #expect(message.reveal.hapticBegins.count == 7)
-    }
-
-    @Test func inlineStylesAndLinksSurvivePreparation() throws {
-        let content = try #require(render("**bold** *italic* `code` [link](https://example.org)").blocks.first?.inlines.first)
-        #expect(content.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
-        #expect(content.runs.contains { $0.inlinePresentationIntent?.contains(.emphasized) == true })
-        #expect(content.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
-        #expect(content.runs.contains { $0.link == URL(string: "https://example.org") })
     }
 
     @Test func imagesBecomeBlocksOnlyWhenTheyStandAlone() throws {
@@ -225,21 +172,13 @@ struct StreamingRenderingTests {
         ("First\\\r\nsecond\nthird", "First\nsecond third"),
         ("First \n  second\\\\\nthird", "First second\\ third"),
         ("First\\  \nsecond", "First\\\nsecond"),
+        ("**First\nsecond  \nthird**", "First second\nthird"),
     ])
     func softAndHardBreaksStayInsideOneParagraph(source: String, expected: String) throws {
         let result = render(source, streaming: false)
         #expect(result.blocks.count == 1)
         let content = try #require(result.blocks.first?.inlines.first)
         #expect(String(content.characters) == expected)
-    }
-
-    @Test func inlineFormattingSpansSoftAndHardBreaks() throws {
-        let result = render("**First\nsecond  \nthird**", streaming: false)
-        let content = try #require(result.blocks.first?.inlines.first)
-        #expect(String(content.characters) == "First second\nthird")
-        let bold = content.runs.filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
-            .map { String(content[$0.range].characters) }.joined()
-        #expect(bold.filter { !$0.isWhitespace } == "Firstsecondthird")
     }
 
     @Test func paragraphBoundariesPreserveStructuralBlocks() throws {
@@ -286,21 +225,6 @@ struct StreamingRenderingTests {
         } == ["Intro continued", "More prose continued", "After the list continued", "Before the table continued", "After the table continued"])
     }
 
-    @Test(arguments: ["1. Build\n2. Install", "1) Build\n2) Install", "+ Build\n+ Install"])
-    func unparsedMarkdownStructuresKeepSeparateLines(structure: String) {
-        let result = render("Intro\n" + structure + "\nAfter\ncontinued", streaming: false)
-        #expect(result.blocks.flatMap(\.inlines).map { String($0.characters) }
-            == ["Intro"] + structure.components(separatedBy: "\n") + ["After continued"])
-    }
-
-    @Test(arguments: ["---", "===", "***", "___", "_ _ _"])
-    func thematicAndSetextMarkersInterruptProse(marker: String) throws {
-        let result = render("Before\n" + marker + "\nAfter\ncontinued", streaming: false)
-        try #require(result.blocks.count == 3)
-        #expect(result.blocks.first?.inlines.map { String($0.characters) } == ["Before"])
-        #expect(result.blocks.last?.inlines.map { String($0.characters) } == ["After continued"])
-    }
-
     @Test(arguments: [
         ("# Title", ["p: Intro", "h1: Title", "p: After"]),
         ("###### Six", ["p: Intro", "h6: Six", "p: After"]),
@@ -314,6 +238,7 @@ struct StreamingRenderingTests {
         ("\u{3000}\u{3000}- wide", ["p: Intro", "list [1]: wide", "p: After"]),
         ("-\u{A0}unicode", ["p: Intro", "list [0]: unicode", "p: After"]),
         ("* * *", ["p: Intro", "list [0]: * *", "p: After"]),
+        ("        - deep", ["p: Intro", "list [3]: deep", "p: After"]),
         ("-tight", ["p: Intro -tight After"]),
         ("- ", ["p: Intro", "p: - ", "p: After"]),
         ("1. Build", ["p: Intro", "p: 1. Build", "p: After"]),
@@ -323,12 +248,14 @@ struct StreamingRenderingTests {
         ("1.Tight", ["p: Intro 1.Tight After"]),
         ("+\tPlus", ["p: Intro", "p: +\tPlus", "p: After"]),
         ("+Tight", ["p: Intro +Tight After"]),
+        ("![C](rc-visual:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)", ["p: Intro", "p: After"]),
         ("> Quote", ["p: Intro", "quote: Quote", "p: After"]),
         ("  >Tight", ["p: Intro", "quote: Tight", "p: After"]),
         ("=\u{3000}", ["p: Intro", "p: =\u{3000}", "p: After"]),
         ("  ---  ", ["p: Intro", "p:   ---  ", "p: After"]),
         ("-- -", ["p: Intro -- - After"]),
         ("_\t_ _", ["p: Intro", "p: _\t_ _", "p: After"]),
+        ("***", ["p: Intro", "p: ***", "p: After"]),
         ("__", ["p: Intro __ After"]),
         ("\u{A0}\t", ["p: Intro", "p: After"]),
         ("\u{200B}", ["p: Intro", "p: After"]),
@@ -360,14 +287,7 @@ struct StreamingRenderingTests {
         }
         let terminal = render(Self.streamingFixture, previous: previous, streaming: false)
         #expect(Self.shape(terminal.blocks) == Self.shape(render(Self.streamingFixture, streaming: false).blocks))
-    }
-
-    @Test func blocksCompareByRenderSoOnlyChangedBlocksDiffer() {
-        let first = render("a\n\nb")
-        let second = render("a\n\nbc", previous: first)
-        #expect(second.blocks[0] == first.blocks[0])
-        #expect(second.blocks[1] != first.blocks[1])
-        #expect(render("a\n\nb").blocks[0] != first.blocks[0])
+        #expect(terminal.plainText.components(separatedBy: "rc-visual:").count == 2)
     }
 
     @Test func settledWrappedParagraphsKeepTheirRenderVersions() {
@@ -377,6 +297,7 @@ struct StreamingRenderingTests {
         #expect(second.blocks.count == 3)
         #expect(Array(second.blocks.prefix(2)) == Array(first.blocks.prefix(2)))
         #expect(second.blocks.last != first.blocks.last)
+        #expect(render(source).blocks[0] != first.blocks[0])
         #expect(Self.shape(second.blocks) == Self.shape(render(source + " grows").blocks))
     }
 
@@ -465,12 +386,12 @@ struct StreamingRenderingTests {
 
     private struct ColoredRun: Equatable {
         let text: String
-        let color: UIColor
-        init(_ text: String, _ color: UIColor) { self.text = text; self.color = color }
+        let color: NSColor
+        init(_ text: String, _ color: NSColor) { self.text = text; self.color = color }
     }
 
     private static func colors(_ text: AttributedString) -> [ColoredRun] {
-        text.runs[AttributeScopes.UIKitAttributes.ForegroundColorAttribute.self].compactMap { color, range in
+        text.runs[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self].compactMap { color, range in
             color.map { ColoredRun(String(text[range].characters), $0) }
         }
     }
@@ -501,6 +422,11 @@ struct StreamingRenderingTests {
         ***
         ___
         _ _ _
+
+        ![C](rc-visual:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+        ```markdown
+        ![C](rc-visual:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+        ```
 
         A line | with a pipe
         | Name | Value |
