@@ -1074,7 +1074,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             await ownedTasks.drain()
             for task in running { await task.value }
             await drafts.drainSubmissions()
-            await conversations.flush()
+            await conversations.retire()
             await conversationList.flushMarks()
             await historyService.invalidateAll()
         }

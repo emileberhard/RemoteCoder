@@ -5,23 +5,17 @@ struct CheckpointInventory: Encodable, Sendable {
     static let byteLimit = 128 * 1_024
     private static let payloadOverheadByteBound = 4_096
 
-    struct Contents: Encodable, Sendable {
-        let threadID: String?
+    struct Contents: Codable, Equatable, Sendable {
         let historyItemCount: Int
         let historyTurnCount: Int
         let turnCount: Int
         let itemCount: Int
 
         init(_ checkpoint: ConversationState.Checkpoint) {
-            threadID = checkpoint.threadID
             historyItemCount = checkpoint.historyWindow?.items.count ?? 0
             historyTurnCount = checkpoint.historyWindow?.metadata.count ?? 0
             turnCount = checkpoint.turns.count
             itemCount = checkpoint.turns.values.reduce(0) { $0 + $1.items.count }
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case historyItemCount, historyTurnCount, turnCount, itemCount
         }
     }
 
