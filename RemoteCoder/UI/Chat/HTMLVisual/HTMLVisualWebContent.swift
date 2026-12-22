@@ -737,7 +737,7 @@ private final class HTMLVisualNavigation: WebPage.NavigationDeciding {
     }
 }
 
-private struct VisualResources: URLSchemeHandler {
+struct VisualResources: URLSchemeHandler {
     let origin: URL
     let document: VisualDocument?
 
@@ -751,7 +751,6 @@ private actor VisualResource {
     let origin: URL
     let document: VisualDocument?
     let request: URLRequest
-    private var bytes: Data?
     private var remaining: Range<Int>?
 
     init(origin: URL, document: VisualDocument?, request: URLRequest) {
@@ -807,13 +806,13 @@ private actor VisualResource {
             return .response(response)
         }
         guard !range.isEmpty else { return nil }
-        let part = range.lowerBound..<min(range.upperBound, range.lowerBound + (media ? 512 << 10 : 64 << 10))
+        let part = media ? range.lowerBound..<min(range.upperBound, range.lowerBound + (512 << 10)) : range
         let data: Data
         if media && asset.bytes > 512 << 10 {
             data = try await document.read(path, asset, part)
         } else {
-            if bytes == nil { bytes = try await document.read(path, asset, nil) }
-            guard let bytes, bytes.count == asset.bytes else { throw HTMLVisualError.digestMismatch }
+            let bytes = try await document.read(path, asset, nil)
+            guard bytes.count == asset.bytes else { throw HTMLVisualError.digestMismatch }
             data = bytes.subdata(in: part)
         }
         try Task.checkCancellation()
