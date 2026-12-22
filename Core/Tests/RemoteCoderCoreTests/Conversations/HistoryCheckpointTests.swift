@@ -26,12 +26,13 @@ struct HistoryCheckpointTests: ConversationHistoryFixtures {
         var state = ConversationState(conversationID: id, threadID: "thread")
         state.merge(history(items: replies(0..<60)))
         try await writer.save(state.checkpoint, conversationID: id)
-        let opening = try #require(metrics.snapshot()[.checkpoints]).bytes
+        let opening = try #require(metrics.snapshot()[.checkpoints])
         state.merge(history(items: replies(0..<61)))
         try await writer.save(state.checkpoint, conversationID: id)
-        let added = try #require(metrics.snapshot()[.checkpoints]).bytes - opening
-        #expect(opening > 400_000)
-        #expect(added < 40_000)
+        let added = try #require(metrics.snapshot()[.checkpoints])
+        #expect(opening.bytes > 400_000)
+        #expect(added.bytes - opening.bytes < 40_000)
+        #expect(try #require(added.checkpoint).inputBytes - #require(opening.checkpoint).inputBytes < 40_000)
         let restored = try #require(try await store(directory).load(id))
         #expect(restored.turns == state.checkpoint.turns)
         #expect(entryIDs(restored.historyWindow) == entryIDs(state.checkpoint.historyWindow))
