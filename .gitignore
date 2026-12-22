@@ -1,13 +1,9 @@
-# Xcode
 .DS_Store
-*.xcuserstate
-*.xcworkspace/
-!RemoteCoder.xcodeproj/project.xcworkspace/
+
+# Xcode
 RemoteCoder.xcodeproj/project.xcworkspace/*
 !RemoteCoder.xcodeproj/project.xcworkspace/xcshareddata/
 xcuserdata/
-DerivedData/
-Derived/
 
 # Swift Package Manager
 .build/
@@ -15,41 +11,21 @@ Derived/
 
 # Python
 .venv/
-
-# Secrets
-**/Secrets.swift
-RemoteCoderLocalConfig.json
-.private/
-
-# Local Xcode build server metadata
-buildServer.json
-
-# Build artifacts
-build/release/
-*.ipa
-*.dSYM.zip
-
-# Python (host daemon)
-**/__pycache__/
+__pycache__/
 *.pyc
 
-# Rust (host daemon)
+# Rust
 host-daemon-rs/target/
 
-# Local test artifacts
-test-results/
-debug-log-captures/
-
-# Worktree build receipts and intermediate artifacts
-build/
-
-Core/.build/
-Core/.swiftpm/
-
+# Secrets and local configuration
+RemoteCoderLocalConfig.json
 Local.xcconfig
+.private/
+.local/
+
+# Build receipts and intermediate artifacts
+build/
 
 notes/
 experiments/
 web-client/evidence/
-
-.local/

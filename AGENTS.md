@@ -217,7 +217,7 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   development overrides. Signed releases require an actual team and namespace,
   regenerate the projection and reject example identities. Host/device roles,
   delivery coordinators, release seeds and service policy live only in the
-  private operations repository. Generated projects and `Derived/` stay ignored.
+  private operations repository.
 
 ## Releasing
 
