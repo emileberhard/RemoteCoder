@@ -605,10 +605,7 @@ impl Gateway {
                 .finish(record, Disposition::Skipped, "turnNotRunning".into())
                 .await;
         }
-        let target = match self
-            .plan_target(chat, stored.as_ref(), &members, &origin, &request)
-            .await
-        {
+        let target = match plan_target(stored.as_ref(), &members, &origin) {
             Ok(target) => target,
             Err(refusal) => {
                 return self
@@ -778,49 +775,6 @@ impl Gateway {
             ));
         }
         Ok(())
-    }
-
-    async fn plan_target(
-        &self,
-        chat: &str,
-        stored: Option<&Chat>,
-        members: &[Member],
-        origin: &Member,
-        request: &SubmitRequest,
-    ) -> Result<Target, Refusal> {
-        let switched = stored.is_some_and(|chat| chat.switched);
-        let Some(selection) = stored.and_then(|chat| chat.selection.clone()) else {
-            return Ok(Target {
-                harness: origin.harness,
-                compat: origin.model_provider.clone(),
-                selection: None,
-                origin: origin.harness,
-                member: Some(origin.clone()),
-                applies_route: false,
-            });
-        };
-        let compat = stored.and_then(|chat| chat.target.clone());
-        let member = match &compat {
-            Some(compat) => members
-                .iter()
-                .find(|member| member.model_provider.as_deref() == Some(compat.as_str()))
-                .cloned(),
-            None => Some(origin.clone()),
-        };
-        if member.is_none() && !switched {
-            return Err(Refusal(
-                "conversationUnresolved",
-                "the selected harness has no execution in this conversation".into(),
-            ));
-        }
-        Ok(Target {
-            harness: selection.provider,
-            applies_route: compat.as_deref().is_some_and(super::supports_chat_route),
-            compat,
-            selection: Some(selection),
-            origin: origin.harness,
-            member,
-        })
     }
 
     async fn steer_claim(
@@ -1726,6 +1680,46 @@ impl Gateway {
         }
         anyhow::bail!("delivery evidence exceeds the search window")
     }
+}
+
+fn plan_target(
+    stored: Option<&Chat>,
+    members: &[Member],
+    origin: &Member,
+) -> Result<Target, Refusal> {
+    let switched = stored.is_some_and(|chat| chat.switched);
+    let Some(selection) = stored.and_then(|chat| chat.selection.clone()) else {
+        return Ok(Target {
+            harness: origin.harness,
+            compat: origin.model_provider.clone(),
+            selection: None,
+            origin: origin.harness,
+            member: Some(origin.clone()),
+            applies_route: false,
+        });
+    };
+    let compat = stored.and_then(|chat| chat.target.clone());
+    let member = match &compat {
+        Some(compat) => members
+            .iter()
+            .find(|member| member.model_provider.as_deref() == Some(compat.as_str()))
+            .cloned(),
+        None => Some(origin.clone()),
+    };
+    if member.is_none() && !switched {
+        return Err(Refusal(
+            "conversationUnresolved",
+            "the selected harness has no execution in this conversation".into(),
+        ));
+    }
+    Ok(Target {
+        harness: selection.provider,
+        applies_route: compat.as_deref().is_some_and(super::supports_chat_route),
+        compat,
+        selection: Some(selection),
+        origin: origin.harness,
+        member,
+    })
 }
 
 fn is_read_only_access(policy: &Value) -> bool {
