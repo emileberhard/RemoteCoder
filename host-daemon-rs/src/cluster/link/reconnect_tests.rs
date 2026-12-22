@@ -1,25 +1,33 @@
 use super::*;
 use tokio::net::TcpListener;
 
-struct Peer {
-    _directory: tempfile::TempDir,
-    link: Link,
-    listener: TcpListener,
-    identity: crate::http::lan_identity::LanIdentity,
-    hello: HelloReceipt,
+pub(in crate::cluster) struct Peer {
+    _directory: Option<tempfile::TempDir>,
+    link: Arc<Link>,
+    pub(in crate::cluster) listener: TcpListener,
+    pub(in crate::cluster) identity: crate::http::lan_identity::LanIdentity,
+    pub(in crate::cluster) hello: HelloReceipt,
     membership: String,
 }
 
 impl Peer {
     async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let link = Link::new(
+        let link = Arc::new(Link::new(
             directory.path(),
             HostIdentity {
                 host_id: crate::ids::new_session_uuid(),
                 incarnation: crate::ids::new_session_uuid(),
             },
-        );
+        ));
+        let peer = Self::joined(link, directory.path()).await;
+        Self {
+            _directory: Some(directory),
+            ..peer
+        }
+    }
+
+    pub(in crate::cluster) async fn joined(link: Arc<Link>, directory: &Path) -> Self {
         let host = crate::ids::new_session_uuid();
         let membership = crate::ids::new_session_uuid();
         let credential = link
@@ -34,7 +42,7 @@ impl Peer {
             .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let identity = crate::http::lan_identity::LanIdentity::load(
-            &directory.path().join("tls.der"),
+            &directory.join("tls.der"),
             "127.0.0.1".into(),
         )
         .unwrap();
@@ -51,7 +59,7 @@ impl Peer {
             .await
             .unwrap();
         Self {
-            _directory: directory,
+            _directory: None,
             link,
             listener,
             identity,
@@ -73,9 +81,10 @@ impl Peer {
     }
 }
 
-type PeerSocket = WebSocketStream<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>;
+pub(in crate::cluster) type PeerSocket =
+    WebSocketStream<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>;
 
-async fn accept_peer(
+pub(in crate::cluster) async fn accept_peer(
     listener: &TcpListener,
     identity: &crate::http::lan_identity::LanIdentity,
     hello: &HelloReceipt,
@@ -93,7 +102,7 @@ async fn accept_peer(
     socket
 }
 
-async fn receive(socket: &mut PeerSocket) -> Value {
+pub(in crate::cluster) async fn receive(socket: &mut PeerSocket) -> Value {
     loop {
         match socket.next().await.unwrap().unwrap() {
             Message::Text(text) => return serde_json::from_str(&text).unwrap(),
@@ -103,7 +112,7 @@ async fn receive(socket: &mut PeerSocket) -> Value {
     }
 }
 
-async fn reply(socket: &mut PeerSocket, request: &Value, result: Value) {
+pub(in crate::cluster) async fn reply(socket: &mut PeerSocket, request: &Value, result: Value) {
     socket
         .send(Message::Text(
             json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string(),
@@ -242,6 +251,10 @@ async fn cluster_peer_application_error_keeps_the_connection_and_reachability() 
         )
         .await;
     });
+    assert_eq!(
+        link.call(&host, "cluster/hello", json!({})).await.unwrap()["host"],
+        host
+    );
     let error = link
         .call(&host, "agent/cluster/inventory", json!({}))
         .await
@@ -258,33 +271,6 @@ async fn cluster_peer_application_error_keeps_the_connection_and_reachability() 
             .unwrap()["agents"],
         json!([])
     );
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn cluster_cold_hello_reuses_the_handshake_receipt() {
-    let Peer {
-        _directory,
-        link,
-        listener,
-        identity,
-        hello,
-        ..
-    } = Peer::new().await;
-    let host = hello.host.clone();
-    let server = tokio::spawn(async move {
-        let mut socket = accept_peer(&listener, &identity, &hello).await;
-        let request = receive(&mut socket).await;
-        assert_eq!(request["method"], "agent/cluster/inventory");
-        reply(&mut socket, &request, json!({"agents":[]})).await;
-    });
-    assert_eq!(
-        link.call(&host, "cluster/hello", json!({})).await.unwrap()["host"],
-        host
-    );
-    link.call(&host, "agent/cluster/inventory", json!({}))
-        .await
-        .unwrap();
     server.await.unwrap();
 }
 
@@ -349,5 +335,116 @@ async fn cluster_configured_route_precedes_retained_join_routes() {
         link.call(&host, "cluster/hello", json!({})).await.unwrap()["host"],
         host
     );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cluster_fault_old_member_is_unsupported_before_admission_is_sent() {
+    let Peer {
+        _directory,
+        link,
+        listener,
+        identity,
+        mut hello,
+        membership,
+    } = Peer::new().await;
+    hello.capabilities = vec!["cluster.v1".into()];
+    let host = hello.host.clone();
+    let server = tokio::spawn(async move {
+        let mut socket = accept_peer(&listener, &identity, &hello).await;
+        assert!(matches!(
+            socket.next().await,
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+    });
+    let error = link
+        .call(&host, "agent/jobs/admit", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.class, ErrorClass::Unsupported);
+    assert!(!error.transmitted);
+    link.forget(&membership).await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cluster_lost_removal_ack_reconciles_only_exact_tombstone_evidence() {
+    for exact in [false, true] {
+        let Peer {
+            _directory,
+            link,
+            listener,
+            identity,
+            hello,
+            membership,
+        } = Peer::new().await;
+        let host = hello.host.clone();
+        link.store
+            .remove(
+                RemoveParams {
+                    protocol: PROTOCOL,
+                    host: host.clone(),
+                    membership: membership.clone(),
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        let removed_from = if exact {
+            link.identity.read().await.host_id.clone()
+        } else {
+            crate::ids::new_session_uuid()
+        };
+        let data = json!({"class":"refused","kind":"membership_removed","host":removed_from,"membership":membership});
+        let server = tokio::spawn(async move {
+            let mut socket = accept_peer(&listener, &identity, &hello).await;
+            let request = receive(&mut socket).await;
+            assert_eq!(request["method"], "cluster/removed");
+            socket.send(Message::Text(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"membership removed","data":data}}).to_string())).await.unwrap();
+        });
+        let error = link
+            .call(&host, "cluster/removed", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.class, ErrorClass::Refused);
+        assert_eq!(
+            link.store.is_removed(&host, &membership).await.unwrap(),
+            exact
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn discarding_a_dead_connection_while_its_reader_waits_wakes_the_member() {
+    let Peer {
+        _directory,
+        link,
+        listener,
+        identity,
+        hello,
+        membership,
+    } = Peer::new().await;
+    let host = hello.host.clone();
+    let (close, closing) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut socket = accept_peer(&listener, &identity, &hello).await;
+        closing.await.unwrap();
+        socket.close(None).await.unwrap();
+    });
+    link.call(&host, "cluster/hello", json!({})).await.unwrap();
+    let slot = link.connections.lock().await[&membership].clone();
+    let mut cached = slot.lock().await;
+    let wakes = link.member_wakes(&host).await;
+    close.send(()).unwrap();
+    let connection = cached.as_ref().unwrap();
+    connection
+        .request(0, String::new(), Arc::default())
+        .await
+        .unwrap_err();
+    assert!(!connection.is_alive());
+    assert!(!wakes.has_changed().unwrap());
+    cached.take();
+    assert!(wakes.has_changed().unwrap());
     server.await.unwrap();
 }

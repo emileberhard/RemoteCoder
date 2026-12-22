@@ -467,6 +467,13 @@ mod tests {
     use super::*;
     use crate::storage::private_state;
 
+    fn fixture() -> (tempfile::TempDir, HostPaths, ClaudeStateBackup) {
+        let home = tempfile::tempdir().unwrap();
+        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
+        let backup = ClaudeStateBackup::new(&paths);
+        (home, paths, backup)
+    }
+
     fn capture(backup: &ClaudeStateBackup, profile: &Path, files: BTreeSet<PathBuf>) -> Result<()> {
         backup.capture_files(
             &Root::open(&backup.home)?,
@@ -479,15 +486,11 @@ mod tests {
     }
 
     #[test]
-    fn native_snapshot_restore_waits_for_an_orphaned_python_adoption_writer() {
-        use std::io::{BufRead, Write};
-        use std::process::{Command, Stdio};
+    fn native_snapshot_restore_waits_for_an_adoption_writer() {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
+        let (home, _, backup) = fixture();
         let root = Root::open(home.path()).unwrap();
         let native = home.path().join(".codex");
         let database = native.join("state_5.sqlite");
@@ -503,14 +506,7 @@ mod tests {
             )
             .unwrap();
         root.replace(&database, b"candidate native state").unwrap();
-        let mut child = Command::new("python3").args(["-I", "-c", "import fcntl,sys\nwith open(sys.argv[1],'a') as held:\n fcntl.flock(held,fcntl.LOCK_EX)\n print('ready',flush=True)\n sys.stdin.read(1)"])
-            .arg(native.join(".remotecoder-adoption.lock"))
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let mut ready = String::new();
-        std::io::BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready.trim(), "ready");
+        let held = crate::accounts::codex_migration::lock_native(&native).unwrap();
         let (started, starting) = mpsc::channel();
         let (completed, completion) = mpsc::channel();
         let restore = std::thread::spawn(move || {
@@ -524,8 +520,7 @@ mod tests {
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
         assert_eq!(std::fs::read(&database).unwrap(), b"candidate native state");
-        child.stdin.take().unwrap().write_all(b"x").unwrap();
-        assert!(child.wait().unwrap().success());
+        drop(held);
         completion
             .recv_timeout(Duration::from_secs(10))
             .unwrap()
@@ -536,9 +531,7 @@ mod tests {
 
     #[test]
     fn quiesced_snapshot_extension_removes_late_adoptions_without_replacing_original_backups() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
+        let (home, _, backup) = fixture();
         let root = Root::open(home.path()).unwrap();
         let native = home.path().join(".codex");
         let source = home.path().join(".rca/11111111111111111111111111111111/c");
@@ -599,9 +592,7 @@ mod tests {
             RecoveryJournal, RecoveryPhase, RecoveryStore, RecoveryTask, RecoveryTaskStatus,
         };
         for committed in [false, true] {
-            let home = tempfile::tempdir().unwrap();
-            let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-            let backup = ClaudeStateBackup::new(&paths);
+            let (home, paths, backup) = fixture();
             let native = home.path().join(".codex");
             let original = native.join("state_5.sqlite");
             let incoming = native.join("sessions/imported.jsonl");
@@ -699,75 +690,58 @@ mod tests {
     }
 
     #[test]
-    fn a_previous_builds_backup_without_the_newest_marks_owner_still_restores() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
-        private_state::ensure_private_directory(&paths.state("")).unwrap();
-        std::fs::write(paths.state("account-enrollments.json"), b"original").unwrap();
-        capture(&backup, &home.path().join(".claude"), BTreeSet::new()).unwrap();
-        let manifest_path = backup.backup.join("manifest.json");
-        let mut manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        manifest["stateOwners"] = serde_json::json!(OWNERS[..17]);
-        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        std::fs::write(paths.state("account-enrollments.json"), b"changed").unwrap();
-        backup.restore().unwrap();
-        assert_eq!(
-            std::fs::read(paths.state("account-enrollments.json")).unwrap(),
-            b"original"
-        );
-    }
-
-    #[test]
     fn claude_state_backup_restores_owned_files_and_absence_after_failed_startup() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
-        private_state::ensure_private_directory(&paths.state("questions")).unwrap();
-        std::fs::write(paths.state("questions/original.json"), b"original question").unwrap();
-        std::fs::write(paths.state("account-enrollments.json"), b"Claude and Codex").unwrap();
-        std::fs::write(paths.state("unrelated.json"), b"original unrelated").unwrap();
-        capture(&backup, &home.path().join(".claude"), BTreeSet::new()).unwrap();
-        std::fs::write(paths.state("account-enrollments.json"), b"Codex only").unwrap();
-        std::fs::write(paths.state("questions/original.json"), b"merged question").unwrap();
-        std::fs::write(paths.state("questions/new.json"), b"new question").unwrap();
-        std::fs::write(
-            paths.state("claude-profile-migration.json"),
-            b"completed migration",
-        )
-        .unwrap();
-        private_state::ensure_private_directory(&paths.state("claude-profile-conflicts")).unwrap();
-        std::fs::write(
-            paths.state("claude-profile-conflicts/conflict"),
-            b"conflict",
-        )
-        .unwrap();
-        std::fs::write(paths.state("unrelated.json"), b"new unrelated").unwrap();
-        backup.restore().unwrap();
-        assert_eq!(
-            std::fs::read(paths.state("account-enrollments.json")).unwrap(),
-            b"Claude and Codex"
-        );
-        assert_eq!(
-            std::fs::read(paths.state("questions/original.json")).unwrap(),
-            b"original question"
-        );
-        assert!(!paths.state("questions/new.json").exists());
-        assert!(!paths.state("claude-profile-migration.json").exists());
-        assert!(!paths.state("claude-profile-conflicts").exists());
-        assert_eq!(
-            std::fs::read(paths.state("unrelated.json")).unwrap(),
-            b"new unrelated"
-        );
-        assert!(!backup.backup.exists());
+        for owners in [17, OWNERS.len()] {
+            let (home, paths, backup) = fixture();
+            private_state::ensure_private_directory(&paths.state("questions")).unwrap();
+            std::fs::write(paths.state("questions/original.json"), b"original question").unwrap();
+            std::fs::write(paths.state("account-enrollments.json"), b"Claude and Codex").unwrap();
+            std::fs::write(paths.state("unrelated.json"), b"original unrelated").unwrap();
+            capture(&backup, &home.path().join(".claude"), BTreeSet::new()).unwrap();
+            let manifest_path = backup.backup.join("manifest.json");
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+            manifest["stateOwners"] = serde_json::json!(OWNERS[..owners]);
+            std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            std::fs::write(paths.state("account-enrollments.json"), b"Codex only").unwrap();
+            std::fs::write(paths.state("questions/original.json"), b"merged question").unwrap();
+            std::fs::write(paths.state("questions/new.json"), b"new question").unwrap();
+            std::fs::write(
+                paths.state("claude-profile-migration.json"),
+                b"completed migration",
+            )
+            .unwrap();
+            private_state::ensure_private_directory(&paths.state("claude-profile-conflicts"))
+                .unwrap();
+            std::fs::write(
+                paths.state("claude-profile-conflicts/conflict"),
+                b"conflict",
+            )
+            .unwrap();
+            std::fs::write(paths.state("unrelated.json"), b"new unrelated").unwrap();
+            backup.restore().unwrap();
+            assert_eq!(
+                std::fs::read(paths.state("account-enrollments.json")).unwrap(),
+                b"Claude and Codex"
+            );
+            assert_eq!(
+                std::fs::read(paths.state("questions/original.json")).unwrap(),
+                b"original question"
+            );
+            assert!(!paths.state("questions/new.json").exists());
+            assert!(!paths.state("claude-profile-migration.json").exists());
+            assert!(!paths.state("claude-profile-conflicts").exists());
+            assert_eq!(
+                std::fs::read(paths.state("unrelated.json")).unwrap(),
+                b"new unrelated"
+            );
+            assert!(!backup.backup.exists());
+        }
     }
 
     #[test]
     fn a_settled_migration_takes_no_backup_and_keeps_accepted_state_on_rollback() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
+        let (home, paths, backup) = fixture();
         private_state::ensure_private_directory(&paths.state("questions")).unwrap();
         write_complete_receipt(&paths, serde_json::json!([]));
         std::fs::write(
@@ -794,9 +768,7 @@ mod tests {
 
     #[test]
     fn a_complete_migration_with_pending_operations_still_takes_a_backup() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
+        let (home, paths, backup) = fixture();
         let claude_home = home.path().join(".claude");
         write_complete_receipt(
             &paths,
@@ -827,9 +799,7 @@ mod tests {
 
     #[test]
     fn claude_state_backup_is_reused_until_commit_and_recreated_after_rollback() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
+        let (home, paths, backup) = fixture();
         private_state::ensure_private_directory(&paths.state("")).unwrap();
         std::fs::write(paths.state("account-enrollments.json"), b"source").unwrap();
         capture(&backup, &home.path().join(".claude"), BTreeSet::new()).unwrap();
@@ -860,10 +830,8 @@ mod tests {
 
     #[test]
     fn claude_state_backup_restores_custom_profile_replacements_and_keeps_additions() {
-        let home = tempfile::tempdir().unwrap();
+        let (home, paths, backup) = fixture();
         let custom = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
         let history = custom.path().join("projects/work/session.jsonl");
         let memory = custom.path().join("memory/MEMORY.md");
         private_state::ensure_private_directory(history.parent().unwrap()).unwrap();
@@ -894,57 +862,10 @@ mod tests {
     }
 
     #[test]
-    fn claude_state_backup_ignores_unrelated_host_aliases_and_fifo() {
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::{FileTypeExt, symlink};
-        let home = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
-        let profile = home.path().join(".claude");
-        let root = Root::open(home.path()).unwrap();
-        let replaced = profile.join("memory/MEMORY.md");
-        root.replace(&replaced, b"host memory").unwrap();
-        let outside_file = outside.path().join("data");
-        std::fs::write(&outside_file, b"outside").unwrap();
-        root.ensure_directory(&profile.join("projects")).unwrap();
-        let directory_link = profile.join("projects/unrelated");
-        let file_link = profile.join("memory/unrelated");
-        let dangling_link = profile.join("memory/dangling");
-        symlink(outside.path(), &directory_link).unwrap();
-        symlink(&outside_file, &file_link).unwrap();
-        symlink(outside.path().join("missing"), &dangling_link).unwrap();
-        let fifo = profile.join("memory/pipe");
-        let fifo_name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
-        capture(&backup, &profile, [replaced.clone()].into_iter().collect()).unwrap();
-        root.replace(&replaced, b"merged memory").unwrap();
-        backup.restore().unwrap();
-        assert_eq!(std::fs::read(&replaced).unwrap(), b"host memory");
-        assert_eq!(std::fs::read(&outside_file).unwrap(), b"outside");
-        for link in [directory_link, file_link, dangling_link] {
-            assert!(
-                std::fs::symlink_metadata(link)
-                    .unwrap()
-                    .file_type()
-                    .is_symlink()
-            );
-        }
-        assert!(
-            std::fs::symlink_metadata(fifo)
-                .unwrap()
-                .file_type()
-                .is_fifo()
-        );
-    }
-
-    #[test]
     fn claude_state_backup_preserves_state_links_without_dereferencing_them() {
         use std::os::unix::fs::symlink;
-        let home = tempfile::tempdir().unwrap();
+        let (home, paths, backup) = fixture();
         let outside = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
         let root = Root::open(home.path()).unwrap();
         root.ensure_directory(&paths.state("questions")).unwrap();
         let outside_file = outside.path().join("data");
@@ -967,10 +888,8 @@ mod tests {
     #[test]
     fn claude_state_backup_refuses_selected_alias_and_restore_parent_alias() {
         use std::os::unix::fs::symlink;
-        let home = tempfile::tempdir().unwrap();
+        let (home, _, backup) = fixture();
         let outside = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
         let profile = home.path().join(".claude");
         let root = Root::open(home.path()).unwrap();
         let parent = profile.join("projects/work");

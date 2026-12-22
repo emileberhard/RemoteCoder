@@ -130,6 +130,8 @@ mod tests {
         let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(value["status"], "failed");
         assert_eq!(value["codexError"], "capture refused");
+        assert_eq!(value["previous"]["instanceId"], first.instance_id);
+        assert_eq!(value["previous"]["status"], "running");
         let final_instance = ShutdownReceipt::new(path.clone());
         final_instance.begin().await;
         final_instance.finish(&Ok(()), &Ok(())).await.unwrap();
@@ -170,20 +172,6 @@ mod tests {
             ShutdownReceipt::new(path.clone()).begin().await;
             assert!(!path.with_extension("invalid.json").exists());
         }
-    }
-
-    #[tokio::test]
-    async fn a_crashed_predecessor_is_retained_as_previous() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("gateway-shutdown.json");
-        let crashed = ShutdownReceipt::new(path.clone());
-        crashed.begin().await;
-        let next = ShutdownReceipt::new(path.clone());
-        next.begin().await;
-        next.finish(&Ok(()), &Ok(())).await.unwrap();
-        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(value["previous"]["instanceId"], crashed.instance_id);
-        assert_eq!(value["previous"]["status"], "running");
     }
 
     #[tokio::test]

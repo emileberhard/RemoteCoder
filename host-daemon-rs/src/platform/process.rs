@@ -464,39 +464,23 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn claude_owner_stops_before_privileged_launchers_without_hiding_proof_errors() {
-        let caller = ProcessInstance {
-            pid: 40,
-            birth: ProcessBirth::Darwin {
-                started_micros: 400,
-            },
+        let birth = |started_micros| ProcessBirth::Darwin { started_micros };
+        let instance = |pid, started| ProcessInstance {
+            pid,
+            birth: birth(started),
         };
-        let owner = ProcessInstance {
-            pid: 30,
-            birth: ProcessBirth::Darwin {
-                started_micros: 300,
-            },
+        let link = |started, parent_pid| {
+            Ok(Some(ProcessLink {
+                birth: birth(started),
+                parent_pid,
+            }))
         };
+        let (caller, middle, owner) = (instance(40, 400), instance(35, 350), instance(30, 300));
         let table = |pid| match pid {
-            40 => Ok(Some(ProcessLink {
-                birth: ProcessBirth::Darwin {
-                    started_micros: 400,
-                },
-                parent_pid: 35,
-            })),
-            35 => Ok(Some(ProcessLink {
-                birth: ProcessBirth::Darwin {
-                    started_micros: 350,
-                },
-                parent_pid: 30,
-            })),
-            30 => Ok(Some(ProcessLink {
-                birth: ProcessBirth::Darwin {
-                    started_micros: 300,
-                },
-                parent_pid: 20,
-            })),
-            20 => anyhow::bail!("could not read the start time of pid 20: Operation not permitted"),
-            _ => panic!("unexpected process {pid}"),
+            40 => link(400, 35),
+            35 => link(350, 30),
+            30 => link(300, 20),
+            _ => anyhow::bail!("unreadable process {pid}"),
         };
         let mut reads = Vec::new();
         let mut proof = Vec::new();
@@ -504,28 +488,14 @@ mod tests {
             reads.push(pid);
             table(pid)
         }) {
-            let candidate = candidate.unwrap();
-            proof.push(candidate);
-            if candidate == owner {
+            proof.push(candidate.unwrap());
+            if proof.last() == Some(&owner) {
                 break;
             }
         }
-        let middle = ProcessInstance {
-            pid: 35,
-            birth: ProcessBirth::Darwin {
-                started_micros: 350,
-            },
-        };
         assert_eq!(proof, [caller, middle, owner]);
         assert!(!reads.contains(&20));
-        assert_eq!(
-            walk_ancestry(caller, table)
-                .collect::<Result<Vec<_>>>()
-                .unwrap_err()
-                .to_string(),
-            "could not read the start time of pid 20: Operation not permitted"
-        );
-        for unreadable in [40, 35, 30] {
+        for unreadable in [40, 35, 30, 20] {
             let error = walk_ancestry(caller, |pid| {
                 if pid == unreadable {
                     anyhow::bail!("unreadable process {pid}");
@@ -539,34 +509,15 @@ mod tests {
                 format!("unreadable process {unreadable}")
             );
         }
-        let chain = walk_ancestry(caller, |pid| {
-            if pid == 20 {
-                Ok(Some(ProcessLink {
-                    birth: ProcessBirth::Darwin {
-                        started_micros: 200,
-                    },
-                    parent_pid: 1,
-                }))
-            } else {
-                table(pid)
-            }
-        })
+        let chain = walk_ancestry(
+            caller,
+            |pid| {
+                if pid == 20 { link(200, 1) } else { table(pid) }
+            },
+        )
         .collect::<Result<Vec<_>>>()
         .unwrap();
-        assert_eq!(
-            chain,
-            [
-                caller,
-                middle,
-                owner,
-                ProcessInstance {
-                    pid: 20,
-                    birth: ProcessBirth::Darwin {
-                        started_micros: 200
-                    }
-                }
-            ]
-        );
+        assert_eq!(chain, [caller, middle, owner, instance(20, 200)]);
     }
 
     #[test]
@@ -582,6 +533,8 @@ mod tests {
         );
         assert_eq!(identify(pid).expect("readable"), Some(first));
         assert_eq!(identify(i32::MAX).expect("absence is not an error"), None);
+        assert!(identify(0).is_err());
+        assert!(identify(-1).is_err());
     }
 
     #[test]
@@ -606,12 +559,6 @@ mod tests {
             ProcessBirth::Darwin { started_micros } => *started_micros += 1,
         }
         assert!(ancestry(stale).next().unwrap().is_err());
-    }
-
-    #[test]
-    fn a_pid_that_names_no_application_is_an_error_not_absence() {
-        assert!(identify(0).is_err());
-        assert!(identify(-1).is_err());
     }
 
     #[test]

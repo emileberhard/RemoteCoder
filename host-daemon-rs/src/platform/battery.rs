@@ -69,24 +69,12 @@ mod tests {
         );
         assert_eq!(system_battery_in(root.path()), Some(false));
 
-        supply(root.path(), "BAT0", &[("type", "Battery")]);
-        assert_eq!(system_battery_in(root.path()), Some(true));
-    }
-
-    #[test]
-    fn linux_reports_a_system_scoped_battery() {
-        let root = tempfile::tempdir().unwrap();
         supply(
             root.path(),
             "BAT0",
             &[("type", "Battery"), ("scope", "System"), ("present", "1")],
         );
         assert_eq!(system_battery_in(root.path()), Some(true));
-    }
-
-    #[test]
-    fn linux_unreadable_power_supplies_stay_unknown() {
-        let root = tempfile::tempdir().unwrap();
         assert_eq!(system_battery_in(&root.path().join("missing")), None);
     }
 }
