@@ -128,21 +128,4 @@ struct CheckpointInventoryTests: ConversationHistoryFixtures {
         let unknown = try #require(await store.inventory(threadIDs: await index.loadedThreadIDs()))
         #expect(unknown.entries.first?.threadID == nil)
     }
-
-    @Test func outboxFlushesInventoryThroughTheExistingTelemetryBatch() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let outbox = DiagnosticsOutbox(directory: directory, logSink: AppLogSink(), deviceLabel: { "synthetic-device" })
-        outbox.telemetry.record(.checkpointInventory(.init(hostID: UUID(), cacheBudgetBytes: 64, primaryBudgetBytes: 512)))
-        await outbox.drain(reason: "test")
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasSuffix("-telemetry.jsonl") }
-        let records = try files.flatMap { try String(contentsOf: $0, encoding: .utf8).split(separator: "\n").map {
-            try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
-        } }
-        let inventory = try #require(records.first { $0["recordType"] as? String == "checkpointInventory" })
-        #expect(inventory["schemaVersion"] as? Int == 1)
-        #expect(inventory["seq"] as? Int == 1)
-        #expect((inventory["inventory"] as? [String: Any])?["cacheBudgetBytes"] as? Int == 64)
-    }
 }

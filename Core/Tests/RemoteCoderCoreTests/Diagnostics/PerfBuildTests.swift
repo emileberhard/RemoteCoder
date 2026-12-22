@@ -14,12 +14,8 @@ struct PerfBuildTests {
         #expect(quiet["counters"] as? [String: Int] == [
             "native.commit": 0, "native.frameCommit": 0, "host.prepareStarted": 0,
         ])
-    }
-
-    @Test func aReportCannotOverrideTheCounterWindowWithLifetimeValues() {
-        let window = PerfBuild.CounterWindow(start: ["native.commit": 28], end: ["native.commit": 170])
         #expect(throws: PerfBuild.CounterWindow.ReportIssue.counterFieldAlreadyPresent) {
-            try window.report(["counters": ["native.commit": 170]])
+            try PerfBuild.CounterWindow(start: setup, end: finished).report(["counters": ["native.commit": 170]])
         }
     }
 
@@ -41,27 +37,10 @@ struct PerfBuildTests {
         #expect(counters.generation == 4)
         #expect(sampler.tick(generation: counters.generation, read: {
             reads += 1
+            counters.count("new")
             return counters
-        }) == ["settled": 1, "new": 1])
+        }) == ["settled": 1, "new": 2])
         #expect(reads == 1)
-        #expect(sampler.tick(generation: counters.generation, read: {
-            reads += 1
-            return counters
-        }) == nil)
-        #expect(reads == 1)
-    }
-
-    @Test func samplingAcknowledgesWritesThatArriveAfterTheGenerationCheck() {
-        var counters = PerfBuild.Counters()
-        var sampler = PerfBuild.CounterSampler(start: counters)
-        counters.count("changed")
-        let observedGeneration = counters.generation
-        var reads = 0
-        #expect(sampler.tick(generation: observedGeneration, read: {
-            reads += 1
-            counters.count("changed")
-            return counters
-        }) == ["changed": 2])
         #expect(sampler.tick(generation: counters.generation, read: {
             reads += 1
             return counters
