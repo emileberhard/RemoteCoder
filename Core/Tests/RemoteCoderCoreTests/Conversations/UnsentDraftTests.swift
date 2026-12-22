@@ -3,7 +3,7 @@ import SwiftData
 import Testing
 @testable import RemoteCoderCore
 
-@MainActor
+@MainActor @Suite(.timeLimit(.minutes(1)))
 struct UnsentDraftTests {
     @Test func blankNewChatDraftsAreNeverStoredAndClearingOneDeletesIt() async throws {
         let directory = temporaryDirectory()
