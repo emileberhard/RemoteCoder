@@ -367,11 +367,13 @@ struct AccountRetirementMigrationTests {
         let imported = ChatMessage(role: .user, text: "Enrollment work")
         incoming.submit(imported)
         try await source.save(incoming.checkpoint, conversationID: oldID)
+        await source.retire()
         let destination = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         var existing = ConversationState(conversationID: hostID, threadID: "shared")
         let original = ChatMessage(role: .user, text: "Host work")
         existing.submit(original)
         try await destination.save(existing.checkpoint, conversationID: hostID)
+        await destination.retire()
         try Data("broken metadata".utf8).write(to: folder.appending(path: "codex-session-metadata.json"))
         let sourceMarks = ConversationMarksReplica(acknowledged: ConversationMarks(schemaVersion: 2, revision: 1, readBaseline: 200, threads: [:]))
         try JSONEncoder().encode(sourceMarks).write(to: folder.appending(path: ConversationMarksStore.fileName))
@@ -380,7 +382,7 @@ struct AccountRetirementMigrationTests {
         let first = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { released.append($0) })
         #expect(!first.issues.isEmpty)
         #expect(released == [host])
-        let merged = try #require(try await ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024).load(hostID))
+        let merged = try #require(try await storedCheckpoint(hostID, host: host, in: temporary.storage))
         #expect(Set(merged.submissions.keys) == [original.id, imported.id])
         let index = ConversationIndex.legacyEntriesSynchronously(directory: target)
         #expect(index == ["shared": hostID, "alias": hostID, "collision": aliasID])
@@ -394,7 +396,7 @@ struct AccountRetirementMigrationTests {
             let retry = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
             #expect(!retry.issues.isEmpty)
         }
-        let after = try #require(try await ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024).load(hostID))
+        let after = try #require(try await storedCheckpoint(hostID, host: host, in: temporary.storage))
         #expect(after.durableRevision == merged.durableRevision)
         let retriedMarks = try JSONDecoder().decode(ConversationMarksReplica.self, from: Data(contentsOf: marksPath))
         #expect(retriedMarks == hostMarks)
@@ -406,10 +408,11 @@ struct AccountRetirementMigrationTests {
         var edited = ConversationState(conversationID: hostID, threadID: "shared")
         edited.restore(after)
         edited.submissionNotDispatched(imported.id)
-        try await ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
-            .save(edited.checkpoint, conversationID: hostID)
+        let editor = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
+        try await editor.save(edited.checkpoint, conversationID: hostID)
+        await editor.retire()
         _ = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
-        let reopened = try await ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024).load(hostID)
+        let reopened = try await storedCheckpoint(hostID, host: host, in: temporary.storage)
         #expect(reopened?.submissions[imported.id] == nil)
     }
 
@@ -670,6 +673,12 @@ struct AccountRetirementMigrationTests {
         #expect(try Data(contentsOf: file) == bytes)
         let retained = try JSONDecoder().decode(ConversationMarksReplica.self, from: Data(contentsOf: target.appending(path: ConversationMarksStore.fileName)))
         #expect(retained.pending == pending)
+    }
+
+    private func storedCheckpoint(_ id: UUID, host: UUID, in storage: HostStorage) async throws -> ConversationState.Checkpoint? {
+        let store = ConversationCheckpointStore(hostID: host, storage: storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
+        defer { await store.retire() }
+        return try await store.load(id)
     }
 
     private func run(_ temporary: TemporaryHostStorage, hosts: [UUID]) async -> AccountRetirementMigration.Outcome {
