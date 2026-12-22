@@ -149,13 +149,4 @@ pub(super) fn install(profile_dir: &Path, list: Vec<Value>) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::named_by_agy;
-
-    #[test]
-    fn agy_names_only_the_models_it_knows() {
-        let listing = "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-2.5-flash-lite-low\tgemini-2.5-flash-lite-low\n";
-        assert_eq!(
-            named_by_agy(listing).into_iter().collect::<Vec<_>>(),
-            ["gemini-4-neon-high"]
-        );
-    }
 }

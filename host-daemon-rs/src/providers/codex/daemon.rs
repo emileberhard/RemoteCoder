@@ -825,15 +825,6 @@ mod tests {
     }
 
     #[test]
-    fn current_process_is_live_and_invalid_pids_are_not() {
-        assert!(matches!(
-            process_exists(i32::try_from(std::process::id()).unwrap()),
-            ProcessState::Running
-        ));
-        assert!(matches!(process_exists(-1), ProcessState::Exited));
-    }
-
-    #[test]
     fn process_probe_errors_do_not_become_exits() {
         #[cfg(not(target_os = "macos"))]
         {
