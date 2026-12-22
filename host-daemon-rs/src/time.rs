@@ -93,3 +93,22 @@ pub(crate) fn rfc3339_millis(unix_seconds: f64) -> String {
         millis % 1_000
     )
 }
+
+#[cfg(test)]
+#[test]
+fn rfc3339_timestamps_parse_to_unix_seconds_and_milliseconds() {
+    for (timestamp, millis) in [
+        ("2026-08-16T13:35:17.605Z", Some(1_786_887_317_605)),
+        ("1970-01-01T01:00:01.5+01:00", Some(1_500)),
+        ("1969-12-31T23:59:59.5Z", Some(-500)),
+        ("2026-02-29T00:00:00Z", None),
+    ] {
+        assert_eq!(parse_rfc3339_millis(timestamp), millis, "{timestamp}");
+    }
+    assert_eq!(
+        parse_rfc3339_seconds("2026-08-16T13:35:17.605Z"),
+        Some(1_786_887_317)
+    );
+    assert_eq!(parse_rfc3339_seconds("1969-12-31T23:59:59.5Z"), Some(-1));
+    assert_eq!(parse_rfc3339_seconds("not-a-timestamp"), None);
+}

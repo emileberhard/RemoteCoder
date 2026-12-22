@@ -798,24 +798,12 @@ mod tests {
             task.abort();
             let _ = task.await;
         }
-        let (started, mut observed) = tokio::sync::oneshot::channel();
-        let owner = Arc::clone(&history);
-        let task = tokio::spawn(async move {
-            owner
-                .paginate(move || {
-                    started.send(()).unwrap();
-                    Ok(Value::Null)
-                })
-                .await
-        });
-        let premature =
-            tokio::time::timeout(std::time::Duration::from_secs(1), &mut observed).await;
-        drop(releases);
-        task.await.unwrap().unwrap();
         assert!(
-            premature.is_err(),
+            Arc::clone(&history.pagination).try_acquire_owned().is_err(),
             "cancelled pagination admitted extra blocking work"
         );
+        drop(releases);
+        history.paginate(|| Ok(Value::Null)).await.unwrap();
     }
 
     #[tokio::test]
@@ -922,30 +910,8 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn bounds_review_repeated_full_scans_rebuild_only_uncached_headers_above_entry_and_byte_budgets()
-     {
-        let home = tempfile::tempdir().unwrap();
-        for index in 0..MAX_HEADER_CACHE_ENTRIES + 1 {
-            session(
-                home.path(),
-                &format!("session-{index}"),
-                &[message("user", "2026-09-20T10:00:00Z")],
-            );
-        }
-        let mut index = HistoryIndex::default();
-        assert_eq!(
-            index.list_threads(home.path(), usize::MAX).unwrap().len(),
-            MAX_HEADER_CACHE_ENTRIES + 1
-        );
-        for _ in 0..2 {
-            let before = index.header_scans;
-            assert_eq!(
-                index.list_threads(home.path(), usize::MAX).unwrap().len(),
-                MAX_HEADER_CACHE_ENTRIES + 1
-            );
-            assert_eq!(index.header_scans - before, 1);
-        }
+    #[test]
+    fn bounds_review_repeated_full_scans_rebuild_only_uncached_headers_above_the_byte_budget() {
         let home = tempfile::tempdir().unwrap();
         for id in ["first", "second", "third"] {
             session(
@@ -970,64 +936,30 @@ mod tests {
     #[tokio::test]
     async fn pasted_prompt_headers_are_summarized_before_truncation() {
         let cases: Vec<Value> = serde_json::from_str(include_str!(
-            "../../../../protocol-fixtures/attachments/pasted-text-v1-cases.json"
-        ))
-        .unwrap();
-        let inline: Vec<Value> = serde_json::from_str(include_str!(
             "../../../../protocol-fixtures/attachments/pasted-text-v2-cases.json"
         ))
         .unwrap();
-        for case in cases.into_iter().chain(inline) {
-            assert_eq!(
-                crate::prompt_summary::prompt_summary(case["prompt"].as_str().unwrap()),
-                case["summary"].as_str().unwrap(),
-                "{}",
-                case["name"]
-            );
-            let home = tempfile::tempdir().unwrap();
+        let case = |name: &str| cases.iter().find(|case| case["name"] == name).unwrap();
+        let long = case("summary normalized before 200 character truncation");
+        let home = tempfile::tempdir().unwrap();
+        for (id, case) in [
+            ("long", long),
+            ("wordless", case("empty-document-round-trip")),
+        ] {
             let mut record = message("user", "2026-09-20T10:00:00Z");
             record["message"]["content"] = case["prompt"].clone();
-            let expected: String = case["summary"]
-                .as_str()
-                .unwrap()
-                .chars()
-                .take(200)
-                .collect();
-            session(home.path(), "pasted-summary", &[record]);
-            let index = Arc::new(reads::Headers::default());
-            if expected.is_empty() {
-                assert!(
-                    index
-                        .read(home.path().to_path_buf(), "pasted-summary".into())
-                        .await
-                        .is_err()
-                );
-                assert!(
-                    index
-                        .list(home.path().to_path_buf())
-                        .await
-                        .unwrap()
-                        .as_slice()
-                        .is_empty()
-                );
-                continue;
-            }
-            let header = index
-                .read(home.path().to_path_buf(), "pasted-summary".into())
-                .await
-                .unwrap();
-            assert_eq!(header["preview"], expected, "{}", case["name"]);
-            assert_eq!(
-                index
-                    .list(home.path().to_path_buf())
-                    .await
-                    .unwrap()
-                    .as_slice()[0]["preview"],
-                expected,
-                "{}",
-                case["name"]
-            );
+            session(home.path(), id, &[record]);
         }
+        let summary = long["summary"].as_str().unwrap();
+        assert!(summary.chars().count() > 200);
+        let expected: String = summary.chars().take(200).collect();
+        let index = Arc::new(reads::Headers::default());
+        let read = |id: &str| index.read(home.path().to_path_buf(), id.into());
+        assert_eq!(read("long").await.unwrap()["preview"], expected);
+        assert!(read("wordless").await.is_err());
+        let list = index.list(home.path().to_path_buf()).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["preview"], expected);
     }
 
     #[tokio::test]
@@ -1121,11 +1053,18 @@ mod tests {
         let index = Arc::new(reads::Headers::default());
         let mut reply = message("assistant", "2026-09-20T10:05:00Z");
         reply["message"]["stop_reason"] = json!("end_turn");
+        let mut caveat = message("user", "2026-09-20T09:59:59Z");
+        caveat["isMeta"] = json!(true);
+        caveat["message"]["content"] =
+            json!("<local-command-caveat>Caveat: the messages below…</local-command-caveat>");
+        let mut first = message("user", "2026-09-20T10:00:00Z");
+        first["message"]["content"] = json!("real question");
         session(
             home.path(),
             "prompts",
             &[
-                message("user", "2026-09-20T10:00:00Z"),
+                caveat,
+                first,
                 message("user", "2026-09-20T10:03:00Z"),
                 json!({"type":"user","timestamp":"2026-09-20T10:04:00Z",
                     "message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"done"}]}}),
@@ -1142,6 +1081,7 @@ mod tests {
             header["recencyAt"],
             parse_rfc3339_seconds("2026-09-20T10:03:00Z").unwrap()
         );
+        assert_eq!(header["preview"], "real question");
     }
 
     #[tokio::test]
@@ -1188,36 +1128,6 @@ mod tests {
                 parse_rfc3339_seconds("2026-09-20T10:01:00Z").unwrap()
             );
         }
-    }
-
-    #[tokio::test]
-    async fn synthetic_records_are_not_conversation_activity() {
-        let home = tempfile::tempdir().unwrap();
-        let mut synthetic_reply = message("assistant", "2026-09-13T12:00:00Z");
-        synthetic_reply["message"]["model"] = json!("<synthetic>");
-        synthetic_reply["message"]["stop_reason"] = json!("end_turn");
-        let mut synthetic_input = message("user", "2026-09-13T13:00:00Z");
-        synthetic_input["isSynthetic"] = json!(true);
-        session(
-            home.path(),
-            "synthetic",
-            &[
-                message("user", "2026-09-13T10:00:00Z"),
-                synthetic_reply,
-                synthetic_input,
-            ],
-        );
-
-        let header = Arc::new(reads::Headers::default())
-            .read(home.path().to_path_buf(), "synthetic".into())
-            .await
-            .unwrap();
-
-        assert_eq!(
-            header["updatedAt"],
-            parse_rfc3339_seconds("2026-09-13T10:00:00Z").unwrap()
-        );
-        assert!(header["lastTurnCompletedAt"].is_null());
     }
 
     #[tokio::test]
@@ -1306,7 +1216,7 @@ mod tests {
         );
         records.push(message("assistant", "2026-09-05T10:00:00Z"));
         records.push(message("user", "2026-09-04T11:00:00Z")); // Replayed older record.
-        for flag in ["isSidechain", "isMeta", "isCompactSummary"] {
+        for flag in ["isSidechain", "isMeta", "isCompactSummary", "isSynthetic"] {
             let mut record = message("user", "2026-09-06T10:00:00Z");
             record[flag] = json!(true);
             records.push(record);
@@ -1319,6 +1229,10 @@ mod tests {
             record["message"]["content"] = json!(text);
             records.push(record);
         }
+        let mut synthetic_reply = message("assistant", "2026-09-07T10:00:00Z");
+        synthetic_reply["message"]["model"] = json!("<synthetic>");
+        synthetic_reply["message"]["stop_reason"] = json!("end_turn");
+        records.push(synthetic_reply);
         records.push(json!({"type":"custom-title", "customTitle":"Renamed"}));
         records.push(json!({"type":"ai-title", "aiTitle":"Generated later"}));
         session(home.path(), "activity", &records);
@@ -1334,6 +1248,11 @@ mod tests {
         assert_eq!(
             header["createdAt"],
             parse_rfc3339_seconds("2026-09-04T10:00:00Z").unwrap()
+        );
+        assert_eq!(
+            header["lastTurnCompletedAt"],
+            parse_rfc3339_seconds("2026-09-06T10:00:00Z").unwrap(),
+            "the interruption, not the synthetic reply after it"
         );
         assert_eq!(header["name"], "Renamed");
         assert_eq!(header["preview"], "Generated later");

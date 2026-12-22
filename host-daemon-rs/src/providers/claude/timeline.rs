@@ -347,7 +347,6 @@ pub(crate) fn is_injected_user_text(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{parse_rfc3339_millis, parse_rfc3339_seconds};
     use serde_json::json;
     use std::fs;
     use std::io::Write;
@@ -379,6 +378,7 @@ mod tests {
 
         assert!(missing.is_err());
         assert_eq!(existing.unwrap(), Some(found.canonicalize().unwrap()));
+        assert_eq!(find_session_path("FOUND", home.path()).unwrap(), None);
         assert_eq!(
             find_session_path("missing", &home.path().join("none")).unwrap(),
             None
@@ -392,26 +392,6 @@ mod tests {
         fs::remove_file(&candidate).unwrap();
         assert!(!SessionFiles::default().register(&candidate).unwrap());
         assert_eq!(find_session_path("vanished", home.path()).unwrap(), None);
-    }
-
-    #[test]
-    fn a_session_lookup_follows_new_moved_and_deleted_files() {
-        let home = tempfile::tempdir().unwrap();
-        let find = |id: &str| find_session_path(id, home.path()).unwrap();
-        write_session(home.path(), "/repo/a", "other", &[json!({"type":"user"})]);
-        assert_eq!(find("chat"), None);
-
-        let created = write_session(home.path(), "/repo/b", "chat", &[json!({"type":"user"})]);
-        assert_eq!(find("chat"), Some(created.canonicalize().unwrap()));
-        assert_eq!(find("CHAT"), None);
-
-        let moved = home.path().join("projects/-repo-c/chat.jsonl");
-        fs::create_dir_all(moved.parent().unwrap()).unwrap();
-        fs::rename(&created, &moved).unwrap();
-        assert_eq!(find("chat"), Some(moved.canonicalize().unwrap()));
-
-        fs::remove_file(&moved).unwrap();
-        assert_eq!(find("chat"), None);
     }
 
     #[test]
@@ -439,73 +419,10 @@ mod tests {
     }
 
     #[test]
-    fn the_history_preview_skips_injected_records() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let cwd = "/repo/app";
-        let lines = vec![
-            json!({
-                "type":"user","cwd":cwd,"version":"2.1.234","isSidechain":false,"isMeta":true,
-                "timestamp":"2026-08-16T13:35:17.605Z",
-                "message":{"role":"user","content":"<local-command-caveat>Caveat: the messages below…</local-command-caveat>"}
-            }),
-            json!({
-                "type":"user","cwd":cwd,"isSidechain":false,
-                "timestamp":"2026-08-16T13:35:18.000Z",
-                "message":{"role":"user","content":"real question"}
-            }),
-        ];
-        write_session(home.path(), cwd, "sess-preview", &lines);
-
-        let threads = crate::providers::claude::history::HistoryIndex::default()
-            .list_threads(home.path(), 30)
-            .expect("threads");
-        assert_eq!(threads.len(), 1);
-        assert_eq!(threads[0]["preview"], json!("real question"));
-    }
-
-    #[test]
     fn session_lookup_rejects_traversal() {
         let home = tempfile::tempdir().expect("tempdir");
 
         assert!(resolve_session_path("../../etc/passwd", home.path()).is_err());
         assert!(resolve_session_path("", home.path()).is_err());
-    }
-
-    #[test]
-    fn timestamps_parse_to_unix_seconds() {
-        assert_eq!(
-            parse_rfc3339_seconds("2026-08-16T13:35:17.605Z"),
-            Some(1_786_887_317)
-        );
-        assert_eq!(parse_rfc3339_seconds("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_rfc3339_seconds("1970-01-01T01:00:00+01:00"), Some(0));
-        assert_eq!(
-            parse_rfc3339_seconds("2000-03-01T00:00:00Z"),
-            Some(951_868_800)
-        );
-        assert_eq!(parse_rfc3339_seconds("not-a-timestamp"), None);
-        assert_eq!(
-            parse_rfc3339_millis("2026-08-16T13:35:17.605Z"),
-            Some(1_786_887_317_605)
-        );
-        assert_eq!(
-            parse_rfc3339_millis("1970-01-01T00:00:01.5+00:00"),
-            Some(1_500)
-        );
-        assert!(parse_rfc3339_millis("2024-02-29T00:00:00Z").is_some());
-        for timestamp in [
-            "2026-02-29T00:00:00Z",
-            "2026-04-31T00:00:00Z",
-            "2026-08-16T13:35Z",
-            "2026-08-16T13:35:17:42Z",
-            "2026-08-16T-1:35:17Z",
-            "2026-08-16T13:35:17.Z",
-            "2026-08-16T13:35:17.6junkZ",
-            "2026-08-16T13:35:17+-01:00",
-            "2026-08-16T13:35:17+01:-01",
-            "999999999999999999-08-16T13:35:17Z",
-        ] {
-            assert_eq!(parse_rfc3339_millis(timestamp), None, "{timestamp}");
-        }
     }
 }

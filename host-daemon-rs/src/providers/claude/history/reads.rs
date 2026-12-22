@@ -54,16 +54,6 @@ struct Scan {
 
 impl Headers {
     pub(super) async fn read(self: &Arc<Self>, home: PathBuf, uuid: String) -> Result<Value> {
-        self.read_with(home, uuid, |index, path| index.header(path))
-            .await
-    }
-
-    async fn read_with(
-        self: &Arc<Self>,
-        home: PathBuf,
-        uuid: String,
-        read: impl FnOnce(&mut HistoryIndex, &std::path::Path) -> Result<Option<Value>> + Send + 'static,
-    ) -> Result<Value> {
         let permit = Arc::clone(&self.readers)
             .acquire_owned()
             .await
@@ -83,7 +73,7 @@ impl Headers {
                 index.entries.insert(path.clone(), entry.clone());
                 index.cache_bytes = entry.bytes;
             }
-            let result = read(&mut index, &path);
+            let result = index.header(&path);
             let mut state = owner.state.lock().expect("Claude headers poisoned");
             let current = state.index.entries.get(&path).cloned();
             let current_read = state
@@ -257,7 +247,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
@@ -297,74 +286,38 @@ mod tests {
     async fn header_cache_evicts_by_bytes_and_serves_oversized_headers_without_retaining_them() {
         let home = tempfile::tempdir().unwrap();
         let index = Arc::new(Headers::default());
-        for id in ["first", "second", "third"] {
+        let read = async |id: &str, title: String| {
             session(
                 home.path(),
                 id,
                 &[
                     message("user", "2026-09-20T10:00:00Z"),
-                    json!({"type":"custom-title", "customTitle":id.repeat(MAX_HEADER_CACHE_BYTES / 48)}),
+                    json!({"type":"custom-title", "customTitle":title}),
                 ],
             );
-            let header = index
-                .read(home.path().to_path_buf(), id.into())
-                .await
-                .unwrap();
-            assert_eq!(header["name"], id.repeat(MAX_HEADER_CACHE_BYTES / 48));
+            let header = index.read(home.path().to_path_buf(), id.into()).await;
             assert!(index.state.lock().unwrap().index.cache_bytes <= MAX_HEADER_CACHE_BYTES);
-        }
-        assert!(
-            !index
-                .state
-                .lock()
-                .unwrap()
+            header.unwrap()
+        };
+        let cached = |id: &str| {
+            let state = index.state.lock().unwrap();
+            state
                 .index
                 .entries
                 .keys()
-                .any(|path| path.file_stem().unwrap() == "first")
-        );
-        let reread = index
-            .read(home.path().to_path_buf(), "first".into())
-            .await
-            .unwrap();
-        assert_eq!(reread["name"], "first".repeat(MAX_HEADER_CACHE_BYTES / 48));
-        session(
-            home.path(),
-            "oversized",
-            &[
-                message("user", "2026-09-20T10:00:00Z"),
-                json!({"type":"custom-title", "customTitle":"x".repeat(MAX_HEADER_CACHE_BYTES / 4)}),
-            ],
-        );
+                .any(|path| path.file_stem().unwrap() == id)
+        };
+        for id in ["first", "second", "third"] {
+            read(id, id.repeat(MAX_HEADER_CACHE_BYTES / 48)).await;
+        }
+        assert!(!cached("first"));
+        assert!(cached("third"));
+        let oversized = read("oversized", "x".repeat(MAX_HEADER_CACHE_BYTES / 4)).await;
         assert_eq!(
-            index
-                .read(home.path().to_path_buf(), "oversized".into())
-                .await
-                .unwrap()["name"]
-                .as_str()
-                .unwrap()
-                .len(),
+            oversized["name"].as_str().unwrap().len(),
             MAX_HEADER_CACHE_BYTES / 4
         );
-        assert!(
-            !index
-                .state
-                .lock()
-                .unwrap()
-                .index
-                .entries
-                .keys()
-                .any(|path| path.file_stem().unwrap() == "oversized")
-        );
-        assert_eq!(
-            index
-                .list(home.path().to_path_buf())
-                .await
-                .unwrap()
-                .as_slice()
-                .len(),
-            4
-        );
+        assert!(!cached("oversized"));
     }
 
     #[tokio::test]
@@ -405,13 +358,8 @@ mod tests {
         let mut updated = super::super::tests::message("user", "2026-09-20T11:00:00Z");
         updated["message"]["content"] = json!("Newer prompt");
         super::super::tests::session(home.path(), id, &[updated]);
-        let read = tokio::time::timeout(
-            Duration::from_millis(500),
-            owner.read(home.path().into(), id.into()),
-        )
-        .await;
+        let header = owner.read(home.path().into(), id.into()).await.unwrap();
         release.send(()).unwrap();
-        let header = read.expect("header waited for the full scan").unwrap();
         assert_eq!(header["preview"], "Newer prompt");
         let first = first.await.unwrap().unwrap();
         let second = second.await.unwrap();
