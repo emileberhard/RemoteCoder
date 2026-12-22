@@ -1,0 +1,133 @@
+#if RC_PERF_HARNESS
+import Foundation
+import UIKit
+
+struct PerfJourney: Decodable {
+    enum Step: String, Decodable { case drawer, open, newChat, type }
+
+    let host: UUID
+    let threads: [String]
+    let steps: [Step]
+    let repeats: Int
+    let arms: [String]
+    let graphTraceLevel: UInt32?
+
+    static let requested: PerfJourney? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-perfJourney"), arguments.indices.contains(flag + 1) else { return nil }
+        let text = arguments[flag + 1]
+        do { return try JSONDecoder().decode(PerfJourney.self, from: Data(text.utf8)) }
+        catch { preconditionFailure("The requested journey is invalid: \(error)") }
+    }()
+}
+
+@MainActor
+final class PerfJourneyRun {
+    private enum Failure: Error { case notLoaded(String), noComposer }
+
+    private let journey: PerfJourney
+    private let harness: PerfHarness
+    private let workspace: ChatWorkspaceModel
+    let meter: PerfMeter
+    private var round = 0
+    private var arm = ""
+
+    init(_ journey: PerfJourney, harness: PerfHarness, workspace: ChatWorkspaceModel) {
+        self.journey = journey
+        self.harness = harness
+        self.workspace = workspace
+        meter = PerfMeter { UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first }
+    }
+
+    func run() async {
+        do {
+            try await measure { try await meter.measureLaunch(limit: .seconds(10)) {
+                guard await meter.marked(limit: .seconds(20)) else { throw Failure.notLoaded("launch") }
+            } }
+            _ = await meter.rest(.seconds(1), limit: .seconds(8))
+            try await show(journey.threads[0])
+            for step in journey.steps { try await perform(step) }
+            let trace = journey.graphTraceLevel.map { PerfGraphTrace(level: $0, prefix: PerfHarness.directory.appending(path: "graph")) }
+            for round in 1...journey.repeats {
+                self.round = round
+                for arm in round.isMultiple(of: 2) ? journey.arms.reversed() : journey.arms {
+                    if arm != self.arm {
+                        self.arm = arm
+                        PerfBuild.apply(arm)
+                        try await show(journey.threads[1])
+                        try await show(journey.threads[0])
+                    }
+                    for step in journey.steps { try await perform(step) }
+                }
+            }
+            trace?.stop()
+            print("PERF-DONE")
+        } catch { print("PERF-FAILED \(error)") }
+        fflush(stdout)
+        exit(0)
+    }
+
+    private func show(_ thread: String) async throws {
+        workspace.selectConversation(at: address(thread))
+        try await load(address(thread))
+        _ = await meter.rest(.milliseconds(500), limit: .seconds(6))
+    }
+
+    private func perform(_ step: PerfJourney.Step) async throws {
+        switch step {
+        case .drawer:
+            try await measure { try await meter.measure("drawer-open") { _ = try await harness.performSidebarOpen(true) } }
+            try await measure { try await meter.measure("drawer-close") { _ = try await harness.performSidebarOpen(false) } }
+        case .open:
+            for thread in journey.threads.dropFirst() + [journey.threads[0]] {
+                try await measure { try await meter.measure("drawer-open") { _ = try await harness.performSidebarOpen(true) } }
+                try await measure { try await meter.measure("open", detail: String(thread.suffix(8))) { _ = try await harness.performRowSelection(address(thread)) } }
+            }
+        case .newChat:
+            try await measure { try await meter.measure("new-chat") { workspace.selectedScreen?.startNewConversation() } }
+            try await show(journey.threads[0])
+        case .type:
+            guard let composer = composer() else { throw Failure.noComposer }
+            try await measure { try await meter.measure("keyboard") { composer.becomeFirstResponder() } }
+            let text = "How does this feel now"
+            try await measure { try await meter.measure("type") {
+                for character in text {
+                    composer.insertText(String(character))
+                    try await Task.sleep(for: .milliseconds(80))
+                }
+            } }
+            for _ in text { composer.deleteBackward() }
+            composer.resignFirstResponder()
+        }
+    }
+
+    private func address(_ thread: String) -> ConversationAddress {
+        ConversationAddress(hostID: journey.host, threadID: thread)
+    }
+
+    private func load(_ address: ConversationAddress) async throws {
+        guard await harness.loaded(address) else { throw Failure.notLoaded(address.threadID) }
+    }
+
+    private func composer() -> UITextView? {
+        var pending = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow as UIView? }
+        while let view = pending.popLast() {
+            if let text = view as? UITextView, text.isEditable, !text.isHidden { return text }
+            pending += view.subviews
+        }
+        return nil
+    }
+
+    private struct Line: Encodable {
+        let round: Int
+        let arm: String
+        let sample: PerfMeter.Sample
+    }
+
+    private func measure(_ take: () async throws -> PerfMeter.Sample) async throws {
+        let line = Line(round: round, arm: arm, sample: try await take())
+        print("PERF " + String(decoding: try JSONEncoder().encode(line), as: UTF8.self))
+        fflush(stdout)
+    }
+}
+#endif

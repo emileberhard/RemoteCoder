@@ -35,6 +35,7 @@ final class PerfHarness {
     private var switchAddress: ConversationAddress?
     private var appearedAddress: ConversationAddress?
     private var lastCommandID: String?
+    private var journeyRun: PerfJourneyRun?
 
     private struct StagedReplay {
         let address: ConversationAddress
@@ -70,6 +71,11 @@ final class PerfHarness {
         )
         UIApplication.shared.isIdleTimerDisabled = true
         logger.notice("perf harness ready directory=\(Self.directory.path)")
+        if let journey = PerfJourney.requested {
+            let run = PerfJourneyRun(journey, harness: self, workspace: workspace)
+            journeyRun = run
+            Task { await run.run() }
+        }
     }
 
     private func receiveCommand() {
@@ -304,6 +310,7 @@ final class PerfHarness {
     }
 
     func transcriptAppeared(host: UUID, thread: String) {
+        journeyRun?.meter.mark()
         let address = ConversationAddress(hostID: host, threadID: thread)
         guard switchAddress == address, let switchInterval else { return }
         Self.signposter.endInterval("ConversationSwitch", switchInterval, "first-content-callback")
@@ -421,7 +428,7 @@ final class PerfHarness {
         }
     }
 
-    private func performRowSelection(_ address: ConversationAddress) async throws -> [String: Any] {
+    func performRowSelection(_ address: ConversationAddress) async throws -> [String: Any] {
         guard let window = workspace?.keyWindow, let commands = window.performanceSidebar, commands.isOpen() else {
             throw JourneyFailure.unavailableWindow
         }
@@ -513,7 +520,7 @@ final class PerfHarness {
         }
     }
 
-    private func performSidebarOpen(_ requested: Bool) async throws -> [String: Any] {
+    func performSidebarOpen(_ requested: Bool) async throws -> [String: Any] {
         guard let window = workspace?.keyWindow else { throw JourneyFailure.unavailableWindow }
         let deadline = ContinuousClock.now + .seconds(3)
         while window.performanceSidebar == nil {
@@ -555,7 +562,7 @@ final class PerfHarness {
         }
     }
 
-    private func loaded(_ address: ConversationAddress) async -> Bool {
+    func loaded(_ address: ConversationAddress) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(30)
         while !hasLoaded(address) {
             guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(16))) != nil else { return false }

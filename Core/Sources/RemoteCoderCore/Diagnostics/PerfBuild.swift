@@ -69,11 +69,29 @@ enum PerfBuild {
 
     /// A/B switches for isolating one cost: `-rcPerfDisable <name>` launch
     /// arguments, comma separated, e.g. `reveal`.
-    nonisolated static let disabled = Set(
-        (AppStorageScope.current.defaults.string(forKey: "rcPerfDisable") ?? "").split(separator: ",").map(String.init)
+    nonisolated static let launchVariant = Variant(
+        disabled: Set((AppStorageScope.current.defaults.string(forKey: "rcPerfDisable") ?? "").split(separator: ",").map(String.init)),
+        mountCap: Int(AppStorageScope.current.defaults.string(forKey: "rcPerfMountCap") ?? "")
     )
 
-    nonisolated static let mountCap = Int(AppStorageScope.current.defaults.string(forKey: "rcPerfMountCap") ?? "")
+    struct Variant: Sendable {
+        var disabled: Set<String>
+        var mountCap: Int?
+    }
+
+    nonisolated static var disabled: Set<String> { variant.withLock { $0.disabled } }
+    nonisolated static var mountCap: Int? { variant.withLock { $0.mountCap } }
+    private static let variant = Mutex(launchVariant)
+
+    /// Switches variants inside one launch: `mountCap=16,reveal`, or empty for the launch variant.
+    nonisolated static func apply(_ arm: String) {
+        var next = launchVariant
+        for part in arm.split(separator: ",") {
+            if part.hasPrefix("mountCap=") { next.mountCap = Int(part.dropFirst("mountCap=".count)) }
+            else { next.disabled.insert(String(part)) }
+        }
+        variant.withLock { $0 = next }
+    }
 
     /// Named event counts reported as deltas per measurement window.
     nonisolated static var counters: [String: Int] { counterState.withLock { $0.values } }

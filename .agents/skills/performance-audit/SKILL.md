@@ -1,6 +1,6 @@
 ---
 name: performance-audit
-description: Audit RemoteCoder responsiveness, touch-to-screen latency and hitches using field telemetry, synchronized iPhone video, MetricKit and device traces. Keep a per-build record over time. Use for how a release performs, CPU, hang, memory, disk or battery regressions, or a perf audit.
+description: Audit and improve RemoteCoder's speed with field telemetry, scripted device journeys, iPhone video, MetricKit and traces. Use to make the app faster, see how a release performs, or trace CPU, hang, memory, disk or battery regressions.
 ---
 
 # Performance audit
@@ -81,6 +81,37 @@ active minutes, and again before it ages out if it stays in use.
 
 For a gesture, start with what the user sees. [Touch video](../../../docs/performance-replay.md#touch-video) pairs real input and displayed frames on a physical test phone. Use the same input with recording off as a control. Inspect the idle screen first for fixture errors and independent animation. Report touch-down, lift, first meaningful feedback and the expected result separately. A callback can precede visible content. Check whether a change moves the slow interactions or hitches before ranking a local CPU saving.
 
+## Make it faster
+
+Follow the performance loop in `swift-development` (`references/performance-loop.md`)
+with its `ios-perf` command. This section holds what is specific to RemoteCoder.
+
+1. **Rank from the field.** Weigh each interaction by its main-thread blocks and how
+   often it happens. Maintainers keep the current ranking with the private audit
+   records.
+2. **Use a real library.** An empty test phone hides every cost that grows with saved
+   chats. `dev-tools/perf-snapshot` captures one host's chats from a phone and adds
+   them to a test device; the app migrates them on launch. Keep snapshots in private
+   storage and recapture when the store format or the library changes a lot.
+3. **Build and install.** `dev-tools/perf-sim --device <UDID> --compilation singlefile
+   build --signing development` keeps `get-task-allow`, so Instruments can attach.
+   Don't edit sources until it ends; a source change rejects the build.
+4. **Run a journey.** The harness build accepts `-perfJourney` (`PerfJourney.swift`)
+   with `host`, `threads`, `steps` (`drawer`, `open`, `newChat`, `type`), `repeats`,
+   `arms` and `graphTraceLevel`. The private `ios-perf` config names the device and
+   the chats: pick four of different sizes and providers, and hold two others out
+   for the final check.
+5. **Switch variants with arms.** An arm is a comma-separated list for
+   `PerfBuild.apply`: names read through `PerfBuild.isDisabled` or `mountCap=N`.
+   Delete arms that did not pay off.
+
+Chats stay connected to the live gateway during a journey, so a running turn can
+keep a step from going quiet. Use `perf-sim scenario` for a frozen workload.
+
+Baseline for a warm chat switch on the iPhone 14 Plus, December 2026: content
+110–135 ms after the tap, 350–445 ms of main-thread time, 47,000 graph updates and
+24,000 new graph nodes. Most of it is SwiftUI rebuilding, not app functions.
+
 ## Lab traces
 
 - Keep the `.trace` and rerun `just perf-trace summarize <trace>` with other
@@ -94,3 +125,4 @@ For a gesture, start with what the user sees. [Touch video](../../../docs/perfor
   bound.
 - Use the configured test iPad for the canonical `perf-sim` replay; its
   magnitudes are not field-calibrated.
+- Attach by process ID. The process name also matches the app's extensions.
