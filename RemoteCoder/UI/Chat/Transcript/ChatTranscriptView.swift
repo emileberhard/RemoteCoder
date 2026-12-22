@@ -1265,7 +1265,6 @@ final class TranscriptVisibility {
     @ObservationIgnored private let readingCapture = TranscriptReadingCapture()
     @ObservationIgnored private var rowStates: [String: TranscriptRowVisibilityState] = [:]
     @ObservationIgnored private(set) var visibleRowIDs: Set<String> = []
-    var isAttached = true
     private(set) var isFarFromLatest = false
     @ObservationIgnored private var scrollPhase = ScrollPhase.idle
     @ObservationIgnored fileprivate private(set) var hasScrolled = false
@@ -1837,7 +1836,6 @@ struct TranscriptRowVisibility: Equatable {
     }
 
     @MainActor var hasScrolled: Bool { transcript.hasScrolled }
-    @MainActor var isAttached: Bool { transcript.isAttached }
 
     @MainActor var isVisible: Bool { state.isVisible }
     @MainActor var isScrolling: Bool { state.isScrolling }

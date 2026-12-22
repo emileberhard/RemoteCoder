@@ -15,15 +15,13 @@ struct TranscriptPagerTests {
         #expect(pager.pagesBuilt == 2)
     }
 
-    @Test func aLeftPageLetsGoOfItsPicturesAndGetsThemBack() async throws {
+    @Test func aLeftPageKeepsItsOwnMessages() async throws {
         let pager = try HostedPager()
         defer { pager.close() }
         let first = try await pager.open("first")
-        #expect(first.picture != nil)
         try await pager.open("second")
-        #expect(await waitUntil { first.picture == nil })
-        try await pager.open("first")
-        #expect(first.picture != nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(first.shownThread == "first")
     }
 
     @Test func aPageOfARemovedHostIsNotKept() async throws {
@@ -41,6 +39,7 @@ private final class HostedPager {
     private let hosted: HostedWindow
     private let hostID = UUID()
     private let crossfade = TranscriptCrossfade()
+    private let chat = SharedChat()
     private let controller = UIHostingController(rootView: AnyView(EmptyView()))
     private var store = RenderedMessageStore()
     private(set) var pagesBuilt = 0
@@ -60,11 +59,12 @@ private final class HostedPager {
     @discardableResult
     func open(_ thread: String) async throws -> PageProbe {
         shown = nil
+        chat.thread = thread
         controller.rootView = AnyView(
             TranscriptPager(conversation: ConversationAddress(hostID: hostID, threadID: thread), visit: TranscriptReadingPosition(),
                             items: [.message(ChatMessage(role: .user, text: thread))], renderedMessages: store,
                             content: TranscriptPageContent { [unowned self] in
-                                PageProbeView(makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
+                                PageProbeView(chat: chat, makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
                             })
                 .environment(\.transcriptCrossfade, crossfade)
         )
@@ -76,34 +76,26 @@ private final class HostedPager {
 }
 
 @MainActor
-private final class PageProbe {
-    final class Picture {}
-    weak var picture: Picture?
-}
+@Observable
+private final class SharedChat { var thread = "" }
+
+@MainActor
+private final class PageProbe { var shownThread = "" }
 
 private struct PageProbeView: View {
+    let chat: SharedChat
     let makeProbe: () -> PageProbe
     let appeared: (PageProbe) -> Void
-    @Environment(TranscriptPosition.self) private var position
     @State private var probe: PageProbe?
-    @State private var picture: PageProbe.Picture?
 
     var body: some View {
-        Color.clear
+        Text(chat.thread)
             .onAppear {
                 let probe = probe ?? makeProbe()
                 self.probe = probe
-                loadPicture(for: probe)
+                probe.shownThread = chat.thread
                 appeared(probe)
             }
-            .onChange(of: position.visibility.isAttached) {
-                if !position.visibility.isAttached { picture = nil }
-            }
-    }
-
-    private func loadPicture(for probe: PageProbe) {
-        let loaded = picture ?? PageProbe.Picture()
-        picture = loaded
-        probe.picture = loaded
+            .onChange(of: chat.thread) { probe?.shownThread = chat.thread }
     }
 }
