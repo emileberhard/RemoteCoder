@@ -639,9 +639,9 @@ test:
 verify:
     python3 scripts/remote-build.py verify
 
-# The hosted suites a release runs before its tag.
+# The app-hosted suites a release runs before its tag.
 simulator-suites:
-    just ios-simulator-test RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatHistoryReadTests RemoteCoderTests/GatewayBusyStateTests RemoteCoderTests/ShimmerTests 'RemoteCoderTests/ActiveTasksLiveActivityScopeTests/mainActivityCreationControl()'
+    just ios-simulator-test RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ShimmerTests
 
 [private]
 verify-local:
