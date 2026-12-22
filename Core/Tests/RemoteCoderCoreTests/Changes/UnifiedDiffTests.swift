@@ -68,7 +68,7 @@ struct UnifiedDiffTests {
     }
 
     @Test func newDeletedRenamedAndModeChangedFilesNameTheirChange() {
-        let added = UnifiedDiff.parse(file("""
+        let addedFile = file("""
         diff --git a/new file.txt b/new file.txt
         new file mode 100644
         index 0000000..ce01362
@@ -77,7 +77,11 @@ struct UnifiedDiffTests {
         @@ -0,0 +1 @@
         +hello
 
-        """))
+        """, additions: 1)
+        let added = UnifiedDiff.parse(addedFile)
+        let header = UnifiedDiff.header(of: addedFile)
+        #expect(header.path == "new file.txt" && header.status == .added && header.additions == 1)
+        #expect(header.hunks.isEmpty)
         #expect(added.path == "new file.txt")
         #expect(added.status == .added)
         #expect(added.hunks[0].lines == [DiffLine(kind: .addition, text: "hello", oldNumber: nil, newNumber: 1)])
@@ -256,17 +260,5 @@ struct UnifiedDiffTests {
         #expect(diff.isConflict)
         #expect(!diff.hasLineCounts)
         #expect(diff.hunks.isEmpty)
-    }
-
-    @Test func aHeaderReadStopsBeforeTheHunks() {
-        let file = ChangeSnapshot.File(patch: "diff --git a/r.txt b/r.txt\nnew file mode 100644\n--- /dev/null\n+++ b/r.txt\n@@ -0,0 +1 @@\n+x\n",
-                                       additions: 1, deletions: 0, omitted: nil, replacedInvalidUtf8: false)
-
-        let header = UnifiedDiff.header(of: file)
-
-        #expect(header.path == "r.txt")
-        #expect(header.status == .added)
-        #expect(header.hunks.isEmpty)
-        #expect(header.additions == 1)
     }
 }

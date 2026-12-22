@@ -63,12 +63,17 @@ struct HTMLVisualTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = directory.appending(path: "source.html")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data().write(to: source)
+        try Data("changed".utf8).write(to: source)
         let cacheDirectory = directory.appending(path: "cache", directoryHint: .isDirectory)
         let url = try #require(URL(string: "rc-visual:" + emptyDigest))
         let reference = try #require(HTMLVisualReference(url: url))
         let hostID = UUID()
         let cache = HTMLVisualDocumentCache(directory: cacheDirectory, writer: HTMLVisualDocumentFileWriter())
+        await #expect(throws: HTMLVisualError.digestMismatch) {
+            try await cache.store(hostID: hostID, reference: reference, source: source)
+        }
+        #expect(try await cache.document(hostID: hostID, reference: reference) == nil)
+        try Data().write(to: source)
         #expect(try await cache.store(hostID: hostID, reference: reference, source: source) == "")
         try FileManager.default.removeItem(at: source)
         let restored = HTMLVisualDocumentCache(directory: cacheDirectory, writer: HTMLVisualDocumentFileWriter())
@@ -78,22 +83,6 @@ struct HTMLVisualTests {
             includingPropertiesForKeys: nil).first)
         let attributes = try FileManager.default.attributesOfItem(atPath: saved.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o400)
-    }
-
-    @Test func failedVerificationDoesNotPublishCopy() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let source = directory.appending(path: "source.html")
-        try Data("changed".utf8).write(to: source)
-        let url = try #require(URL(string: "rc-visual:" + emptyDigest))
-        let reference = try #require(HTMLVisualReference(url: url))
-        let cache = HTMLVisualDocumentCache(directory: directory.appending(path: "cache"), writer: HTMLVisualDocumentFileWriter())
-        let hostID = UUID()
-        await #expect(throws: HTMLVisualError.digestMismatch) {
-            try await cache.store(hostID: hostID, reference: reference, source: source)
-        }
-        #expect(try await cache.document(hostID: hostID, reference: reference) == nil)
     }
 
     @Test func persistentBudgetEvictsOldestAcrossHosts() async throws {

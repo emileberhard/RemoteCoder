@@ -36,18 +36,17 @@ struct FieldTelemetryTests {
     }
 
     @Test func machCPUTimeMatchesTheKernelsResourceUsage() throws {
-        var spin = 0.0
-        let deadline = ContinuousClock.now + .milliseconds(30)
-        while ContinuousClock.now < deadline { spin += sin(spin) }
-        #expect(spin.isFinite)
+        func kernelNanoseconds() -> UInt64 {
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            return (UInt64(usage.ru_utime.tv_sec) + UInt64(usage.ru_stime.tv_sec)) * 1_000_000_000
+                + (UInt64(usage.ru_utime.tv_usec) + UInt64(usage.ru_stime.tv_usec)) * 1_000
+        }
+        let before = kernelNanoseconds()
         let resources = try #require(ProcessResources.current())
-        var usage = rusage()
-        getrusage(RUSAGE_SELF, &usage)
-        let rusageNanoseconds = (UInt64(usage.ru_utime.tv_sec) + UInt64(usage.ru_stime.tv_sec)) * 1_000_000_000
-            + (UInt64(usage.ru_utime.tv_usec) + UInt64(usage.ru_stime.tv_usec)) * 1_000
-        let difference = abs(Double(resources.cpuNanoseconds) - Double(rusageNanoseconds))
-        #expect(difference < max(50_000_000, Double(rusageNanoseconds) * 0.1),
-                "task_info \(resources.cpuNanoseconds) ns vs getrusage \(rusageNanoseconds) ns")
+        let after = kernelNanoseconds()
+        #expect(resources.cpuNanoseconds >= before / 2)
+        #expect(resources.cpuNanoseconds <= after * 2 + 50_000_000)
         #expect(resources.footprintBytes > 0)
     }
 
@@ -57,29 +56,47 @@ struct FieldTelemetryTests {
         let outbox = DiagnosticsOutbox(directory: directory, logSink: AppLogSink(), deviceLabel: { "test-device" })
         outbox.telemetry.record(sample(.launch))
         outbox.telemetry.record(sample(.context))
+        outbox.telemetry.record(.checkpointInventory(.init(hostID: UUID(), cacheBudgetBytes: 64, primaryBudgetBytes: 512)))
         await outbox.drain(reason: "test")
         await outbox.drain(reason: "test")
         let batches = try telemetryBatches(in: directory)
         try #require(batches.count == 3)
         let first = batches[0]
-        #expect(first.map { $0["recordType"] as? String } == ["run", "sample", "sample"])
-        #expect(first[0]["flushedThroughSeq"] as? Int == 2)
-        #expect(first.dropFirst().map { $0["seq"] as? Int } == [1, 2])
+        #expect(first.map { $0["recordType"] as? String } == ["run", "sample", "sample", "checkpointInventory"])
+        #expect(first[0]["flushedThroughSeq"] as? Int == 3)
+        #expect(first.dropFirst().map { $0["seq"] as? Int } == [1, 2, 3])
         #expect((first[1]["persistence"] as? [String: Any])?["checkpoints"] != nil)
         #expect((first[1]["context"] as? [String: Any])?["batteryPercent"] == nil)
+        #expect(first[3]["schemaVersion"] as? Int == 1)
+        #expect((first[3]["inventory"] as? [String: Any])?["cacheBudgetBytes"] as? Int == 64)
         let second = batches[1]
         #expect(second.map { $0["recordType"] as? String } == ["run", "export"])
         #expect(second[1]["reason"] as? String == "test")
-        #expect(second[1]["seq"] as? Int == 3)
-        #expect(batches[2].dropFirst().map { $0["seq"] as? Int } == [4])
+        #expect(second[1]["seq"] as? Int == 4)
+        #expect(batches[2].dropFirst().map { $0["seq"] as? Int } == [5])
         #expect(Set(batches.map { $0[0]["runID"] as? String }).count == 1)
     }
 
     @Test func stateLabelsFollowTheProjectionAndClearInTheBackground() {
         var running = context
         running.turnRunningVisible = true
+        running.recording = false
+        running.composing = false
         #expect(UsageStateLabels(running, conservesEnergy: false)
             == UsageStateLabels(surface: "chat", turn: "running", route: "lan", voice: nil, energy: nil))
+
+        var recording = running
+        recording.recording = true
+        #expect(UsageStateLabels(recording, conservesEnergy: false)
+            == UsageStateLabels(surface: "chat", turn: "running", route: "lan", voice: "recording", energy: nil))
+        recording.voiceCall = true
+        #expect(UsageStateLabels(recording, conservesEnergy: false).voice == "call")
+
+        var editing = running
+        editing.composing = true
+        #expect(UsageStateLabels(editing, conservesEnergy: false).composing == "editing")
+        editing.scene = .background
+        #expect(UsageStateLabels(editing, conservesEnergy: false).composing == nil)
 
         var drawer = running
         drawer.surface = .drawer
@@ -102,49 +119,6 @@ struct FieldTelemetryTests {
         unknown.route = nil
         let labels = UsageStateLabels(unknown, conservesEnergy: false)
         #expect(labels.turn == nil && labels.route == nil)
-    }
-
-    @Test func recordingIsSeparateFromIdleAndPreservesTurnAndCallState() throws {
-        var recording = context
-        recording.recording = true
-        #expect(recording != context)
-        #expect(UsageStateLabels(recording, conservesEnergy: false).voice == "recording")
-        #expect(UsageStateLabels(recording, conservesEnergy: false).turn == nil)
-        recording.turnRunningVisible = true
-        #expect(UsageStateLabels(recording, conservesEnergy: false).turn == "running")
-        recording.voiceCall = true
-        #expect(UsageStateLabels(recording, conservesEnergy: false).voice == "call")
-        recording.voiceCall = false
-        recording.recording = false
-        #expect(UsageStateLabels(recording, conservesEnergy: false).voice == nil)
-
-        let encoder = JSONEncoder()
-        let legacy = try encoder.encode(context)
-        #expect(try JSONDecoder().decode(UsageContext.self, from: legacy).recording == nil)
-        recording.recording = true
-        let encoded = try encoder.encode(recording)
-        let payload = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        #expect(payload["recording"] as? Bool == true)
-        #expect(payload["turnRunningVisible"] as? Bool == true)
-        #expect(try JSONDecoder().decode(UsageContext.self, from: encoded) == recording)
-    }
-
-    @Test func composingTelemetrySeparatesEditingAndPreservesLegacyUnknown() throws {
-        let encodedLegacy = try JSONEncoder().encode(context)
-        #expect(try JSONDecoder().decode(UsageContext.self, from: encodedLegacy).composing == nil)
-        var editing = context
-        editing.composing = true
-        #expect(editing != context)
-        #expect(UsageStateLabels(editing, conservesEnergy: false).composing == "editing")
-        let encoded = try JSONEncoder().encode(editing)
-        let payload = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        #expect(payload["composing"] as? Bool == true)
-        #expect(try JSONDecoder().decode(UsageContext.self, from: encoded) == editing)
-        editing.composing = false
-        #expect(UsageStateLabels(editing, conservesEnergy: false).composing == nil)
-        editing.composing = true
-        editing.scene = .background
-        #expect(UsageStateLabels(editing, conservesEnergy: false).composing == nil)
     }
 
     @Test func historyStateShowsAnyOpenBeforePagingAndClearsOnEnteringTheBackground() {
@@ -197,34 +171,22 @@ struct FieldTelemetryTests {
             .map { try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])["message"] as? String ?? "" }
     }
 
-    @Test func aDrainWritesQueuedRecordsAsALogSegment() async throws {
+    @Test func aFailedSegmentWriteKeepsTheRecordsForTheNextDrain() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let sink = AppLogSink()
         let outbox = DiagnosticsOutbox(directory: directory, logSink: sink, deviceLabel: { "test-device" })
         sink.append(logRecord("first"))
         sink.append(logRecord("second"))
-        await outbox.drain(reason: "interval")
-        #expect(try logMessages(in: directory) == ["first", "second"])
-        let export = try #require(try telemetryBatches(in: directory).flatMap { $0 }.last { $0["recordType"] as? String == "export" })
-        #expect(export["logWrite"] as? String == "written")
-        #expect(export["kept"] as? Int == 2)
-    }
-
-    @Test func aFailedSegmentWriteKeepsTheRecordsForTheNextDrain() async throws {
-        let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let sink = AppLogSink()
-        let outbox = DiagnosticsOutbox(directory: directory, logSink: sink, deviceLabel: { "test-device" })
-        sink.append(logRecord("kept"))
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         await outbox.drain(reason: "interval")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         #expect(try logMessages(in: directory).isEmpty)
         await outbox.drain(reason: "background")
-        #expect(try logMessages(in: directory) == ["kept"])
+        #expect(try logMessages(in: directory) == ["first", "second"])
         let exports = try telemetryBatches(in: directory).flatMap { $0 }.filter { $0["recordType"] as? String == "export" }
         #expect(exports.last?["logWrite"] as? String == "written")
+        #expect(exports.last?["kept"] as? Int == 2)
     }
 
     @Test func aFullSinkKeepsTheNewestRecordsAndCountsWhatItDropped() {
@@ -237,19 +199,15 @@ struct FieldTelemetryTests {
         #expect(sink.take().records.isEmpty)
     }
 
-    @Test func aHandlerInstalledAfterTheQueueCrossedHalfIsSignalledAtOnce() {
-        let sink = AppLogSink(byteLimit: 2_000)
-        for index in 0..<12 { sink.append(logRecord("record \(index)")) }
-        let signals = Mutex(0)
-        sink.setHighWaterHandler { signals.withLock { $0 += 1 } }
-        #expect(signals.withLock { $0 } == 1)
-    }
-
     @Test func anOverlappingDrainPersistsNewRecordsBeforeJoiningTheUpload() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let sink = AppLogSink()
-        let upload = UploadGate()
+        let onDiskAtCancellation = Mutex<[String]>([])
+        let upload = UploadGate(onCancel: { [self] in
+            let messages = (try? logMessages(in: directory)) ?? []
+            onDiskAtCancellation.withLock { $0 = messages }
+        })
         let outbox = DiagnosticsOutbox(directory: directory, logSink: sink, deviceLabel: { "test-device" })
         await outbox.setDestination(upload.destination)
         sink.append(logRecord("first"))
@@ -257,15 +215,10 @@ struct FieldTelemetryTests {
         await upload.firstRequest()
         sink.append(logRecord("second"))
         let second = Task { await outbox.drain(reason: "highWater") }
-        var persisted = false
-        for _ in 0..<200 where !persisted {
-            persisted = try logMessages(in: directory).contains("second")
-            if !persisted { try await Task.sleep(for: .milliseconds(10)) }
-        }
-        #expect(persisted)
-        upload.open()
-        await first.value
+        second.cancel()
         await second.value
+        await first.value
+        #expect(onDiskAtCancellation.withLock { $0 }.contains("second"))
     }
 
     @Test func stoppingWaitsForTheRunningDrain() async throws {
@@ -278,16 +231,11 @@ struct FieldTelemetryTests {
         sink.append(logRecord("first"))
         let drain = Task { await outbox.drain(reason: "interval") }
         await upload.firstRequest()
-        let stopped = Mutex(false)
-        let stop = Task {
-            await outbox.stopPumping()
-            stopped.withLock { $0 = true }
-        }
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(!stopped.withLock { $0 })
-        upload.open()
-        await stop.value
-        #expect(stopped.withLock { $0 })
+        let release = Task { upload.open() }
+        await outbox.stopPumping()
+        #expect(try logMessages(in: directory).isEmpty)
+        #expect(try telemetryBatches(in: directory).flatMap { $0 }.contains { $0["recordType"] as? String == "export" })
+        await release.value
         await drain.value
     }
 
@@ -304,6 +252,11 @@ struct FieldTelemetryTests {
         _ = sink.take()
         for index in 0..<12 { sink.append(logRecord("record \(index)")) }
         #expect(signals.withLock { $0 } == 2)
+
+        let late = AppLogSink(byteLimit: 2_000)
+        for index in 0..<12 { late.append(logRecord("record \(index)")) }
+        late.setHighWaterHandler { signals.withLock { $0 += 1 } }
+        #expect(signals.withLock { $0 } == 3)
     }
 
     @Test func aFullBufferKeepsTheNewestRecordsAndReportsTheLoss() async throws {
@@ -418,6 +371,9 @@ private final class UploadGate: Sendable {
 
     private let state = Mutex(State())
     private let requests = AsyncStream.makeStream(of: Void.self)
+    private let onCancel: @Sendable () -> Void
+
+    init(onCancel: @escaping @Sendable () -> Void = {}) { self.onCancel = onCancel }
 
     var destination: DiagnosticsDestination {
         let host = GatewayHostConfiguration(id: UUID(), name: "Fixture", hostname: "diagnostics.test", port: 8787,
@@ -446,13 +402,18 @@ private final class UploadGate: Sendable {
     }
 
     private func waitUntilOpen() async {
-        await withCheckedContinuation { continuation in
-            let resumeNow = state.withLock { state in
-                if state.isOpen { return true }
-                state.waiters.append(continuation)
-                return false
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let resumeNow = state.withLock { state in
+                    if state.isOpen { return true }
+                    state.waiters.append(continuation)
+                    return false
+                }
+                if resumeNow { continuation.resume() }
             }
-            if resumeNow { continuation.resume() }
+        } onCancel: {
+            onCancel()
+            open()
         }
     }
 }

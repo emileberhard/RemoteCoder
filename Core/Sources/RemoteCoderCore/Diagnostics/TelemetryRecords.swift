@@ -1,12 +1,12 @@
 import Foundation
 import Synchronization
 
-struct UsageContext: Codable, Sendable, Equatable {
-    enum Scene: String, Codable, Sendable { case active, inactive, background }
-    enum Surface: String, Codable, Sendable { case chat, drawer }
-    enum Route: String, Codable, Sendable { case lan, configured, relay, restarting, disconnected }
-    enum Network: String, Codable, Sendable { case wifi, cellular, wired, other, none }
-    enum Thermal: String, Codable, Sendable { case nominal, fair, serious, critical }
+struct UsageContext: Encodable, Sendable, Equatable {
+    enum Scene: String, Encodable, Sendable { case active, inactive, background }
+    enum Surface: String, Encodable, Sendable { case chat, drawer }
+    enum Route: String, Encodable, Sendable { case lan, configured, relay, restarting, disconnected }
+    enum Network: String, Encodable, Sendable { case wifi, cellular, wired, other, none }
+    enum Thermal: String, Encodable, Sendable { case nominal, fair, serious, critical }
 
     var scene: Scene
     var surface: Surface?

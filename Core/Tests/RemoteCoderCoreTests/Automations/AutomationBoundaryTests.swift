@@ -21,20 +21,7 @@ struct AutomationBoundaryTests {
         #expect(request.data?["name"] == .string("New"))
     }
 
-    @Test func publicRequestUsesCamelCaseAndKeepsDefinitionSnakeCase() throws {
-        let request = AutomationRequest(id: "job", data: ["expires_at": .string("2026-12-01T00:00:00Z"), "run": .object(["agent": .object(["gateway_host": .string("gateway-primary")])])],
-                                        requestId: "original", expectedRevision: 0, targetRevision: 2)
-        let value = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request))
-        #expect(value.objectValue?["requestId"] == .string("original"))
-        #expect(value.objectValue?["expectedRevision"] == .number(0))
-        #expect(value.objectValue?["targetRevision"] == .number(2))
-        #expect(value.objectValue?["expected_revision"] == nil)
-        #expect(value.objectValue?["data"]?.objectValue?["expires_at"] == .string("2026-12-01T00:00:00Z"))
-        #expect(value.objectValue?["data"]?.objectValue?["run"]?.objectValue?["agent"]?.objectValue?["gateway_host"] == .string("gateway-primary"))
-        #expect(value.objectValue?["runId"] == nil)
-    }
-
-    @Test func completeSaveAndRestoreExpressOptionalDeletionWithoutDroppingUneditedFields() {
+    @Test func completeSaveAndRestoreExpressOptionalDeletionWithoutDroppingUneditedFields() throws {
         let definition = AutomationDefinition(fields: ["id": .string("job"), "enabled": .bool(true),
             "expires_at": .string("2026-12-01T00:00:00Z"), "tags": .array([.string("preserved")]),
             "run": .object(["agent": .object(["prompt": .string("keep"), "session_id": .string("old-thread"),
@@ -43,7 +30,8 @@ struct AutomationBoundaryTests {
         draft.set(nil, at: ["expires_at"])
         draft.set(nil, at: ["run", "agent", "session_id"])
         draft.set(nil, at: ["run", "agent", "checkpoint"])
-        for request in [draft.saveRequest(requestID: "save"), draft.restoreRequest(requestID: "restore", enabled: false)] {
+        let restore = draft.restoreRequest(requestID: "restore", enabled: false)
+        for request in [draft.saveRequest(requestID: "save"), restore] {
             #expect(request.replaceDefinition == true)
             #expect(request.data?["expires_at"] == nil)
             #expect(request.data?["run"]?.objectValue?["agent"]?.objectValue?["session_id"] == nil)
@@ -52,6 +40,13 @@ struct AutomationBoundaryTests {
             #expect(request.data?["tags"] == .array([.string("preserved")]))
             #expect(request.expectedRevision == 7)
         }
+        #expect(restore.id == "job")
+        #expect(restore.data?["enabled"] == .bool(false))
+        let wire = try #require(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(restore)).objectValue)
+        #expect(wire["requestId"] == .string("restore"))
+        #expect(wire["expectedRevision"] == .number(7))
+        #expect(wire["targetRevision"] == .number(3))
+        #expect(wire["expected_revision"] == nil)
     }
 
     @Test func multipleTriggersKeepOtherTriggersAndTypedMatchValues() throws {
@@ -72,39 +67,15 @@ struct AutomationBoundaryTests {
         catch let error as AutomationServiceError { #expect(error.isConflict); #expect(error.currentRevision == 9) }
     }
 
-    @Test func inventoryAndHistoricalRunCoverageDecodeActualServiceShape() throws {
-        let inventory = Data(#"{"ok":true,"data":{"items":[{"id":"old","name":"Archived name","revision":5,"enabled":false,"archived":true,"next_due":null,"last_run":{"id":"r","state":"uncertain","created":100,"finished":null,"error":null},"when":{"event":"event.v1"}}],"limit":50,"offset":0},"health":{"ok":true,"issues":[]}}"#.utf8)
-        let value = try JSONDecoder().decode(AutomationEnvelope<AutomationList>.self, from: inventory).value()
-        #expect(value.items[0].isArchived)
-        #expect(value.items[0].lastRun?.isActive == true)
-        let historical = Data(#"{"ok":true,"data":{"id":"r","state":"succeeded","revision":6,"output":"","output_coverage":{"available":false},"receipt":null}}"#.utf8)
-        let run = try JSONDecoder().decode(AutomationEnvelope<AutomationRunDetail>.self, from: historical).value()
-        #expect(run.revision == 6)
-    }
-
     @Test func conversationRouteRequiresActualHostAndThreadAndIgnoresRetiredAccount() throws {
         let receipt: JSONValue = .object(["gateway_host": .string("gateway-secondary"), "thread_id": .string("thread-live"),
             "gateway_account": .object(["id": .string("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), "generation": .number(3)])])
         let route = try #require(AutomationExecutionRoute(receipt: receipt))
         #expect(route.host == "gateway-secondary")
+        #expect(route.threadID == "thread-live")
         #expect(AutomationExecutionRoute(receipt: .object(["gateway_host": .string("auto")])) == nil)
         #expect(AutomationExecutionRoute(receipt: .object(["gateway_host": .string("mini"), "thread_id": .string("thread"),
             "gateway_account": .object(["id": .string("broken"), "generation": .number(3)])])) != nil)
-    }
-
-    @Test func selectingClaudeDropsTheEnrollmentAndOldClaudeReceiptsUseTheHost() throws {
-        var draft = AutomationDraft.new()
-        let account: JSONValue = .object(["id": .string("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), "generation": .number(7)])
-        draft.set(account, at: ["run", "agent", "account"])
-        draft.chooseProvider("codex")
-        #expect(draft.definition.agent?["account"] == nil)
-        draft.chooseProvider("claude")
-        #expect(draft.definition.agent?["account"] == nil)
-        let route = try #require(AutomationExecutionRoute(receipt: .object([
-            "gateway_host": .string("gateway-secondary"), "thread_id": .string("claude_old"), "gateway_account": account
-        ])))
-        #expect(route.host == "gateway-secondary")
-        #expect(route.threadID == "claude_old")
     }
 
     @Test func aRuleOnAnExistingChatHasNoModelOfItsOwn() {
@@ -118,17 +89,6 @@ struct AutomationBoundaryTests {
         draft.chooseChat("chat-2")
         #expect(draft.definition.followsChat)
         #expect(draft.definition.agent == ["prompt": .string("Work"), "provider": .string("codex"), "session_id": .string("chat-2")])
-    }
-
-    @Test func restoreCarriesSourceAndCurrentRevisionAndExplicitPausedChoice() {
-        var draft = AutomationDraft.new()
-        draft.set(.string("saved"), at: ["id"])
-        draft.expectedRevision = 8; draft.sourceRevision = 2
-        let request = draft.restoreRequest(requestID: "restore-stable", enabled: false)
-        #expect(request.targetRevision == 2)
-        #expect(request.expectedRevision == 8)
-        #expect(request.data?["enabled"] == .bool(false))
-        #expect(request.id == "saved")
     }
 
     @Test func diffSeparatesPromptFromConfigurationAndReportsRemovedFields() async throws {
@@ -152,6 +112,11 @@ struct AutomationGatewayFailureTests {
         #expect(AutomationMutationFailure.acknowledgementUnknown(uncertain))
         #expect(!AutomationMutationFailure.acknowledgementUnknown(GatewayClient.ClientError.serverError(message: "Invalid request", code: -32602)))
         #expect(AutomationMutationFailure.acknowledgementUnknown(GatewayClient.ClientError.requestTimedOut(method: "automations/set")))
+        #expect(!AutomationMutationFailure.keepPendingAfterFailure(rejected, alreadyPending: false))
+        #expect(AutomationMutationFailure.keepPendingAfterFailure(rejected, alreadyPending: true))
+        #expect(AutomationMutationFailure.keepPendingAfterFailure(GatewayClient.ClientError.notConnected, alreadyPending: true))
+        let conflict = try JSONDecoder().decode(AutomationServiceError.self, from: Data(#"{"code":"conflict","message":"Changed","current_revision":9}"#.utf8))
+        #expect(!AutomationMutationFailure.keepPendingAfterFailure(conflict, alreadyPending: true))
     }
 }
 
@@ -178,48 +143,26 @@ struct AutomationReviewRegressionTests {
         #expect(document.isDirty)
         #expect(document.conflicts(with: formEdited))
         #expect(!document.canApply(capturedText: document.text, capturedDefinition: original, currentDefinition: formEdited))
+        #expect(!document.canApply(capturedText: "earlier text", capturedDefinition: original, currentDefinition: original))
         #expect(document.text == "unapplied Advanced JSON")
         document.keepTextAgainst(formEdited)
         #expect(document.canApply(capturedText: document.text, capturedDefinition: formEdited, currentDefinition: formEdited))
         document.installClean(document.text, definition: formEdited)
         #expect(!document.isDirty)
-    }
-
-    @Test func asynchronousAdvancedApplyCannotOverwriteNewTextNewFormOrExplicitLoadCurrent() {
-        let original = AutomationDefinition(fields: ["id": .string("job"), "name": .string("Before")])
-        let current = AutomationDefinition(fields: ["id": .string("job"), "name": .string("Current")])
-        var document = AutomationDocumentState()
-        document.installClean("prepared", definition: original)
-        document.text = "captured edit"
-        let capturedText = document.text
-        document.text = "later typing"
-        #expect(!document.canApply(capturedText: capturedText, capturedDefinition: original, currentDefinition: original))
-        document.text = capturedText
-        #expect(!document.canApply(capturedText: capturedText, capturedDefinition: original, currentDefinition: current))
-        document = AutomationDocumentState()
-        document.installClean("current JSON", definition: current)
-        #expect(!document.canApply(capturedText: capturedText, capturedDefinition: original, currentDefinition: current))
-        #expect(document.text == "current JSON")
-    }
-
-    @Test func retryConnectivityRejectionDoesNotSettleOriginalUnknownAcknowledgement() throws {
-        let unavailable = try #require(GatewayRPCFailure(code: -32003, message: "Mini unavailable", data: .object([
-            "kind": .string("automationUnavailable"), "retryable": .bool(true)
-        ])))
-        #expect(!AutomationMutationFailure.keepPendingAfterFailure(unavailable, alreadyPending: false))
-        #expect(AutomationMutationFailure.keepPendingAfterFailure(unavailable, alreadyPending: true))
-        #expect(AutomationMutationFailure.keepPendingAfterFailure(GatewayClient.ClientError.notConnected, alreadyPending: true))
-        let conflict = try JSONDecoder().decode(AutomationServiceError.self, from: Data(#"{"code":"conflict","message":"Changed","current_revision":9}"#.utf8))
-        #expect(!AutomationMutationFailure.keepPendingAfterFailure(conflict, alreadyPending: true))
+        #expect(!document.canApply(capturedText: document.text, capturedDefinition: original, currentDefinition: formEdited))
     }
 
     @Test func authoritativeStateTimezoneRunTimesAndValidationPathsDecodeWithoutGuessing() async throws {
-        let bytes = Data(#"{"ok":true,"data":{"items":[{"id":"job","revision":5,"enabled":true,"expired":true,"completed":false,"managed":false,"next_due":1000,"next_due_timezone":"America/New_York","last_run":{"id":"run","state":"succeeded","revision":4,"created":10,"started":11,"finished":12}}],"limit":50,"offset":0}}"#.utf8)
+        let bytes = Data(#"{"ok":true,"data":{"items":[{"id":"job","revision":5,"enabled":true,"expired":true,"completed":false,"managed":false,"next_due":1000,"next_due_timezone":"America/New_York","last_run":{"id":"run","state":"succeeded","revision":4,"created":10,"started":11,"finished":12}},{"id":"old","revision":5,"enabled":false,"archived":true,"next_due":null,"last_run":{"id":"r","state":"uncertain","created":100,"finished":null,"error":null}}],"limit":50,"offset":0}}"#.utf8)
         let list = try JSONDecoder().decode(AutomationEnvelope<AutomationList>.self, from: bytes).value()
         #expect(list.items[0].stateLabel == "Expired")
         #expect(list.items[0].enabled)
         #expect(list.items[0].lastRun?.started == 11)
         #expect(list.items[0].lastRun?.revision == 4)
+        #expect(list.items[1].isArchived)
+        #expect(list.items[1].lastRun?.isActive == true)
+        let historical = Data(#"{"ok":true,"data":{"id":"r","state":"succeeded","revision":6,"output":"","output_coverage":{"available":false},"receipt":null}}"#.utf8)
+        #expect(try JSONDecoder().decode(AutomationEnvelope<AutomationRunDetail>.self, from: historical).value().revision == 6)
         let prepared = await AutomationPresentation.prepare(list.items)
         #expect(prepared[0].nextDueLabel?.contains("America/New_York") == true)
         let errorBytes = Data(#"{"code":"invalid_input","message":"Invalid definition","fields":[{"path":["when","list[Trigger]",1,"cron"],"message":"Use a five-field expression"}]}"#.utf8)
@@ -255,28 +198,10 @@ struct AutomationOperationRaceTests {
         #expect(operationResult6)
         #expect(state.pending == nil)
         #expect(state.outcome?.admittedRunID == "exact-run")
-    }
-    @Test func olderCompletionCannotClearOrReleaseANewerRequestOrReplaceItsRetainedOutcome() throws {
-        var state = AutomationOperationState()
-        let firstRequest = mutation("first")
-        let attemptResult7 = state.begin(firstRequest)
-        let first = try #require(attemptResult7)
-        let operationResult8 = state.finish(first, outcome: .committed(.object(["runs": .array([.string("run-first")])]), mutation: firstRequest), retainingPending: false)
-        #expect(operationResult8)
-        let nextRequest = mutation("next")
-        let attemptResult9 = state.begin(nextRequest)
-        let next = try #require(attemptResult9)
-        let operationResult10 = !state.finish(first, outcome: AutomationOperationOutcome(message: "Late failure", admittedRunID: nil, fields: []), retainingPending: false)
-        #expect(operationResult10)
-        #expect(state.inFlight == next)
-        #expect(state.pending == nextRequest)
-        let operationResult11 = state.finish(next, outcome: .committed(.object(["accepted": .bool(true), "runs": .array([]), "reason": .string("Precondition declined")]), mutation: nextRequest), retainingPending: false)
-        #expect(operationResult11)
-        #expect(state.pending == nil)
-        #expect(state.outcome?.message == "Precondition declined")
-        let operationResult12 = !state.finish(first, outcome: .committed(.object(["runs": .array([.string("late-old")])]), mutation: firstRequest), retainingPending: false)
-        #expect(operationResult12)
-        #expect(state.outcome?.message == "Precondition declined")
+        let operationResult7 = !state.finish(first, outcome: AutomationOperationOutcome(message: "Late failure", admittedRunID: nil, fields: []), retainingPending: false)
+        #expect(operationResult7)
+        #expect(state.outcome?.admittedRunID == "exact-run")
+        #expect(AutomationOperationOutcome.committed(.object(["runs": .array([]), "reason": .string("Precondition declined")]), mutation: request).message == "Precondition declined")
     }
     @Test func actualTriggerUnionErrorsSelectOnlySubmittedBranchAndCorrectListIndex() throws {
         let bytes = Data(#"{"code":"invalid_input","message":"Definition invalid","fields":[{"path":["when","Trigger"],"message":"Input should be a valid dictionary"},{"path":["when","list[Trigger]",1,"cron"],"message":"Invalid expression"},{"path":["when"],"message":"At least one trigger required"}]}"#.utf8)

@@ -32,7 +32,7 @@ struct DiagnosticsLifecycleTests {
         let lifecycle = DiagnosticsLifecycle(exporter: exporter)
         lifecycle.update(destination: nil, phase: .background)
         let flush = Task { await lifecycle.flush() }
-        #expect(await waitUntil { await exporter.drainStarted })
+        await exporter.waitForDrain()
         flush.cancel()
         await flush.value
         #expect(await exporter.drainWasCancelled)
@@ -98,17 +98,24 @@ private actor DiagnosticsExporterFixture: DiagnosticsExporting {
 }
 
 private actor ExpiringDrainExporter: DiagnosticsExporting {
-    private(set) var drainStarted = false
     private(set) var drainWasCancelled = false
     private(set) var isPumping = false
+    private var drainStarted = false
+    private var drainWaiter: CheckedContinuation<Void, Never>?
 
     func setDestination(_ destination: DiagnosticsDestination?) {}
     func startPumping() { isPumping = true }
     func stopPumping() async { isPumping = false }
     func drain(reason: String) async {
         drainStarted = true
+        drainWaiter?.resume()
+        drainWaiter = nil
         try? await Task.sleep(for: .seconds(60))
         drainWasCancelled = Task.isCancelled
+    }
+    func waitForDrain() async {
+        guard !drainStarted else { return }
+        await withCheckedContinuation { drainWaiter = $0 }
     }
 }
 

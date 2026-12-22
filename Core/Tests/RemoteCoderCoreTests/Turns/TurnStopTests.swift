@@ -3,24 +3,11 @@ import Testing
 
 @MainActor
 struct TurnStopTests {
-    @Test func aRunningTurnOffersStopWhetherSendShowsWorkOrSteering() {
-        let turn = RunningTurn(threadID: "claude_thread", turnID: "claude-turn-1")
-        let stop = ComposerStopState(runningTurn: turn, isStopping: false)
-        #expect(ComposerSendState(hasContent: false, isWorking: true, canSteer: true) == .working)
-        let steering = ComposerSendState(hasContent: true, isWorking: true, canSteer: true)
-        #expect(steering == .steer)
-        #expect(steering.canSend)
-        #expect(steering.accessibilityLabel == "Send steering message")
-        #expect(stop == .ready(turn))
-        #expect(ComposerStopState(runningTurn: nil, isStopping: false) == .hidden)
-        #expect(!ComposerSendState(hasContent: true, isWorking: true, canSteer: false, isBlocked: true).canSend)
-        #expect(ComposerSendState(hasContent: true, isWorking: false, canSteer: false) == .send)
-    }
-
     @Test func stopInterruptsTheExactTurnOnceAndStaysStoppingUntilTheTurnEnds() async throws {
         let gateway = InterruptFixture()
         let stops = TurnStops(gateway: gateway)
         let turn = RunningTurn(threadID: "claude_thread", turnID: "claude-turn-2")
+        #expect(ComposerStopState(runningTurn: nil, isStopping: false) == .hidden)
         let stop = Task { try await stops.stop(turn) }
         await gateway.waitForRequests(1)
         #expect(ComposerStopState(runningTurn: turn, isStopping: stops.isStopping(turn)) == .stopping)

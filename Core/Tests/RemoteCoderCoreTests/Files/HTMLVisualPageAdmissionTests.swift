@@ -36,21 +36,6 @@ struct HTMLVisualPageAdmissionTests {
         #expect(admission.live.count == 2)
     }
 
-    @Test func explicitInteractionAdmitsItsOccurrenceBeforeOtherWaiters() throws {
-        var admission = HTMLVisualPageAdmission()
-        let live = (0..<3).map { _ in UUID() }
-        for id in live { _ = try admission.request(id, kind: .automatic) }
-        let first = UUID()
-        let selected = UUID()
-        _ = try admission.request(first, kind: .automatic)
-        _ = try admission.request(selected, kind: .automatic)
-        admission.prioritize(selected)
-        #expect(admission.remove(live[0]) == selected)
-        #expect(admission.remove(live[1]) == first)
-        admission.prioritize(UUID())
-        #expect(admission.waiting.isEmpty)
-    }
-
     @Test func selectionPrioritySurvivesAnEntirelyPinnedPool() throws {
         var admission = HTMLVisualPageAdmission()
         let live = (0..<3).map { _ in UUID() }
@@ -61,8 +46,10 @@ struct HTMLVisualPageAdmissionTests {
         let ordinary = UUID()
         let selected = UUID()
         _ = try admission.request(ordinary, kind: .automatic)
-        _ = try admission.request(selected, kind: .selected)
+        _ = try admission.request(selected, kind: .automatic)
         admission.prioritize(selected)
+        admission.prioritize(UUID())
+        #expect(admission.waiting == [selected, ordinary])
         #expect(admission.evictionCandidate(excluding: selected) == nil)
         #expect(admission.remove(live[0]) == selected)
         #expect(admission.remove(live[1]) == ordinary)

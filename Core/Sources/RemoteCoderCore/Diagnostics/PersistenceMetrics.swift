@@ -5,10 +5,10 @@ import Synchronization
 /// Logical writes, not filesystem/SQLite amplification. No per-write log or scheduled timer.
 final class PersistenceMetrics: Sendable {
     static let shared = PersistenceMetrics()
-    enum Owner: String, Sendable, CaseIterable, Codable {
+    enum Owner: String, Sendable, CaseIterable, Encodable {
         case historyPages, threadHeaders, checkpoints, drafts, diagnostics, htmlVisuals
     }
-    struct Counters: Sendable, Codable, Equatable {
+    struct Counters: Sendable, Encodable, Equatable {
         var writes = 0
         var bytes = 0
         var writesWithoutByteCount = 0
@@ -21,13 +21,13 @@ final class PersistenceMetrics: Sendable {
         case total, preflight, predecessorWait, encodeWait, encodeQueue, encodeRun, encodeResume
         case admission, database, chunking, sqlCommit, finalize, historyShedRead
     }
-    struct PhaseCounters: Sendable, Codable, Equatable {
+    struct PhaseCounters: Sendable, Encodable, Equatable {
         let count: Int
         let milliseconds: Double
         let p50UpperBoundMilliseconds: Double
         let maxMilliseconds: Double
     }
-    struct CheckpointCounters: Sendable, Codable, Equatable {
+    struct CheckpointCounters: Sendable, Encodable, Equatable {
         let writes: Int
         let inputBytes: Int
         let newPayloadBytes: Int

@@ -7,30 +7,6 @@ import Testing
 struct EditAsForkDispatchTests {
     private let point = NewChatSetup.ForkPoint(threadID: "thread", lastTurnID: "turn-1")
 
-    @Test func aForkPointForksTheSourceInsteadOfStartingAThreadAndLeavesTheSourceSessionAlone() async throws {
-        let fixture = try await StopFixture.open()
-        await fixture.socket.setStartedThread(try ThreadFixture.wire("forked", updatedAt: 1), model: nil, effort: nil)
-        let source = await fixture.session.snapshot()
-        let edit = try await editDraft("Edited", in: fixture)
-
-        fixture.dispatcher.startTurn(edit.submission, in: .fork(point))
-        await fixture.dispatcher.drain()
-
-        let fork = try await fixture.socket.request("thread/fork")
-        #expect(fork.params?.objectValue?["threadId"]?.stringValue == "thread")
-        #expect(fork.params?.objectValue?["lastTurnId"]?.stringValue == "turn-1")
-        #expect(await fixture.socket.count("thread/start") == 0)
-        let turn = try await fixture.socket.request("turn/start")
-        #expect(turn.params?.objectValue?["threadId"]?.stringValue == "forked")
-        #expect(turn.params?.objectValue?["input"]?.arrayValue?.first?.objectValue?["text"]?.stringValue == "Edited")
-        #expect(edit.draft.destination == ComposerDraftStore.Destination.thread("forked").key)
-        #expect(fixture.createdThreadReads == ["forked"])
-        let after = await fixture.session.snapshot()
-        #expect(after.threadID == source.threadID)
-        #expect(after.messages == source.messages)
-        await fixture.close()
-    }
-
     @Test(arguments: ["gpt-6.1-sol", "claude-opus-5-6"])
     func aForkOfASwitchedChatSendsThroughTheChatWithTheComposersModel(forkedModel: String) async throws {
         let fixture = try await StopFixture.open()
@@ -92,6 +68,7 @@ struct EditAsForkDispatchTests {
         let fixture = try await StopFixture.open()
         await fixture.socket.setStartedThread(try ThreadFixture.wire("forked", updatedAt: 1), model: nil, effort: nil)
         await fixture.socket.setForks(false)
+        let source = await fixture.session.snapshot()
         let edit = try await editDraft("Edited", in: fixture)
 
         fixture.dispatcher.startTurn(edit.submission, in: .fork(point))
@@ -113,10 +90,19 @@ struct EditAsForkDispatchTests {
                                      in: .fork(kept))
         await fixture.dispatcher.drain()
 
-        #expect(try await fixture.socket.requests("thread/fork", count: 2).count == 2)
+        let forks = try await fixture.socket.requests("thread/fork", count: 2)
+        #expect(forks.count == 2)
+        #expect(forks.last?.params?.objectValue?["threadId"]?.stringValue == "thread")
+        #expect(forks.last?.params?.objectValue?["lastTurnId"]?.stringValue == "turn-1")
         let turn = try await fixture.socket.request("turn/start")
         #expect(turn.params?.objectValue?["threadId"]?.stringValue == "forked")
+        #expect(turn.params?.objectValue?["input"]?.arrayValue?.first?.objectValue?["text"]?.stringValue == "Edited again")
         #expect(await fixture.socket.count("thread/start") == 0)
+        #expect(edit.draft.destination == ComposerDraftStore.Destination.thread("forked").key)
+        #expect(fixture.createdThreadReads == ["forked"])
+        let after = await fixture.session.snapshot()
+        #expect(after.threadID == source.threadID)
+        #expect(after.messages == source.messages)
         await fixture.close()
     }
 

@@ -82,10 +82,14 @@ struct FileImportOwnershipTests {
         await fixture.gateway.waitFor(.starts, 2)
         let staged = draft.attachments.compactMap(\.file)
         #expect(staged.map(\.name) == ["photo.jpg", "sample.txt"])
+        #expect(staged.map(\.byteCount) == [4, 6])
         #expect(try Data(contentsOf: try #require(fixture.staging.url(for: staged[0]))) == Data("jpeg".utf8))
         #expect(!FileManager.default.fileExists(atPath: owned.deletingLastPathComponent().path))
         #expect(try Data(contentsOf: try #require(fixture.staging.url(for: staged[1]))) == Data("sample".utf8))
         #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+        var uploaded = staged[0]
+        uploaded.placement = .uploaded(UploadedFile(path: "/host/photo.jpg", bytes: 4, sha256: "00"))
+        #expect(fixture.staging.url(for: uploaded) == nil)
     }
 
     @Test func filesKeepTheirSelectionOrderWhenALaterOneIsReadyFirst() async throws {
@@ -140,38 +144,19 @@ struct FileImportOwnershipTests {
         let file = try #require(draft.attachments.first?.file)
         await fixture.gateway.reportProgress(confirmed: 0, sent: 3)
         #expect(await waitUntil { fixture.imports.uploads[file.id] == .uploading(fraction: 0.5) })
-        await fixture.gateway.interruptAll()
-        #expect(await waitUntil { fixture.imports.uploads[file.id] == .waiting(fraction: 0.5) })
-        await fixture.gateway.waitFor(.subscriptions, 1)
-        await fixture.gateway.changeNetworkPath()
-        await fixture.gateway.waitFor(.starts, 2)
-        let attempts = await fixture.gateway.uploads
-        #expect(attempts[0].id == file.id)
-        #expect(attempts[1] == attempts[0])
-        await fixture.gateway.finishAll()
-        #expect(await waitUntil { draft.attachments.first?.file?.uploaded != nil })
-        #expect(fixture.imports.uploads[file.id] == nil)
-    }
-
-    @Test func uploadThatStopsAdvancingKeepsWaitingForTheNetwork() async throws {
-        let fixture = try Fixture()
-        defer { await fixture.close() }
-        let draft = try #require(await fixture.drafts.draft(for: .newChatFixture))
-        fixture.imports.add([fixture.borrowedSource], to: draft)
-        await fixture.gateway.waitFor(.starts, 1)
-        let file = try #require(draft.attachments.first?.file)
-        for attempt in 1...6 {
+        for attempt in 1...7 {
             await fixture.gateway.interruptAll()
-            #expect(await waitUntil { fixture.imports.uploads[file.id] == .waiting(fraction: 0) })
+            #expect(await waitUntil { fixture.imports.uploads[file.id] == .waiting(fraction: 0.5) })
             await fixture.gateway.waitFor(.subscriptions, attempt)
             await fixture.gateway.changeNetworkPath()
             await fixture.gateway.waitFor(.starts, attempt + 1)
         }
-        await fixture.gateway.interruptAll()
-        #expect(await waitUntil { fixture.imports.uploads[file.id] == .waiting(fraction: 0) })
-        await fixture.gateway.waitFor(.subscriptions, 7)
-        await fixture.gateway.changeNetworkPath()
-        await fixture.gateway.waitFor(.starts, 8)
+        let attempts = await fixture.gateway.uploads
+        #expect(attempts[0].id == file.id)
+        #expect(attempts.allSatisfy { $0 == attempts[0] })
+        await fixture.gateway.finishAll()
+        #expect(await waitUntil { draft.attachments.first?.file?.uploaded != nil })
+        #expect(fixture.imports.uploads[file.id] == nil)
     }
 
     @Test func pausedUploadIgnoresNetworkChangesUntilTheAppIsActive() async throws {
@@ -186,7 +171,8 @@ struct FileImportOwnershipTests {
         #expect(await waitUntil { await fixture.gateway.cancellations == 1 })
         await fixture.gateway.waitFor(.subscriptions, 1)
         await fixture.gateway.changeNetworkPath()
-        try await Task.sleep(for: .milliseconds(100))
+        await fixture.gateway.waitFor(.pathReads, 2)
+        #expect(fixture.imports.uploads[file.id] == .waiting(fraction: 0))
         #expect(await fixture.gateway.starts == 1)
         fixture.imports.resumeWaiting()
         await fixture.gateway.waitFor(.starts, 2)
@@ -287,13 +273,14 @@ private final class RecordingContinuation: UploadContinuation {
 }
 
 private actor UploadGate: ResumableFileUploading {
-    enum Counter { case starts, subscriptions, discards }
+    enum Counter { case starts, subscriptions, pathReads, discards }
     private enum Outcome { case finish, interrupt }
 
     private(set) var uploads: [GatewayUpload] = []
     private(set) var cancellations = 0
     private(set) var discarded: [UUID] = []
     private var subscriptions = 0
+    private var pathReads = 0
     private var running: [Int: AsyncStream<Outcome>.Continuation] = [:]
     private var paths: [AsyncStream<Void>.Continuation] = []
     private var progress: (@Sendable (GatewayUploadProgress) -> Void)?
@@ -334,7 +321,18 @@ private actor UploadGate: ResumableFileUploading {
         paths.append(change)
         subscriptions += 1
         notifyWaiters()
-        return changes
+        return AsyncStream {
+            await self.readPath()
+            for await _ in changes { return () }
+            return nil
+        } onCancel: {
+            Task { await self.readPath() }
+        }
+    }
+
+    private func readPath() {
+        pathReads += 1
+        notifyWaiters()
     }
 
     func finishAll() { deliver(.finish) }
@@ -350,6 +348,7 @@ private actor UploadGate: ResumableFileUploading {
         switch counter {
         case .starts: starts
         case .subscriptions: subscriptions
+        case .pathReads: pathReads
         case .discards: discarded.count
         }
     }

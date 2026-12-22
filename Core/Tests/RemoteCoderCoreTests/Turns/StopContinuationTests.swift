@@ -270,34 +270,27 @@ struct StopContinuationTests {
         #expect(await fixture.socket.count("thread/queue/start") == 1)
     }
 
-    @Test func claudeContinuesTheGatewayQueueWhenTheGatewayAdvertisesIt() async throws {
-        let fixture = try await StopFixture.open(threadID: "claude_queued")
-        fixture.claudeQueue = true
-        await fixture.socket.setQueue([CodexAppServerV2.QueuedSubmission(id: "claude-first", clientUserMessageId: "other-client")])
-        fixture.stop()
-        let stop = try await fixture.socket.request("turn/interrupt")
-        await fixture.complete()
-        try await fixture.socket.reply(stop, result: .object([:]))
-        let next = try await fixture.socket.request("thread/queue/start")
-        #expect(next.params?.objectValue?["queuedSubmissionId"]?.stringValue == "claude-first")
-        #expect(next.params?.objectValue?["threadId"]?.stringValue == "claude_queued")
-        let resume = try await fixture.socket.request("thread/resume")
-        #expect(resume.params?.objectValue?["threadId"]?.stringValue == "claude_queued")
-        await fixture.waitForSuccessor()
-        await fixture.close()
-    }
-
-    @Test(arguments: [false, true])
-    func geminiContinuesTheQueueAfterStopOnlyWhenAdvertised(advertised: Bool) async throws {
-        let fixture = try await StopFixture.open(threadID: "antigravity_queued")
-        fixture.antigravityFeatures = advertised ? [.queue] : []
-        await fixture.socket.setQueue([.init(id: "gemini-first", clientUserMessageId: "other-client")])
+    @Test(arguments: [("claude_queued", true), ("antigravity_queued", true), ("antigravity_queued", false)])
+    func theGatewayQueueContinuesAfterStopOnlyWhenAdvertised(threadID: String, advertised: Bool) async throws {
+        let fixture = try await StopFixture.open(threadID: threadID)
+        let isClaude = threadID == "claude_queued"
+        if isClaude { fixture.claudeQueue = advertised } else { fixture.antigravityFeatures = advertised ? [.queue] : [] }
+        await fixture.socket.setQueue([.init(id: "first", clientUserMessageId: "other-client")])
         fixture.stop()
         let stop = try await fixture.socket.request("turn/interrupt")
         await fixture.complete()
         try await fixture.socket.reply(stop, result: .object([:]))
         await fixture.dispatcher.drain()
         #expect(await fixture.socket.count("thread/queue/start") == (advertised ? 1 : 0))
+        if advertised {
+            let next = try await fixture.socket.request("thread/queue/start")
+            #expect(next.params?.objectValue?["queuedSubmissionId"]?.stringValue == "first")
+            #expect(next.params?.objectValue?["threadId"]?.stringValue == threadID)
+        }
+        if isClaude {
+            let resume = try await fixture.socket.request("thread/resume")
+            #expect(resume.params?.objectValue?["threadId"]?.stringValue == threadID)
+        }
         await fixture.close()
     }
 
