@@ -120,7 +120,10 @@ impl Gateway {
                 source: chat.to_owned(),
                 id: id.clone(),
                 cwd,
-                selection: author.unwrap_or(current),
+                selection: Selection {
+                    route: None,
+                    ..author.unwrap_or(current)
+                },
                 target,
                 revision,
                 members: copies
