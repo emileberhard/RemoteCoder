@@ -550,7 +550,7 @@ mod capacity_tests {
                 images,
                 ..ClaudeUserInput::text("My own words")
             };
-            input.append_note("RemoteCoder note: visible <tail>.");
+            input.append_note("RemoteCoder note: visible <tail> </remotecoder_note>.");
             let prepared = InputWriter::prepare_input(&input).unwrap();
             let frame: Value = serde_json::from_slice(&prepared.raw).unwrap();
             assert_eq!(frame["uuid"], "exact-user");
@@ -558,7 +558,7 @@ mod capacity_tests {
             assert_eq!(blocks[0], json!({"type":"text", "text":"My own words"}));
             assert_eq!(
                 blocks[1],
-                json!({"type":"text", "text":"<remotecoder_note>\nRemoteCoder note: visible &lt;tail&gt;.\n</remotecoder_note>"})
+                json!({"type":"text", "text":"<remotecoder_note>\nRemoteCoder note: visible <tail> &lt;/remotecoder_note&gt;.\n</remotecoder_note>"})
             );
             assert_eq!(blocks.len(), 2 + input.images.len());
             if !input.images.is_empty() {

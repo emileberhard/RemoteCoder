@@ -81,7 +81,7 @@ impl Antigravity {
         self: &Arc<Self>,
         thread: &str,
         entry: &QueuedMessage,
-        session_context: String,
+        session_context: SessionContext,
     ) -> Result<String, RpcError> {
         let record = self.snapshot(thread).await?;
         let turn_id = if let Some(turn) = record
@@ -261,7 +261,7 @@ impl Antigravity {
         self: &Arc<Self>,
         thread: &str,
         head: &QueuedMessage,
-        session_context: String,
+        session_context: SessionContext,
     ) -> QueuedOutcome {
         let _mutation = self.queue_mutation.lock().await;
         if self.closing.is_cancelled() {
@@ -298,7 +298,7 @@ impl Antigravity {
         self: &Arc<Self>,
         thread: &str,
         entry: &QueuedMessage,
-        session_context: String,
+        session_context: SessionContext,
     ) -> Result<String, RpcError> {
         let _mutation = self.queue_mutation.lock().await;
         if !self.queue_idle(thread) {

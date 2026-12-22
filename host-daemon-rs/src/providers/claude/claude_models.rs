@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail, ensure};
@@ -28,6 +28,7 @@ struct State {
 pub(super) struct Models {
     pub(super) rows: Vec<Value>,
     pub(super) overrides: Map<String, Value>,
+    pub(super) context_windows: HashMap<String, usize>,
 }
 
 impl Catalog {
@@ -129,6 +130,13 @@ fn build_models(models: &[Value]) -> Models {
     let mut catalog = Models::default();
     for (family, (model, id, _)) in families {
         catalog.overrides.insert(id.to_owned(), json!(family));
+        if let Some(window) = model["max_input_tokens"]
+            .as_u64()
+            .and_then(|window| usize::try_from(window).ok())
+        {
+            catalog.context_windows.insert(id.to_owned(), window);
+            catalog.context_windows.insert(family.to_owned(), window);
+        }
         let effort = &model["capabilities"]["effort"];
         let levels: Vec<_> = ["low", "medium", "high", "xhigh", "max"]
             .into_iter()
@@ -172,7 +180,7 @@ mod tests {
         let models = json!([
             {"id":"claude-mythos-5-3", "line":"mythos", "lifecycle":"deprecated", "created_at":"2026-11-12T00:00:00Z"},
             {"id":"claude-mythos-5-1", "line":"mythos", "lifecycle":"active", "created_at":"2026-11-09T00:00:00Z"},
-            {"id":"claude-mythos-5-2", "line":"mythos", "lifecycle":"active", "created_at":"2026-11-11T00:00:00Z", "capabilities":{"effort":{"supported":true,"low":{"supported":true},"high":{"supported":true},"max":{"supported":true}},"image_input":{"supported":true}}},
+            {"id":"claude-mythos-5-2", "line":"mythos", "lifecycle":"active", "created_at":"2026-11-11T00:00:00Z", "max_input_tokens":200000, "capabilities":{"effort":{"supported":true,"low":{"supported":true},"high":{"supported":true},"max":{"supported":true}},"image_input":{"supported":true}}},
             {"id":"claude-opus-5-1", "line":"opus", "lifecycle":"active", "created_at":"2026-11-10T00:00:00Z"},
             {"id":"claude-missing-1", "lifecycle":"active", "created_at":"2026-11-10T00:00:00Z"},
             {"id":"claude-retired-1", "line":"retired", "lifecycle":"retired", "created_at":"2026-11-10T00:00:00Z"}
@@ -181,6 +189,13 @@ mod tests {
         assert_eq!(
             json!(catalog.overrides),
             json!({"claude-mythos-5-2":"mythos","claude-opus-5-1":"opus"})
+        );
+        assert_eq!(
+            catalog.context_windows,
+            HashMap::from([
+                ("claude-mythos-5-2".into(), 200_000),
+                ("mythos".into(), 200_000)
+            ])
         );
         let rows = catalog.rows;
         assert_eq!(rows.len(), 2);

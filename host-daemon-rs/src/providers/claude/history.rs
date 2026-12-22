@@ -142,6 +142,40 @@ impl ClaudeHistory {
         self.index.read(self.home.clone(), session_uuid).await
     }
 
+    pub(crate) async fn compaction_summary(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<(i64, String)>, HistoryError> {
+        self.read_projection(thread_id, None, |projection, file, _| {
+            Ok(projection.compaction_summary(file)?)
+        })
+        .await
+        .map(|(summary, _)| summary)
+    }
+
+    pub(crate) async fn recorded_inputs(
+        &self,
+        thread_id: &str,
+        ids: Vec<String>,
+    ) -> Result<HashSet<String>> {
+        let session_uuid = crate::providers::claude::session_uuid_from_thread_id(thread_id)
+            .context("invalid Claude thread identity")?
+            .to_owned();
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || {
+            let Some(path) = find_session_path(&session_uuid, &home)? else {
+                return Ok(HashSet::new());
+            };
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            Ok(super::delivery_evidence::recorded_ids(&path, &ids)?
+                .into_iter()
+                .map(str::to_owned)
+                .collect())
+        })
+        .await
+        .context("Claude history worker failed")?
+    }
+
     pub(crate) async fn session_path(&self, session_uuid: String) -> Result<PathBuf> {
         let home = self.home.clone();
         tokio::task::spawn_blocking(move || resolve_session_path(&session_uuid, &home))

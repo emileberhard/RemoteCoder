@@ -118,6 +118,12 @@ pub(crate) struct ActiveTurnInfo {
     pub(crate) prompt_preview: String,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct SessionContext {
+    pub(crate) text: String,
+    pub(crate) carries_history: bool,
+}
+
 pub(crate) struct TurnRequest {
     kind: TurnKind,
     pub(crate) thread_id: String,
@@ -125,7 +131,7 @@ pub(crate) struct TurnRequest {
     pub(crate) image_count: u8,
     pub(crate) prompt: Vec<Value>,
     dictations: Option<Arc<Dictations>>,
-    pub(crate) session_context: String,
+    pub(crate) session_context: SessionContext,
     pub(crate) coordination_socket: Option<PathBuf>,
     pub(crate) client_id: Option<String>,
     pub(crate) model: Option<String>,
@@ -181,7 +187,7 @@ impl TurnRequest {
             image_count: image_count as u8,
             prompt,
             dictations: Dictations::parse(&params["input"])?.map(Arc::new),
-            session_context: String::new(),
+            session_context: SessionContext::default(),
             coordination_socket: None,
             client_id: string_param(params, "clientUserMessageId"),
             model: string_param(params, "model"),
@@ -261,7 +267,7 @@ struct TurnContext {
     turn_id: String,
     dictations: Option<Arc<Dictations>>,
     dictation_route: OnceCell<bool>,
-    session_context: String,
+    session_context: SessionContext,
     coordination_socket: Option<PathBuf>,
     cwd: PathBuf,
     selection: TurnSelection,
@@ -424,7 +430,7 @@ impl Antigravity {
         self: &Arc<Self>,
         thread_id: String,
         turn_id: &str,
-        session_context: String,
+        session_context: SessionContext,
         coordination_socket: Option<PathBuf>,
         ready: watch::Receiver<bool>,
     ) -> Result<(), RpcError> {
@@ -1150,7 +1156,7 @@ impl Antigravity {
             image_count: 0,
             prompt: vec![json!({"type":"text","text":"/compact"})],
             dictations: None,
-            session_context: String::new(),
+            session_context: SessionContext::default(),
             coordination_socket: None,
             client_id: None,
             model: None,
@@ -2315,8 +2321,8 @@ impl Antigravity {
             == Some(true)
         {
             let append = match profile_prompt {
-                Some(prompt) => format!("{prompt}\n\n{}", context.session_context),
-                None => context.session_context.clone(),
+                Some(prompt) => format!("{prompt}\n\n{}", context.session_context.text),
+                None => context.session_context.text.clone(),
             };
             params["_meta"]["antigravity"]["systemPrompt"]["append"] = json!(append);
         } else {
@@ -2326,8 +2332,8 @@ impl Antigravity {
                     thread_id: context.thread_id.clone(),
                 })
                 .await;
-            if profile_prompt.is_some() {
-                return Err("Antigravity does not advertise systemPrompt.append for the configured RemoteCoder prompt".into());
+            if profile_prompt.is_some() || context.session_context.carries_history {
+                return Err("Antigravity does not advertise systemPrompt.append, so this chat's instructions or earlier conversation cannot reach it".into());
             }
         }
         let (session_id, result) = match &context.session_id {

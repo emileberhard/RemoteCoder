@@ -31,6 +31,8 @@ pub(super) struct State {
     pub turn_seq: i64,
     #[serde(default)]
     authoritative_user_events: bool,
+    #[serde(default)]
+    carried: bool,
 }
 
 pub(super) struct Record<'a> {
@@ -164,6 +166,7 @@ impl Record<'_> {
                 }
                 _ => {}
             },
+            Some("response_item") if self.carried(state, p) => {}
             Some("response_item") => {
                 let kind = p["type"].as_str().unwrap_or("");
                 match kind {
@@ -459,6 +462,21 @@ impl Record<'_> {
         };
         self.db.execute("INSERT INTO turn(session_key,turn_id,seq,started_at,ended_at,status,model,effort) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(session_key,turn_id) DO UPDATE SET ended_at=coalesce(excluded.ended_at,turn.ended_at),status=coalesce(excluded.status,turn.status),model=coalesce(excluded.model,turn.model),effort=coalesce(excluded.effort,turn.effort)",params![super::super::session_key(self.origin,thread),turn,state.turn_seq,at,if matches!(status,Some("completed"|"interrupted")) {at} else {None},status,state.model,state.effort])?;
         Ok(())
+    }
+
+    fn carried(&self, state: &mut State, item: &Value) -> bool {
+        use crate::chats::handoff::{ITEMS_CLOSING, ITEMS_OPENING};
+        let marker = (item["role"] == "developer").then(|| text(&item["content"]));
+        let starts = |opening: &str| {
+            marker
+                .as_ref()
+                .is_some_and(|text| text.starts_with(opening))
+        };
+        if starts(ITEMS_CLOSING) {
+            return std::mem::take(&mut state.carried);
+        }
+        state.carried |= starts(ITEMS_OPENING);
+        state.carried
     }
 
     fn codex_user_event(

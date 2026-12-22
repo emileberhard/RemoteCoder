@@ -609,6 +609,12 @@ impl ExternalProviders {
         })
     }
 
+    pub(crate) async fn context_window(&self, model: &str) -> Option<usize> {
+        let rows = self.catalog(self.owner(model)?).await?;
+        let row = rows.iter().find(|row| row["slug"] == model)?;
+        usize::try_from(row["context_window"].as_u64()?).ok()
+    }
+
     pub(crate) async fn claude_model(
         &self,
         model: &str,

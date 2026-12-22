@@ -5,12 +5,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
+use super::handoff::{Delivery, Handoff};
 use super::{Activity, invalid, store_error, thread_param};
 use crate::auth::installation_credentials::Grant;
 use crate::chats::store::{ClaimOutcome, EVIDENCE_UNAVAILABLE, INACTIVE_UNKNOWN};
 use crate::chats::{
     Chat, Coverage, Disposition, Harness, IfActive, InputMode, InputRecord, Member, MemberState,
-    Selection, handoff,
+    Selection,
 };
 use crate::gateway::{ClientTx, Gateway};
 use crate::rpc::error::RpcCode;
@@ -19,9 +20,7 @@ use crate::rpc::{RpcError, RpcResult};
 pub(super) const BACKGROUND_WORK: &str = "backgroundWork";
 const FULL_ACCESS: &str = "full-access";
 pub(super) const READ_ONLY: &str = "read-only";
-const HANDOFF_PAGE: u32 = 100;
-const HANDOFF_PAGES: usize = 40;
-const HANDOFF_TURNS: usize = 512;
+const EVIDENCE_PAGE: u32 = 100;
 const EVIDENCE_PAGES: usize = 8;
 const RECONCILE_DELAYS: [u64; 4] = [5, 10, 20, 40];
 pub(super) const HOLD_MESSAGE: &str =
@@ -249,8 +248,8 @@ fn delivery_message(disposition: Disposition, reason: &str) -> &'static str {
             "The current model can’t accept this input."
         }
         "routeUnavailable" => "The selected inference route is unavailable.",
-        "handoffTooLarge" => "The previous context is too large to transfer with this message.",
         "handoffUnavailable" => "The earlier messages are unavailable for this switch.",
+        "handoffNotDelivered" => "The earlier messages didn’t reach the new model.",
         "gatewayRestartedBeforeSend" | "gatewayDraining" => {
             "The gateway restarted before sending this message."
         }
@@ -324,13 +323,13 @@ impl Refusal {
     }
 }
 
-struct Target {
-    harness: Harness,
+pub(super) struct Target {
+    pub(super) harness: Harness,
     origin: Harness,
     compat: Option<String>,
-    selection: Option<Selection>,
+    pub(super) selection: Option<Selection>,
     legacy: bool,
-    member: Option<Member>,
+    pub(super) member: Option<Member>,
     applies_route: bool,
 }
 
@@ -995,16 +994,18 @@ impl Gateway {
     ) -> Value {
         let chat = record.chat.clone();
         let switched = stored.as_ref().is_some_and(|chat| chat.switched);
-        let input_bytes = request.input.to_string().len()
-            + request.additional_context.as_ref().map_or(0, |context| {
-                Value::Object(context.clone()).to_string().len()
-            });
-        let note = if switched && let Some(stored) = &stored {
-            match self.handoff_note(stored, &target, input_bytes).await {
-                Ok(note) => note,
-                Err(reason) => {
+        let handoff = if switched && let Some(stored) = &stored {
+            match self.gather_handoff(stored, &target).await {
+                Ok(handoff) => handoff,
+                Err(error) => {
                     return self
-                        .settle(record, Disposition::Blocked, Some(reason), None, false)
+                        .settle(
+                            record,
+                            Disposition::Blocked,
+                            Some(format!("handoffUnavailable: {error:#}")),
+                            None,
+                            false,
+                        )
                         .await;
                 }
             }
@@ -1074,8 +1075,11 @@ impl Gateway {
                 )
                 .await;
         }
-        record.coverage =
-            switched.then(|| note.as_ref().map_or(Coverage::Native, |note| note.coverage));
+        record.coverage = switched.then(|| {
+            handoff
+                .as_ref()
+                .map_or(Coverage::Native, |handoff| handoff.coverage)
+        });
         if let Err(error) = self.attribute_wait(&record, &member.native, request).await {
             return self
                 .settle(
@@ -1087,6 +1091,23 @@ impl Gateway {
                 )
                 .await;
         }
+        let note = match handoff {
+            Some(handoff) => match self.place_handoff(&member, handoff).await {
+                Ok(note) => note,
+                Err(error) => {
+                    return self
+                        .settle(
+                            record,
+                            Disposition::NotStarted,
+                            Some(format!("handoffNotDelivered: {error:#}")),
+                            None,
+                            true,
+                        )
+                        .await;
+                }
+            },
+            None => None,
+        };
         record.disposition = Disposition::Sending;
         if let Err(error) = self.chats.store.update_input(&record).await {
             tracing::warn!(%error, %chat, "chat input could not record its send attempt");
@@ -1094,17 +1115,40 @@ impl Gateway {
             return reply(&record);
         }
         let sent = self
-            .dispatch_start(
-                &record,
-                &member,
-                &cwd,
-                &target,
-                request,
-                note.map(|note| note.text),
-                policy,
-            )
+            .dispatch_start(&record, &member, &cwd, &target, request, note, policy)
             .await;
         self.settle_sent(record, sent).await
+    }
+
+    async fn place_handoff(
+        &self,
+        member: &Member,
+        handoff: Handoff,
+    ) -> anyhow::Result<Option<String>> {
+        match handoff.delivery {
+            Delivery::Items(items) => {
+                self.call_control(
+                    "thread/inject_items",
+                    json!({"threadId": member.native, "items": items}),
+                )
+                .await?;
+                if member.state == MemberState::Resumable {
+                    self.chats
+                        .store
+                        .cover(&member.native, handoff.through)
+                        .await?;
+                }
+                Ok(None)
+            }
+            Delivery::Note(note) => Ok(Some(note)),
+            Delivery::SessionContext { history, note } => {
+                self.chats
+                    .store
+                    .carry(&member.chat, &member.native, history)
+                    .await?;
+                Ok(Some(note))
+            }
+        }
     }
 
     async fn settle_sent(self: &Arc<Self>, record: InputRecord, sent: Sent) -> Value {
@@ -1194,6 +1238,12 @@ impl Gateway {
                     super::super::conversation_routes::write_route(self, member, None).await
             {
                 tracing::warn!(%member, reason=%error.message, "failed to clear a retired conversation route");
+            }
+            if let Err(error) = self
+                .call_control("thread/delete", json!({"threadId": member}))
+                .await
+            {
+                tracing::warn!(%error, %member, "a retired Codex execution kept its native thread");
             }
         }
         Ok(())
@@ -1340,13 +1390,7 @@ impl Gateway {
         let full = target.selection.as_ref().filter(|_| !target.legacy);
         match member.harness {
             Harness::Codex => {
-                let mut context = request.codex_context();
-                if let Some(note) = note {
-                    context.insert(
-                        crate::chats::SWITCH_CONTEXT.into(),
-                        json!({"kind":"application","value":note}),
-                    );
-                }
+                let context = request.codex_context();
                 if !context.is_empty() {
                     params["additionalContext"] = Value::Object(context);
                 }
@@ -1584,138 +1628,6 @@ impl Gateway {
         }
     }
 
-    async fn handoff_note(
-        &self,
-        chat: &Chat,
-        target: &Target,
-        input_bytes: usize,
-    ) -> Result<Option<handoff::Note>, String> {
-        let unavailable = |error: anyhow::Error| format!("handoffUnavailable: {error:#}");
-        let native = target.member.as_ref().map(|member| member.native.as_str());
-        let coverage = target.member.as_ref().map_or(0, |member| member.coverage);
-        if target.harness != Harness::Claude
-            && let Some(agent) = self.claude_agent()
-            && self
-                .chats
-                .store
-                .members(&chat.id)
-                .await
-                .map_err(unavailable)?
-                .iter()
-                .any(|other| other.harness == Harness::Claude)
-        {
-            agent
-                .wait_for_notification_ingress()
-                .await
-                .map_err(unavailable)?;
-        }
-        let rows = self
-            .chats
-            .store
-            .timeline(&chat.id, None, Some(coverage), HANDOFF_TURNS + 1, true)
-            .await
-            .map_err(unavailable)?;
-        let needs_origin = native != Some(chat.id.as_str()) && coverage == 0;
-        let budget = handoff::budget(input_bytes);
-        let mut source = handoff::Source {
-            chat: chat.id.clone(),
-            reaches_start: rows.len() <= HANDOFF_TURNS,
-            ..handoff::Source::default()
-        };
-        let indexed = if needs_origin {
-            self.chats
-                .store
-                .indexed_turns(&chat.id, &chat.id)
-                .await
-                .map_err(unavailable)?
-        } else {
-            Default::default()
-        };
-        let mut pages = HANDOFF_PAGES;
-        let mut gathered = 0usize;
-        let missed = rows
-            .iter()
-            .take(HANDOFF_TURNS)
-            .filter(|row| Some(row.member.as_str()) != native)
-            .map(|row| {
-                (
-                    row.member.as_str(),
-                    Some(row.turn.as_str()),
-                    row.switch.as_ref(),
-                )
-            })
-            .chain(needs_origin.then_some((chat.id.as_str(), None, None)));
-        'history: for (native, turn, marker) in missed {
-            let model = marker
-                .and_then(|marker| marker["model"].as_str())
-                .map(str::to_owned);
-            let mut cursor = None;
-            loop {
-                if pages == 0 || gathered > budget * 2 {
-                    source.reaches_start = false;
-                    break 'history;
-                }
-                pages -= 1;
-                let page = match self
-                    .chat_items(native, turn, "desc", cursor, HANDOFF_PAGE)
-                    .await
-                {
-                    Ok(page) if page["data"].is_array() => page,
-                    _ => {
-                        if !source.unavailable.iter().any(|id| id == native) {
-                            source.unavailable.push(native.to_owned());
-                        }
-                        break;
-                    }
-                };
-                for entry in page["data"].as_array().into_iter().flatten() {
-                    let id = turn
-                        .or_else(|| entry["turnId"].as_str())
-                        .ok_or("handoffUnavailable: missing turn identity")?;
-                    if turn.is_none() && indexed.contains(id) {
-                        continue;
-                    }
-                    gathered += entry.to_string().len();
-                    source.newest_first.push(handoff::Entry {
-                        member: native.to_owned(),
-                        harness: Harness::for_thread(native),
-                        model: model.clone(),
-                        turn: id.to_owned(),
-                        item: entry["item"].clone(),
-                    });
-                }
-                cursor = page["nextCursor"].as_str().map(str::to_owned);
-                if cursor.is_none() {
-                    break;
-                }
-            }
-        }
-        if needs_origin && (!source.reaches_start || !source.unavailable.is_empty()) {
-            if let Ok(page) = self.chat_items(&chat.id, None, "asc", None, 20).await {
-                source.first_request = page["data"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|entry| entry["item"]["type"] == "userMessage")
-                    .map(|entry| handoff::Entry {
-                        member: chat.id.clone(),
-                        harness: Harness::for_thread(&chat.id),
-                        model: None,
-                        turn: entry["turnId"].as_str().unwrap_or_default().to_owned(),
-                        item: entry["item"].clone(),
-                    });
-            }
-        } else if source.reaches_start {
-            source.first_request = source
-                .newest_first
-                .iter()
-                .rev()
-                .find(|entry| entry.item["type"] == "userMessage")
-                .cloned();
-        }
-        handoff::pack(&source, budget).map_err(|error| format!("handoffTooLarge: {error:#}"))
-    }
-
     pub(in crate::gateway) async fn chat_items(
         &self,
         member: &str,
@@ -1886,7 +1798,7 @@ impl Gateway {
         let mut cursor = None;
         for _ in 0..EVIDENCE_PAGES {
             let page = self
-                .chat_items(native, None, "desc", cursor.clone(), HANDOFF_PAGE)
+                .chat_items(native, None, "desc", cursor.clone(), EVIDENCE_PAGE)
                 .await?;
             let entries = page["data"]
                 .as_array()
@@ -2489,6 +2401,173 @@ mod tests {
                 .starts_with("legacySelectionIncompatible"),
             "{reply}"
         );
+    }
+
+    #[tokio::test]
+    async fn each_target_gets_exactly_what_it_missed() {
+        let directory = tempfile::tempdir().unwrap();
+        let gateway = crate::test_support::TestGateway::with_native_runtime(directory.path());
+        let mut control = crate::test_support::FakeControl::attach(&gateway, 64)
+            .await
+            .requests;
+        *gateway.control_init_result.lock().await = Some(json!({}));
+        let injected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let responder = {
+            let gateway = gateway.clone();
+            let injected = Arc::clone(&injected);
+            tokio::spawn(async move {
+                let entry = |turn: &str, text: &str| {
+                    json!([
+                        {"turnId":turn,"startedAtMs":2,"item":{"type":"agentMessage","id":format!("a-{turn}"),"text":format!("{text} answered")}},
+                        {"turnId":turn,"startedAtMs":1,"item":{"type":"userMessage","id":format!("u-{turn}"),"content":[{"type":"text","text":text}]}},
+                    ])
+                };
+                while let Some(raw) = control.recv().await {
+                    let request: Value = serde_json::from_str(&raw).unwrap();
+                    let params = &request["params"];
+                    let result = match request["method"].as_str().unwrap() {
+                        "thread/items/list" => {
+                            let mut data = Vec::new();
+                            let turns: &[(&str, &str)] = if params["threadId"] == "thread-a" {
+                                &[("t3", "third"), ("t0", "before the first switch")]
+                            } else {
+                                &[("t2", "second"), ("stray", "never indexed")]
+                            };
+                            for (turn, text) in turns {
+                                data.extend(entry(turn, text).as_array().unwrap().clone());
+                            }
+                            json!({"data":data,"nextCursor":null})
+                        }
+                        "thread/turns/list" => {
+                            json!({"data":[{"id":"t2","status":"interrupted"}],"nextCursor":null})
+                        }
+                        "thread/inject_items" => {
+                            injected.lock().unwrap().push(params.clone());
+                            json!({})
+                        }
+                        _ => json!({}),
+                    };
+                    if let Some(id) = request["id"].as_str()
+                        && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
+                    {
+                        let _ = reply.send(Ok(result));
+                    }
+                }
+            })
+        };
+        let selection = |provider, model: &str| Selection {
+            provider,
+            model: model.into(),
+            effort: None,
+            route: None,
+            service_tier: None,
+            summary: None,
+        };
+        let store = &gateway.chats.store;
+        store
+            .save_selection(crate::chats::store::SaveRequest {
+                chat: "thread-a".into(),
+                cwd: "/work".into(),
+                origin: Harness::Codex,
+                origin_model_provider: Some("codex:openai".into()),
+                request_id: "save".into(),
+                fingerprint: "f".into(),
+                expected_revision: 0,
+                selection: selection(Harness::Codex, "gpt-b"),
+                target: None,
+                switched: true,
+            })
+            .await
+            .unwrap();
+        let other = Member {
+            native: "thread-b".into(),
+            chat: "thread-a".into(),
+            harness: Harness::Codex,
+            model_provider: Some("codex:other".into()),
+            state: MemberState::Resumable,
+            coverage: 0,
+        };
+        store.add_member(other).await.unwrap();
+        store
+            .observe_turn("thread-a", "thread-b", "t2")
+            .await
+            .unwrap();
+        store
+            .observe_turn("thread-a", "thread-a", "t3")
+            .await
+            .unwrap();
+        let chat = store.chat("thread-a").await.unwrap().unwrap();
+        let target = async |harness, model: &str, native: Option<&str>| Target {
+            harness,
+            origin: Harness::Codex,
+            compat: None,
+            selection: Some(selection(harness, model)),
+            legacy: false,
+            member: gateway
+                .chat_members("thread-a")
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|member| Some(member.native.as_str()) == native),
+            applies_route: false,
+        };
+
+        let fresh = gateway
+            .gather_handoff(&chat, &target(Harness::Claude, "opus", None).await)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((fresh.coverage, fresh.through), (Coverage::Complete, 2));
+        let Delivery::Note(note) = fresh.delivery else {
+            panic!("Claude reads the conversation as a quoted note");
+        };
+        let places = [
+            "before the first switch",
+            "second",
+            "This turn was stopped before it finished.",
+            "third answered",
+        ]
+        .map(|text| note.rfind(text).unwrap_or_else(|| panic!("{text}: {note}")));
+        assert!(places.is_sorted(), "{note}");
+        assert!(!note.contains("never indexed"));
+
+        let back = target(Harness::Codex, "gpt-b", Some("thread-b")).await;
+        let handoff = gateway.gather_handoff(&chat, &back).await.unwrap().unwrap();
+        let member = back.member.clone().unwrap();
+        assert_eq!(gateway.place_handoff(&member, handoff).await.unwrap(), None);
+        let sent = injected.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["threadId"], "thread-b");
+        let sent = sent["items"].to_string();
+        assert!(sent.contains("third answered") && sent.contains("since your own last reply"));
+        assert!(!sent.contains("second") && !sent.contains("before the first switch"));
+        let again = target(Harness::Codex, "gpt-b", Some("thread-b")).await;
+        assert!(
+            gateway
+                .gather_handoff(&chat, &again)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let gemini = gateway
+            .gather_handoff(
+                &chat,
+                &target(Harness::Antigravity, "gemini-4-neon", None).await,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let mut member = member;
+        member.native = "antigravity_x".into();
+        let note = gateway
+            .place_handoff(&member, gemini)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(note.contains("session context") && !note.contains("third answered"));
+        let carried = store.carried_text("antigravity_x").await.unwrap().unwrap();
+        assert!(carried.contains("before the first switch") && carried.contains("third answered"));
+        responder.abort();
     }
 
     #[tokio::test]

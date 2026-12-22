@@ -21,6 +21,7 @@ const TERMINAL_RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
 const MINIMUM_TERMINAL_RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SETTINGS_REQUESTS_PER_CHAT: i64 = 64;
 const MAX_PAGE_COUNT: i64 = 65_536;
+const MAX_CARRIED_BYTES: i64 = 64 * 1024 * 1024;
 pub(crate) const INACTIVE_UNKNOWN: &str = "inactiveUnknown";
 pub(crate) const EVIDENCE_UNAVAILABLE: &str = "evidenceUnavailable";
 
@@ -68,6 +69,12 @@ pub(crate) enum SaveOutcome {
     Superseded(Chat),
     Conflict(Option<Chat>),
     RequestReused,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct CarryingTurn {
+    pub client_id: String,
+    pub previous_position: u64,
 }
 
 pub(crate) enum ClaimOutcome {
@@ -630,6 +637,73 @@ impl ChatStore {
         .await
     }
 
+    pub(crate) async fn carry(&self, chat: &str, native: &str, text: String) -> Result<()> {
+        let (chat, native) = (chat.to_owned(), native.to_owned());
+        self.run(move |db| carry(db, &chat, &native, &text, MAX_CARRIED_BYTES))
+            .await
+    }
+
+    pub(crate) async fn carried_text(&self, native: &str) -> Result<Option<String>> {
+        let native = native.to_owned();
+        self.run(move |db| {
+            Ok(db
+                .query_row(
+                    "UPDATE carried SET at=?2 WHERE native=?1 RETURNING text",
+                    params![native, now()],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await
+    }
+
+    pub(crate) async fn cover(&self, native: &str, position: u64) -> Result<()> {
+        let native = native.to_owned();
+        self.run(move |db| {
+            db.execute(
+                "UPDATE members SET coverage=max(coverage,?2) WHERE native=?1",
+                params![native, position as i64],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn newest_carrying_turns(
+        &self,
+        chat: &str,
+        native: &str,
+    ) -> Result<Vec<CarryingTurn>> {
+        let (chat, native) = (chat.to_owned(), native.to_owned());
+        self.run(move |db| {
+            let mut statement = db.prepare(
+                "SELECT t.position,i.input,i.attempt FROM timeline t
+                 LEFT JOIN inputs i ON i.chat=t.chat AND i.turn=t.turn AND i.member=t.member
+                   AND i.mode='start' AND i.coverage<>'\"native\"'
+                 WHERE t.chat=? AND t.member=? ORDER BY t.position DESC",
+            )?;
+            let mut rows = statement.query(params![chat, native])?;
+            let mut carrying: Vec<CarryingTurn> = Vec::new();
+            while let Some(row) = rows.next()? {
+                let position = row.get::<_, i64>(0)? as u64;
+                if let Some(newer) = carrying.last_mut() {
+                    newer.previous_position = position;
+                }
+                let Some(input) = row.get::<_, Option<String>>(1)? else {
+                    break;
+                };
+                let attempt =
+                    u32::try_from(row.get::<_, i64>(2)?).context("stored attempt is invalid")?;
+                carrying.push(CarryingTurn {
+                    client_id: super::native_client_id(&input, attempt),
+                    previous_position: 0,
+                });
+            }
+            Ok(carrying)
+        })
+        .await
+    }
+
     pub(crate) async fn forget(&self, chat: &str) -> Result<()> {
         let chat = chat.to_owned();
         let index = Arc::clone(&self.index);
@@ -640,6 +714,7 @@ impl ChatStore {
                 "settings_requests",
                 "inputs",
                 "access_overrides",
+                "carried",
             ] {
                 tx.execute(&format!("DELETE FROM {table} WHERE chat=?"), [&chat])?;
             }
@@ -694,7 +769,9 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
            PRIMARY KEY(chat,position), UNIQUE(member,turn));
          CREATE INDEX IF NOT EXISTS timeline_turn ON timeline(chat,turn);
          CREATE TABLE IF NOT EXISTS access_overrides(
-           native TEXT PRIMARY KEY, chat TEXT NOT NULL, restore TEXT NOT NULL, at INTEGER NOT NULL);"
+           native TEXT PRIMARY KEY, chat TEXT NOT NULL, restore TEXT NOT NULL, at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS carried(
+           native TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);"
     ))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let has_coverage: bool = tx.query_row(
@@ -707,6 +784,31 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
     }
     tx.commit()?;
     Ok(db)
+}
+
+fn carry(db: &mut Connection, chat: &str, native: &str, text: &str, limit: i64) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT INTO carried(native,chat,text,at) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(native) DO UPDATE SET text=?3,at=?4",
+        params![native, chat, text, now()],
+    )?;
+    let evicted = {
+        let mut statement = tx.prepare(
+            "SELECT native FROM (
+               SELECT native,sum(octet_length(text)) OVER (ORDER BY native=?1 DESC,at DESC,native) AS total FROM carried)
+             WHERE total>?2 AND native<>?1",
+        )?;
+        statement
+            .query_map(params![native, limit], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for native in evicted {
+        tx.execute("DELETE FROM carried WHERE native=?", [&native])?;
+        tx.execute("UPDATE members SET coverage=0 WHERE native=?", [&native])?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn diverged(db: &Connection, chat: &str) -> Result<bool> {
@@ -1305,6 +1407,84 @@ mod tests {
             .err()
             .unwrap();
         assert!(overflow.downcast_ref::<StoreCapacity>().is_some());
+    }
+
+    #[tokio::test]
+    async fn carried_history_is_capped_and_an_evicted_member_starts_over() {
+        let store = ChatStore::new(None);
+        for (chat, native) in [("a", "gemini-a"), ("b", "gemini-b")] {
+            store
+                .save_selection(save(chat, "r", 0, true))
+                .await
+                .unwrap();
+            store
+                .add_member(Member {
+                    native: native.into(),
+                    chat: chat.into(),
+                    harness: Harness::Antigravity,
+                    model_provider: None,
+                    state: MemberState::Resumable,
+                    coverage: 3,
+                })
+                .await
+                .unwrap();
+            store.carry(chat, native, chat.repeat(10)).await.unwrap();
+        }
+        assert_eq!(
+            store.carried_text("gemini-a").await.unwrap().as_deref(),
+            Some("aaaaaaaaaa")
+        );
+        store
+            .run(|db| carry(db, "b", "gemini-b", &"b".repeat(30), 20))
+            .await
+            .unwrap();
+        assert_eq!(store.carried_text("gemini-a").await.unwrap(), None);
+        assert_eq!(
+            store.carried_text("gemini-b").await.unwrap(),
+            Some("b".repeat(30))
+        );
+        let coverage = async |chat| store.members(chat).await.unwrap().last().unwrap().coverage;
+        assert_eq!((coverage("a").await, coverage("b").await), (0, 3));
+        store.cover("gemini-a", 5).await.unwrap();
+        store.cover("gemini-a", 2).await.unwrap();
+        assert_eq!(coverage("a").await, 5);
+        store.forget("b").await.unwrap();
+        assert_eq!(store.carried_text("gemini-b").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn carrying_turns_stop_at_the_newest_turn_that_carried_nothing() {
+        use super::super::Coverage;
+        let store = ChatStore::new(None);
+        store.save_selection(save("c", "r", 0, true)).await.unwrap();
+        for (turn, coverage, attempt) in [
+            ("t1", Coverage::Complete, 1),
+            ("t2", Coverage::Native, 1),
+            ("t3", Coverage::Partial, 2),
+            ("t4", Coverage::Complete, 1),
+        ] {
+            let mut start = record("c", turn, Disposition::Accepted);
+            start.member = Some("c".into());
+            start.mode = Some(InputMode::Start);
+            start.turn_id = Some(turn.into());
+            start.coverage = Some(coverage);
+            start.attempt = attempt;
+            store.update_input(&start).await.unwrap();
+        }
+        assert_eq!(
+            store.newest_carrying_turns("c", "c").await.unwrap(),
+            [("t4", 3), ("t3#2", 2)].map(|(client_id, previous_position)| CarryingTurn {
+                client_id: client_id.into(),
+                previous_position,
+            })
+        );
+        assert!(
+            store
+                .newest_carrying_turns("c", "other")
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

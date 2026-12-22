@@ -297,7 +297,12 @@ async function codexOrigin() {
     }
     const accepted = await complete(second, { ...params, retryAttempt: 1 });
     assert.deepEqual([...routes.values()], ["subscription"]);
-    assert(messages.some(body => body.includes("fromCodex") && body.includes("synthetic-from-Claude")));
+    const takeover = JSON.parse(messages.find(body => body.includes("synthetic-from-Claude"))).at(-1).content
+        .filter(part => part.type === "text").map(part => part.text);
+    const words = takeover.findIndex(text => text.includes("synthetic-from-Claude"));
+    const note = takeover[words + 1] ?? "";
+    assert(note.startsWith("<remotecoder_note>") && note.includes("The user has just switched this chat from")
+        && note.includes("fromCodex"), "Claude did not receive the quoted conversation after the user's words");
     const back = await change(first, claude, "codex", "rcjob-mock");
     const cursor = await subscribe(first, threadId);
     const document = "<delivery><status>Ready</status></delivery>";
@@ -406,7 +411,16 @@ async function run() {
     };
     const native = await complete(first, crossing);
     assert.equal(model.requests.length, 1);
-    assert(codexInputs[0].includes("synthetic-opening"), "The first Codex input lacked the opening context");
+    const carried = JSON.parse(codexInputs[0]).filter(item => item.type === "message")
+        .map(item => ({ role: item.role, text: item.content.map(part => part.text ?? "").join("\n") }));
+    const places = [
+        ["developer", "[RemoteCoder: conversation carried over from another model starts here.]"],
+        ["user", "synthetic-opening"],
+        ["assistant", "synthetic-claude-reply"],
+        ["developer", "The user has just switched this chat from"],
+        ["user", "RCJOB_ECHO:crossing"],
+    ].map(([role, text]) => carried.findIndex(item => item.role === role && item.text.includes(text)));
+    assert(places.every((place, i) => place > (places[i - 1] ?? -1)), "Codex did not receive the conversation as native items: " + places);
     for (const client of [first, second]) {
         assert.deepEqual(lifecycle(client.events, threadId, native), ["turn/started", "turn/completed"]);
     }

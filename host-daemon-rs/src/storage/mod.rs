@@ -11,4 +11,5 @@ pub(crate) mod visual_preview;
 pub(crate) mod visual_skill;
 pub(crate) mod visual_state;
 pub(crate) mod visual_store;
+pub(crate) mod visual_text;
 pub(crate) mod visuals;

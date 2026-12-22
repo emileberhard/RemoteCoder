@@ -71,7 +71,7 @@ pub(crate) fn loop_ended_notice(next_wake_unix_ms: Option<u64>) -> String {
     match next_wake_unix_ms {
         Some(at) => format!(
             "Your /loop wake-up due at {} ended with the process; call ScheduleWakeup again to keep the loop going.",
-            local_time(at)
+            crate::time::local_minutes(at as i64)
         ),
         None => {
             "Your /loop ended with the process; call ScheduleWakeup again to keep the loop going."
@@ -266,7 +266,7 @@ impl Item {
 
 impl Event {
     fn describe(&self) -> String {
-        let time = local_time(self.captured_at_unix_ms);
+        let time = crate::time::local_minutes(self.captured_at_unix_ms as i64);
         match self.cause {
             Cause::Restart => format!(
                 "At {time} this Mac's RemoteCoder gateway restarted for a planned restart or deploy, which ended this session's Claude Code process, and RemoteCoder has now resumed the session."
@@ -508,32 +508,6 @@ fn migrate_event(event: &mut serde_json::Map<String, serde_json::Value>) {
     ) {
         event.insert("cause".to_owned(), serde_json::json!("migration"));
     }
-}
-
-unsafe extern "C" {
-    fn tzset();
-}
-
-fn local_time(unix_ms: u64) -> String {
-    let seconds = (unix_ms / 1_000) as libc::time_t;
-    let mut time: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { tzset() };
-    if unsafe { libc::localtime_r(&seconds, &mut time) }.is_null() {
-        return format!("Unix time {seconds}");
-    }
-    let mut buffer = [0u8; 64];
-    let written = unsafe {
-        libc::strftime(
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            c"%Y-%m-%d %H:%M %Z".as_ptr(),
-            &time,
-        )
-    };
-    if written == 0 {
-        return format!("Unix time {seconds}");
-    }
-    String::from_utf8_lossy(&buffer[..written]).into_owned()
 }
 
 #[cfg(test)]

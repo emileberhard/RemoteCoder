@@ -542,7 +542,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             "job-input",
             "hello",
             ("gemini-router-fixture", None),
-            String::new(),
+            crate::providers::antigravity::SessionContext::default(),
             root.join("fixture.sock"),
         )
         .await
@@ -593,7 +593,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             "pinned-input",
             "hello",
             ("gemini-router-fixture", None),
-            String::new(),
+            crate::providers::antigravity::SessionContext::default(),
             root.join("fixture.sock"),
         )
         .await

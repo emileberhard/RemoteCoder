@@ -726,6 +726,42 @@ async fn sessions_conversations_mirror_origin_metadata_without_entry_changes() -
 }
 
 #[test]
+fn sessions_conversations_skip_history_carried_from_another_model() -> Result<()> {
+    use crate::chats::handoff::{ITEMS_CLOSING, ITEMS_OPENING};
+    let message = |role: &str, text: &str| json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":text}]}});
+    let f = fixture();
+    write(
+        &f.codex,
+        &[
+            codex_meta("codex-root", None),
+            message("developer", ITEMS_OPENING),
+            message("user", "CarriedAnchor from before"),
+            json!({"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":\"CarriedAnchor\"}","call_id":"rc_h_1_1"}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"rc_h_1_1","output":"CarriedAnchor"}}),
+            message(
+                "developer",
+                &format!("{ITEMS_CLOSING}\n\nCarriedAnchor note"),
+            ),
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}),
+            message("user", "NativeAnchor"),
+        ],
+    );
+    scan(&f);
+    let texts: Vec<String> = f
+        .store
+        .reader()?
+        .prepare("SELECT text FROM item ORDER BY seq")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert!(texts.iter().any(|text| text == "NativeAnchor"), "{texts:?}");
+    assert!(
+        texts.iter().all(|text| !text.contains("CarriedAnchor")),
+        "{texts:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn sessions_conversations_select_codex_user_evidence_by_source_shape() -> Result<()> {
     let completed = |id: &str, text: &str| json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-1","item":{"type":"UserMessage","id":id,"content":[{"type":"text","text":text},{"type":"image","image_url":"data:image/png;base64,aGVsbG8="}]}}});
     let old_event = json!({"type":"event_msg","payload":{"type":"user_message","message":"AuthoritativeTypedAnchor"}});

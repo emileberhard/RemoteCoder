@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, StepKind, ThreadRecord, TurnStatus};
 use super::super::{THREAD_PREFIX, bounded_prefix, valid_thread_id};
-use super::{Antigravity, Refusal, TurnRequest, validate_text};
+use super::{Antigravity, Refusal, SessionContext, TurnRequest, validate_text};
 use crate::agents::jobs::model::DeliveryState;
 use crate::providers::queued_messages::{QueueAddError, QueueWriteUncertain};
 use crate::rpc::RpcError;
@@ -138,7 +138,7 @@ impl Antigravity {
         input_id: &str,
         prompt: &str,
         selection: (&str, Option<&str>),
-        session_context: String,
+        session_context: SessionContext,
         coordination_socket: std::path::PathBuf,
     ) -> Result<String, JobRefusal> {
         match self
@@ -404,7 +404,7 @@ mod tests {
                     "input-1",
                     "held",
                     ("gemini-4-neon", None),
-                    String::new(),
+                    SessionContext::default(),
                     root.join("caller.sock")
                 )
                 .await
@@ -468,7 +468,7 @@ mod tests {
                     "input-1",
                     "held",
                     ("gemini-4-neon", None),
-                    String::new(),
+                    SessionContext::default(),
                     root.join("caller.sock")
                 )
                 .await
@@ -512,7 +512,7 @@ mod tests {
                     "input-1",
                     "pong",
                     ("gemini-4-neon", None),
-                    String::new(),
+                    SessionContext::default(),
                     root.join("caller.sock")
                 )
                 .await,

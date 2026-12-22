@@ -598,6 +598,15 @@ impl ClaudeSupervisor {
         self.models.models().await.rows
     }
 
+    pub(crate) async fn model_context_window(&self, model: &str) -> Option<usize> {
+        self.models
+            .models()
+            .await
+            .context_windows
+            .get(model)
+            .copied()
+    }
+
     async fn model_overrides(
         &self,
         route: &crate::providers::claude::exec::Route,

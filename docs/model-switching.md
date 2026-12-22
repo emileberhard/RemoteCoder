@@ -8,7 +8,19 @@ The public key is the execution host and original thread ID. Resolve a native me
 
 Create another member only when the first incompatible input is claimed. A new Codex member starts on its existing control connection before a rollout exists. A newly minted Claude member has a saved selection before its first transcript exists. Only resume a member after confirmed acceptance. The gateway applies the chosen inference route after admission. The router’s returned mapping must confirm an override change before dispatch. The provider owns Antigravity route persistence.
 
-Keep each member’s native history intact. Pack only the missing range into application context on the next real input. Count JSON escaping and attribution against the byte limit. Keep private reasoning and compaction data local. An unknown item gets a reference, never a dump of its fields. A page limit, missing source or excerpt precludes complete coverage. Cache reuse within a provider depends on that provider.
+Keep each member’s native history intact. On the next real input, give the new model the conversation it missed: every message, tool call and result in order, without private reasoning. Tell it plainly that the user switched the chat to it, who wrote each part, what is left out and how to read that with `agent items`. Never disguise another model’s work as its own.
+
+One selection decides what fits, and each harness receives it in the strongest form it accepts:
+
+| Destination | Form | Limit |
+| --- | --- | --- |
+| Codex | Native Responses items through `thread/inject_items`, between two developer markers. The closing marker carries the takeover note. | 450 KB |
+| Claude | A quoted conversation in the note block after the user’s own words. | 450 KB |
+| Antigravity | The whole chat quoted in the session context, sent with every turn and stored by the gateway. Its own turns appear as one-line markers. The note goes with the message. | 300 KB |
+
+A smaller known context window lowers the limit. Messages come first. The newest 100 KB of tool calls stay in full up to 32 KB a side, and older ones keep the start and end of each side. When that still doesn’t fit, the oldest tool calls go before any message does. A Claude compaction summary stands in for older tool calls. Visuals carry the text they showed, once per title. Images carry the path of a stored copy.
+
+Coverage is `complete` when every message was carried, even if tool results were shortened. A left-out message or an unreadable source makes it `partial`. When nothing could be read it is `unavailable`, and the note says so. Cache reuse within a provider depends on that provider.
 
 ## Resolve and save
 
@@ -58,7 +70,7 @@ A bound scheduler submits a run ID as inputId. It includes the event and prompt 
 
 The gateway supplies optional display text in `message`. Keep `reason` for program decisions. After four inconclusive checks the gateway publishes `inputHold: {inputId,reason:"evidenceUnavailable",message}` on the header, even with no queued inputs. A receipt read by the producer or another submit rechecks evidence. While held, later submissions return `wait` and remain unclaimed. A transport outage cannot prove non-delivery. For a first Codex start, either a confirmed missing thread or a negative acceptance lookup with an empty native history and no observed work releases ordering. An unloaded thread alone proves nothing. Never infer permission to retry from inactivity.
 
-Prepare handoff context before creating a destination. On non-start and at restart, discard unused secondary Codex destinations only if the store has no accepted work, outstanding claim, coverage or timeline entry for them. The next claim creates a new destination. Save handoff coverage with the sending claim. Bind the accepted native turn, its switch marker and the resumable member in one transaction so a lost acknowledgement cannot erase the marker.
+Gather the conversation before creating a destination and deliver it before the claim is `sending`. A failed delivery is a retryable `notStarted`. A resumed Codex member records the injected range as covered at once, so a retry never injects it twice. A Claude member counts a carried range as covered only when its transcript recorded the input that carried it. On non-start and at restart, discard unused secondary Codex destinations only if the store has no accepted work, outstanding claim, coverage or timeline entry for them. Delete the discarded native thread too, since it may hold injected items. The next claim creates a new destination. Save handoff coverage with the sending claim. Bind the accepted native turn, its switch marker and the resumable member in one transaction so a lost acknowledgement cannot erase the marker.
 
 ## Observe
 

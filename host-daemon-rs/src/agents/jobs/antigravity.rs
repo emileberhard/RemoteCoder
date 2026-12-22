@@ -90,9 +90,8 @@ pub(super) async fn start(
         return Ok(None);
     };
     let context = gateway
-        .antigravity_session_links(&conversation.thread_id)
-        .await
-        .unwrap_or_default();
+        .antigravity_session_context(&conversation.thread_id, String::new())
+        .await;
     let dispatched = provider
         .dispatch_job(
             &conversation.thread_id,

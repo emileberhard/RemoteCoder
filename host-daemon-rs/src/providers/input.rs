@@ -81,13 +81,9 @@ fn parse_data_url(url: &str) -> Result<InputImage, String> {
 }
 
 pub(crate) fn wrap_app_context(note: &str) -> String {
-    let escaped = note
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    format!(
-        "{}\n{escaped}\n{}",
-        crate::prompt_summary::REMOTE_CODER_NOTE_START,
-        crate::prompt_summary::REMOTE_CODER_NOTE_END
-    )
+    use crate::prompt_summary::{REMOTE_CODER_NOTE_END, REMOTE_CODER_NOTE_START};
+    let quoted = note
+        .replace(REMOTE_CODER_NOTE_START, "&lt;remotecoder_note&gt;")
+        .replace(REMOTE_CODER_NOTE_END, "&lt;/remotecoder_note&gt;");
+    format!("{REMOTE_CODER_NOTE_START}\n{quoted}\n{REMOTE_CODER_NOTE_END}")
 }

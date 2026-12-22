@@ -2539,7 +2539,10 @@ decision.
 
 `agent items THREAD_ID [--host HOST]` pages the same canonical items as job
 inspection and returns the same shape with `jobId: null` for an ordinary
-conversation. `agent stop THREAD_ID [--host HOST]` interrupts the exact running
+conversation. A switched chat returns its whole public timeline. `--item ID`
+returns one item in full, `--search TEXT` the newest items containing a text and
+`--limit N` the newest N. The walk goes newest first and stops when it has them.
+`agent stop THREAD_ID [--host HOST]` interrupts the exact running
 turn through its provider's app Stop path. An idle conversation returns
 `state: no_running_turn`. Both accept existing job selectors. Plain-conversation
 commands use the existing operator credential locally and the authenticated
@@ -2586,8 +2589,8 @@ gateway side keeps these invariants:
   serializes per chat, resolves duplicates by producer and input ID before
   today's selection, fences unknown or multiple activity, persists the claim
   and returns `claimed` before any slow preparation. The gateway-owned
-  continuation prepares the handoff before creating a member, applies the route,
-  persists coverage with `sending` and dispatches. Callers that need the outcome await
+  continuation gathers the handoff before creating a member, applies the route,
+  delivers the handoff, persists coverage with `sending` and dispatches. Callers that need the outcome await
   `Submission::settled`; RPC callers poll `conversation/input/read`.
 - **Proof of non-start.** `notStarted` requires evidence: a failure before
   `sending`, a `StartNotSent` refusal from the Codex start path, or a typed
@@ -2613,6 +2616,13 @@ gateway side keeps these invariants:
   the origin's approval and sandbox policy exactly; Claude and Antigravity
   origins run full access. Claude receives every additional-context entry as
   one note because its adapter reads only the gateway's context slots.
+- **Handoff.** `gateway/chats/handoff.rs` reads the missed range from the native
+  members and `chats/handoff.rs` selects and renders it without I/O. Keep one
+  selection for all three forms. `ChatStore`'s `carried` table owns the history
+  Gemini receives with every turn, up to 64 MiB in total. Evicting a row resets
+  that member's coverage, so its next switch renders the whole chat again. The
+  search index skips items between the Codex markers, because the original
+  conversation is already indexed.
 - **Claims.** A start claim freezes its selection. The header's `active`
   reports the running turn's frozen model and effort, falling back to native
   settings only for turns started outside admission, so a later save never

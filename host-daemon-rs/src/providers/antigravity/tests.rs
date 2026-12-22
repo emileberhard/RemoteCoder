@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Antigravity, AntigravityEvent, AntigravitySettings, TurnRequest};
+use super::{Antigravity, AntigravityEvent, AntigravitySettings, SessionContext, TurnRequest};
 use crate::rpc::error::RpcCode;
 use crate::wire::gateway::ConversationSettingsUpdate;
 
@@ -828,7 +828,13 @@ async fn planned_restart_before_activity_resumes_the_exact_native_session_with_o
         let (ready, listening) = tokio::sync::watch::channel(false);
         replacement
             .provider
-            .recover_turn(thread.clone(), &turn, String::new(), None, listening)
+            .recover_turn(
+                thread.clone(),
+                &turn,
+                SessionContext::default(),
+                None,
+                listening,
+            )
             .await
             .unwrap();
         ready.send_replace(true);
@@ -2217,7 +2223,7 @@ async fn a_stopped_gemini_queue_pauses_and_an_invalid_start_holds() {
 
     harness
         .provider
-        .start_queued_now(&thread, &entry, String::new())
+        .start_queued_now(&thread, &entry, SessionContext::default())
         .await
         .unwrap();
     harness.until_completed().await;
@@ -2243,7 +2249,7 @@ async fn a_stopped_gemini_queue_pauses_and_an_invalid_start_holds() {
     std::fs::remove_dir(harness.root.join("workspace")).unwrap();
     let result = harness
         .provider
-        .start_next_queued(&thread, &entry, String::new())
+        .start_next_queued(&thread, &entry, SessionContext::default())
         .await;
     assert!(matches!(
         result,

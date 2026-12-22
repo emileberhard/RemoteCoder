@@ -30,6 +30,32 @@ pub(crate) fn parse_rfc3339_millis(timestamp: &str) -> Option<i64> {
     i64::try_from(timestamp.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
 }
 
+unsafe extern "C" {
+    fn tzset();
+}
+
+pub(crate) fn local_minutes(unix_ms: i64) -> String {
+    let seconds = unix_ms.div_euclid(1_000) as libc::time_t;
+    let mut time: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { tzset() };
+    if unsafe { libc::localtime_r(&seconds, &mut time) }.is_null() {
+        return format!("Unix time {seconds}");
+    }
+    let mut buffer = [0u8; 64];
+    let written = unsafe {
+        libc::strftime(
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            c"%Y-%m-%d %H:%M %Z".as_ptr(),
+            &time,
+        )
+    };
+    if written == 0 {
+        return format!("Unix time {seconds}");
+    }
+    String::from_utf8_lossy(&buffer[..written]).into_owned()
+}
+
 pub(crate) fn civil_from_days(days: i64) -> u32 {
     let date = OffsetDateTime::from_unix_timestamp(days * 86_400)
         .expect("civil day inside supported timestamp range")

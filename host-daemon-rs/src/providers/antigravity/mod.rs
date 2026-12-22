@@ -15,7 +15,7 @@ mod wire;
 pub(crate) mod tests;
 
 pub(crate) use provider::{
-    Antigravity, AntigravityEvent, JobRefusal, JobTurn, TurnEvidence, TurnRequest,
+    Antigravity, AntigravityEvent, JobRefusal, JobTurn, SessionContext, TurnEvidence, TurnRequest,
 };
 pub(crate) use settings::AntigravitySettings;
 

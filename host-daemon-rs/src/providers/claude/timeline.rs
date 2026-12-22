@@ -311,17 +311,23 @@ pub(crate) fn is_injected_user_record(record: &Value, content: Option<&Value>) -
         return true;
     }
 
-    let leading_text = match content {
-        Some(Value::String(text)) => text.trim_start(),
-        Some(Value::Array(parts)) => parts
+    let has = |parts: &[Value], kind: &str| parts.iter().any(|part| part["type"] == kind);
+    match content {
+        Some(Value::String(text)) => is_injected_user_text(text),
+        Some(Value::Array(parts)) => match parts
             .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-            .find_map(|part| part.get("text").and_then(Value::as_str))
-            .map(str::trim_start)
-            .unwrap_or_default(),
-        _ => return false,
-    };
-    is_injected_user_text(leading_text)
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["text"].as_str())
+            .find(|text| {
+                !crate::prompt_summary::without_remote_coder_note(text)
+                    .trim()
+                    .is_empty()
+            }) {
+            Some(text) => is_injected_user_text(text),
+            None => has(parts, "text") && !has(parts, "image"),
+        },
+        _ => false,
+    }
 }
 
 pub(crate) fn is_injected_user_text(text: &str) -> bool {
@@ -401,6 +407,30 @@ mod tests {
                 "/Users/developer/.claude/projects/-Users-developer-RemoteCoder/sess-1.jsonl"
             )
         );
+    }
+
+    #[test]
+    fn a_note_beside_an_image_does_not_hide_the_message() {
+        let note =
+            json!({"type":"text","text":"<remotecoder_note>\nTaking over\n</remotecoder_note>"});
+        let image = json!({"type":"image","source":{}});
+        let words = json!({"type":"text","text":"Look at this"});
+        for (content, injected) in [
+            (json!([note, image]), false),
+            (json!([words, note]), false),
+            (json!([image]), false),
+            (json!([note]), true),
+            (
+                json!([{"type":"text","text":"<system-reminder>x</system-reminder>"}, note]),
+                true,
+            ),
+        ] {
+            assert_eq!(
+                is_injected_user_record(&json!({"type":"user"}), Some(&content)),
+                injected,
+                "{content}"
+            );
+        }
     }
 
     #[test]

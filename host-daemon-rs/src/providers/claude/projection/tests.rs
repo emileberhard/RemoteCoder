@@ -962,6 +962,21 @@ fn a_compaction_preamble_opens_a_turn_without_a_user_message() {
         json!({"type":"assistant","uuid":"a1","cwd":CWD,"timestamp":"2026-08-16T13:35:19.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"picking the work back up"}]}}),
     ];
     let entries = all_entries(home.path(), "compact", &records, None);
+    let scanned = tempfile::NamedTempFile::new().unwrap();
+    for record in &records {
+        writeln!(scanned.as_file(), "{record}").unwrap();
+    }
+    let length = scanned.as_file().metadata().unwrap().len();
+    let projection =
+        Projection::build_checked(scanned.as_file(), length, &Index::default(), None, None)
+            .unwrap();
+    assert_eq!(
+        projection.compaction_summary(scanned.as_file()).unwrap(),
+        Some((
+            parse_rfc3339_millis("2026-08-16T13:35:17.605Z").unwrap(),
+            "This session is being continued from a previous conversation…".into()
+        ))
+    );
     assert_eq!(ids(&entries), ["m1#0"]);
     assert_eq!(texts(&entries), ["picking the work back up"]);
 }

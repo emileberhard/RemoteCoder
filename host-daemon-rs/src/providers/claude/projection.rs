@@ -50,7 +50,7 @@ impl From<anyhow::Error> for HistoryError {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SortDirection {
     Asc,
@@ -201,7 +201,14 @@ pub(crate) struct Projection {
     turn_positions: HashMap<String, usize>,
     cwd: Option<String>,
     latest_usage: Option<LatestUsage>,
+    compaction_summary: Option<CompactionSummary>,
     length: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CompactionSummary {
+    span: Span,
+    at_ms: i64,
 }
 
 #[derive(Debug)]
@@ -259,6 +266,7 @@ struct Scan {
     tool_results: HashMap<String, ToolResult>,
     cwd: Option<String>,
     latest_usage: Option<(Value, usize)>,
+    compaction_summary: Option<CompactionSummary>,
     rows: usize,
     length: u64,
 }
@@ -319,6 +327,11 @@ impl Scan {
     fn apply_user(&mut self, record: &Value, span: Span, timestamp_ms: Option<i64>) {
         let content = record.pointer("/message/content");
         if is_injected_user_record(record, content) {
+            if record["isCompactSummary"] == true
+                && let Some(at_ms) = timestamp_ms
+            {
+                self.compaction_summary = Some(CompactionSummary { span, at_ms });
+            }
             self.current(timestamp_ms);
             return;
         }
@@ -472,6 +485,23 @@ pub(crate) struct Location {
 }
 
 impl Projection {
+    pub(crate) fn compaction_summary(&self, file: &File) -> Result<Option<(i64, String)>> {
+        let Some(summary) = self.compaction_summary else {
+            return Ok(None);
+        };
+        let mut reader = RecordReader::new(file);
+        let text = match reader.read(summary.span)?.pointer("/message/content") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => return Ok(None),
+        };
+        Ok(Some((summary.at_ms, text)))
+    }
+
     pub(super) fn build_checked(
         file: &File,
         length: u64,
@@ -1392,6 +1422,7 @@ fn project(mut scan: Scan, index: &Index, active_turn: Option<&str>) -> Projecti
         turn_positions,
         cwd: scan.cwd,
         latest_usage,
+        compaction_summary: scan.compaction_summary,
         length: scan.length,
     }
 }

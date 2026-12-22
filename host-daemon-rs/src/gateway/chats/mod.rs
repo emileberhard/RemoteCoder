@@ -13,6 +13,7 @@ use crate::chats::{Chat, Harness, Member, Selection};
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
+mod handoff;
 mod history;
 mod observe;
 mod queue;

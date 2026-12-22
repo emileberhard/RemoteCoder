@@ -4,7 +4,7 @@ use crate::notifications::history::NotificationOrigin;
 use crate::notifications::{notification_thread_id, should_store_notification_method};
 use crate::observability::journal::Source;
 use crate::providers::antigravity::{
-    Antigravity, AntigravityEvent, AntigravitySettings, TurnRequest,
+    Antigravity, AntigravityEvent, AntigravitySettings, SessionContext, TurnRequest,
 };
 use crate::providers::claude::projection::{ItemsListParams, TurnsListParams};
 use crate::rpc::dispatch::AntigravityMethod;
@@ -126,24 +126,45 @@ impl Gateway {
         Ok(())
     }
 
-    pub(super) async fn antigravity_turn_context(&self, thread: &str) -> String {
+    pub(super) async fn antigravity_turn_context(&self, thread: &str) -> SessionContext {
         use crate::providers::session_context::{
             REMOTE_CODER_CONTEXT, SPOKEN_INPUT_CONTEXT, VOICE_CALL_AGENT_CONTEXT,
             VOICE_CONTINUITY_CONTEXT,
         };
 
-        let mut context = [
+        let instructions = [
             REMOTE_CODER_CONTEXT.trim_end(),
             VOICE_CONTINUITY_CONTEXT,
             SPOKEN_INPUT_CONTEXT,
             VOICE_CALL_AGENT_CONTEXT,
         ]
         .join("\n\n");
-        if let Some(links) = self.antigravity_session_links(thread).await {
-            context.push_str("\n\n");
-            context.push_str(&links);
+        self.antigravity_session_context(thread, instructions).await
+    }
+
+    pub(crate) async fn antigravity_session_context(
+        &self,
+        thread: &str,
+        mut text: String,
+    ) -> SessionContext {
+        let chat = self.switched_chat(thread);
+        let history = match &chat {
+            Some(chat) => self.carried_history(chat, thread).await,
+            None => None,
+        };
+        let links = self
+            .antigravity_session_links(chat.as_deref().unwrap_or(thread))
+            .await;
+        for part in history.iter().chain(&links) {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(part);
         }
-        context
+        SessionContext {
+            text,
+            carries_history: history.is_some(),
+        }
     }
 
     async fn antigravity_event_loop(self: Arc<Self>, mut events: mpsc::Receiver<AntigravityEvent>) {
