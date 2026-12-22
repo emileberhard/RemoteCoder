@@ -24,6 +24,7 @@ final class PerfScrollProbe {
         let spans: [String: Span]
         let shifts: [String]
         let timeline: [String]
+        let slowMounts: [String]
     }
 
     struct Span: Encodable {
@@ -65,6 +66,7 @@ final class PerfScrollProbe {
 
     func start() {
         PerfBuild.resetSpans()
+        container?.slowMountsForBench = []
         began = PerfBuild.uptimeNanoseconds()
         above = container?.loadedAboveForBench ?? scrollView.contentOffset.y
         let link = UIUpdateLink(view: scrollView)
@@ -93,7 +95,7 @@ final class PerfScrollProbe {
             nearEdgeMs: nearEdge * 1000, atEdgeMs: atEdge * 1000, blankMs: blank * 1000, unrenderedMs: unrendered * 1000,
             largestShift: largestShift, frames: frames,
             lateFrames: late, rowsBefore: rowsBefore, rowsAfter: rowsAfter, olderRemains: hasOlder(), mounted: PerfBuild.gauges["transcriptSubviews"] ?? 0,
-            spans: spans, shifts: shifts, timeline: timeline)
+            spans: spans, shifts: shifts, timeline: timeline, slowMounts: container?.slowMountsForBench ?? [])
     }
 
     private func sample(at time: TimeInterval) {

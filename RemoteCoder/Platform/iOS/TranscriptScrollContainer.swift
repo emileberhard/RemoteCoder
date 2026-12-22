@@ -288,7 +288,15 @@ final class TranscriptScrollContainer: UIScrollView {
         host.show(content(of: row))
         let height = host.measure(width: columnWidth)
         host.onHeightChange = { [weak self] height in self?.rowGrew(id, to: height) }
-        frameSpent += CACurrentMediaTime() - started
+        let spent = CACurrentMediaTime() - started
+        frameSpent += spent
+        #if RC_PERF_HARNESS
+        if spent > 0.01 {
+            let message = row.inputs.row.message
+            let blocks = message.flatMap { renderedMessages?[$0.id]?.blocks } ?? []
+            slowMountsForBench.append("\(Int(spent * 1000)) ms \(Int(height)) pt \(message?.role.rawValue ?? "other") \(blocks.count) blocks")
+        }
+        #endif
         guard row.height != height else { return false }
         row.height = height
         geometryIsStale = true
@@ -592,6 +600,8 @@ final class TranscriptScrollContainer: UIScrollView {
     }
 
     #if RC_PERF_HARNESS
+    var slowMountsForBench: [String] = []
+
     var loadedAboveForBench: CGFloat {
         guard let first = index?.first else { return 0 }
         return bounds.minY + insets.top - (isEdge(first.id) ? first.maxY + TranscriptLayout.spacing : first.minY)
