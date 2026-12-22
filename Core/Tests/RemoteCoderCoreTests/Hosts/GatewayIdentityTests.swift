@@ -317,6 +317,7 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
         #expect(files.filter { (try? Data(contentsOf: $0)) == bytes }.count == 1)
         #expect(files.filter { (try? Data(contentsOf: $0)) == orphanBytes }.count == 1)
         #expect(files.contains { $0.path.contains(targetID.uuidString) && $0.lastPathComponent == "\(originalID).json" })
+        _ = try await reopened.conversationIDs()
         let inventory = try #require(await reopened.inventory(threadIDs: [:]))
         #expect(inventory.totals.primaryPayloadBytes >= bytes.count + orphanBytes.count)
         #expect(await reopened.accountedDiskBytes >= bytes.count + orphanBytes.count)
