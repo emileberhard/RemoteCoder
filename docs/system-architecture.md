@@ -1485,25 +1485,27 @@ includes the visual catalog so its rows can open before the next snapshot.
 
 Both apps place the complete loaded window as logical geometry and give only the rows
 near the viewport a hosting view. On iOS `TranscriptScrollContainer`, a `UIScrollView`,
-owns that. Each frame it mounts the missing visible rows, then the nearest rows inside a
-runway of 2.5 screens ahead of the motion and one behind, until 4 ms are spent while
-moving or 6 ms at rest. Hosts leave one screen beyond the runway; at most 96 exist. Rows
+owns that. Each frame it mounts the missing visible rows, for at most 8 ms while moving,
+then the nearest rows inside a runway of 2.5 screens ahead of the motion and one behind,
+until the frame has spent 4 ms while moving or 6 ms at rest. Hosts leave one screen beyond the runway; at most 96 exist. Rows
 whose message has no prepared render wait for it, and renders are prepared six screens
-ahead. None of this waits for scroll rest. While the overlay drawer moves or stays open,
+ahead. SwiftUI's scroll visibility does not follow a UIKit scroll view, so an HTML visual
+compares its global frame with the container's. None of this waits for scroll rest. While the overlay drawer moves or stays open,
 only visible rows mount.
 
 Rows above the reader extend the content into negative coordinates. The first placed
 visible row keeps its content coordinate through every insertion, measurement and fold,
 and `contentInset.top` opens the range above, so an insertion writes no offset and can
 land during a drag or a flick. One extra screen stays open above an older edge because a
-range that grows under a finger already past its end makes the content jump.
+range that grows under a finger already past its end makes the content jump. When an older
+page also fills in the turn at the edge, the rows below the filled gap keep their place.
 
 The container asks for the next page while fewer than ten screens, or three seconds at the
 current speed, lie ahead of the reader (four screens while conserving energy). A page is
 requested, merged and saved without the transcript waiting for its renders or its disk
-write. Once the window is half full it pages only when the opposite side still has that
-runway, or when the reader is within one screen of the edge, so the far side is what
-`HistoryWindow` evicts. Following needs no earlier history and requests none.
+write. Once the window is half full it pages only towards an edge the reader is scrolling
+to, while five screens remain on the opposite side, or within one screen of that edge. The
+far side is what `HistoryWindow` evicts, so a resting reader never loses it. Following needs no earlier history and requests none.
 
 Mac receives the complete loaded logical source, bounded by `HistoryWindow`
 (2,000 entries/16 MiB, subject to page-granularity retention). Never-measured
