@@ -803,7 +803,7 @@ impl Drop for ProcessGroup {
 mod tests {
     use super::*;
     use futures_util::FutureExt;
-    use std::io::{BufRead, BufReader, Read};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test]
@@ -1000,17 +1000,20 @@ mod tests {
     #[tokio::test]
     async fn an_abandoned_command_takes_its_helpers_with_it() {
         let directory = tempfile::tempdir().unwrap();
-        let fifo = directory.path().join("helper");
-        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let output = directory.path().join("output");
+        let release = directory.path().join("release");
+        for fifo in [&output, &release] {
+            nix::unistd::mkfifo(fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        }
         let mut command = Command::new("sh");
         command
             .args([
                 "-c",
-                "(echo ready; sleep 30; echo survived) > \"$0\" & wait",
+                "(echo ready; read line < \"$1\"; echo survived) > \"$0\" & wait",
             ])
-            .arg(&fifo);
+            .args([&output, &release]);
         let started = tokio::task::spawn_blocking(move || {
-            let mut helper = BufReader::new(std::fs::File::open(fifo).unwrap());
+            let mut helper = BufReader::new(std::fs::File::open(output).unwrap());
             let mut line = String::new();
             helper.read_line(&mut line).unwrap();
             assert_eq!(line, "ready\n");
@@ -1022,6 +1025,12 @@ mod tests {
             _ = collect(command, &[], MAXIMUM_COMMAND_OUTPUT_BYTES) => panic!("the command ended by itself"),
         };
 
+        let mut release = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(release)
+            .unwrap();
+        release.write_all(b"go\n").unwrap();
         let mut rest = String::new();
         helper.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, "", "the helper outlived its command");
