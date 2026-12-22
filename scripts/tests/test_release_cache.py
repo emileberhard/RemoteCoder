@@ -98,7 +98,7 @@ class PublishedMacReleaseTests(unittest.TestCase):
         app = directory / "RemoteCoderMac-direct.app"
         (app / "Contents/Resources").mkdir(parents=True)
         (directory / "commit").write_text("a" * 40)
-        (directory / "RemoteCoderMac.pkg").touch()
+        (directory / module.MAC_RECEIPT).touch()
         major, minor, patch_number = map(int, version.split("."))
         (app / "Contents/Info.plist").write_bytes(
             plistlib.dumps(
@@ -130,7 +130,7 @@ class PublishedMacReleaseTests(unittest.TestCase):
 
     def test_selects_the_latest_complete_publication_and_holds_its_reader_lease(self):
         newer = self.release("3.35.0")
-        (newer.parent / "RemoteCoderMac.pkg").unlink()
+        (newer.parent / module.MAC_RECEIPT).unlink()
         with module.reference() as reference:
             self.assertEqual(reference["version"], "3.34.0")
             self.assertEqual(reference["commit"], "a" * 40)
@@ -139,17 +139,6 @@ class PublishedMacReleaseTests(unittest.TestCase):
                 self.assertRaises(BlockingIOError),
             ):
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-    def test_direct_release_completion_is_independent_of_an_app_store_package(self):
-        newer = self.release('3.73.1')
-        with module.reference() as reference:
-            self.assertEqual(reference['version'], '3.34.0')
-        module.mac_completion(newer.parent).touch()
-        with module.reference() as reference:
-            self.assertEqual(reference['version'], '3.73.1')
-        shutil.rmtree(newer)
-        with self.assertRaises(FileNotFoundError), module.reference():
-            self.fail('fell back from a corrupt completed direct release')
 
     def test_copies_signing_inputs_without_reading_the_installed_bench_app(self):
         installed = install_mac.TARGET
@@ -211,7 +200,7 @@ class PublishedMacReleaseTests(unittest.TestCase):
             self.fail("accepted a failed signature")
 
     def test_missing_publication_names_the_release_pipeline(self):
-        (self.app.parent / "RemoteCoderMac.pkg").unlink()
+        (self.app.parent / module.MAC_RECEIPT).unlink()
         with (
             self.assertRaisesRegex(ValueError, "complete the release pipeline"),
             module.reference(),
@@ -369,7 +358,7 @@ class ReleasePublicationTests(unittest.TestCase):
             write(package / "codex-package.json", b"{}")
             module.publish(version, gateway, package)
             write(directory / module.MAC_APP / "Contents/Info.plist", f"app {version}".encode())
-            write(directory / module.MAC_PACKAGE, f"pkg {version}".encode())
+            write(directory / module.MAC_RECEIPT, b"")
             write(module.symbol_directory("mac", version) / "symbols/RemoteCoder.app.dSYM/Contents/Info.plist", b"dsym")
             return module.attach(version, "mac")
 
@@ -386,7 +375,7 @@ class ReleasePublicationTests(unittest.TestCase):
             self.assertEqual(republished["artifacts"], attached["artifacts"])
             older = module.admit("3.44.0", self.commit)
             write(older / module.MAC_APP / "Contents/Info.plist", b"app 3.44.0")
-            write(older / module.MAC_PACKAGE, b"pkg 3.44.0")
+            write(older / module.MAC_RECEIPT, b"")
             with self.assertRaisesRegex(ValueError, "3.45.0 is already published"):
                 module.publish("3.44.0", gateway, package)
             with self.assertRaisesRegex(ValueError, "3.44.0 is not the published release"):
@@ -397,7 +386,7 @@ class ReleasePublicationTests(unittest.TestCase):
         with self.on("mini"):
             directory = module.admit("3.74.0", self.commit)
             write(directory / module.MAC_APP / "Contents/Info.plist", b"app 3.74.0")
-            write(module.mac_completion(directory), b"")
+            write(directory / module.MAC_RECEIPT, b"")
             write(module.symbol_directory("ios", "3.74.0") / "symbols/RemoteCoder.app.dSYM/Contents/Info.plist", b"dsym")
             self.assertIsNone(module.attach("3.74.0", "mac"))
             self.assertIsNone(module.read_published())

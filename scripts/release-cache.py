@@ -38,10 +38,10 @@ TEAM = maintainer_config().get("xcodeSettings", {}).get("DEVELOPMENT_TEAM", "")
 APP_IDENTIFIER = maintainer_config().get("xcodeSettings", {}).get("RC_BUNDLE_ID", "com.example.RemoteCoder")
 IOS_APP = "RemoteCoder-direct.ipa"
 MAC_APP = "RemoteCoderMac-direct.app"
-MAC_PACKAGE = "RemoteCoderMac.pkg"
-MIRRORED = ("gateway", "mac-app", "mac-package", "mac-receipt", "ios-symbols", "mac-symbols")
+MAC_RECEIPT = "mac-direct-complete"
+MIRRORED = ("gateway", "mac-app", "mac-receipt", "ios-symbols", "mac-symbols")
 COMPONENTS = ("gateway", "app")
-SYMBOL_DIRECTORY = rf"(?:testflight|direct)-(?:ios|mac)-({VERSION})-[0-9]+"
+SYMBOL_DIRECTORY = rf"direct-(?:ios|mac)-({VERSION})-[0-9]+"
 SYMBOL_WINDOW_SECONDS = 7 * 24 * 3600
 SYMBOL_BYTE_CAP = 5 * 1024**3
 
@@ -62,10 +62,6 @@ def version_key(version: str) -> tuple[int, ...]:
 def build_number(version: str) -> str:
     major, minor, patch = version_key(version)
     return str(major * 1000000 + minor * 1000 + patch)
-
-
-def mac_completion(directory: Path) -> Path:
-    return directory / (MAC_PACKAGE if version_key(directory.name) <= (3, 73, 0) else 'mac-direct-complete')
 
 
 def git(*arguments: str) -> str:
@@ -243,20 +239,17 @@ def publish(version: str, gateway: Path, package: Path) -> dict:
 
 
 def symbol_directory(platform: str, version: str) -> Path:
-    kind = "testflight" if version_key(version) <= (3, 73, 0) else "direct"
-    return DEPLOYMENTS / f"{kind}-{platform}-{version}-{build_number(version)}"
+    return DEPLOYMENTS / f"direct-{platform}-{version}-{build_number(version)}"
 
 
 def delivered(version: str, platform: str) -> bool:
     directory = RELEASES / version
-    return (mac_completion(directory) if platform == "mac" else directory / IOS_APP).exists()
+    return (directory / (MAC_RECEIPT if platform == "mac" else IOS_APP)).exists()
 
 
 def platform_artifacts(version: str, platform: str) -> dict:
     directory = RELEASES / version
-    required = {"mac-app": directory / MAC_APP} if platform == "mac" else {}
-    if platform == "mac" and version_key(version) > (3, 73, 0):
-        required["mac-receipt"] = mac_completion(directory)
+    required = {"mac-app": directory / MAC_APP, "mac-receipt": directory / MAC_RECEIPT} if platform == "mac" else {}
     artifacts = {name: entry(path) for name, path in required.items()}
     symbols = symbol_directory(platform, version)
     if symbols.is_dir():
@@ -449,8 +442,7 @@ def catch_up(host: str) -> dict:
     targets = {
         "gateway": directory / gateway_bundle.NAME,
         "mac-app": directory / MAC_APP,
-        "mac-package": directory / MAC_PACKAGE,
-        "mac-receipt": mac_completion(directory),
+        "mac-receipt": directory / MAC_RECEIPT,
         "ios-symbols": symbol_directory("ios", version),
         "mac-symbols": symbol_directory("mac", version),
     }
@@ -484,7 +476,7 @@ def verify(directory: Path) -> dict:
         or re.fullmatch(COMMIT, commit) is None
     ):
         raise ValueError(f"{directory} has an invalid release version or commit")
-    if not mac_completion(directory).is_file():
+    if not (directory / MAC_RECEIPT).is_file():
         raise ValueError(f"{directory} has no completed Mac release publication")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     expected = {
@@ -530,7 +522,7 @@ def reference():
         complete = [
             directory
             for directory in release_directories()
-            if mac_completion(directory).is_file()
+            if (directory / MAC_RECEIPT).is_file()
         ]
         if not complete:
             raise ValueError(

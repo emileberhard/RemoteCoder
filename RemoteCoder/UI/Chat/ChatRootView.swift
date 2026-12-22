@@ -354,7 +354,7 @@ private struct ChatScreen: View {
         #endif
         #if RC_PERF_HARNESS
         .background {
-            PerformanceReplaySidebarPublisher(window: window, isPersistent: usesPersistentSidebar, isOpen: { window.drawer.isOpen },
+            PerformanceReplaySidebarPublisher(window: window, history: history, isPersistent: usesPersistentSidebar, isOpen: { window.drawer.isOpen },
                                               toggle: toggleHistory, select: { selectConversation($0) }, startNewChat: startNewChat(onHostID:))
         }
         #endif

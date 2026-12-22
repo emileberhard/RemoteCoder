@@ -15,7 +15,7 @@ class SymbolFileTests(unittest.TestCase):
             root = Path(temporary)
             dwarf = "symbols/RemoteCoder.app.dSYM/Contents/Resources/DWARF/RemoteCoder"
             old = root / symbols.BUILD_RUN_ROOT / "old" / dwarf
-            current = root / symbols.DSYM_ROOT / "testflight-ios-3.66.10-3066010" / dwarf
+            current = root / symbols.DSYM_ROOT / "direct-ios-3.66.10-3066010" / dwarf
             local = root / symbols.BUILD_WORKTREE_ROOT / "source/ios/derived-debug/device-artifacts/build" / dwarf
             for path in (old, current, local):
                 path.parent.mkdir(parents=True)

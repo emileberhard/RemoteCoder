@@ -14,6 +14,7 @@ final class RemoteCoderMacAppDelegate: NSObject, NSApplicationDelegate, UNUserNo
     private lazy var keyMonitor = AppKeyMonitor(zoom: zoom)
     private var terminationTask: Task<Void, Never>?
     private var terminationDrain: TerminationDrain?
+    private var terminationActivity: (any NSObjectProtocol)?
     private var resumeAfterDrainTask: Task<Void, Never>?
     private var isFinishingTermination = false
     private var quitRequest = QuitRequest.interactive
@@ -51,6 +52,9 @@ final class RemoteCoderMacAppDelegate: NSObject, NSApplicationDelegate, UNUserNo
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard terminationTask == nil else { return .terminateLater }
+        if terminationActivity == nil {
+            terminationActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Saving before quit")
+        }
         let drain: TerminationDrain
         if let current = terminationDrain { drain = current }
         else {
@@ -138,6 +142,8 @@ final class RemoteCoderMacAppDelegate: NSObject, NSApplicationDelegate, UNUserNo
             }
             app.workspace.resumeAfterTermination()
             terminationDrain = nil
+            if let terminationActivity { ProcessInfo.processInfo.endActivity(terminationActivity) }
+            terminationActivity = nil
             Self.logger.notice("Kept-open app resumed after admitted persistence drained")
         }
     }

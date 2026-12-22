@@ -555,6 +555,8 @@ final class PerfHarness {
         return ["before": previous, "after": requested]
     }
 
+    func outdateSidebar() { workspace?.keyWindow.performanceSidebar?.outdateList() }
+
     func sidebarRested(open: Bool) async throws {
         guard let window = workspace?.keyWindow else { throw JourneyFailure.unavailableWindow }
         let deadline = ContinuousClock.now + .seconds(3)

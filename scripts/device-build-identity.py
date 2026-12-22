@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shlex
-import socket
 import subprocess
 import sys
 import uuid
@@ -19,12 +18,12 @@ from build_hosts import is_local
 from maintainer_config import load as maintainer_config
 
 
-def next_build_number(counter: Path, floor: int = 0) -> str:
+def next_build_number(counter: Path) -> str:
     counter.parent.mkdir(parents=True, exist_ok=True)
     with counter.open("a+") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         file.seek(0)
-        count = max(int(file.read() or "0"), floor) + 1
+        count = int(file.read() or "0") + 1
         file.seek(0)
         file.truncate()
         file.write(str(count))
@@ -38,15 +37,10 @@ def reserve_build_number(counter: Path) -> str:
     coordinator = maintainer_config().get("buildNumberCoordinatorHost", "local")
     if is_local(coordinator):
         return next_build_number(counter)
-    try:
-        floor = int(counter.read_text() or "0")
-    except FileNotFoundError:
-        floor = 0
     program = (
         "import fcntl, os\nfrom pathlib import Path\n"
         + inspect.getsource(next_build_number)
-        + "\nprint(next_build_number(Path.home() / 'Library/Caches/RemoteCoder-Build/device-build-counter', "
-        + str(floor) + "))\n"
+        + "\nprint(next_build_number(Path.home() / 'Library/Caches/RemoteCoder-Build/device-build-counter'))\n"
     )
     try:
         reserved = subprocess.check_output(
@@ -59,23 +53,8 @@ def reserve_build_number(counter: Path) -> str:
         raise RuntimeError(
             f"Cannot reserve the development build number on {coordinator}. Restore its SSH connection and retry; no local numbering fallback is used."
         ) from error
-    match = re.fullmatch(r"([1-9][0-9]*)\.([0-9]{1,2})\.([0-9]{1,2})", reserved)
-    if match is None:
+    if re.fullmatch(r"[1-9][0-9]*\.[0-9]{1,2}\.[0-9]{1,2}", reserved) is None:
         raise ValueError("The coordinator returned an invalid development build number")
-    major, minor, patch = map(int, match.groups())
-    count = (major - 1) * 10000 + minor * 100 + patch
-    if count <= floor:
-        raise ValueError("The coordinator development build number did not exceed the local migration floor")
-    counter.parent.mkdir(parents=True, exist_ok=True)
-    with counter.open("a+") as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
-        file.seek(0)
-        remembered = max(int(file.read() or "0"), count)
-        file.seek(0)
-        file.truncate()
-        file.write(str(remembered))
-        file.flush()
-        os.fsync(file.fileno())
     return reserved
 
 
