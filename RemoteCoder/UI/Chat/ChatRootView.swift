@@ -552,6 +552,7 @@ private struct ChatScreen: View {
                     onReturnToParent: returnToAgentParent,
                     onOpenConversations: usesPersistentSidebar ? nil : { window.drawer.move(open: true) },
                     onChooseFolder: openDirectoryPickerFromHeader,
+                    onNewChat: { workspace.startNewConversation(on: screen, in: window) },
                     onNewChatInHome: startNewChatInHome,
                     onNewChatOnHost: startNewChat(onHostID:),
                     isInspectorOpen: isInspectorPresented,

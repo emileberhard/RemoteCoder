@@ -338,16 +338,15 @@ async fn scoped_route_outlives_jobs_and_legacy_title_proves_current_process_and_
     responder.abort();
 }
 
-#[tokio::test]
-async fn provider_wait_is_visible_while_another_provider_proceeds() {
+fn claude_job_gateway(
+    stub: &crate::providers::claude::restart::test_support::StubClaude,
+) -> (Arc<Gateway>, tokio::task::JoinHandle<()>) {
     use crate::agents::mcp::McpTokens;
     use crate::observability::journal::Journal;
     use crate::providers::claude::ClaudeSupervisor;
-    use crate::providers::claude::restart::test_support::StubClaude;
     use crate::providers::codex::daemon::CodexAppServer;
     use tokio::sync::mpsc;
 
-    let stub = StubClaude::new();
     let gateway = Gateway::with_turn_state(
         Arc::new(CodexAppServer::new_for_test_socket(
             stub.state.join("codex"),
@@ -364,6 +363,104 @@ async fn provider_wait_is_visible_while_another_provider_proceeds() {
         Journal::disabled(),
         McpTokens::default(),
     ));
+    (gateway, notifications)
+}
+
+#[tokio::test]
+async fn a_resumed_claude_job_whose_folder_is_gone_fails_with_that_reason() {
+    use crate::providers::claude::restart::test_support::StubClaude;
+
+    async fn finished(gateway: &Gateway, id: &JobId) -> JobOutcome {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let job = gateway.jobs.read(id).await.unwrap().job;
+                if let ExecutionState::Terminal { terminal } = job.execution
+                    && terminal.cleanup == CleanupState::Complete
+                {
+                    break terminal.outcome;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the job never finished")
+    }
+
+    let stub = StubClaude::new();
+    let (gateway, notifications) = claude_job_gateway(&stub);
+    let first = JobId::for_mutation(Provider::Claude, "before-removal").unwrap();
+    let admitted = gateway
+        .jobs
+        .start(
+            StartParams {
+                job_id: first.clone(),
+                spec: JobSpec {
+                    prompt: "Read this fixture".into(),
+                    cwd: stub.cwd.clone().into(),
+                    settings: ExecutionSettings::Claude {
+                        model: "opus".into(),
+                        effort: Some("max".into()),
+                        fast: false,
+                    },
+                    tool_scope: ToolScope::Full,
+                    title: None,
+                },
+                caller: Caller::Operator,
+            },
+            Origin::TopLevel,
+        )
+        .await
+        .unwrap();
+    gateway.jobs.start_driver().unwrap();
+    stub.wait_for_log("received.jsonl", 1).await;
+    gateway
+        .jobs
+        .stop(StopParams {
+            job_id: first.clone(),
+            mutation_id: "stop-before-removal".into(),
+        })
+        .await
+        .unwrap();
+    finished(&gateway, &first).await;
+    std::fs::remove_dir_all(&stub.cwd).unwrap();
+
+    let resumed = JobId::for_mutation(Provider::Claude, "after-removal").unwrap();
+    gateway
+        .jobs
+        .continue_job(
+            ContinueParams {
+                job_id: resumed.clone(),
+                agent_id: admitted.job.agent_id,
+                prompt: "Follow up".into(),
+                settings: None,
+                expected_previous_job_id: Some(first),
+                intent: ContinueIntent::Explicit,
+                recipient: ContinueRecipient::Current,
+                caller: Caller::Operator,
+            },
+            Origin::TopLevel,
+        )
+        .await
+        .unwrap();
+    let outcome = finished(&gateway, &resumed).await;
+    let JobOutcome::Failed { reason } = outcome else {
+        panic!("the resumed job did not fail: {outcome:?}");
+    };
+    assert!(
+        reason.contains(&format!("{} is unavailable", stub.cwd)),
+        "{reason}"
+    );
+    assert_eq!(stub.log("launches.jsonl").len(), 1);
+    gateway.stop().await.unwrap();
+    notifications.await.unwrap();
+}
+
+#[tokio::test]
+async fn provider_wait_is_visible_while_another_provider_proceeds() {
+    use crate::providers::claude::restart::test_support::StubClaude;
+
+    let stub = StubClaude::new();
+    let (gateway, notifications) = claude_job_gateway(&stub);
     let mut ids = Vec::new();
     for settings in [
         ExecutionSettings::Codex {

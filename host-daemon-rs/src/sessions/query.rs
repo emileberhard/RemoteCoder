@@ -215,6 +215,22 @@ pub(crate) fn match_thread_suffix(
         .collect::<rusqlite::Result<_>>()?)
 }
 
+pub(crate) fn codex_turn_selection(
+    db: &super::store::Reader,
+    host: &str,
+    turn: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    Ok(db
+        .query_row(
+            "SELECT turn.model,turn.effort FROM session JOIN turn USING(session_key)
+             WHERE session.origin_host=?1 AND session.provider='codex'
+             AND turn.turn_id=?2 AND turn.model IS NOT NULL",
+            params![host, turn],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Search {

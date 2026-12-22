@@ -21,7 +21,12 @@ import {
   type Provider,
 } from "../protocol/boundary";
 import claudeCatalog from "../protocol/claude-models.json";
-import { type ReplayCursor, type SwitchHeader, switchHeader } from "../protocol/conversation-switching";
+import {
+  type ReplayCursor,
+  type SwitchHeader,
+  switchHeader,
+  switchSelection,
+} from "../protocol/conversation-switching";
 import { AccountUsageStore } from "./account-usage-store";
 import { type AntigravityStatus, antigravityStatus, replacesAntigravityStatus } from "./antigravity-status";
 import { ConversationAgentClassifier } from "./conversation-agent-classifier";
@@ -228,6 +233,12 @@ export class HostServices {
       await host.rpc.call("conversation/resolve", { threadId }, { signal: host.controller.signal }),
     );
     return this.present(host) && header.threadId === threadId ? header : undefined;
+  }
+  async answeringSelection(host: HostState, threadId: string, turnId: string) {
+    const header = object(
+      await host.rpc.call("conversation/resolve", { threadId, turnId }, { signal: host.controller.signal }),
+    );
+    return header.turnSelection == null ? undefined : switchSelection(header.turnSelection);
   }
   async resolveSwitchHeader(host: HostState, threadId: string): Promise<SwitchHeader | undefined> {
     const header = await this.readSwitchHeader(host, threadId);

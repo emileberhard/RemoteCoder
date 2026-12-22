@@ -89,9 +89,15 @@ enum PerfBuild {
     nonisolated static func apply(_ arm: String) throws(ArmFailure) {
         var next = launchVariant
         for part in arm.split(separator: ",") {
-            if part.hasPrefix("mountCap=") { next.mountCap = Int(part.dropFirst("mountCap=".count)) }
-            else if part.hasPrefix("keptChats=") { next.keptChats = Int(part.dropFirst("keptChats=".count)) }
-            else { next.disabled.insert(String(part)) }
+            if part.hasPrefix("mountCap=") {
+                guard let cap = Int(part.dropFirst("mountCap=".count)), cap > 0 else { throw .invalidMountCap(String(part)) }
+                next.mountCap = cap
+            } else if part.hasPrefix("keptChats=") {
+                guard let kept = Int(part.dropFirst("keptChats=".count)), kept >= 0 else { throw .invalidKeptChats(String(part)) }
+                next.keptChats = kept
+            } else {
+                next.disabled.insert(String(part))
+            }
         }
         let added = next.disabled.subtracting(launchVariant.disabled).subtracting([controlArm])
         let fixed = added.intersection(launchOnly)
@@ -101,12 +107,12 @@ enum PerfBuild {
         variant.withLock { $0 = next }
     }
 
-    enum ArmFailure: Error { case unknownSwitches([String]), launchOnlySwitches([String]) }
+    enum ArmFailure: Error { case unknownSwitches([String]), launchOnlySwitches([String]), invalidMountCap(String), invalidKeptChats(String) }
 
     private static let controlArm = "control"
     private static let launchOnly: Set = ["resourceSampler"]
     private static let switchable: Set = [
-        "reveal", "geometryGroup", "contextMenu", "textSelection", "tooltips",
+        "reveal", "geometryGroup", "contextMenu", "textSelection", "tooltips", "pageTurn",
     ]
 
     /// Named event counts reported as deltas per measurement window.

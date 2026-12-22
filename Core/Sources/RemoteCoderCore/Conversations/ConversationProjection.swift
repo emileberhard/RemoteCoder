@@ -531,16 +531,17 @@ enum ConversationProjection {
         }
         flush(before: nil, terminal: true)
         let isOnlyCallEnd = !rows.isEmpty && rows.allSatisfy(\.endsVoiceCall)
-        if showsTurn,
-           let outcome = outcome(of: turn, hasReply: hasReply || isOnlyCallEnd || (hasCompaction && timelines.isEmpty)) {
+        let showsEnd = showsTurn && !(state.window?.newer != nil && state.window?.turns.last?.id == turnID)
+        let isPartial = turn.hasDiscardedLiveItems || (state.window?.older != nil &&
+            state.window?.turns.first?.id == turnID && messages.first?.role != .user)
+        let lacksReply = !ids.isEmpty && !isPartial && !hasReply && !isOnlyCallEnd && !(hasCompaction && timelines.isEmpty)
+        if showsEnd, let outcome = outcome(of: turn, lacksReply: lacksReply) {
             rows.append(Memo.Row(item: .turnOutcome(outcome)))
         }
-        if showsTurn, turn.terminal, !turn.isActive, !ConversationState.isLocalTurnID(turnID),
-           !(state.window?.newer != nil && state.window?.turns.last?.id == turnID),
+        if showsEnd, turn.terminal, !turn.isActive, !ConversationState.isLocalTurnID(turnID),
            let reply = ReplyEdits(threadID: threadID, turn: turn, ids: ids,
                                   prompt: messages.first(where: { $0.role == .user })?.text,
-                                  incomplete: turn.hasDiscardedLiveItems || (state.window?.older != nil &&
-                                      state.window?.turns.first?.id == turnID && messages.first?.role != .user)) {
+                                  incomplete: isPartial) {
             switch rows.last?.item {
             case .message(var message) where message.role == .codex:
                 message.replyEdits = reply
@@ -569,11 +570,11 @@ enum ConversationProjection {
                           }), presentationRowIDs: presentationRowIDs, publications: publications, visualIndices: visualIndices)
     }
 
-    private static func outcome(of turn: ConversationState.Turn, hasReply: Bool) -> TurnOutcome? {
+    private static func outcome(of turn: ConversationState.Turn, lacksReply: Bool) -> TurnOutcome? {
         guard turn.reportsOutcome else { return nil }
         let date = turn.completedAt ?? .distantPast
         if turn.terminalStatus == .failed { return TurnOutcome(turnID: turn.id, kind: .failed(message: turn.terminalError), date: date) }
-        return hasReply ? nil : TurnOutcome(turnID: turn.id, kind: .noReply, date: date)
+        return lacksReply ? TurnOutcome(turnID: turn.id, kind: .noReply, date: date) : nil
     }
 
     private static func steerDelivery(_ status: ConversationState.Submission.Status?,

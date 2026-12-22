@@ -49,7 +49,6 @@ import { AttachmentTiles } from "./attachment-tiles";
 import { ContextWindowGauge } from "./context-window-gauge";
 import { ComposerRecording, ComposerTextField } from "./draft-recording";
 import { ForkDraftLink } from "./fork-draft-link";
-import { LinkedAutomationsNotice } from "./linked-automations-notice";
 import { ObservationErrorControl } from "./observation-error";
 import { ReasoningGauge } from "./reasoning-gauge";
 import { SpeedControl } from "./speed-control";
@@ -93,10 +92,15 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
       providerNames[running.provider]);
   const runningName =
     runningModel && (running?.effort ? `${runningModel} · ${effortLabel(running.effort)}` : runningModel);
+  const savedModelProvider = workspace
+    .modelVisibilityChoices()
+    .find(
+      (choice) =>
+        choice.provider === switching?.selection.provider && choice.id === switching.selection.model,
+    )?.modelProvider;
   const handsOff = (choice: { provider: Provider; modelProvider?: string }) =>
     switching !== undefined &&
-    (choice.provider !== switching.selection.provider ||
-      (choice.modelProvider ?? null) !== switching.selection.route);
+    (choice.provider !== switching.selection.provider || choice.modelProvider !== savedModelProvider);
   const choice = available.find((choice) => choice.id === draft.model && choice.provider === draft.provider);
   const { state: dictation, owner, recentAudio } = useDictation();
   const supported =
@@ -115,7 +119,7 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
   const providerNotice = workspace.providerNotice(choice);
   const unavailable = workspace.modelUnavailable(choice);
   const settingsFeedback = workspace.settingsFeedback;
-  const linkedAutomations = workspace.linkedAutomations;
+  const linkedAutomations = workspace.linkedAutomationCount;
   const gatewayWarning = workspace.gatewayWarning;
   const draftSaveError = workspace.draftSaveError;
   const metadata = conversation ? workspace.metadataStatus : undefined;
@@ -469,8 +473,14 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                 <span>{switching.inputHold.message}</span>
               </div>
             )}
-            {linkedAutomations && conversation && (
-              <LinkedAutomationsNotice linked={linkedAutomations} address={conversation.address} />
+            {linkedAutomations > 0 && (
+              <div className="composer-notice neutral">
+                <span>
+                  {linkedAutomations === 1
+                    ? "1 automation follows this chat"
+                    : `${linkedAutomations} automations follow this chat`}
+                </span>
+              </div>
             )}
             {gatewayWarning && (
               <div className="composer-notice neutral">

@@ -118,6 +118,173 @@ async fn idle_codex(gateway: &TestGateway) -> tokio::task::JoinHandle<()> {
     })
 }
 
+struct PinnedChat {
+    gateway: TestGateway,
+    client: ClientTx,
+    revision: u64,
+    control: tokio::task::JoinHandle<()>,
+    router: tokio::task::JoinHandle<()>,
+    _key: tempfile::TempDir,
+}
+
+impl PinnedChat {
+    async fn on_subscription() -> Self {
+        use crate::providers::router::{Router, RouterConfig};
+        use std::os::unix::fs::PermissionsExt;
+
+        let gateway = TestGateway::new();
+        std::fs::write(
+            gateway.codex_home().unwrap().join("installation_id"),
+            "117b9bbd-26ba-47fd-a853-86c09d2279f6",
+        )
+        .unwrap();
+        let mut requests = FakeControl::attach(&gateway, 16).await.requests;
+        let owner = Arc::clone(&gateway);
+        let control = tokio::spawn(async move {
+            while let Some(raw) = requests.recv().await {
+                let request: Value = serde_json::from_str(&raw).unwrap();
+                let efforts = json!([{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]);
+                let result = match request["method"].as_str() {
+                    Some("thread/read") => json!({"thread":{
+                        "id":CHAT,"cwd":"/work","modelProvider":"openai","model":"gpt-a",
+                        "reasoningEffort":"medium","status":{"type":"idle"},"turns":[]
+                    }}),
+                    Some("model/list") => json!({"data":[
+                        {"id":"gpt-a","model":"gpt-a","supportedReasoningEfforts":efforts},
+                        {"id":"copilot/gpt-b","model":"copilot/gpt-b","modelProvider":"copilot","supportedReasoningEfforts":efforts},
+                    ],"nextCursor":null}),
+                    _ => json!({"data":[],"nextCursor":null}),
+                };
+                if let Some(id) = request["id"].as_str()
+                    && let Some(reply) = owner.control_requests.lock().unwrap().remove(id)
+                {
+                    let _ = reply.send(Ok(result));
+                }
+            }
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path().join("key");
+        std::fs::write(&key, "fixture-router-key").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (address, router) = crate::test_support::serve(axum::Router::new().route(
+            "/accounts/thread-routes",
+            axum::routing::get(|| async {
+                axum::Json(
+                    json!({"routes":{CHAT:"subscription"},"claude":[],"codex":["subscription"]}),
+                )
+            }),
+        ))
+        .await;
+        gateway.set_inference_router(Arc::new(
+            Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap(),
+        ));
+        let (tx, _) = tokio::sync::mpsc::channel(16);
+        Self {
+            gateway,
+            client: crate::gateway::tests::test_client(1, tx),
+            revision: 0,
+            control,
+            router,
+            _key: directory,
+        }
+    }
+
+    async fn choose(&mut self, model: &str, effort: &str, route: Option<Value>) -> Value {
+        let mut selection = json!({"provider":"codex","model":model,"effort":effort});
+        if let Some(route) = route {
+            selection["route"] = route;
+        }
+        let saved = self
+            .gateway
+            .save_chat_selection(
+                &self.client,
+                json!({
+                    "threadId":CHAT,
+                    "requestId":format!("pick-{}", self.revision),
+                    "expectedRevision":self.revision,
+                    "selection":selection,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved["status"], "saved");
+        self.revision = saved["conversation"]["revision"].as_u64().unwrap();
+        saved["conversation"].clone()
+    }
+
+    async fn pin(&self, route: Value) -> RpcResult {
+        self.gateway
+            .save_native_settings(json!({"threadId":CHAT,"route":route}))
+            .await
+    }
+
+    async fn listed(&self) -> Value {
+        let mut routes = json!({"routes":{CHAT:"from-the-router"}});
+        assert!(self.gateway.add_switched_routes(&mut routes).await.is_ok());
+        routes["routes"][CHAT].clone()
+    }
+}
+
+impl Drop for PinnedChat {
+    fn drop(&mut self) {
+        self.control.abort();
+        self.router.abort();
+    }
+}
+
+fn offers_route(header: &Value) -> bool {
+    header["actions"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("route"))
+}
+
+#[tokio::test]
+async fn a_settings_change_keeps_the_chats_inference_route_while_its_model_can_use_it() {
+    let mut chat = PinnedChat::on_subscription().await;
+    assert_eq!(chat.listed().await, "from-the-router");
+
+    let unchanged = chat.choose("gpt-a", "medium", None).await;
+    assert_eq!(unchanged["switched"], false);
+
+    let effort = chat.choose("gpt-a", "high", None).await;
+    assert_eq!(effort["switched"], true);
+    assert_eq!(effort["selection"]["route"], "subscription");
+    assert!(offers_route(&effort));
+    assert_eq!(chat.listed().await, "subscription");
+
+    let again = chat.choose("gpt-a", "medium", None).await;
+    assert_eq!(again["selection"]["route"], "subscription");
+
+    let copilot = chat.choose("copilot/gpt-b", "medium", None).await;
+    assert_eq!(copilot["selection"]["model"], "copilot/gpt-b");
+    assert_eq!(copilot["selection"]["route"], Value::Null);
+    assert!(!offers_route(&copilot));
+    assert!(chat.pin(json!("subscription")).await.is_err());
+
+    let back = chat.choose("gpt-a", "medium", None).await;
+    assert_eq!(back["selection"]["route"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_switched_chat_changes_and_clears_its_own_inference_route() {
+    let mut chat = PinnedChat::on_subscription().await;
+    chat.choose("gpt-a", "high", None).await;
+
+    let cleared = chat.pin(Value::Null).await.unwrap();
+    assert_eq!(cleared, json!({"status":"applied","route":null}));
+    assert_eq!(chat.listed().await, Value::Null);
+
+    assert!(chat.pin(json!("unlisted")).await.is_err());
+    chat.pin(json!("subscription")).await.unwrap();
+    assert_eq!(chat.listed().await, "subscription");
+    let kept = chat.choose("gpt-a", "medium", None).await;
+    assert_eq!(kept["selection"]["route"], "subscription");
+
+    let installed_app = chat.choose("gpt-a", "high", Some(Value::Null)).await;
+    assert_eq!(installed_app["selection"]["route"], Value::Null);
+}
+
 fn route(gateway: &TestGateway, method: &str, params: Value) -> ChatRoute {
     let object = json!({"method": method, "params": params});
     gateway.chat_route(method, object.as_object().unwrap())

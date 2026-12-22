@@ -56,7 +56,6 @@ final class TranscriptScrollContainer: UIScrollView {
     private var renderedMessages: RenderedMessageStore?
     private var rowContent: ((TranscriptRowInputs) -> AnyView)?
     private var preparation: Task<Void, Never>?
-    private var preparing: Set<UUID> = []
     private var reservedBottom: CGFloat = 0
     private var insets = UIEdgeInsets.zero
     private var columnWidth: CGFloat = 0
@@ -102,6 +101,7 @@ final class TranscriptScrollContainer: UIScrollView {
 
     var messagesView: UIView { rowsView }
     var mountedRowIDs: Set<String> { Set(hosts.keys) }
+    var restsAtLatest: Bool { isAtRest && destination == nil && isAtBottom && follow.isFollowingLatest }
     private var isMovingByHand: Bool { isTracking || isDragging || isDecelerating }
     private var isAtRest: Bool { phase == .idle && !isMovingByHand }
     private var minimumOffset: CGFloat { -contentInset.top }
@@ -198,11 +198,6 @@ final class TranscriptScrollContainer: UIScrollView {
         frames.isEnabled = false
         preparation?.cancel()
         preparation = nil
-        preparing = []
-        let kept = bounds.insetBy(dx: 0, dy: -bounds.height)
-        for id in Array(hosts.keys) where index?.row(for: id).map({ $0.maxY < kept.minY || $0.minY > kept.maxY }) ?? true {
-            removeHost(id)
-        }
     }
 
     override func layoutSubviews() {

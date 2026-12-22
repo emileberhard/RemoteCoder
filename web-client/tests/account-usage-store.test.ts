@@ -865,9 +865,6 @@ test("a conversation's inference provider is confirmed by the gateway's readback
   await expect(store.setConversationProvider("mini", "claude_a", "copilot")).rejects.toThrow(
     "did not confirm",
   );
-  await expect(store.setConversationProvider("mini", "codex-thread", "copilot")).rejects.toThrow(
-    "unavailable",
-  );
   await store.setConversationProvider("mini", "claude_a", null);
   expect(mini && store.conversationProviders(mini)?.routes).toEqual({});
   store.dispose();

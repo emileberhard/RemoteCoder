@@ -8,6 +8,21 @@ pub(super) enum ForkEnd {
     InsideTurn,
 }
 
+impl ForkEnd {
+    pub(super) fn complete(self, note: String) -> String {
+        match self {
+            Self::AfterTurn => note,
+            Self::InsideTurn => format!(
+                "{note} The copy ends partway through a task. That task continues in the original conversation, so do not continue it here unless the user asks. Files may have changed since this point, and background agents, shells and scheduled wakes started before the fork belong to the original."
+            ),
+        }
+    }
+}
+
+pub(super) fn developer_message(text: &str) -> Value {
+    json!({"type":"message","role":"developer","content":[{"type":"input_text","text":text}]})
+}
+
 pub(super) fn fork_note(source: &Value, end: ForkEnd) -> Result<String> {
     let title = source["name"]
         .as_str()
@@ -27,15 +42,9 @@ pub(super) fn fork_note(source: &Value, end: ForkEnd) -> Result<String> {
         title.push('…');
     }
     let cwd = source["cwd"].as_str().context("fork source has no cwd")?;
-    let note = format!(
+    Ok(end.complete(format!(
         "RemoteCoder note: this conversation is a fork of \"{title}\". Its earlier history was copied from that conversation, which continues separately and may still be working in {cwd}."
-    );
-    Ok(match end {
-        ForkEnd::AfterTurn => note,
-        ForkEnd::InsideTurn => format!(
-            "{note} The copy ends partway through a task. That task continues in the original conversation, so do not continue it here unless the user asks. Files may have changed since this point, and background agents, shells and scheduled wakes started before the fork belong to the original."
-        ),
-    })
+    )))
 }
 
 impl Gateway {
@@ -46,13 +55,23 @@ impl Gateway {
         }
         let injected = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             let thread = target.context("fork response has no thread id")?;
-            let source = self.call_control("thread/read", json!({"threadId": source_id, "includeTurns": false})).await?;
+            let source = self
+                .call_control(
+                    "thread/read",
+                    json!({"threadId": source_id, "includeTurns": false}),
+                )
+                .await?;
             let note = fork_note(&source["thread"], end)?;
-            self.call_control("thread/inject_items", json!({"threadId": thread, "items": [{
-                "type": "message", "role": "developer", "content": [{"type": "input_text", "text": note}]
-            }]})).await?;
+            self.call_control(
+                "thread/inject_items",
+                json!({"threadId": thread, "items": [developer_message(&note)]}),
+            )
+            .await?;
             Ok::<_, anyhow::Error>(())
-        }).await.map_err(anyhow::Error::from).and_then(|result| result);
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|result| result);
         if let Err(error) = injected {
             self.journal.runtime("fork_note_failed", json!({"sourceThreadId": source_id, "threadId": target, "error": format!("{error:#}")}));
         }

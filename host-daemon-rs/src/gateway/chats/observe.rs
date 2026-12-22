@@ -66,7 +66,11 @@ impl Gateway {
             tracing::warn!(%error, %thread, "a deleted conversation kept its chat records");
         }
         let Some(chat) = self.switched_chat(&thread) else {
-            return ChatView::Native;
+            return if self.copies_member(message) {
+                ChatView::Drop
+            } else {
+                ChatView::Native
+            };
         };
         let method = message["method"].as_str().unwrap_or_default();
         let secondary = thread != chat;
@@ -119,6 +123,16 @@ impl Gateway {
             views.push(view);
         }
         ChatView::Chat(views)
+    }
+
+    fn copies_member(&self, message: &Value) -> bool {
+        let thread = &message["params"]["thread"];
+        message["method"] == "thread/started"
+            && thread["parentThreadId"].is_null()
+            && thread.pointer("/source/subAgent").is_none()
+            && thread["forkedFromId"]
+                .as_str()
+                .is_some_and(|source| self.switched_chat(source).is_some())
     }
 
     pub(in crate::gateway) async fn record_chat_views(

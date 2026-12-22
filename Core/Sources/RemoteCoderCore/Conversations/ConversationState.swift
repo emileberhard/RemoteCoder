@@ -6,7 +6,6 @@ struct ConversationState: Sendable {
     struct Item: Codable, Sendable, Equatable {
         var value: CodexAppServerV2.ThreadItem
         var position: Int64?
-        var placedAfter: Int64?
         var date: Date?
         var completedAtMs: Int64?
         var completed: Bool
@@ -20,7 +19,7 @@ struct ConversationState: Sendable {
         var hasStreamingPrefix = false
 
         private enum CodingKeys: String, CodingKey {
-            case value, position, placedAfter, date, completedAtMs, completed, detailed, isLocal, localMessage, activity
+            case value, position, date, completedAtMs, completed, detailed, isLocal, localMessage, activity
             case observedLive, encodedBytes, locallySteered
         }
 
@@ -321,7 +320,6 @@ struct ConversationState: Sendable {
     private(set) var windowStamp: UInt64 = 0
     private(set) var tokenUsage: TokenUsageRecord?
     private var hasVerifiedTail = false
-    private var followsChatOrder = false
     private var startedHistoryReads: UInt64 = 0
     private var appliedTailRead: UInt64 = 0
     private var startedQueueReads: UInt64 = 0
@@ -392,7 +390,6 @@ struct ConversationState: Sendable {
             turn.startedAt = turn.startedAt ?? saved.startedAt
             turn.completedAt = turn.completedAt ?? saved.completedAt
             turn.harnessSwitch = turn.harnessSwitch ?? saved.harnessSwitch
-            if turn.harnessSwitch != nil { followsChatOrder = true }
             if turns[id] == nil {
                 turn.terminal = saved.terminal; turn.terminalStatus = saved.terminalStatus; turn.isActive = live && saved.isActive
                 turn.terminalError = saved.terminalError; turn.completionObservedLive = saved.completionObservedLive
@@ -418,11 +415,7 @@ struct ConversationState: Sendable {
             turns.removeValue(forKey: id)
         }
         order.removeAll { turns[$0] == nil }
-        if followsChatOrder, let window {
-            let history = window.turns.map { resolvedTurnID($0.id) }.filter { turns[$0] != nil }
-            order = Self.mergeOrder(existing: order, observed: history)
-        }
-        orderTurnsByOrdinal()
+        placeTurns()
         revision = max(revision, checkpoint.revision) + 1
         persistenceRevision = max(persistenceRevision, checkpoint.durableRevision) + (mergesChanges ? 1 : 0)
     }
@@ -471,7 +464,7 @@ struct ConversationState: Sendable {
         let id = message.id.uuidString
         // The canonical content is what the agent receives; the local message keeps the display text.
         turn.items[id] = Item(value: .userMessage(id: id, content: input.parts, clientId: id),
-                              placedAfter: latestPosition, date: message.date, completed: false, detailed: true, isLocal: true,
+                              date: message.date, completed: false, detailed: true, isLocal: true,
                               localMessage: message)
         if !turn.order.contains(id) { turn.order.append(id) }
         turns[turnID] = turn
@@ -481,8 +474,6 @@ struct ConversationState: Sendable {
     mutating func submitToQueue(_ message: ChatMessage, input: ConversationInput) {
         submit(message, input: input)
         submissions[message.id]?.queue = Submission.Queue()
-        guard let turnID = submissions[message.id]?.turnID else { return }
-        turns[turnID]?.items[message.id.uuidString]?.placedAfter = nil
     }
 
     mutating func queued(_ messageID: UUID, submission: CodexAppServerV2.QueuedSubmission) {
@@ -596,7 +587,6 @@ struct ConversationState: Sendable {
         var turn = ensureTurn(turnID)
         if var item {
             item.localMessage = pending.message
-            item.placedAfter = nil
             turn.items[id] = item
             if !turn.order.contains(id) {
                 let index = oldTurnID == turnID ? (oldIndex ?? turn.order.count) : (pending.message.wasSteered ? turn.order.count : 0)
@@ -608,6 +598,7 @@ struct ConversationState: Sendable {
             turns.removeValue(forKey: oldTurnID)
             order.removeAll { $0 == oldTurnID }
         }
+        placeTurns()
         markPersistedChange()
     }
 
@@ -640,10 +631,6 @@ struct ConversationState: Sendable {
             submissions[messageID]?.deliveryError = reason
         }
         markPersistedChange()
-    }
-
-    private var latestPosition: Int64? {
-        turns.values.lazy.flatMap(\.items.values).compactMap(\.position).max()
     }
 
     mutating func submissionNotDispatched(_ messageID: UUID) {
@@ -722,13 +709,14 @@ struct ConversationState: Sendable {
         var turn = ensureTurn(turnID)
         turn.isActive = active
         turns[turnID] = turn
+        placeTurns()
         markPersistedChange()
     }
 
     private mutating func applyHeader(_ header: ConversationHeader, observed turns: [CodexAppServerV2.Turn]) {
-        if header.switching?.switched == true || turns.contains(where: { $0.rcSwitch != nil }) { followsChatOrder = true }
         recordTurnCompletion(at: header.lastTurnCompletedAt)
-        guard followsChatOrder || threadID?.hasPrefix("claude_") == false else { return }
+        let isSwitched = header.switching?.switched == true || turns.contains { $0.rcSwitch != nil }
+        guard isSwitched || threadID?.hasPrefix("claude_") == false else { return }
         recordTurnCompletion(at: turns.lazy.compactMap(\.completedAt).max())
     }
 
@@ -774,12 +762,9 @@ struct ConversationState: Sendable {
         let knownItemCount = turn.order.count
         let observed = event.note.receivedAt ?? .now
         switch event.note.server {
-        case .turnStarted(_, let harnessSwitch):
-            turn.startedAt = turn.startedAt ?? observed
-            if let harnessSwitch {
-                turn.harnessSwitch = harnessSwitch
-                followsChatOrder = true
-            }
+        case .turnStarted(_, let startedAt, let harnessSwitch):
+            turn.startedAt = startedAt ?? turn.startedAt ?? observed
+            if let harnessSwitch { turn.harnessSwitch = harnessSwitch }
             if turn.terminalStatus != .completed && turn.terminalStatus != .failed, !replay || !turn.terminal {
                 turn.isActive = true; turn.terminal = false; turn.terminalStatus = nil; turn.terminalError = nil
                 turn.completionObservedLive = nil; turn.completedAt = nil
@@ -790,6 +775,7 @@ struct ConversationState: Sendable {
             turn.terminalStatus = completion.status
             turn.terminalError = completion.errorMessage
             turn.completionObservedLive = true
+            turn.startedAt = completion.startedAt ?? turn.startedAt
             turn.completedAt = turn.completedAt ?? observed
             recordTurnCompletion(at: completion.completedAt)
         case .itemStarted(let itemEvent), .itemCompleted(let itemEvent):
@@ -939,7 +925,7 @@ struct ConversationState: Sendable {
             }
         }
         if changed {
-            orderTurnsByOrdinal()
+            placeTurns()
             markPersistedChange()
         }
         return changed
@@ -984,20 +970,11 @@ struct ConversationState: Sendable {
             let owner = observed.entries.first { owners[$0.item.id] != nil }.flatMap { owners[$0.item.id] }
             return (observed.id, owner ?? resolved)
         }, uniquingKeysWith: { _, last in last })
-        // An alias carries no position of its own when the turn it names was also
-        // observed directly; letting the first occurrence win moved a live turn
-        // ahead of the turns before it.
-        let direct = Set(window.turns.map { resolvedTurnID($0.id) })
-        let observedOrder = window.turns.compactMap { observed -> String? in
-            let id = identities[observed.id] ?? observed.id
-            return id != resolvedTurnID(observed.id) && direct.contains(id) ? nil : id
-        }
-        order = Self.mergeOrder(existing: order, observed: observedOrder)
         for observed in window.turns {
             var turn = ensureTurn(identities[observed.id] ?? resolvedTurnID(observed.id))
             if let metadata = observed.metadata {
                 if let harnessSwitch = metadata.rcSwitch { turn.harnessSwitch = harnessSwitch }
-                turn.startedAt = turn.startedAt ?? metadata.startedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                turn.startedAt = metadata.startedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? turn.startedAt
                 turn.completedAt = turn.completedAt ?? metadata.completedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 if metadata.status != .inProgress {
                     turn.terminal = true; turn.terminalStatus = metadata.status; turn.terminalError = metadata.error?.message
@@ -1067,7 +1044,6 @@ struct ConversationState: Sendable {
             }
             turns.storeIfChanged(turn)
         }
-        order = Self.mergeOrder(existing: order, observed: history.turns.map { resolvedTurnID($0.id) })
         // Durable completion wins over listener prefixes when persistence is ahead.
         // Otherwise the listener prefix replaces the pre-ack local partial value.
         for (entry, isLive) in history.entries.map({ ($0, false) }) + checkpoint.liveItems.map({ ($0, true) }) {
@@ -1192,13 +1168,7 @@ struct ConversationState: Sendable {
     }
 
     private mutating func ensureTurn(_ id: String) -> Turn {
-        if !order.contains(id) {
-            let waiting = Self.isLocalTurnID(id) ? [] : Set(submissions.values.filter {
-                $0.queue != nil && $0.status != .failed && Self.isLocalTurnID($0.turnID)
-            }.map(\.turnID))
-            let slot = waiting.isEmpty ? order.endIndex : (order.lastIndex { !waiting.contains($0) }.map { $0 + 1 } ?? 0)
-            order.insert(id, at: slot)
-        }
+        if !order.contains(id) { order.append(id) }
         return turns[id] ?? Turn(id: id)
     }
 
@@ -1216,33 +1186,42 @@ struct ConversationState: Sendable {
         return result
     }
 
-    private mutating func orderTurnsByOrdinal() {
-        guard !followsChatOrder else { return }
-        var placed: [(id: String, placement: Placement)] = []
-        var following: [String?: [String]] = [:]
-        var latest: (id: String, placement: Placement)?
-        for id in order {
-            guard let placement = turns[id].flatMap(Self.placement) else {
-                following[latest?.id, default: []].append(id)
-                continue
-            }
-            placed.append((id, placement))
-            if latest.map({ placement >= $0.placement }) ?? true { latest = (id, placement) }
+    private mutating func placeTurns() {
+        var covered: [String: Date] = [:]
+        var placed: [(id: String, start: Date)] = []
+        var latest = Date.distantPast
+        for observed in window?.turns ?? [] {
+            let id = resolvedTurnID(observed.id)
+            guard covered[id] == nil, let turn = turns[id] else { continue }
+            latest = max(latest, Self.recordedStart(of: turn) ?? latest)
+            covered[id] = latest
+            placed.append((id, latest))
         }
-        let ordered = (following[nil] ?? []) + placed.sorted { $0.placement < $1.placement }
-            .flatMap { [$0.id] + (following[$0.id] ?? []) }
+        let waiting = Set(submissions.values.filter {
+            $0.queue != nil && $0.status != .failed && Self.isLocalTurnID($0.turnID)
+        }.map(\.turnID))
+        var previous = Date.distantPast
+        for id in order where !waiting.contains(id) {
+            previous = covered[id] ?? Self.start(of: turns[id], following: previous)
+            if covered[id] == nil { placed.append((id, previous)) }
+        }
+        let ordered = placed.sorted { $0.start < $1.start }.map(\.id) + order.filter(waiting.contains)
         if ordered != order { order = ordered }
     }
 
-    private typealias Placement = (ordinal: Int64, follows: Int)
+    private static func recordedStart(of turn: Turn) -> Date? {
+        turn.startedAt ?? turn.items.values.lazy.filter { !$0.isLocal && $0.localMessage == nil }.compactMap(\.date).min()
+    }
 
-    private static func placement(of turn: Turn) -> Placement? {
-        if let ordinal = turn.items.values.lazy.compactMap(\.position).min() { return (ordinal, 0) }
-        return turn.items.values.lazy.compactMap(\.placedAfter).min().map { ($0, 1) }
+    private static func start(of turn: Turn?, following previous: Date) -> Date {
+        guard let turn else { return previous }
+        if let recorded = recordedStart(of: turn) { return recorded }
+        if turn.isActive { return .distantFuture }
+        return max(previous, turn.items.values.lazy.compactMap(\.date).min() ?? previous)
     }
 
     private mutating func trim() {
-        orderTurnsByOrdinal()
+        placeTurns()
         let pendingTurns = Set(submissions.values.map(\.turnID))
         var retained = Set(order.suffix(32))
         if let window, window.isLoaded {
@@ -1321,7 +1300,10 @@ struct ConversationState: Sendable {
 
     func visibleItems(in turn: Turn) -> [String] {
         guard let window, window.isLoaded else { return turn.order }
-        guard let observed = historyTurn(turn.id, in: window) else { return window.newer == nil ? turn.order : [] }
+        guard let observed = historyTurn(turn.id, in: window) else {
+            guard window.newer == nil else { return [] }
+            return follows(window, turn.id) ? turn.order : turn.order.filter { turn.items[$0]?.isLocal == true }
+        }
         let covered = Set(observed.entries.map(\.item.id))
         let latest = observed.entries.compactMap(\.startedAtOrdinal).max()
         let atTail = window.newer == nil && window.turns.last?.id == observed.id
@@ -1334,8 +1316,14 @@ struct ConversationState: Sendable {
     }
 
     func showsTurn(_ turn: Turn) -> Bool {
-        guard let window, window.isLoaded, window.newer != nil else { return true }
-        return historyTurn(turn.id, in: window) != nil
+        guard let window, window.isLoaded, historyTurn(turn.id, in: window) == nil else { return true }
+        return window.newer == nil && follows(window, turn.id)
+    }
+
+    private func follows(_ window: HistoryWindow, _ turnID: String) -> Bool {
+        guard let first = window.turns.first.flatMap({ order.firstIndex(of: resolvedTurnID($0.id)) }),
+              let index = order.firstIndex(of: turnID) else { return true }
+        return index > first
     }
 
     func editBase(ofTurn id: String) -> MessageEditBase? {

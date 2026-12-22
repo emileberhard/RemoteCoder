@@ -1,12 +1,11 @@
 import { forksAtTurnBoundaries } from "../../../workspace/conversation-header";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
 import { userMessageText } from "../../../workspace/user-message-text";
+import type { MessageEdit } from "../../../workspace/workspace";
 
-export type EditBase = Readonly<{ lastTurnId: string | null; text: string }>;
-
-export function editBases(conversation: Conversation): ReadonlyMap<string, EditBase> {
-  const bases = new Map<string, EditBase>();
-  if (!forksAtTurnBoundaries(conversation.header)) return bases;
+export function editBases(conversation: Conversation, forksItems: boolean): ReadonlyMap<string, MessageEdit> {
+  const bases = new Map<string, MessageEdit>();
+  if (!forksAtTurnBoundaries(conversation.header, forksItems)) return bases;
   const turns: Row[][] = [];
   for (const row of conversation.rows) {
     const last = turns.at(-1);
@@ -19,9 +18,10 @@ export function editBases(conversation: Conversation): ReadonlyMap<string, EditB
     const text = head && accepted(head) ? restorableText(head) : undefined;
     if (!head || text === undefined) return;
     const previous = turns[index - 1]?.[0]?.entry.turnId;
-    if (previous === undefined) bases.set(head.entry.item.id, { lastTurnId: null, text });
+    const turnId = head.entry.turnId;
+    if (previous === undefined) bases.set(head.entry.item.id, { turnId, lastTurnId: null, text });
     else if (conversation.turns.has(previous) && !previous.startsWith("submission-"))
-      bases.set(head.entry.item.id, { lastTurnId: previous, text });
+      bases.set(head.entry.item.id, { turnId, lastTurnId: previous, text });
   });
   return bases;
 }

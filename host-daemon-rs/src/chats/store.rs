@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
-    Chat, Disposition, Harness, InputMode, InputRecord, Member, MemberState, Selection,
+    Chat, Disposition, Fork, Harness, InputMode, InputRecord, Member, MemberState, Selection,
     TimelineTurn,
 };
 use crate::storage::private_state::ensure_private_directory;
@@ -69,6 +69,31 @@ pub(crate) enum SaveOutcome {
     Superseded(Chat),
     Conflict(Option<Chat>),
     RequestReused,
+}
+
+pub(crate) struct ForkRequest {
+    pub source: String,
+    pub id: String,
+    pub cwd: String,
+    pub selection: Selection,
+    pub target: Option<String>,
+    pub revision: Option<u64>,
+    pub members: Vec<ForkedMember>,
+    pub fork: Fork,
+}
+
+pub(crate) struct ForkedMember {
+    pub source: String,
+    pub native: String,
+    pub harness: Harness,
+    pub model_provider: Option<String>,
+    pub coverage: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Seen {
+    pub through: u64,
+    pub carrying: Vec<CarryingTurn>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -274,10 +299,8 @@ impl ChatStore {
                         [&member.chat],
                         |row| row.get(0),
                     )?;
-                    if count == 1 && tx.query_row(
-                        "SELECT count(DISTINCT chat) FROM members WHERE native<>chat", [], |row| row.get::<_, i64>(0)
-                    )? >= MAX_MIXED_CHATS {
-                        return Err(StoreCapacity("multi-member conversations").into());
+                    if count == 1 {
+                        admit_mixed(&tx)?;
                     }
                     if count >= MAX_MEMBERS_PER_CHAT {
                         return Err(StoreCapacity("conversation execution members").into());
@@ -309,6 +332,32 @@ impl ChatStore {
                 index.members.insert(member.native, member.chat);
             }
             Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn set_route(&self, chat: &str, route: Option<String>) -> Result<()> {
+        let chat = chat.to_owned();
+        self.run(move |db| {
+            let changed = db.execute(
+                "UPDATE chats SET selection=json_set(selection,'$.route',?2),updated_at=?3
+                 WHERE id=?1 AND selection IS NOT NULL",
+                params![chat, route, now()],
+            )?;
+            anyhow::ensure!(changed == 1, "the conversation has no saved selection");
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn routes(&self) -> Result<Vec<(String, Option<String>)>> {
+        self.run(|db| {
+            let mut statement = db.prepare(
+                "SELECT id,json_extract(selection,'$.route') FROM chats WHERE switched=1 AND selection IS NOT NULL",
+            )?;
+            Ok(statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
         })
         .await
     }
@@ -669,20 +718,22 @@ impl ChatStore {
         .await
     }
 
-    pub(crate) async fn newest_carrying_turns(
+    pub(crate) async fn seen(
         &self,
         chat: &str,
         native: &str,
-    ) -> Result<Vec<CarryingTurn>> {
+        through: Option<u64>,
+    ) -> Result<Seen> {
         let (chat, native) = (chat.to_owned(), native.to_owned());
         self.run(move |db| {
             let mut statement = db.prepare(
-                "SELECT t.position,t.member=?2,i.input,i.attempt,i.coverage<>'\"native\"' FROM timeline t
+                "SELECT t.position,t.member=?2,i.input,i.attempt,i.coverage<>'\"native\"',t.switch IS NOT NULL FROM timeline t
                  LEFT JOIN inputs i ON i.chat=t.chat AND i.turn=t.turn AND i.member=t.member
                    AND i.mode='start'
-                 WHERE t.chat=?1 ORDER BY t.position",
+                 WHERE t.chat=?1 AND (?3 IS NULL OR t.position<=?3) ORDER BY t.position",
             )?;
-            let mut rows = statement.query(params![chat, native])?;
+            let mut rows =
+                statement.query(params![chat, native, through.map(|value| value as i64)])?;
             let mut carrying: Vec<CarryingTurn> = Vec::new();
             let mut covered = 0;
             let mut missed = false;
@@ -692,25 +743,112 @@ impl ChatStore {
                     continue;
                 }
                 let input = row.get::<_, Option<String>>(2)?;
-                if let Some(input) = &input {
-                    if row.get::<_, Option<bool>>(4)? == Some(true) {
+                let started = input.is_some() || row.get::<_, bool>(5)?;
+                match input {
+                    Some(input) if row.get::<_, Option<bool>>(4)? == Some(true) => {
                         let attempt = u32::try_from(row.get::<_, i64>(3)?)
                             .context("stored attempt is invalid")?;
                         carrying.push(CarryingTurn {
-                            client_id: super::native_client_id(input, attempt),
+                            client_id: super::native_client_id(&input, attempt),
                             previous_position: covered,
                         });
-                    } else {
-                        carrying.clear();
                     }
+                    _ if started => carrying.clear(),
+                    _ => {}
                 }
-                if input.is_some() || !missed {
+                if started || !missed {
                     covered = row.get::<_, i64>(0)? as u64;
                     missed = false;
                 }
             }
             carrying.reverse();
-            Ok(carrying)
+            Ok(Seen {
+                through: covered,
+                carrying,
+            })
+        })
+        .await
+    }
+
+    pub(crate) async fn fork(&self, request: ForkRequest) -> Result<()> {
+        let index = Arc::clone(&self.index);
+        self.run(move |db| {
+            let ForkRequest { source, id, cwd, selection, target, revision, members, fork } =
+                request;
+            let position = fork.position as i64;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if members.iter().any(|member| member.native != id) {
+                admit_mixed(&tx)?;
+            }
+            let accepted: i64 = tx.query_row(
+                "SELECT coalesce(max(json_extract(switch,'$.revision')),0) FROM timeline WHERE chat=? AND position<=?",
+                params![source, position],
+                |row| row.get(0),
+            )?;
+            let revision = revision.map_or(accepted, |revision| revision as i64);
+            tx.execute(
+                "INSERT INTO chats(id,cwd,revision,selection,target,switched,position,accepted_revision,created_at,updated_at)
+                 VALUES(?,?,?,?,?,1,?,?,?,?)",
+                params![id, cwd, revision, serde_json::to_string(&selection)?, target, position, accepted, now(), now()],
+            )?;
+            tx.execute(
+                "INSERT INTO forks(chat,position,note,inside_turn) VALUES(?,?,?,?)",
+                params![id, position, fork.note, fork.inside_turn],
+            )?;
+            for member in &members {
+                tx.execute(
+                    "INSERT INTO members(native,chat,harness,model_provider,state,coverage,created_at) VALUES(?,?,?,?,?,?,?)",
+                    params![
+                        member.native,
+                        id,
+                        member.harness.as_str(),
+                        member.model_provider,
+                        MemberState::Resumable.as_str(),
+                        member.coverage as i64,
+                        now()
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO timeline(chat,position,member,turn,switch)
+                     SELECT ?1,position,?2,turn,switch FROM timeline WHERE chat=?3 AND member=?4 AND position<=?5",
+                    params![id, member.native, source, member.source, position],
+                )?;
+                tx.execute(
+                    "INSERT INTO access_overrides(native,chat,restore,at)
+                     SELECT ?1,?2,restore,at FROM access_overrides WHERE native=?3",
+                    params![member.native, id, member.source],
+                )?;
+            }
+            let away = diverged(&tx, &id)?;
+            tx.commit()?;
+            let mut index = index.write().expect("chat index poisoned");
+            if away {
+                index.diverged.insert(id.clone());
+            }
+            for member in members {
+                index.members.insert(member.native, id.clone());
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn forked(&self, chat: &str) -> Result<Option<Fork>> {
+        let chat = chat.to_owned();
+        self.run(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT position,note,inside_turn FROM forks WHERE chat=?",
+                    [&chat],
+                    |row| {
+                        Ok(Fork {
+                            position: row.get::<_, i64>(0)? as u64,
+                            note: row.get(1)?,
+                            inside_turn: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()?)
         })
         .await
     }
@@ -726,6 +864,7 @@ impl ChatStore {
                 "inputs",
                 "access_overrides",
                 "carried",
+                "forks",
             ] {
                 tx.execute(&format!("DELETE FROM {table} WHERE chat=?"), [&chat])?;
             }
@@ -782,7 +921,9 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS access_overrides(
            native TEXT PRIMARY KEY, chat TEXT NOT NULL, restore TEXT NOT NULL, at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS carried(
-           native TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);"
+           native TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS forks(
+           chat TEXT PRIMARY KEY, position INTEGER NOT NULL, note TEXT NOT NULL, inside_turn INTEGER NOT NULL);"
     ))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let has_coverage: bool = tx.query_row(
@@ -819,6 +960,18 @@ fn carry(db: &mut Connection, chat: &str, native: &str, text: &str, limit: i64) 
         tx.execute("UPDATE members SET coverage=0 WHERE native=?", [&native])?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn admit_mixed(db: &Connection) -> Result<()> {
+    let mixed: i64 = db.query_row(
+        "SELECT count(DISTINCT chat) FROM members WHERE native<>chat",
+        [],
+        |row| row.get(0),
+    )?;
+    if mixed >= MAX_MIXED_CHATS {
+        return Err(StoreCapacity("multi-member conversations").into());
+    }
     Ok(())
 }
 
@@ -893,8 +1046,10 @@ fn bind_turn(
         return Ok(None);
     };
     let revision = i64::try_from(revision)?;
-    let marker = json!({"revision":revision,"provider":selection.provider,"model":selection.model,
-        "coverage":claim.coverage.unwrap_or(super::Coverage::Unavailable)});
+    let marker = selection.marker(
+        revision,
+        claim.coverage.unwrap_or(super::Coverage::Unavailable),
+    )?;
     if accepted.is_none() {
         let fresh: bool = db.query_row(
             "SELECT accepted_revision<?2 FROM chats WHERE id=?1",
@@ -1489,18 +1644,19 @@ mod tests {
             store.update_input(&start).await.unwrap();
         }
         assert_eq!(
-            store.newest_carrying_turns("c", "c").await.unwrap(),
+            store.seen("c", "c", None).await.unwrap().carrying,
             [("t4", 3), ("t3#2", 2)].map(|(client_id, previous_position)| CarryingTurn {
                 client_id: client_id.into(),
                 previous_position,
             })
         );
-        assert!(
-            store
-                .newest_carrying_turns("c", "other")
-                .await
-                .unwrap()
-                .is_empty()
+        assert_eq!(store.seen("c", "c", Some(2)).await.unwrap().through, 2);
+        assert_eq!(
+            store.seen("c", "other", None).await.unwrap(),
+            Seen {
+                through: 0,
+                carrying: Vec::new()
+            }
         );
     }
 
@@ -1546,7 +1702,7 @@ mod tests {
         store.observe_turn("c", "c", "wake3").await.unwrap();
         assert_eq!(coverage().await, 6);
         assert_eq!(
-            store.newest_carrying_turns("c", "c").await.unwrap(),
+            store.seen("c", "c", None).await.unwrap().carrying,
             [CarryingTurn {
                 client_id: "i5".into(),
                 previous_position: 2,
@@ -1609,6 +1765,90 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fork_marks_only_a_model_its_kept_turns_did_not_use() {
+        let store = ChatStore::new(None);
+        store
+            .save_selection(save("c", "r1", 0, true))
+            .await
+            .unwrap();
+        let start = |chat: &str, input: &str, turn: &str, revision| InputRecord {
+            member: Some(chat.into()),
+            mode: Some(InputMode::Start),
+            turn_id: Some(turn.into()),
+            revision: Some(revision),
+            coverage: Some(super::super::Coverage::Complete),
+            selection: Some(selection(Harness::Claude, "opus")),
+            ..record(chat, input, Disposition::Accepted)
+        };
+        store
+            .update_input(&start("c", "i1", "t1", 1))
+            .await
+            .unwrap();
+        store
+            .update_input(&start("c", "i2", "t2", 1))
+            .await
+            .unwrap();
+        store
+            .save_selection(save("c", "r2", 1, true))
+            .await
+            .unwrap();
+        let fork = |source: &str, id: &str, position, revision| ForkRequest {
+            source: source.into(),
+            id: id.into(),
+            cwd: "/work".into(),
+            selection: selection(Harness::Claude, "opus"),
+            target: Some("claude:claude".into()),
+            revision,
+            members: vec![ForkedMember {
+                source: source.into(),
+                native: id.into(),
+                harness: Harness::Codex,
+                model_provider: Some("openai".into()),
+                coverage: position,
+            }],
+            fork: Fork {
+                position,
+                note: format!("a fork of {source}"),
+                inside_turn: false,
+            },
+        };
+        store.fork(fork("c", "older", 1, None)).await.unwrap();
+        store.fork(fork("c", "latest", 2, Some(2))).await.unwrap();
+        store.fork(fork("older", "again", 1, None)).await.unwrap();
+        store
+            .update_input(&start("c", "i3", "t3", 2))
+            .await
+            .unwrap();
+        store.fork(fork("c", "during", 2, Some(2))).await.unwrap();
+        store.forget("older").await.unwrap();
+        assert_eq!(store.forked("older").await.unwrap(), None);
+        for (chat, revision, kept, marked) in [
+            ("again", 1, 1, false),
+            ("latest", 2, 2, true),
+            ("during", 2, 2, true),
+        ] {
+            assert_eq!(store.chat(chat).await.unwrap().unwrap().revision, revision);
+            store
+                .update_input(&start(chat, "next", "t9", revision))
+                .await
+                .unwrap();
+            let rows = store.timeline(chat, None, None, 10, false).await.unwrap();
+            assert_eq!(rows.len(), kept + 1);
+            assert!(rows.iter().all(|row| row.member == chat));
+            assert!(rows[0].switch.is_some());
+            assert_eq!(rows[kept].switch.is_some(), marked, "{chat}");
+        }
+        assert_eq!(
+            store
+                .timeline("c", None, None, 10, false)
+                .await
+                .unwrap()
+                .len(),
+            3
         );
     }
 

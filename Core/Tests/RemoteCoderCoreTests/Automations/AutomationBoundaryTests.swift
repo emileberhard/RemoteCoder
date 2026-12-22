@@ -107,6 +107,19 @@ struct AutomationBoundaryTests {
         #expect(route.threadID == "claude_old")
     }
 
+    @Test func aRuleOnAnExistingChatHasNoModelOfItsOwn() {
+        var draft = AutomationDraft(definition: AutomationDefinition(fields: ["run": .object(["agent": .object([
+            "session_id": .string("chat-1"), "follow_chat": .bool(true), "prompt": .string("Work")])])]),
+            expectedRevision: 1)
+        #expect(draft.definition.followsChat)
+        draft.chooseChat("")
+        #expect(draft.definition.agent == ["prompt": .string("Work"), "provider": .string("codex")])
+        draft.set(.string("gpt-6"), at: ["run", "agent", "model"])
+        draft.chooseChat("chat-2")
+        #expect(draft.definition.followsChat)
+        #expect(draft.definition.agent == ["prompt": .string("Work"), "provider": .string("codex"), "session_id": .string("chat-2")])
+    }
+
     @Test func restoreCarriesSourceAndCurrentRevisionAndExplicitPausedChoice() {
         var draft = AutomationDraft.new()
         draft.set(.string("saved"), at: ["id"])

@@ -330,6 +330,14 @@ extension GatewayClient {
         return header
     }
 
+    func answeringSelection(threadID: String, turnID: String) async throws -> ConversationSwitchHeader.Selection? {
+        struct Request: Encodable { let threadId: String; let turnId: String }
+        struct Response: Decodable { let turnSelection: ConversationSwitchHeader.Selection? }
+        let response: Response = try await callDecodable(method: "conversation/resolve",
+            params: encodeToJSONValue(Request(threadId: threadID, turnId: turnID)), timeout: timeouts.request)
+        return response.turnSelection
+    }
+
     func saveConversationSelection(_ save: ConversationSelectionSave) async throws -> ConversationSelectionSaveResult {
         let result: ConversationSelectionSaveResult = try await callDecodable(method: "conversation/settings/update",
             params: encodeToJSONValue(save), timeout: .seconds(90))

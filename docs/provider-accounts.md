@@ -265,8 +265,10 @@ explicitly chooses automatic routing for that conversation. An override adds a
 marker in the drawer. The gateway checks the exact conversation before a write.
 Chats on host-configured inference providers use their host setting. A saved
 override can be cleared while the router is rebuilding its provider catalog.
-llm-router is the only durable owner. The gateway supplies its native Codex
-installation identity and projects Claude's exact conversation into the
+llm-router is the durable owner until the chat's settings first change. A
+[switched chat](model-switching.md#resolve-and-save) saves its override with its
+model choice, and the gateway applies it to the router before each start. The
+gateway supplies its native Codex installation identity and projects Claude's exact conversation into the
 runtime's authenticated request. Codex turns, prewarm and compaction use the
 native Responses thread identity. A fork and a separate Codex child inherit the
 default. Work inside a Claude runtime uses that conversation's route.

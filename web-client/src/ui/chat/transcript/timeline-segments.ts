@@ -23,6 +23,12 @@ export function isTimelineEvent(row: Row) {
   if (item.type === "hookPrompt") return item.fragments.some((fragment) => fragment.text.trim());
   return true;
 }
+export const segmentTurn = (segment: Segment) =>
+  segment.kind === "timeline"
+    ? segment.rows.at(-1)?.entry.turnId
+    : segment.kind === "photos"
+      ? segment.group.turnId
+      : segment.row.entry.turnId;
 export const photoGroupAnchor = (group: PhotoGroup) => `photos-${group.id}`;
 export function segmentAnchor(segments: readonly Segment[], itemId: string) {
   for (const segment of segments)
@@ -145,10 +151,19 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
   if (turnActive && last?.kind === "timeline") last.live = true;
   else if (turnActive) segments.push({ kind: "timeline", rows: [], live: true });
   flushSteers();
+  const turnEnds = new Map(
+    segments.flatMap((segment, index) => {
+      const turnId = isUserRow(segment) ? undefined : segmentTurn(segment);
+      return turnId ? [[turnId, index] as const] : [];
+    }),
+  );
   segments.forEach((segment, index) => {
     const next = segments[index + 1];
     if (segment.kind === "row" && segment.row.entry.item.type === "agentMessage")
-      segment.reply = !next || (next.kind === "row" && next.row.entry.item.type === "userMessage");
+      segment.reply = (!next || isUserRow(next)) && turnEnds.get(segment.row.entry.turnId) === index;
   });
   return segments;
 }
+
+const isUserRow = (segment: Segment) =>
+  segment.kind === "row" && segment.row.entry.item.type === "userMessage";

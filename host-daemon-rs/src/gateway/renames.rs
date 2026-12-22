@@ -53,7 +53,7 @@ pub(super) enum RenameFailure {
 }
 
 impl RenameFailure {
-    fn into_error(self) -> RpcError {
+    pub(super) fn into_error(self) -> RpcError {
         match self {
             Self::Definite(error) | Self::Unknown(error) => error,
         }
@@ -660,7 +660,10 @@ impl Gateway {
         Ok(Some(response))
     }
 
-    async fn write_thread_name(&self, params: &Value) -> std::result::Result<Value, RenameFailure> {
+    pub(super) async fn write_thread_name(
+        &self,
+        params: &Value,
+    ) -> std::result::Result<Value, RenameFailure> {
         let thread = params["threadId"].as_str().unwrap_or_default();
         match ConversationProvider::for_thread(thread) {
             ConversationProvider::Claude => self.claude_thread_set_name(params).await,

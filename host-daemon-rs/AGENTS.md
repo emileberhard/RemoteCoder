@@ -3,8 +3,9 @@
 llm-router owns Claude and Codex conversation provider overrides. The gateway
 validates each write, scopes Codex settings to its native installation and
 projects the Claude thread into the authenticated runtime request. Antigravity
-owns Gemini route overrides in its thread store. Keep one durable copy and
-preserve the exact identity across compaction and recovery.
+owns Gemini route overrides in its thread store. A switched chat's saved
+selection owns its override and is applied to those stores before each start.
+Preserve the exact identity across compaction and recovery.
 
 Maintainers: configured hosts, devices and private operational prerequisites live
 in the [private operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md).
@@ -632,7 +633,7 @@ Provider failures must leave any retained reading visibly stale.
   An omitted assignment selects direct search. Search and locate capabilities
   remain independent of routing. The method also returns the gateway process's
   `homeDirectory`, physical `hostname`, `automationsAuthority`, `speechAvailable`, `fleetLiveActivity`, `claudeQueue`,
-  `claudeItemFork`, `codexItemFork`, `conversationSearch`, `conversationSearchByMeaning` and `visualState` capabilities, and
+  `claudeItemFork`, `codexItemFork`, `antigravityItemFork`, `conversationSearch`, `conversationSearchByMeaning` and `visualState` capabilities, and
   `internalBattery` from the macOS power source list or Linux `power_supply` batteries
   outside scope `Device`; a failed read omits it. These are the
   authoritative inputs for client feature availability and physical-host routing.
@@ -1782,7 +1783,9 @@ Claude. The `RC_CLAUDE_*` settings are in
     best-effort `wakeReason` (`{kind, name}`, peer wakes only).
   - Dispatching during an agent-initiated turn folds in: the wake turn completes
     at the fold, and the dispatched turn takes over the stream and closes like
-    any dispatched turn.
+    any dispatched turn. A wake turn that has published no item becomes the
+    dispatched turn under its own id instead, so an empty turn is never
+    completed or announced.
   - A dispatched turn skips only a `result` that positively answers other
     work: an `origin.kind` other than `unclassified` (stdin input) or `human`,
     or a non-empty `user_message_uuids` without the dispatched input. Any
@@ -2336,7 +2339,7 @@ decision.
   set and serializes title publication so Gemini's title cannot overwrite it.
   Completion review uses provider history to maintain titles and done
   suggestions. Gemini supplies its own initial title.
-- **Native forks.** Side questions and whole-thread forks use `session/fork`.
+- **Native forks.** Side questions and forks from the latest turn use `session/fork`.
   During a turn they share its worker and keep their updates out of the parent
   transcript. Idle side workers reject permission requests and yield to turns.
   The per-thread `native-forks` sidecar owns ancestry and discarded sessions.
@@ -2345,6 +2348,12 @@ decision.
   before publishing history, never as a file copy: `agy` can still hold the
   fork's last writes in its write-ahead log. It returns the same envelope as
   `thread/resume`, with `forkedFromId` in the thread.
+  `agy` cannot cut a session, so `fork_through` at any earlier turn or item
+  copies only the stored history (`ThreadCopy.resumable` is false). Such a copy
+  is always a member of a switched chat with the `antigravity:history` model
+  provider, which no target matches, so its next turn starts a new session with
+  the whole chat. `host/info.antigravityItemFork` advertises both this and forks
+  of switched chats.
 - **Workspace and input.** The stored conversation directory is the process
   cwd and the ACP session cwd. Inputs include composed application text,
   attachment and visual-context text, inline images and application context.
@@ -2576,7 +2585,7 @@ gateway side keeps these invariants:
 - **Routing.** `chat_scope` classifies every method for switched chats; an
   unclassified method addressed to one returns `upgradeRequired`. Public-scope
   methods (metadata, voice starts) pass through only on the public ID.
-  `thread/fork`, `thread/compact/start` and change review pass through only
+  `thread/compact/start` and change review pass through only
   while the chat is bound to its origin: no secondary member and a target equal
   to the origin, because they read or change only the origin's native thread;
   the header advertises them only then. An unclassified method that names a
@@ -2584,6 +2593,14 @@ gateway side keeps these invariants:
   `calls/request` and the question methods resolve aliases themselves. Exact
   turn actions use the indexed member, then the member whose running turn
   matches, then the origin, whose turns before the switch are not indexed.
+- **Forks.** `gateway/chats/fork.rs` owns `thread/fork` for switched chats and for
+  a Gemini chat with a boundary; the contract is in `docs/model-switching.md`,
+  *Fork*. It resolves every Claude cut before any copy exists, then copies Codex
+  and Gemini members together and Claude last, because a Claude transcript cannot
+  be deleted. A member's coverage in the fork is what it had seen by the fork
+  point, never its current coverage; a Gemini copy starts at zero because its
+  carried text stays behind. `chat_view` drops the native `thread/started` of a
+  member copy, and the fork announces itself once.
 - **Admission.** `submit_input` is the single owner for new work: interactive
   sends, automations, agent deliveries, the chat queue and voice. It
   serializes per chat, resolves duplicates by producer and input ID before

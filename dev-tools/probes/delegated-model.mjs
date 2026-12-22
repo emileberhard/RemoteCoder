@@ -36,7 +36,7 @@ export function startModel(observeInput) {
             const path = new URL(request.url).pathname;
             if (request.method === "GET" && path.endsWith("/models")) {
                 return Response.json({ data: [{ id: probeModel, capabilities: { endpoints: ["/v1/responses"],
-                    streaming: true, tool_calls: true, prompt_tokens: 128000, reasoning_efforts: ["medium"],
+                    streaming: true, tool_calls: true, prompt_tokens: 128000, reasoning_efforts: ["medium", "high"],
                     input_modalities: ["text"] } }] });
             }
             if (request.method !== "POST" || !path.endsWith("/responses")) {

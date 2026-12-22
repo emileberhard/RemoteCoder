@@ -200,6 +200,12 @@ class DeviceResolutionTests(unittest.TestCase):
                     perf_harness.Device.resolve(selector)
             run.assert_not_called()
 
+    def test_a_build_needs_no_attached_device(self) -> None:
+        args = SimpleNamespace(command="build", device="phone-udid", disable=None, compilation="singlefile")
+        with patch("maintainer_config.load", return_value={"testDeviceUDIDs": ["phone-udid"]}), patch.object(perf_harness, "run") as run:
+            self.assertEqual(perf_harness.target(args).udid, "phone-udid")
+            run.assert_not_called()
+
     def test_missing_or_invalid_test_device_configuration_fails_before_device_work(self) -> None:
         for value in [None, [], "phone-udid", [None], [""]]:
             config = {} if value is None else {"testDeviceUDIDs": value}

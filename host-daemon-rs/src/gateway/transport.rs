@@ -1385,12 +1385,13 @@ impl Gateway {
                                 .as_ref()
                                 .and_then(|r| r.thread_id.as_deref())
                                 .and_then(|thread| self.agent_conversation(thread).ok())
-                                && !self
+                                && self
                                     .jobs
                                     .store()
                                     .await?
-                                    .has_thread_metadata(conversation)
+                                    .parent_tags(vec![conversation])
                                     .await?
+                                    .is_empty()
                             {
                                 return Ok(false);
                             }

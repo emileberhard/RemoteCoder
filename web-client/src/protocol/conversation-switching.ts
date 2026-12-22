@@ -10,7 +10,8 @@ export type SwitchAction =
   | "compact"
   | "voice"
   | "rename"
-  | "changes";
+  | "changes"
+  | "route";
 const switchActions: ReadonlySet<string> = new Set<SwitchAction>([
   "switch",
   "start",
@@ -22,12 +23,12 @@ const switchActions: ReadonlySet<string> = new Set<SwitchAction>([
   "voice",
   "rename",
   "changes",
+  "route",
 ]);
 export type SwitchSelection = Readonly<{
   provider: Provider;
   model: string;
   effort: string | null;
-  route: string | null;
   serviceTier: string | null;
   summary: string | null;
 }>;
@@ -81,10 +82,34 @@ export function switchSelection(value: unknown): SwitchSelection {
     provider: provider(record.provider),
     model: identifier(record.model),
     effort: optionalString(record.effort),
-    route: optionalString(record.route),
     serviceTier: optionalString(record.serviceTier),
     summary: optionalString(record.summary),
   };
+}
+
+export function chosenSelection(
+  current: SwitchSelection,
+  choice: Readonly<{ provider: Provider; id: string }>,
+  effort: string,
+  serviceTier: string | null | undefined,
+): SwitchSelection {
+  return {
+    provider: choice.provider,
+    model: choice.id,
+    effort: effort || null,
+    serviceTier: serviceTier === undefined ? current.serviceTier : serviceTier,
+    summary: choice.provider === current.provider ? current.summary : null,
+  };
+}
+
+export function sameSelection(left: SwitchSelection, right: SwitchSelection): boolean {
+  return (
+    left.provider === right.provider &&
+    left.model === right.model &&
+    left.effort === right.effort &&
+    left.serviceTier === right.serviceTier &&
+    left.summary === right.summary
+  );
 }
 
 export function switchHeader(value: unknown): SwitchHeader {

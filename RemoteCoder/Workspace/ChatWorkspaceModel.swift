@@ -451,8 +451,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     private func install(_ model: ChatTargetModel) {
         model.agentHosts = { [weak self] in self?.conversationAgentHosts ?? [] }
         model.agentCoverage = { [weak self] in self?.agentCoverage ?? [] }
-        model.linkedAutomations = { [weak self, hostID = model.hostID] threadID in
-            self?.linkedAutomations(hostID: hostID, threadID: threadID)
+        model.linkedAutomationCount = { [weak self, hostID = model.hostID] threadID in
+            self?.linkedAutomationCount(hostID: hostID, threadID: threadID) ?? 0
         }
         model.availability.requestsPeerView = { [weak self] in self?.refreshPeerView() }
         for window in windows { installScreen(of: model, in: window) }
@@ -1514,13 +1514,17 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         let span = PerfBuild.span("switch.request"); defer { span.end() }
         let isShowing = isShowingConversation(at: address, on: targetWindow.selectedScreen)
         if (!isShowing || opening != nil || draft != nil), refusesSwitchWhileDictating(in: targetWindow) { return .refusedWhileDictating }
-        commitSwitch(in: targetWindow, requiredAttachment: window?.attachmentGeneration) { [weak targetWindow] workspace in
+        commitSwitch(to: address, in: targetWindow, requiredAttachment: window?.attachmentGeneration) { [weak targetWindow] workspace in
             guard let targetWindow else { return }
             guard !workspace.refusesSwitchWhileDictating(in: targetWindow)
                 || (opening == nil && draft == nil && workspace.isShowingConversation(at: address, on: targetWindow.selectedScreen)) else { return }
             workspace.selectConversation(at: address, opening: opening, in: targetWindow, draft: draft)
         }
         return isShowing ? .unchanged : .changed
+    }
+
+    func startNewConversation(on screen: ChatScreenModel, in window: ChatWindowModel) {
+        commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { _ in screen.startNewConversation() }
     }
 
     func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel,
@@ -1534,7 +1538,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         return .changed
     }
 
-    private func commitSwitch(in window: ChatWindowModel, requiredAttachment: UUID? = nil,
+    private func commitSwitch(to address: ConversationAddress? = nil, in window: ChatWindowModel, requiredAttachment: UUID? = nil,
                               _ commit: @escaping @MainActor (ChatWorkspaceModel) -> Void) {
         supersedePendingNavigation()
         let generation = navigationGeneration
@@ -1542,11 +1546,13 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             guard let self, let window, navigationIsCurrent(generation),
                   attachmentIsCurrent(requiredAttachment, for: window) else { return }
             #if os(iOS)
-            let leaving = window.selectedScreen?.transcriptIdentity
-            window.crossfade.leave()
-            defer { if window.selectedScreen?.transcriptIdentity == leaving { window.crossfade.stay() } }
+            let leaving = window.selectedScreen?.transcriptReadingPosition
+            window.crossfade.leave(for: address.flatMap { address in
+                window.screen(for: address.target)?.showablePresentation(threadID: address.threadID)
+                    .map { TranscriptCrossfade.Destination(conversation: address, items: $0.items) }
+            })
+            defer { if window.selectedScreen?.transcriptReadingPosition === leaving { window.crossfade.stay() } }
             #endif
-            window.drawer.handOffMotion()
             let span = PerfBuild.span("switch.commit"); defer { span.end() }
             conversationSwitch = nil
             commit(self)

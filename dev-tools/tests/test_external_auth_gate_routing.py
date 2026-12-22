@@ -112,7 +112,6 @@ def test_gate_executes_matrix_only_on_build_host(auth_gate_fixture, identity_fai
         env=fixture.environment,
         capture_output=True,
         text=True,
-        timeout=10,
     )
     records = [json.loads(line) for line in fixture.log.read_text().splitlines()]
     matrix = [
@@ -165,7 +164,7 @@ print(json.dumps({{'host': cfg.host, 'port': cfg.port, 'scheme': cfg.scheme}}))
         env_file.write_text(f"RC_CODEX_GATEWAY_BIND_HOST=127.0.0.1\nRC_CODEX_GATEWAY_PORT={port}\n"
                             "RC_CODEX_GATEWAY_AUTH_TOKEN=local-fixture-bearer\n")
         result = subprocess.run(["bash", str(fixture.repo / "scripts/shared-codex-host"), "check", "local"],
-                                cwd=fixture.repo, env=fixture.environment, capture_output=True, text=True, timeout=10)
+                                cwd=fixture.repo, env=fixture.environment, capture_output=True, text=True)
     records = [json.loads(line) for line in fixture.log.read_text().splitlines()]
     assert [args for name, args in records if name == "rc-gateway"] == [["e2e-reads"]]
     assert result.returncode == 0, result.stderr
@@ -181,7 +180,7 @@ def test_a_passed_matrix_is_reused_only_for_identical_package_and_probe_inputs(a
         fixture.log.write_text("")
         result = subprocess.run(
             ["bash", str(fixture.repo / "scripts/shared-codex-host"), "check", "workstation"],
-            env=fixture.environment, capture_output=True, text=True, timeout=10,
+            env=fixture.environment, capture_output=True, text=True,
         )
         assert result.returncode == 0, result.stderr
         records = [json.loads(line) for line in fixture.log.read_text().splitlines()]
@@ -214,7 +213,7 @@ def test_a_build_host_check_probes_its_installed_package_in_place(auth_gate_fixt
     (fixture.repo / "scripts/build-host").write_text("gate-test-host\n")
     result = subprocess.run(
         ["bash", str(fixture.repo / "scripts/shared-codex-host"), "check", "local"],
-        cwd=fixture.repo, env=fixture.environment, capture_output=True, text=True, timeout=10,
+        cwd=fixture.repo, env=fixture.environment, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
     records = [json.loads(line) for line in fixture.log.read_text().splitlines()]

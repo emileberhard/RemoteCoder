@@ -307,6 +307,18 @@ fn sessions_evidence_survives_append_rewrite_and_exact_paging() {
 }
 
 #[test]
+fn sessions_name_the_model_of_a_codex_turn_by_the_turn_alone() {
+    let f = fixture();
+    scan(&f);
+    let model = |turn| query::codex_turn_selection(&f.store.reader().unwrap(), "fixture", turn);
+    assert_eq!(
+        model("turn-1").unwrap(),
+        Some(("fixture-model".into(), Some("high".into())))
+    );
+    assert_eq!(model("turn-2").unwrap(), None);
+}
+
+#[test]
 fn sessions_feed_records_only_evidence_and_keeps_its_newest_rows() {
     let f = fixture();
     scan(&f);

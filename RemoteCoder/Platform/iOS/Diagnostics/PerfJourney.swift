@@ -64,7 +64,7 @@ final class PerfJourneyRun {
                 }
             }
             trace?.stop()
-            print("PERF-DONE")
+            print("PERF-DONE footprintMB=\(ProcessMetrics.megabytes(ProcessMetrics.footprint()) ?? 0)")
         } catch { print("PERF-FAILED \(error)") }
         fflush(stdout)
         try? await Task.sleep(for: .seconds(journey.lingerSeconds ?? 0))

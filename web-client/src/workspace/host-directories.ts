@@ -1,5 +1,5 @@
 import { type Rpc, RpcError } from "../gateway";
-import { array, object, string } from "../protocol/boundary";
+import { array, object, type Provider, string } from "../protocol/boundary";
 import { failure, type Load } from "./load-state";
 
 export type DirectoryListing = { path: string; childNames: readonly string[] };
@@ -34,7 +34,7 @@ export class HostDirectories {
   private homeState: Load<string> = { status: "unread" };
   private queuesClaude?: boolean;
   private storesVisualState?: boolean;
-  private forksItems?: Readonly<{ codex: boolean; claude: boolean }>;
+  private forksItems?: Readonly<Record<Provider, boolean>>;
   private syncState: Load<DirectoryFavorites> = { status: "unread" };
   private persistenceError?: string;
   private readonly storageKey: string;
@@ -252,7 +252,11 @@ export class HostDirectories {
         const path = absolutePath(result.homeDirectory);
         this.queuesClaude = result.claudeQueue === true;
         this.storesVisualState = result.visualState === true;
-        this.forksItems = { codex: result.codexItemFork === true, claude: result.claudeItemFork === true };
+        this.forksItems = {
+          codex: result.codexItemFork === true,
+          claude: result.claudeItemFork === true,
+          antigravity: result.antigravityItemFork === true,
+        };
         this.homeState = { status: "ready", value: path };
         this.publish();
         return path;

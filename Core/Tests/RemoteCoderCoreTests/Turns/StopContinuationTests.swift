@@ -622,7 +622,7 @@ actor StopSocket {
                     waiter.2.finish()
                 }
                 switch request.method {
-                case "turn/interrupt", "turn/steer", "conversation/input/submit": break
+                case "turn/interrupt", "turn/steer", "conversation/input/submit", "conversation/settings/update": break
                 case "daemon/activeTurns":
                     try await reply(request, result: .object([
                         "epoch": .string("fixture"), "revision": .number(1), "activeTurns": .array([]),

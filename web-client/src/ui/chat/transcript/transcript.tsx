@@ -43,8 +43,8 @@ import {
   type PhotoGroup,
   type PlacedVisual,
   photoGroupAnchor,
-  type Segment,
   segmentAnchor,
+  segmentTurn,
   timelineSegments,
 } from "./timeline-segments";
 import { transcriptMatches } from "./transcript-find";
@@ -373,8 +373,9 @@ export function Transcript({
   const questions = conversation.questions;
   const marks = workspace.conversationMarks(conversation.address)?.marks;
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
-  const forks = forksAtTurnBoundaries(conversation.header);
-  const edits = editBases(conversation);
+  const forksItems = workspace.supportsItemForks(conversation.address);
+  const forks = forksAtTurnBoundaries(conversation.header, forksItems);
+  const edits = editBases(conversation, forksItems);
   const renderRow = (
     row: Row,
     reply = false,
@@ -426,7 +427,7 @@ export function Transcript({
           forkItem={
             !turnEnd &&
             forks &&
-            workspace.supportsItemForks(conversation.address) &&
+            forksItems &&
             row.entry.isComplete === true &&
             row.entry.item.type === "agentMessage" &&
             row.entry.item.delivery !== "async" &&
@@ -702,13 +703,6 @@ export function Transcript({
     </VisualViewerContext.Provider>
   );
 }
-
-const segmentTurn = (segment: Segment) =>
-  segment.kind === "timeline"
-    ? segment.rows.at(-1)?.entry.turnId
-    : segment.kind === "photos"
-      ? segment.group.turnId
-      : segment.row.entry.turnId;
 
 function TurnOutcomeRow({ outcome }: { outcome: TurnOutcome }) {
   return (

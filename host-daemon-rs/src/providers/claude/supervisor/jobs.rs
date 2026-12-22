@@ -15,6 +15,7 @@ use crate::providers::claude::conversation_index::job::{
 use crate::providers::claude::{
     ClaudeSelection, ClaudeTurnRequest, ClaudeUserInput, session_uuid_from_thread_id,
 };
+use crate::rpc::error::RpcCode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LaunchPolicy {
@@ -143,7 +144,7 @@ impl ClaudeSupervisor {
         inherit_selection: bool,
         input_id: &str,
         coordination_socket: &Path,
-    ) -> Result<ExecutionBinding> {
+    ) -> Result<Option<ExecutionBinding>> {
         self.validate_job_conversation(conversation)?;
         let ExecutionSettings::Claude {
             model,
@@ -206,7 +207,7 @@ impl ClaudeSupervisor {
                 live && !matches!(evidence.phase, JobPhase::Finished { .. }),
                 "Claude job already has an execution binding; inspect its exact evidence instead of dispatching again"
             );
-            return Ok(bound);
+            return Ok(Some(bound));
         }
         let first_turn = self
             .session_history(&spec.cwd.to_string_lossy(), &session_uuid)
@@ -268,23 +269,43 @@ impl ClaudeSupervisor {
             selection,
             cwd: spec.cwd.to_string_lossy().into_owned(),
         };
-        self.start_turn_with_policy(
-            request,
-            TurnOrigin::Dispatched,
-            LaunchPolicy::Job {
-                handle: handle.clone(),
-                scope: spec.tool_scope.clone(),
-                coordination_socket: coordination_socket.to_owned(),
-            },
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.message))?;
+        if let Err(error) = self
+            .start_turn_with_policy(
+                request,
+                TurnOrigin::Dispatched,
+                LaunchPolicy::Job {
+                    handle: handle.clone(),
+                    scope: spec.tool_scope.clone(),
+                    coordination_socket: coordination_socket.to_owned(),
+                },
+            )
+            .await
+        {
+            ensure!(error.code == RpcCode::InvalidParams, error.message);
+            self.conversation_index
+                .update_job(&conversation.thread_id, &handle, move |saved| {
+                    ensure!(
+                        matches!(saved.phase, JobPhase::Prepared) && saved.owner.is_none(),
+                        error.message
+                    );
+                    saved.phase = JobPhase::Finished {
+                        outcome: JobOutcome::Failed {
+                            reason: error.message,
+                        },
+                    };
+                    Ok(())
+                })
+                .await?;
+            return Ok(None);
+        }
         let evidence = self
             .conversation_index
             .job(&conversation.thread_id, &handle)
             .await?
             .context("Claude job evidence disappeared")?;
-        binding(&evidence).context("Claude job has no exact turn binding after dispatch")
+        binding(&evidence)
+            .context("Claude job has no exact turn binding after dispatch")
+            .map(Some)
     }
 
     pub(crate) async fn inspect_job(

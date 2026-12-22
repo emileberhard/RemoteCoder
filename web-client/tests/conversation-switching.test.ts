@@ -7,6 +7,7 @@ import {
   switchHeader,
   turnSwitch,
 } from "../src/protocol/conversation-switching";
+import { chooseChat } from "../src/ui/automations/automation-editor-fields";
 import {
   conversationHeader,
   forksAtTurnBoundaries,
@@ -14,11 +15,7 @@ import {
   subscribesToGatewayContent,
 } from "../src/workspace/conversation-header";
 import type { HostState } from "../src/workspace/host-services";
-import {
-  automationChat,
-  followChatRequest,
-  LinkedAutomationIndex,
-} from "../src/workspace/linked-automations";
+import { automationChat, LinkedAutomationIndex } from "../src/workspace/linked-automations";
 import { activity, cleanupWorkspaces, deferred, header, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
@@ -93,7 +90,7 @@ test("the thread's rcConversation owns provider, model, effort and observation",
   expect(thread.reasoningEffort).toBe("high");
   expect(replaysFromGatewayHistory(thread)).toBe(true);
   expect(subscribesToGatewayContent(thread)).toBe(true);
-  expect(forksAtTurnBoundaries(thread)).toBe(false);
+  expect(forksAtTurnBoundaries(thread, true)).toBe(false);
 });
 
 test("a thread without rcConversation keeps the provider it was read with", () => {
@@ -160,7 +157,7 @@ for (const [disposition, reason, expected] of [
   ],
   [
     "blocked",
-    "legacySelectionIncompatible: the conversation no longer runs the rule's original harness",
+    "cwdMismatch: the conversation runs in another folder",
     { kind: "notSent", reason: "The gateway didn't send this message." },
   ],
   ["notStarted", '{"code":-32603}', { kind: "notSent", reason: "The gateway didn't send this message." }],
@@ -211,65 +208,37 @@ test("a header carries the gateway's hold explanation and tolerates a malformed 
   expect(malformed.selection.provider).toBe("claude");
 });
 
-test("a group adoption sends the whole envelope keyed by its primary rule", () => {
-  expect(
-    followChatRequest(
-      switchHeader({ ...wire, revision: 9 }),
-      "builder",
-      [
-        { id: "nightly", revision: 3 },
-        { id: "weekly", revision: 7 },
-      ],
-      "adopt-1",
-    ),
-  ).toEqual({
-    id: "nightly",
-    expectedRevision: 3,
-    requestId: "adopt-1",
-    data: {
-      follow_chat: {
-        thread_id: "codex-thread",
-        gateway_host: "builder",
-        revision: 9,
-        rules: { nightly: 3, weekly: 7 },
-      },
-    },
-  });
-  expect(() => followChatRequest(switchHeader(wire), "builder", [], "adopt-2")).toThrow();
-});
-
-test("every linked automation that does not follow the chat can adopt it, and only overrides keep their own model", () => {
+test("the composer counts the automations bound to its chat", () => {
   const address = { hostId: "mini", threadId: "codex-thread" };
-  const chat = (follows: boolean, overrides: boolean) => ({
-    gatewayHost: "builder",
-    threadId: "codex-thread",
-    followsChat: follows,
-    overridesChat: overrides,
-  });
   const index = new LinkedAutomationIndex();
   index.record({ hostId: "mini" }, [
-    { id: "follower", revision: 1, chat: chat(true, false), address },
-    { id: "override", revision: 2, chat: chat(false, true), address },
-    { id: "legacy", revision: 3, chat: chat(false, false), address },
-    { id: "elsewhere", revision: 4, chat: chat(false, true), address: { hostId: "mini", threadId: "other" } },
+    { id: "nightly", address },
+    { id: "weekly", address },
+    { id: "elsewhere", address: { hostId: "mini", threadId: "other" } },
   ]);
-  const linked = index.linked(address);
-  expect(linked?.adoptable.map((rule) => rule.id)).toEqual(["override", "legacy"]);
-  expect(linked?.summary).toBe("1 automation follows this chat · 1 keeps its own model · 1 attached");
-  index.followed(["override", "legacy"]);
-  expect(index.linked(address)?.summary).toBe("3 automations follow this chat");
+  index.record({ hostId: "mini" }, [{ id: "nightly", address }]);
+  expect(index.count(address)).toBe(2);
+  index.record({ hostId: "builder" }, []);
+  expect(index.count(address)).toBe(0);
 });
 
-test("an automation's chat link reads follow and override flags", () => {
-  expect(
-    automationChat({
-      gateway_host: "builder",
-      thread_id: "codex-thread",
-      follow_chat: false,
-      override: true,
-    }),
-  ).toEqual({ gatewayHost: "builder", threadId: "codex-thread", followsChat: false, overridesChat: true });
+test("an automation's chat link reads its host and thread", () => {
+  expect(automationChat({ gateway_host: "builder", thread_id: "codex-thread", follow_chat: true })).toEqual({
+    gatewayHost: "builder",
+    threadId: "codex-thread",
+  });
   expect(automationChat(undefined)).toBeUndefined();
+});
+
+test("a rule on an existing chat has no model of its own", () => {
+  const rule = { prompt: "Work", provider: "codex" };
+  expect(chooseChat({ ...rule, model: "gpt-6", effort: "high" }, "chat-2")).toEqual({
+    ...rule,
+    session_id: "chat-2",
+  });
+  expect(chooseChat({ prompt: "Work", session_id: "chat-1", follow_chat: true }, "")).toEqual({
+    prompt: "Work",
+  });
 });
 
 const codexSelection = {
@@ -338,7 +307,7 @@ test("picking another harness on a switched chat saves the revisioned selection 
   expect(saves[0]).toMatchObject({
     threadId: "claude_switched",
     expectedRevision: 4,
-    selection: { provider: "claude", model: "sonnet", route: null, serviceTier: null, summary: null },
+    selection: { provider: "claude", model: "sonnet", serviceTier: null, summary: null },
   });
   expect(typeof saves[0]?.requestId).toBe("string");
   expect(harness.calls.some((call) => call.method === "conversation/input/submit")).toBe(false);
@@ -580,6 +549,62 @@ test("a switched chat without fork, compaction or voice refuses them with one ex
   await expect(workspace.prepareVoiceConversation()).rejects.toThrow("Not available in this chat.");
   workspace.updateDraft({ text: "/compact" });
   await expect(workspace.send()).rejects.toThrow("Not available in this chat.");
+});
+
+test("editing in a switched chat forks with the model that answered, or the one picked before sending", async () => {
+  const forkSelection = { ...codexSelection, provider: "claude", model: "sonnet", effort: "high" };
+  const forked = {
+    ...switchedChat,
+    threadId: "forked",
+    revision: 1,
+    selection: forkSelection,
+    actions: [...switchedChat.actions, "fork"],
+  };
+  for (const [picked, expectedSave] of [
+    [false, undefined],
+    [true, { provider: "codex", model: "test-model" }],
+  ] as const) {
+    const saves: Record<string, unknown>[] = [];
+    const { workspace, harness } = await openSwitchedChat();
+    const previous = harness.handler;
+    harness.handler = (method, params) => {
+      if (method === "conversation/resolve" && params.turnId === "t2")
+        return { ...switchedChat, turnSelection: forkSelection };
+      if (method === "thread/fork") return { thread: { ...header("forked"), rcConversation: forked } };
+      if (method === "conversation/settings/update") {
+        saves.push(params);
+        return {
+          status: "saved",
+          conversation: { ...forked, revision: 2, selection: params.selection },
+        };
+      }
+      return previous?.(method, params);
+    };
+    await workspace.editAsFork(switchedAddress, { turnId: "t2", lastTurnId: "t1", text: "Try again" });
+    expect(workspace.draft).toMatchObject({
+      text: "Try again",
+      provider: "claude",
+      model: "sonnet",
+      effort: "high",
+      forkPoint: { threadId: "claude_switched", lastTurnId: "t1" },
+    });
+    if (picked)
+      await workspace.chooseModel(
+        workspace.choices().find((choice) => choice.provider === "codex" && choice.id === "test-model"),
+      );
+    await workspace.send();
+    expect(harness.calls.find((call) => call.method === "thread/fork")?.params).toMatchObject({
+      threadId: "claude_switched",
+      lastTurnId: "t1",
+    });
+    if (expectedSave)
+      expect(saves).toMatchObject([{ threadId: "forked", expectedRevision: 1, selection: expectedSave }]);
+    else expect(saves).toEqual([]);
+    expect(harness.calls.find((call) => call.method === "conversation/input/submit")?.params).toMatchObject({
+      threadId: "forked",
+      expectedRevision: picked ? 2 : 1,
+    });
+  }
 });
 
 test("a selection save that loses its connection is resent with the same request until it resolves", async () => {

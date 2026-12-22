@@ -5,6 +5,7 @@ import { antigravityModelPrefix } from "../protocol/agent-provider";
 import { type Address, addressKey, object, type Provider } from "../protocol/boundary";
 import {
   allowsSwitching,
+  chosenSelection,
   type SwitchHeader,
   type SwitchSelection,
   switchHeader,
@@ -436,7 +437,9 @@ export class ConversationSettingsSelection {
       : undefined;
     const route = threadRoute === undefined ? listedRoute : (threadRoute ?? undefined);
     const routed =
-      conversation !== undefined && (threadRoute !== undefined || listedRoute !== undefined || !!model);
+      conversation !== undefined &&
+      !allowsSwitching(conversation.header.switching) &&
+      (threadRoute !== undefined || listedRoute !== undefined || !!model);
     const families = this.claudeFamilies();
     const result: ModelChoice[] = catalog
       .filter((choice) => choice.visible)
@@ -479,7 +482,7 @@ export class ConversationSettingsSelection {
   }
   private conversationRoute(): string | null | undefined {
     const header = this.current().conversation?.header;
-    const route = header && threadModelRoute(header);
+    const route = header && !header.switching ? threadModelRoute(header) : undefined;
     return route === undefined ? undefined : route.kind === "external" ? route.id : null;
   }
   modelVisibilityChoices() {
@@ -737,19 +740,16 @@ export class ConversationSettingsSelection {
     sync.running = false;
   }
   private async saveSelection(conversation: Conversation, switching: SwitchHeader, update: PickerUpdate) {
-    const current = switching.selection;
     const params = {
       threadId: conversation.address.threadId,
       requestId: update.requestId,
       expectedRevision: switching.revision,
-      selection: {
-        provider: update.choice.provider,
-        model: update.settings.model,
-        effort: update.settings.effort || null,
-        route: update.choice.modelProvider ?? null,
-        serviceTier: update.serviceTier === undefined ? current.serviceTier : update.serviceTier,
-        summary: update.choice.provider === current.provider ? current.summary : null,
-      },
+      selection: chosenSelection(
+        switching.selection,
+        update.choice,
+        update.settings.effort,
+        update.serviceTier,
+      ),
     };
     let result: Record<string, unknown>;
     for (let attempt = 1; ; attempt++) {
@@ -788,7 +788,7 @@ export class ConversationSettingsSelection {
   }
 }
 
-function selectionSettings(selection: SwitchSelection): PickerSettings {
+export function selectionSettings(selection: SwitchSelection): PickerSettings {
   return {
     model: selection.model,
     provider: selection.provider,

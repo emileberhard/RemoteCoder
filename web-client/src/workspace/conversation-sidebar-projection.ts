@@ -378,9 +378,7 @@ export function projectConversationSidebar(
         isAutomation: marks?.threads[thread.id]?.purpose === "automation",
         inferenceProvider: host.providers && conversationRouteName(host.providers, thread),
         canChooseInferenceProvider:
-          host.providers !== undefined &&
-          !thread.switching?.switched &&
-          offersConversationRoute(host.providers, thread.id, thread.modelProvider),
+          host.providers !== undefined && offersConversationRoute(host.providers, thread),
         provider: thread.provider,
         desktopLink: codexDesktopLink(address, thread.switching?.switched === true),
         isSelected,

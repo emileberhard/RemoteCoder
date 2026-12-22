@@ -956,10 +956,8 @@ impl Inner {
             }
             let before = std::fs::metadata(self.job_path(&id))?.len();
             let mut job = self.job(&id)?.clone();
-            if job.admission_origin.is_some()
-                && let Some(target) = job.execution.conversation()
-            {
-                match self.retain_input(target, job.initial_input_id()) {
+            if job.admission_origin.is_some() {
+                match self.retain_input(job.initial_input_id()) {
                     Ok(bytes) => accounted += bytes,
                     Err(error) => {
                         tracing::warn!(%error,"cannot retain reclaimed prompt attribution")

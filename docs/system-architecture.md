@@ -240,8 +240,9 @@ render server draws, so it keeps moving while the main thread builds the next
 chat. The app computes the drawn position from the spring and the animation's
 committed start time instead of sampling it per frame. A slide reaches the
 render server with the app's next commit. `handOffMotion()` commits a slide
-that has not left yet, and work that would hold that commit, such as
-presenting another chat, calls it first. Neither a finger nor a slide runs a
+that has not left yet. Presenting another chat would hold that commit, so
+`TranscriptCrossfade.leave()` commits the slide together with the fade first.
+Neither a finger nor a slide runs a
 SwiftUI update.
 Rest and drag offsets are rounded to whole device pixels. The sidebar's width is
 fractional (76 % of the screen, clamped), and a sub-pixel offset changes how
@@ -786,11 +787,16 @@ inside the note are escaped. Live translation, plain and `queued_command` replay
 headers/previews and exact-delivery evidence remove this envelope; conversation
 review, title generation and voice context consume those cleaned user items.
 
-A Gemini whole-conversation fork snapshots the closed ACP fork database through
+A Gemini fork from the latest turn snapshots the closed ACP fork database through
 SQLite into a new per-thread store, so changes still in its write-ahead log come
 along, and then publishes the display history. The reply has the
 same envelope as `thread/resume`, with `forkedFromId` in the thread header.
-Gemini adds no fork context note.
+That fork adds no context note. `agy` cannot cut a session at an earlier turn, so
+a fork from any other point becomes a switched chat whose Gemini copy holds only
+the stored history up to there. Its next turn starts a session that receives the
+history and the note through the ordinary hand-off. A switched chat forks the same
+way in every harness it used; [Model switching](model-switching.md#fork) owns that
+contract, and its note arrives with each member's first new input.
 
 The reviewed boundary keeps screen capture in the app and provider persistence
 in the gateway. Reusing additional context, native injection and the existing
@@ -1351,7 +1357,8 @@ turn still running.
 Restarting the notification pump revokes prefix authority for incomplete items
 on retained owners too, because the missed deltas are not replayable.
 Claude openings explicitly request active-turn replay for lifecycle and completed
-snapshots; a live-prefix checkpoint requires the separate gateway contract.
+snapshots, after the saved copy is on screen: nothing that waits for the gateway
+runs before it. A live-prefix checkpoint requires the separate gateway contract.
 
 One ordered notification pump (`GatewayEventPump`) routes live and replay events into that owner.
 Live turn events go from the off-main pump straight to an existing session, and only
@@ -1716,8 +1723,8 @@ Safe areas reach the iOS container as insets, so a growing composer or the keybo
 the end of the content without evaluating a row. The jump button appears only when the
 last row's end is more than half the unobscured viewport below its reading bottom. It stays
 outside `GlassEffectContainer` and is inserted/removed, not hidden with opacity.
-`TranscriptPager` keeps the pages of recent chats. A hidden page trims its hosts to the
-visible rows and one screen on either side.
+`TranscriptPager` keeps the pages of recent chats with the hosts of their last runway, so
+a return rebuilds no row.
 
 On Mac `AppKitTranscriptContainer` owns the native scroll/clip/document views,
 logical row records and height cache, the bounded host dictionary, rendering
@@ -1960,10 +1967,13 @@ providers. It reads fifty items per page through descending
 `thread/turns/list` with `itemsView: notLoaded` until every turn in the window
 has its metadata. The window holds one older and one newer cursor: a page's
 `nextCursor` continues past its last entry and its `backwardsCursor` reverses
-from its first. An absent `startedAtOrdinal` (Claude) keeps page order. Turns
-are ordered by their earliest item ordinal, whichever of live events, replay,
-pages or a checkpoint delivered them. The
-oldest turn may be partial and shows only the entries the window covers.
+from its first. An absent `startedAtOrdinal` (Claude) keeps page order.
+The window's turns keep the window's order. Every other turn goes where the
+gateway's `startedAt` puts it, whichever of live events, replay or a checkpoint
+delivered it, and one older than the window is not shown. The
+oldest turn may be partial and shows only the entries the window covers. A turn
+reports that it finished without a reply only when the client holds at least one
+of its items and neither edge of the window cuts it.
 Steering, intermediate commentary and async questions appear only where their
 paged entries place them. The transcript demands older history when the top
 edge row becomes visible, or when a reader inside the runway has less than one
@@ -2110,7 +2120,8 @@ remain enabled.
 
 Forking a bubble uses its canonical turn identity, or its canonical item
 identity inside that turn on a host that advertises item forks for the
-conversation's provider, and never reads the full thread or falls back to a
+conversation's provider (for a switched chat, Gemini's flag, the last one
+gateways gained), and never reads the full thread or falls back to a
 different fork boundary. Edit as Fork forks through
 the canonical id of the turn before the edited message, taken from the loaded
 history window's order or, for a live turn after a window that reaches the tail,
@@ -2719,7 +2730,8 @@ Applying and failed settings are scoped to the conversation they
 belong to, including when another chat or voice call is visible. Both pickers
 restore the same remembered reasoning choice when changing models. Opening a
 conversation shows the settings its switch header or saved header names at once,
-as `confirming`, and submission waits until the host confirms them. A loading
+as `confirming`. The picker, queue and submission wait until the host confirms
+them, so a saved choice never overwrites a newer one. A loading
 line, here or in place of the workspace, transcript or history list, goes through
 `LateContent`, which stays empty for the first half second.
 

@@ -301,6 +301,13 @@ impl RuntimeTurn {
         }
     }
 
+    fn take_over(&mut self, request: &ClaudeTurnRequest) {
+        self.translator.set_turn_selection(&request.selection);
+        self.agent_initiated = false;
+        self.input = request.input.client_id.clone();
+        self.awaiting_input = self.input.clone();
+    }
+
     fn close_steering(&self) {
         *self
             .steering_open
