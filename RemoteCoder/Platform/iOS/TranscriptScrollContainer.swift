@@ -593,8 +593,8 @@ final class TranscriptScrollContainer: UIScrollView {
 
     #if RC_PERF_HARNESS
     var loadedAboveForBench: CGFloat {
-        guard let first = order.first(where: { !isEdge($0) }).flatMap({ index?.row(for: $0) }) else { return 0 }
-        return bounds.minY + insets.top - first.minY
+        guard let first = index?.first else { return 0 }
+        return bounds.minY + insets.top - (isEdge(first.id) ? first.maxY + TranscriptLayout.spacing : first.minY)
     }
 
     var blankHeightForBench: CGFloat {
