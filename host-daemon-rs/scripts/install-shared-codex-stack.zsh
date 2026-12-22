@@ -17,31 +17,26 @@ readonly stderr_log="${logs_dir}/shared-codex-install.err.log"
 runtime_matches_package() {
   local package_dir="${1}"
   local current_dir="${HOME}/.codex/packages/standalone/current"
-  local exec_server
 
   [[ -f "${current_dir}/codex-package.json" \
     && -x "${current_dir}/bin/codex" \
-    && -x "${current_dir}/bin/codex-code-mode-host" ]] || return 1
+    && -x "${current_dir}/bin/codex-code-mode-host" \
+    && -x "${current_dir}/bin/codex-exec-server" ]] || return 1
 
   cmp -s "${package_dir}/codex-package.json" "${current_dir}/codex-package.json" \
     && cmp -s "${package_dir}/bin/codex" "${current_dir}/bin/codex" \
     && cmp -s \
       "${package_dir}/bin/codex-code-mode-host" \
-      "${current_dir}/bin/codex-code-mode-host" || return 1
-  exec_server="$(plutil -extract execServer raw -o - "${package_dir}/codex-package.json" 2>/dev/null)" || exec_server=""
-  if [[ -n "${exec_server}" ]]; then
-    [[ "${exec_server}" == "bin/codex-exec-server" && -x "${current_dir}/${exec_server}" ]] \
-      && cmp -s "${package_dir}/${exec_server}" "${current_dir}/${exec_server}" || return 1
-  fi
+      "${current_dir}/bin/codex-code-mode-host" \
+    && cmp -s "${package_dir}/bin/codex-exec-server" "${current_dir}/bin/codex-exec-server"
 }
 
 chatgpt_matches_release() {
   local package_dir="${1}"
   local repo_root="${2}"
   local app_path="${RC_CHATGPT_APP_PATH:-/Applications/ChatGPT.app}"
-  local package_version expected_build actual_build bundled_identity bundled_codex
-  local legacy_codex="${app_path}/Contents/Resources/codex"
-  local packaged_codex="${app_path}/Contents/Resources/codex-cli/bin/codex"
+  local package_version expected_build actual_build bundled_identity
+  local bundled_codex="${app_path}/Contents/Resources/codex-cli/bin/codex"
 
   package_version="$(plutil -extract version raw -o - "${package_dir}/codex-package.json")" \
     || return 1
@@ -52,16 +47,8 @@ chatgpt_matches_release() {
     echo "ChatGPT is missing or unreadable at ${app_path}" >&2
     return 1
   }
-  if [[ ( -e "${legacy_codex}" || -L "${legacy_codex}" ) \
-    && ( -e "${packaged_codex}" || -L "${packaged_codex}" ) ]]; then
-    echo "ChatGPT bundled Codex layout is ambiguous: both official executable paths are present" >&2
-    return 1
-  elif [[ -e "${legacy_codex}" || -L "${legacy_codex}" ]]; then
-    bundled_codex="${legacy_codex}"
-  elif [[ -e "${packaged_codex}" || -L "${packaged_codex}" ]]; then
-    bundled_codex="${packaged_codex}"
-  else
-    echo "ChatGPT bundled Codex layout is missing" >&2
+  if [[ ! -e "${bundled_codex}" ]]; then
+    echo "ChatGPT bundled Codex is missing at ${bundled_codex}" >&2
     return 1
   fi
   bundled_identity="$("${bundled_codex}" --version)" \
