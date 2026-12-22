@@ -160,7 +160,18 @@ private final class TranscriptPage<Content: View> {
     func messagesCopy(in view: UIView) -> UIView? {
         guard let messages = position.interaction.scrollView, let copy = messages.snapshotView(afterScreenUpdates: false) else { return nil }
         copy.frame = messages.convert(messages.bounds, to: view)
+        copy.layer.mask = headerShade(over: copy.bounds)
         return copy
+    }
+
+    private func headerShade(over bounds: CGRect) -> CALayer {
+        let shade = CAGradientLayer()
+        shade.frame = bounds
+        let header = inputs.insets.top + 28
+        let dimmed = UIColor.black.withAlphaComponent(0.5).cgColor
+        shade.colors = [dimmed, dimmed, UIColor.black.cgColor]
+        shade.locations = [0, header, header + 12].map { NSNumber(value: $0 / bounds.height) }
+        return shade
     }
 
     func shows(_ pager: TranscriptPager<Content>) -> Bool {
