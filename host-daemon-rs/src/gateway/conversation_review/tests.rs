@@ -1578,7 +1578,7 @@ async fn done_verdicts_survive_read_marks_and_unrelated_activity_but_respect_uns
     assert_eq!(suggested, [true, true, false, false, false]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn delegated_completions_are_skipped_before_reading_dialogue_or_calling_jev() {
     let directory = tempfile::tempdir().unwrap();
     let logs = directory.path().join("review-logs");

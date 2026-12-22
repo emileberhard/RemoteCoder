@@ -1033,18 +1033,21 @@ mod tests {
             .args(["-c", "sleep 30 & echo $! > \"$0\"; wait"])
             .arg(&marker);
 
-        let abandoned = tokio::time::timeout(
-            Duration::from_millis(500),
-            collect(command, &[], MAXIMUM_COMMAND_OUTPUT_BYTES),
-        )
-        .await;
-
-        assert!(abandoned.is_err());
-        let helper: i32 = std::fs::read_to_string(&marker)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let started = async {
+            loop {
+                if let Some(helper) = std::fs::read_to_string(&marker)
+                    .ok()
+                    .and_then(|text| text.strip_suffix('\n')?.parse::<i32>().ok())
+                {
+                    return helper;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let helper = tokio::select! {
+            helper = started => helper,
+            _ = collect(command, &[], MAXIMUM_COMMAND_OUTPUT_BYTES) => panic!("the command ended by itself"),
+        };
         for _ in 0..50 {
             if nix::sys::signal::kill(Pid::from_raw(helper), None).is_err() {
                 return;
