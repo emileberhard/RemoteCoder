@@ -72,6 +72,8 @@ pub(crate) struct ReadParams {
 pub(crate) struct ItemsParams {
     pub job_id: JobId,
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub sort_direction: Option<crate::providers::claude::projection::SortDirection>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

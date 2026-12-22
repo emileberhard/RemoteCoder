@@ -175,9 +175,10 @@ impl Gateway {
                     ));
                 }
                 Ok(self
-                    .cluster_history_page(
-                        "thread/items/list",
-                        json!({"threadId":conversation.thread_id,"limit":100,"sortDirection":"asc","cursor":request.cursor}),
+                    .agent_items_page(
+                        &conversation.thread_id,
+                        request.sort_direction,
+                        json!(request.cursor),
                     )
                     .await?)
             }

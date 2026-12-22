@@ -1,5 +1,6 @@
 use super::*;
 use crate::agents::jobs::model::Provider;
+use crate::providers::claude::projection::SortDirection;
 use crate::rpc::error::ErrorKind;
 
 #[derive(Clone, Copy)]
@@ -43,15 +44,37 @@ impl Gateway {
         }
         match action {
             PlainConversationAction::Items => {
-                let page = self.cluster_history_page("thread/items/list", json!({
-                    "threadId":thread,"limit":100,"sortDirection":"asc","cursor":request["input"]["cursor"],
-                })).await?;
+                let page = self
+                    .agent_items_page(
+                        thread,
+                        decode(request["input"]["sortDirection"].clone())?,
+                        request["input"]["cursor"].clone(),
+                    )
+                    .await?;
                 Ok(json!({"conversation": conversation, "page": page}))
             }
             PlainConversationAction::Stop => {
                 self.authorize_conversation(&caller, &conversation).await?;
                 self.stop_native_conversation(&conversation).await
             }
+        }
+    }
+
+    pub(in crate::gateway) async fn agent_items_page(
+        &self,
+        thread: &str,
+        direction: Option<SortDirection>,
+        cursor: Value,
+    ) -> Result<Value> {
+        let direction = direction.unwrap_or(SortDirection::Asc);
+        let mut params =
+            json!({"threadId":thread,"limit":100,"sortDirection":direction,"cursor":cursor});
+        match self.switched_chat(thread) {
+            Some(chat) => {
+                params["threadId"] = json!(chat);
+                Ok(self.chat_items_page(&chat, &params).await?)
+            }
+            None => self.cluster_history_page("thread/items/list", params).await,
         }
     }
 

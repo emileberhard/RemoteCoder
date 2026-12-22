@@ -584,7 +584,11 @@ impl Gateway {
         .await
     }
 
-    async fn chat_items_page(&self, chat: &str, params: &Value) -> RpcResult {
+    pub(in crate::gateway) async fn chat_items_page(
+        &self,
+        chat: &str,
+        params: &Value,
+    ) -> RpcResult {
         let direction = Direction::parse(params)?;
         let limit = limit(params);
         if let Some(turn) = params.get("turnId").and_then(Value::as_str) {

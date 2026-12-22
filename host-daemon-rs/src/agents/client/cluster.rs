@@ -436,7 +436,9 @@ pub(super) async fn native_operation(
 ) -> Result<Value> {
     let (action, args, extra) = match command {
         AgentCommand::Read { caller, .. } => ("read", Some(caller), json!({})),
-        AgentCommand::Items { .. } => return super::collect_items(endpoint, thread, None).await,
+        AgentCommand::Items { filter, .. } => {
+            return super::collect_items(endpoint, thread, None, &filter).await;
+        }
         AgentCommand::Stop { .. } => {
             return rpc(
                 endpoint,

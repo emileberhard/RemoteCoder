@@ -27,6 +27,7 @@ use crate::wire::agent_jobs::*;
 
 const SCOPED_SOCKET_ENV: &str = "RC_AGENT_JOB_SOCKET";
 const MAX_INVENTORY_PAGES: usize = 50;
+const MAX_SEARCH_PAGES: usize = 1_000;
 const SERVICE_TIERS: [&str; 4] = ["standard", "fast", "flex", "ultrafast"];
 
 #[derive(Clone, Debug, Subcommand)]
@@ -144,16 +145,66 @@ pub(crate) enum AgentCommand {
     NativeParent,
     #[command(
         about = "Read canonical history for a job or exact thread",
-        after_help = "  agent items HOST:THREAD --json"
+        after_help = "  agent items HOST:THREAD --json\n  agent items THREAD --item ITEM_ID\n  agent items THREAD --search TEXT --limit 5"
     )]
     Items {
         target: String,
+        #[command(flatten)]
+        filter: ItemFilter,
         #[arg(
             long,
             help = "Address the owning gateway. Must agree with any HOST:ID prefix"
         )]
         host: Option<String>,
     },
+}
+
+#[derive(Clone, Debug, Default, Args)]
+pub(crate) struct ItemFilter {
+    #[arg(long, value_name = "ITEM_ID", help = "Return only this item, in full")]
+    item: Option<String>,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        conflicts_with = "item",
+        help = "Return only items containing this text, ignoring case"
+    )]
+    search: Option<String>,
+    #[arg(
+        long,
+        value_name = "COUNT",
+        conflicts_with = "item",
+        help = "Return only the newest COUNT items (default: 20 with --search, otherwise all)"
+    )]
+    limit: Option<usize>,
+}
+
+impl ItemFilter {
+    fn wanted(&self) -> Option<usize> {
+        match (&self.item, &self.search) {
+            (Some(_), _) => Some(1),
+            (None, Some(_)) => Some(self.limit.unwrap_or(20)),
+            (None, None) => self.limit,
+        }
+    }
+
+    fn matches(&self, item: &Value) -> bool {
+        if let Some(id) = &self.item {
+            return item["id"] == *id;
+        }
+        self.search
+            .as_ref()
+            .is_none_or(|text| contains_text(item, &text.to_lowercase()))
+    }
+}
+
+fn contains_text(value: &Value, wanted: &str) -> bool {
+    match value {
+        Value::String(text) => text.to_lowercase().contains(wanted),
+        Value::Array(values) => values.iter().any(|value| contains_text(value, wanted)),
+        Value::Object(fields) => fields.values().any(|value| contains_text(value, wanted)),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug, Args)]
@@ -1073,7 +1124,7 @@ async fn message(endpoint: &Endpoint, arguments: MessageArgs, text: String) -> R
     .await
 }
 
-async fn items(endpoint: &Endpoint, target: &str) -> Result<Value> {
+async fn items(endpoint: &Endpoint, target: &str, filter: &ItemFilter) -> Result<Value> {
     let view = read(endpoint, target).await?;
     let agent = view
         .agent
@@ -1105,6 +1156,7 @@ async fn items(endpoint: &Endpoint, target: &str) -> Result<Value> {
         endpoint,
         &conversation.thread_id,
         Some((view.job.job_id.clone(), conversation.clone())),
+        filter,
     )
     .await
 }
@@ -1113,67 +1165,86 @@ async fn collect_items(
     endpoint: &Endpoint,
     thread: &str,
     job: Option<(JobId, ConversationIdentity)>,
+    filter: &ItemFilter,
 ) -> Result<Value> {
+    let wanted = filter.wanted();
+    let pages = if wanted.is_some() {
+        MAX_SEARCH_PAGES
+    } else {
+        MAX_INVENTORY_PAGES
+    };
     let mut output = Vec::new();
     let mut bytes = 0;
     let mut cursor = Value::Null;
     let mut identity = job.as_ref().map(|(_, conversation)| json!(conversation));
-    for _ in 0..MAX_INVENTORY_PAGES {
-        let page: Value =
-            match &job {
-                Some((job_id, conversation)) if conversation.provider == Provider::Antigravity => {
-                    rpc(
-                        endpoint,
-                        "agent/jobs/items",
-                        json!({"jobId":job_id,"cursor":cursor}),
-                    )
-                    .await?
-                }
-                Some(_) => rpc(
+    'pages: for _ in 0..pages {
+        let page: Value = match &job {
+            Some((job_id, conversation)) if conversation.provider == Provider::Antigravity => {
+                rpc(
+                    endpoint,
+                    "agent/jobs/items",
+                    json!({"jobId":job_id,"cursor":cursor,"sortDirection":"desc"}),
+                )
+                .await?
+            }
+            Some(_) => {
+                rpc(
                     endpoint,
                     "thread/items/list",
-                    json!({"threadId":thread,"limit":100,"sortDirection":"asc","cursor":cursor}),
+                    json!({"threadId":thread,"limit":100,"sortDirection":"desc","cursor":cursor}),
                 )
-                .await?,
-                None => {
-                    let result: Value = rpc(
+                .await?
+            }
+            None => {
+                let result: Value = rpc(
                     endpoint, "agent/conversation/items",
-                    json!({"threadId":thread,"caller":Caller::Operator,"input":{"cursor":cursor}}),
+                    json!({"threadId":thread,"caller":Caller::Operator,"input":{"cursor":cursor,"sortDirection":"desc"}}),
                 ).await?;
-                    ensure!(
-                        result["conversation"]["threadId"] == thread,
-                        "Gateway returned a different conversation"
-                    );
-                    ensure!(
-                        identity
-                            .as_ref()
-                            .is_none_or(|value| *value == result["conversation"]),
-                        "Conversation identity changed between pages"
-                    );
-                    identity = Some(result["conversation"].clone());
-                    result["page"].clone()
-                }
-            };
+                ensure!(
+                    result["conversation"]["threadId"] == thread,
+                    "Gateway returned a different conversation"
+                );
+                ensure!(
+                    identity
+                        .as_ref()
+                        .is_none_or(|value| *value == result["conversation"]),
+                    "Conversation identity changed between pages"
+                );
+                identity = Some(result["conversation"].clone());
+                result["page"].clone()
+            }
+        };
         for entry in page["data"]
             .as_array()
             .context("Provider returned no item page")?
         {
+            if !filter.matches(&entry["item"]) {
+                continue;
+            }
             bytes += crate::wire::json::encoded_len(entry)?;
             ensure!(
                 bytes <= 24 * 1024 * 1024 && output.len() < 20_000,
                 "Provider history exceeds the client item budget; inspect native pages directly"
             );
             output.push(entry.clone());
+            if wanted == Some(output.len()) {
+                break 'pages;
+            }
         }
         cursor = page["nextCursor"].clone();
         if cursor.is_null() {
             break;
         }
     }
+    if let Some(id) = &filter.item {
+        ensure!(!output.is_empty(), "This conversation has no item {id}");
+    }
     ensure!(
-        cursor.is_null(),
-        "Provider item history exceeds 5,000 items; inspect native pages directly"
+        cursor.is_null() || wanted == Some(output.len()),
+        "Provider item history exceeds {} items; inspect native pages directly",
+        pages * 100
     );
+    output.reverse();
     Ok(json!({"jobId":job.map(|(id, _)| id),"conversation":identity,"items":output}))
 }
 
@@ -1448,7 +1519,7 @@ async fn execute(mut command: AgentCommand, env_file: Option<&Path>) -> Result<V
             .await
         }
         AgentCommand::Capture => Ok(serde_json::to_value(capture(&endpoint).await?)?),
-        AgentCommand::Items { target, .. } => items(&endpoint, &target).await,
+        AgentCommand::Items { target, filter, .. } => items(&endpoint, &target, &filter).await,
         AgentCommand::Wait { .. }
         | AgentCommand::WaitRunner { .. }
         | AgentCommand::Waits { .. }
@@ -2092,6 +2163,24 @@ mod tests {
             human_listing(&json!({"agents":[],"warnings":[]})).unwrap(),
             "No matching agents"
         );
+    }
+
+    #[test]
+    fn item_filters_read_text_not_encoding() {
+        let item = json!({"id":"i1","result":{"content":[{"text":"First \"Line\"\nnext"}]}});
+        let search = |text: &str| ItemFilter {
+            search: Some(text.into()),
+            ..ItemFilter::default()
+        };
+        assert!(search("first \"line\"\nNEXT").matches(&item));
+        assert!(!search("missing").matches(&item));
+        assert_eq!(search("x").wanted(), Some(20));
+        let exact = ItemFilter {
+            item: Some("i1".into()),
+            ..ItemFilter::default()
+        };
+        assert!(exact.matches(&item) && exact.wanted() == Some(1));
+        assert!(ItemFilter::default().matches(&item) && ItemFilter::default().wanted().is_none());
     }
 
     #[test]
