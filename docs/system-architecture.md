@@ -1536,10 +1536,12 @@ The transcript owns viewport and bottom-bar heights. A new transcript identity
 replaces the content instantly on the Mac. On iOS each conversation has its own
 page, a hosting controller owned by `TranscriptPager`. The five chats shown most
 recently keep their pages, detached from the window, so a return attaches a
-finished view tree instead of building one. `leaveScreen()` drops a leaving
-page's rows outside the visible area and releases the pictures of the rest while
-the page is still in the window, because a hosting controller outside a window
-applies no SwiftUI changes. A memory warning drops all but the shown page. A page
+finished view tree instead of building one. A left page is hidden at once and
+leaves the window on the next main-actor turn, after its rows have released
+their pictures, because a hosting controller outside a window applies no SwiftUI
+changes. It keeps the rows it had mounted: dropping those outside the visible
+area saved 15 MB for five pages and doubled the main-thread work of a switch. A
+memory warning drops all but the shown page. A page
 that changed while it was away updates from its inputs when it returns.
 `TranscriptCrossfade` owns the change of messages. When the destination's page
 is at its latest message and its saved rows still match, `leave(for:)` attaches

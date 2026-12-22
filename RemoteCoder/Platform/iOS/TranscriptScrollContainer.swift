@@ -107,7 +107,6 @@ final class TranscriptScrollContainer: UIScrollView {
     var restsAtLatest: Bool { isAtRest && destination == nil && isAtBottom && follow.isFollowingLatest }
     private var isMovingByHand: Bool { isTracking || isDragging || isDecelerating }
     private var isAtRest: Bool { phase == .idle && !isMovingByHand }
-    private var heldRows: Set<String> { pinnedRows.union(editedRow.map { [$0] } ?? []) }
     private var minimumOffset: CGFloat { -contentInset.top }
     private var maximumOffset: CGFloat { max(minimumOffset, contentSize.height + contentInset.bottom - bounds.height) }
     private var isAtBottom: Bool { maximumOffset - contentOffset.y <= 1 }
@@ -182,10 +181,7 @@ final class TranscriptScrollContainer: UIScrollView {
         setNeedsLayout()
     }
 
-    func leaveScreen() {
-        let shown = Set(index?.rows(in: bounds).map(\.id) ?? []).union(heldRows)
-        for id in Array(hosts.keys) where !shown.contains(id) { removeHost(id) }
-        visibility.isAttached = false
+    func applyRowChanges() {
         for host in hosts.values { host.applyChanges() }
     }
 
@@ -452,7 +448,7 @@ final class TranscriptScrollContainer: UIScrollView {
         let below = follow.isFollowingLatest ? 0 : height * (movesDown ? Reach.ahead : Reach.behind)
         let wanted = CGRect(x: 0, y: bounds.minY - above, width: bounds.width, height: above + height + below)
         let retained = wanted.insetBy(dx: 0, dy: -height * Reach.retained)
-        let kept = Set(index.rows(in: retained).map(\.id)).union(heldRows)
+        let kept = Set(index.rows(in: retained).map(\.id)).union(pinnedRows).union(editedRow.map { [$0] } ?? [])
         for id in Array(hosts.keys) where !kept.contains(id) { removeHost(id) }
         let nearest = index.rows(in: wanted).sorted { distance(to: $0) < distance(to: $1) }
         let budget = isAtRest ? Reach.restingBudget : Reach.movingBudget

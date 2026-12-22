@@ -15,18 +15,15 @@ struct TranscriptPagerTests {
         #expect(pager.pagesBuilt == 2)
     }
 
-    @Test func aLeftPageKeepsOnlyItsVisibleRowsAndLetsGoOfTheirPictures() async throws {
+    @Test func aLeftPageLetsGoOfItsPicturesAndGetsThemBack() async throws {
         let pager = try HostedPager()
         defer { pager.close() }
         let first = try await pager.open("first")
-        let transcript = try #require(first.transcript)
-        try #require(await waitUntil { first.pictureCount > 0 && transcript.mountedRowIDs.count > transcript.visibility.visibleRowIDs.count })
-        let visible = transcript.visibility.visibleRowIDs
+        try #require(await waitUntil { first.pictureCount > 1 })
         try await pager.open("second")
-        #expect(transcript.mountedRowIDs == visible)
         #expect(await waitUntil { first.pictureCount == 0 })
         try await pager.open("first")
-        #expect(await waitUntil { first.pictureCount >= visible.count })
+        #expect(await waitUntil { first.pictureCount > 1 })
     }
 
     @Test func aPageOfARemovedHostIsNotKept() async throws {
@@ -89,7 +86,6 @@ private final class HostedPager {
 private final class PageProbe {
     final class Picture {}
     private let pictures = NSHashTable<Picture>.weakObjects()
-    weak var transcript: TranscriptScrollContainer?
 
     var pictureCount: Int { pictures.allObjects.count }
 
@@ -120,7 +116,6 @@ private struct PageProbeView: View {
         }
         .onAppear {
             let probe = probe ?? makeProbe()
-            probe.transcript = transcript
             self.probe = probe
             appeared(probe)
         }
