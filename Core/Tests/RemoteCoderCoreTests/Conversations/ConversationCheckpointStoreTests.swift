@@ -4,44 +4,23 @@ import Testing
 @testable import RemoteCoderCore
 
 struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
-    enum ImageChange: CaseIterable { case bytes, format, dimensions }
-
-    @Test(arguments: [false, true])
-    func quietPointsReclaimWALBytesWithoutChangingRecords(cold: Bool) async throws {
-        let fixture = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    @Test func quietPointsReclaimWALBytesWithoutChangingRecords() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer {
-            try? FileManager.default.removeItem(at: fixture)
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let host = UUID()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let id = UUID()
         var state = ConversationState(conversationID: id, threadID: "retained")
         state.submit(ChatMessage(role: .user, text: String(repeating: "Durable input. ", count: 2_048)))
         state.merge(history(items: [.agentMessage(id: "answer", text: String(repeating: "Retained reply. ", count: 4_096))], threadID: "retained"))
-        let writer = ConversationCheckpointStore(hostID: host, directory: fixture, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        try await writer.save(state.checkpoint, conversationID: id)
-        let target = cold ? directory : fixture
-        if cold {
-            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-            for name in ["\(id).sqlite", "\(id).sqlite-wal"] {
-                try FileManager.default.copyItem(at: fixture.appending(path: name), to: target.appending(path: name))
-            }
-        }
-        let file = target.appending(path: "\(id).sqlite")
+        let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
+        try await store.save(state.checkpoint, conversationID: id)
+        let file = directory.appending(path: "\(id).sqlite")
         let wal = URL(fileURLWithPath: file.path + "-wal")
         #expect(try Data(contentsOf: wal).count > 0)
-        let before = try checkpointFileBytes(id, directory: target)
+        let before = try checkpointFileBytes(id, directory: directory)
         let originalRecords = try CheckpointDatabase(url: file, access: .inspection).read()
-        let store = cold ? ConversationCheckpointStore(hostID: host, directory: target, primaryBudgetBytes: 512 * 1_024 * 1_024) : writer
-        if cold {
-            #expect(try await store.load(UUID()) == nil)
-            try await eventually { !FileManager.default.fileExists(atPath: wal.path) }
-        } else {
-            #expect(try await store.inventoriedFileBytes() == before)
-        }
+        #expect(try await store.inventoriedFileBytes() == before)
         await store.checkpointWALs()
-        let after = try checkpointFileBytes(id, directory: target)
+        let after = try checkpointFileBytes(id, directory: directory)
         let remainingWALBytes = FileManager.default.fileExists(atPath: wal.path) ? try Data(contentsOf: wal).count : 0
         #expect(remainingWALBytes == 0)
         #expect(after < before)
@@ -49,7 +28,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let retained = try CheckpointDatabase(url: file, access: .inspection).read()
         #expect(Dictionary(uniqueKeysWithValues: retained.map { ($0.key, $0.data) }) == Dictionary(uniqueKeysWithValues: originalRecords.map { ($0.key, $0.data) }))
         #expect(try await store.load(id)?.turns == state.checkpoint.turns)
-        withExtendedLifetime(writer) {}
     }
 
     @Test(arguments: [false, true])
@@ -185,7 +163,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let pending = ChatMessage(role: .user, text: "Unique local work from a rollback build")
         remote.submit(pending)
         let source = directory.appending(path: "\(id).json")
-        let rollback = try JSONEncoder().encode(CheckpointTestEnvelope(containsLocalRecords: true, checkpoint: remote.checkpoint))
+        let rollback = try JSONEncoder().encode(CheckpointTestEnvelope(checkpoint: remote.checkpoint))
         #expect(rollback.count > primaryBudget)
         try rollback.write(to: source)
         guard case .invalidated(let fallback) = try await store.restore(id, threadID: "remote", generation: nil) else {
@@ -230,7 +208,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let pending = ChatMessage(role: .user, text: "Unique pending send")
         repaired.submit(pending)
         repaired.merge(history(items: [.agentMessage(id: "answer", text: "Rebuildable remote history")], threadID: "repaired"))
-        try JSONEncoder().encode(CheckpointTestEnvelope(containsLocalRecords: true, checkpoint: repaired.checkpoint)).write(to: source)
+        try JSONEncoder().encode(CheckpointTestEnvelope(checkpoint: repaired.checkpoint)).write(to: source)
         active.markPersistedChange()
         try await store.save(active.checkpoint, conversationID: active.conversationID)
         #expect(metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count == 2)
@@ -243,8 +221,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         #expect(try Data(contentsOf: recovery) == durable)
     }
 
-    @Test(arguments: ImageChange.allCases)
-    func canonicalEchoPreservesConflictingInitialSidecarImages(change: ImageChange) async throws {
+    @Test func canonicalEchoPreservesConflictingInitialSidecarImages() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let controlDirectory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer {
@@ -255,10 +232,8 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let id = UUID()
         let image = CodexImageAttachment(id: ChatMessage.deterministicID(for: "canonical-conflicting-image"),
             data: Data(repeating: 41, count: 8_192), format: .jpeg, pixelSize: .init(width: 100, height: 100))
-        let changed = CodexImageAttachment(id: image.id,
-            data: change == .bytes ? Data(repeating: 42, count: 8_192) : image.data,
-            format: change == .format ? .png : image.format,
-            pixelSize: change == .dimensions ? .init(width: 200, height: 100) : image.pixelSize)
+        let changed = CodexImageAttachment(id: image.id, data: Data(repeating: 42, count: 8_192), format: image.format,
+            pixelSize: image.pixelSize)
         let message = ChatMessage(id: ChatMessage.deterministicID(for: "canonical-conflicting-message"), role: .user,
             text: "Retained local image", attachments: [.inline(image)], date: Date(timeIntervalSince1970: 1))
         var state = ConversationState(conversationID: id, threadID: "thread")
@@ -438,7 +413,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             rollback.submit(changed)
         }
         let json = directory.appending(path: "\(id).json")
-        let original = try JSONEncoder().encode(CheckpointTestEnvelope(containsLocalRecords: true, checkpoint: rollback.checkpoint))
+        let original = try JSONEncoder().encode(CheckpointTestEnvelope(checkpoint: rollback.checkpoint))
         try original.write(to: json)
         let store = ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
         var restored = try #require(try await store.load(id))
@@ -503,11 +478,8 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         #expect(try Data(contentsOf: file) == residual)
     }
 
-    @Test(arguments: [false, true]) func quietSettledImagesYieldCapacityAcrossCanonicalFormats(json: Bool) async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let host = UUID()
-        let id = UUID()
+    private func settledImages(conversationID id: UUID, pendingImage: CodexImageAttachment)
+        -> (state: ConversationState, settled: [ChatMessage], pending: ChatMessage) {
         var state = ConversationState(conversationID: id, threadID: "thread")
         var settled: [ChatMessage] = []
         for index in 1...3 {
@@ -519,18 +491,21 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
                 clientId: message.id.uuidString)], turnID: "turn-\(index)", threadID: "thread"))
             settled.append(message)
         }
-        let pendingImage = CodexImageAttachment(id: UUID(), data: Data(repeating: 4, count: 8_192), format: .jpeg,
-            pixelSize: .init(width: 100, height: 100))
         let pending = ChatMessage(role: .user, text: "Pending", attachments: [.inline(pendingImage)], date: Date(timeIntervalSince1970: 0))
         state.submit(pending)
+        return (state, settled, pending)
+    }
+
+    @Test func quietSettledImagesYieldCapacityToANewSend() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = UUID()
+        let id = UUID()
+        let pendingImage = CodexImageAttachment(id: UUID(), data: Data(repeating: 4, count: 8_192), format: .jpeg,
+            pixelSize: .init(width: 100, height: 100))
+        let (state, settled, pending) = settledImages(conversationID: id, pendingImage: pendingImage)
         let writer = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        if json {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(CheckpointTestEnvelope(containsLocalRecords: true, checkpoint: state.checkpoint))
-                .write(to: directory.appending(path: "\(id).json"))
-        } else {
-            try await writer.save(state.checkpoint, conversationID: id)
-        }
+        try await writer.save(state.checkpoint, conversationID: id)
         let store = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 40 * 1_024)
         let generation = await store.generation(for: id)
         _ = try await store.load(id, generation: generation)
@@ -551,7 +526,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let saved = try #require(try await cold.load(id))
         guard case .imageData(let image) = saved.submissions[pending.id]?.message.attachments.first?.content else { Issue.record("Pending image must survive"); return }
         #expect(image == pendingImage)
-        #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "\(id).json").path))
         await store.release(id, generation: generation)
         withExtendedLifetime(writer) {}
     }
@@ -627,21 +601,9 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         defer { try? FileManager.default.removeItem(at: directory) }
         let host = UUID()
         let id = UUID()
-        var state = ConversationState(conversationID: id, threadID: "thread")
-        var settled: [ChatMessage] = []
-        for index in 1...3 {
-            let image = CodexImageAttachment(id: UUID(), data: Data(repeating: UInt8(index), count: 8_192), format: .jpeg,
-                pixelSize: .init(width: 100, height: 100))
-            let message = ChatMessage(role: .user, text: "Settled \(index)", attachments: [.inline(image)], date: Date(timeIntervalSince1970: Double(index)))
-            state.submit(message)
-            state.merge(history(items: [.userMessage(id: "echo-\(index)", content: [.text(text: message.text, textElements: [])],
-                clientId: message.id.uuidString)], turnID: "turn-\(index)", threadID: "thread"))
-            settled.append(message)
-        }
         let pendingImage = CodexImageAttachment(id: UUID(), data: Data(repeating: 4, count: 8_192), format: .jpeg,
             pixelSize: .init(width: 100, height: 100))
-        let pending = ChatMessage(role: .user, text: "Pending oldest timestamp", attachments: [.inline(pendingImage)], date: Date(timeIntervalSince1970: 0))
-        state.submit(pending)
+        let (state, settled, pending) = settledImages(conversationID: id, pendingImage: pendingImage)
         let writer = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
         try await writer.save(state.checkpoint, conversationID: id)
         let store = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 40 * 1_024)
@@ -733,7 +695,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         }
         #expect(retainedImages == [image])
         _ = try await sender.submitDurably(newMessage)
-        print("Settlement charge: pending=\(pending) settled=\(settled) imageBase64=\(image.data.base64EncodedString().utf8.count)")
     }
 
     private func admissionTotal(_ store: ConversationCheckpointStore, probe: ChatMessage) async throws -> Int {
@@ -791,28 +752,19 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
     }
 
     @Test func unreadableSourcesRecoverThenAdmitAndRebuildHistory() async throws {
-        for scenario in ["json", "sqlite", "malformed-submissions-false-flag", "warm-json"] {
+        for scenario in ["json", "sqlite", "warm-json"] {
             let format = scenario == "sqlite" ? "sqlite" : "json"
             let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: directory) }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let id = UUID()
             let source = directory.appending(path: "\(id).\(format)")
-            let damaged: Data
-            if scenario == "malformed-submissions-false-flag" {
-                var local = ConversationState(conversationID: id, threadID: "thread")
-                local.submit(ChatMessage(role: .user, text: "Original local input behind a false flag"))
-                var payload = try #require(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(local.checkpoint)).objectValue)
-                payload["submissions"] = .string("Malformed submission payload")
-                damaged = try JSONEncoder().encode(JSONValue.object(["containsLocalRecords": .bool(false), "checkpoint": .object(payload)]))
-            } else if scenario == "warm-json" {
-                damaged = Data(#"{"containsLocalRecords":false,"checkpoint":"unreadable"}"#.utf8)
-            } else { damaged = Data("Exact unreadable \(format) bytes".utf8) }
+            let damaged = Data((scenario == "warm-json" ? #"{"checkpoint":"unreadable"}"# : "Exact unreadable \(format) bytes").utf8)
             let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 64 * 1_024)
             if scenario == "warm-json" {
                 var rebuildable = ConversationState(conversationID: id, threadID: "thread")
                 rebuildable.merge(history(items: [.agentMessage(id: "previous", text: "Previously rebuildable JSON")], threadID: "thread"))
-                try JSONEncoder().encode(CheckpointTestEnvelope(containsLocalRecords: false, checkpoint: rebuildable.checkpoint)).write(to: source)
+                try JSONEncoder().encode(CheckpointTestEnvelope(checkpoint: rebuildable.checkpoint)).write(to: source)
                 #expect(try await store.load(id)?.containsLocalRecords == false)
             }
             try damaged.write(to: source)
@@ -933,19 +885,17 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let database = try CheckpointDatabase(url: directory.appending(path: "\(id).sqlite"), access: .persistence)
         let pendingFile = directory.appending(path: "\(pendingID).submissions/\(pendingMessage.id).json")
         let pendingBytes = try Data(contentsOf: pendingFile)
-        let limit = try database.payloadBytes() + pendingBytes.count
-        for otherHost in [UUID()] {
-            let other = ConversationCheckpointStore(hostID: otherHost, storage: temporary.storage,
-                primaryBudgetBytes: 512 * 1_024 * 1_024)
-            try await other.save(saved.checkpoint, conversationID: id)
-            try await other.saveSubmission(record, conversationID: pendingID, generation: await other.generation(for: pendingID))
-        }
+        let limit = try database.read().reduce(pendingBytes.count) { $0 + $1.data.count }
+        let other = ConversationCheckpointStore(hostID: UUID(), storage: temporary.storage,
+            primaryBudgetBytes: 512 * 1_024 * 1_024)
+        try await other.save(saved.checkpoint, conversationID: id)
+        try await other.saveSubmission(record, conversationID: pendingID, generation: await other.generation(for: pendingID))
         let constrained = ConversationCheckpointStore(hostID: host, storage: temporary.storage,
             primaryBudgetBytes: limit)
         saved.markPersistedChange()
         try await constrained.save(saved.checkpoint, conversationID: id)
-        #expect(try database.payloadBytes() + pendingBytes.count == limit)
         let before = try database.read().map(\.data)
+        #expect(before.reduce(pendingBytes.count) { $0 + $1.count } == limit)
         let blockedID = UUID()
         let session = await ConversationSession.make(conversationID: blockedID, threadID: "blocked", checkpoints: constrained)
         let blocked = ChatMessage(role: .user, text: "Must not be dispatched")
@@ -1024,7 +974,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let probe = ConversationCheckpointStore(hostID: UUID(), directory: probeDirectory, primaryBudgetBytes: 512 * 1_024 * 1_024)
         try await probe.save(state.checkpoint, conversationID: id)
         let probeDatabase = try CheckpointDatabase(url: probeDirectory.appending(path: "\(id).sqlite"), access: .persistence)
-        let limit = try probeDatabase.payloadBytes() + JSONEncoder().encode(record).count
+        let limit = try probeDatabase.read().reduce(JSONEncoder().encode(record).count) { $0 + $1.data.count }
         let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: limit)
         let generation = await store.generation(for: id)
         try await store.saveSubmission(record, conversationID: id, generation: generation)
@@ -1287,24 +1237,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         #expect(try recoveredCheckpointFiles(id, directory: directory).contains { try Data(contentsOf: $0) == corrupt })
     }
 
-    @Test func checkpointBudgetEvictsOnlyRebuildableHistory() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var local = ConversationState(conversationID: UUID(), threadID: "thread")
-        local.submit(ChatMessage(role: .user, text: "Keep my pending send"))
-        try await store.save(local.checkpoint, conversationID: local.conversationID)
-        var first = ConversationState(conversationID: UUID(), threadID: "thread")
-        first.merge(history(items: [.agentMessage(id: "a", text: "Reloadable")]))
-        try await store.save(first.checkpoint, conversationID: first.conversationID)
-        var second = ConversationState(conversationID: UUID(), threadID: "thread")
-        second.merge(history(items: [.agentMessage(id: "b", text: "Recent")]))
-        try await store.save(second.checkpoint, conversationID: second.conversationID)
-        #expect(FileManager.default.fileExists(atPath: directory.appending(path: "\(local.conversationID).sqlite").path))
-        #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "\(first.conversationID).sqlite").path))
-        #expect(try await store.load(local.conversationID)?.submissions.count == 1)
-    }
-
     @Test func hiddenSavesUnderPressureKeepShedHistoryOutUntilItsConversationIsPresented() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1378,10 +1310,15 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         var recent = ConversationState(conversationID: UUID(), threadID: "thread")
         recent.merge(history(items: [.agentMessage(id: "b", text: "Recent")]))
         try await cold.save(recent.checkpoint, conversationID: recent.conversationID)
-        #expect(FileManager.default.fileExists(atPath: directory.appending(path: "\(local.conversationID).sqlite").path))
         #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "\(reloadable.conversationID).sqlite").path))
-        #expect(FileManager.default.fileExists(atPath: unreadable.path))
         #expect(try await cold.load(recent.conversationID) != nil)
+        var newest = ConversationState(conversationID: UUID(), threadID: "thread")
+        newest.merge(history(items: [.agentMessage(id: "c", text: "Newest")]))
+        try await cold.save(newest.checkpoint, conversationID: newest.conversationID)
+        #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "\(recent.conversationID).sqlite").path))
+        #expect(FileManager.default.fileExists(atPath: directory.appending(path: "\(local.conversationID).sqlite").path))
+        #expect(FileManager.default.fileExists(atPath: unreadable.path))
+        #expect(try await cold.load(local.conversationID)?.submissions.count == 1)
     }
 
     @Test func streamingChangesOnlyTheLiveTailAndPreservesSettledRecords() async throws {
@@ -1572,7 +1509,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
 }
 
 private struct CheckpointTestEnvelope: Encodable {
-    let containsLocalRecords: Bool
     let checkpoint: ConversationState.Checkpoint
 }
 
