@@ -64,6 +64,15 @@ struct PerfReplayFrame: Sendable {
     let text: String
 
     @concurrent
+    static func play(_ frames: [PerfReplayFrame], into client: GatewayClient, speed: Double = 1) async throws {
+        let start = ContinuousClock.now
+        for frame in frames {
+            try await Task.sleep(until: start + .seconds(frame.offset / speed), clock: .continuous)
+            await client.perfInjectNotificationFrame(frame.text)
+        }
+    }
+
+    @concurrent
     static func load(_ url: URL, targetThread: String, suffix: String) async throws -> [PerfReplayFrame] {
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
         var recorded: [(Double, String, [String: Any])] = []

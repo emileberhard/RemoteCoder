@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 struct PerfJourney: Decodable {
-    enum Step: String, Decodable { case drawer, open, newChat, type }
+    enum Step: String, Decodable { case drawer, open, newChat, type, watch, watchType }
 
     let host: UUID
     let threads: [String]
@@ -12,6 +12,7 @@ struct PerfJourney: Decodable {
     let arms: [String]
     let graphTraceLevel: UInt32?
     let lingerSeconds: Double?
+    let recording: String?
 
     static let requested: PerfJourney? = {
         let arguments = ProcessInfo.processInfo.arguments
@@ -24,7 +25,7 @@ struct PerfJourney: Decodable {
 
 @MainActor
 final class PerfJourneyRun {
-    private enum Failure: Error { case notLoaded(String), noComposer, drewNoFrame(String) }
+    private enum Failure: Error { case notLoaded(String), noComposer, noRecording, drewNoFrame(String) }
 
     private let journey: PerfJourney
     private let harness: PerfHarness
@@ -95,16 +96,41 @@ final class PerfJourneyRun {
         case .type:
             guard let composer = composer() else { throw Failure.noComposer }
             try await measure { try await meter.measure("keyboard") { composer.becomeFirstResponder() } }
-            let text = "How does this feel now"
-            try await measure { try await meter.measure("type") {
-                for character in text {
-                    composer.insertText(String(character))
-                    try await Task.sleep(for: .milliseconds(80))
-                }
+            try await measure { try await meter.measure("type") { try await type("How does this feel now", into: composer) } }
+            composer.resignFirstResponder()
+        case .watch:
+            let frames = try await recordedFrames()
+            try await measure { try await meter.measure("watch", limit: .seconds(8)) { try await play(frames) } }
+        case .watchType:
+            guard let composer = composer() else { throw Failure.noComposer }
+            composer.becomeFirstResponder()
+            let frames = try await recordedFrames()
+            try await measure { try await meter.measure("watch-type", limit: .seconds(8)) {
+                async let playing: Void = play(frames)
+                try await type(String(repeating: "How does this feel now ", count: 4), into: composer)
+                try await playing
             } }
-            for _ in text { composer.deleteBackward() }
             composer.resignFirstResponder()
         }
+    }
+
+    private func type(_ text: String, into composer: UITextView) async throws {
+        for character in text {
+            composer.insertText(String(character))
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        for _ in text { composer.deleteBackward() }
+    }
+
+    private func recordedFrames() async throws -> [PerfReplayFrame] {
+        guard let recording = journey.recording else { throw Failure.noRecording }
+        return try await PerfReplayFrame.load(PerfHarness.directory.appending(path: recording),
+                                              targetThread: journey.threads[0], suffix: "-perf\(UUID().uuidString)")
+    }
+
+    private func play(_ frames: [PerfReplayFrame]) async throws {
+        guard let client = workspace.selectedScreen?.target.gatewayClient else { throw Failure.notLoaded(journey.threads[0]) }
+        try await PerfReplayFrame.play(frames, into: client)
     }
 
     private func moveSidebar(open: Bool) async throws {
