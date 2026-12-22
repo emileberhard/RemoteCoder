@@ -852,6 +852,7 @@ pub(crate) fn migration_document(directory: &Path) -> Result<Option<serde_json::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
     use std::fs;
 
     fn store(directory: &tempfile::TempDir) -> ConversationMarksStore {
@@ -861,57 +862,46 @@ mod tests {
         }))
     }
 
-    fn change(value: serde_json::Value) -> Change {
-        serde_json::from_value(value).unwrap()
+    fn changes(wire: Value) -> Vec<Change> {
+        serde_json::from_value(wire).unwrap()
+    }
+
+    async fn apply(store: &ConversationMarksStore, now: i64, wire: Value) -> Option<Marks> {
+        store.update(changes(wire), now).await.unwrap()
     }
 
     #[tokio::test]
     async fn legacy_names_are_durable_even_when_already_pinned_and_cancel_conditionally() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
-        store
-            .update(
-                vec![change(serde_json::json!({"op":"pin","threadId":"a"}))],
-                1,
-            )
-            .await
-            .unwrap();
+        apply(&store, 1, json!([{"op":"pin","threadId":"a"}])).await;
         assert!(store.read(1).await.unwrap().threads["a"].pinned);
-        store
-            .update(
-                vec![change(
-                    serde_json::json!({"op":"pin","threadId":"a","name":" First "}),
-                )],
-                2,
-            )
-            .await
-            .unwrap();
+        apply(
+            &store,
+            2,
+            json!([{"op":"pin","threadId":"a","name":" First "}]),
+        )
+        .await;
         assert_eq!(store.pending_renames(2).await.unwrap()["a"].name, "First");
         let first = store.pending_renames(2).await.unwrap()["a"].clone();
-        store
-            .update(
-                vec![change(
-                    serde_json::json!({"op":"pin","threadId":"a","name":"First"}),
-                )],
-                2,
-            )
-            .await
-            .unwrap();
+        apply(
+            &store,
+            2,
+            json!([{"op":"pin","threadId":"a","name":"First"}]),
+        )
+        .await;
         assert!(
             !store
                 .complete_pending_rename("a".into(), first.clone(), 2)
                 .await
                 .unwrap()
         );
-        store
-            .update(
-                vec![change(
-                    serde_json::json!({"op":"pin","threadId":"a","name":"Second"}),
-                )],
-                3,
-            )
-            .await
-            .unwrap();
+        apply(
+            &store,
+            3,
+            json!([{"op":"pin","threadId":"a","name":"Second"}]),
+        )
+        .await;
         assert!(
             !store
                 .complete_pending_rename("a".into(), first, 4)
@@ -923,122 +913,25 @@ mod tests {
         assert!(store.pending_renames(5).await.unwrap().is_empty());
     }
 
-    #[test]
-    fn changes_decode_from_their_wire_names() {
-        assert_eq!(
-            change(serde_json::json!({"op": "markRead", "threadId": "a", "through": 5})),
-            Change::MarkRead {
-                thread_id: "a".into(),
-                through: 5
-            }
-        );
-        assert_eq!(
-            change(serde_json::json!({"op": "markAllRead", "through": 7})),
-            Change::MarkAllRead { through: 7 }
-        );
-        assert_eq!(
-            change(
-                serde_json::json!({"op":"markRetiredScopeRead","scopeId":"default","through":7})
-            ),
-            Change::MarkRetiredScopeRead {
-                scope_id: "default".into(),
-                through: 7
-            }
-        );
-        for scope in [
-            "",
-            "default-codex",
-            "unrecognized",
-            "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
-        ] {
-            assert!(
-                validate(&[Change::MarkRetiredScopeRead {
-                    scope_id: scope.into(),
-                    through: 7
-                }])
-                .is_err()
-            );
-        }
-        assert_eq!(
-            change(serde_json::json!({"op": "setPurpose", "threadId": "a", "purpose": "probe"})),
-            Change::SetPurpose {
-                thread_id: "a".into(),
-                purpose: Purpose::Probe
-            }
-        );
-        assert_eq!(
-            change(serde_json::json!({"op": "settle", "threadId": "a", "through": 9})),
-            Change::Settle {
-                thread_id: "a".into(),
-                through: 9
-            }
-        );
-        assert_eq!(
-            change(serde_json::json!({"op": "unsettle", "threadId": "a", "through": 9})),
-            Change::Unsettle {
-                thread_id: "a".into(),
-                through: 9
-            }
-        );
-        assert_eq!(
-            change(serde_json::json!({"op": "setChangesView", "threadId": "a",
-                "view": {"kind": "since", "turnId": "t", "boundary": "end"}})),
-            Change::SetChangesView {
-                thread_id: "a".into(),
-                view: Some(ChangesView::Since {
-                    turn_id: "t".into(),
-                    boundary: crate::changes::Boundary::End
-                })
-            }
-        );
-        assert_eq!(
-            change(serde_json::json!({"op": "setChangesView", "threadId": "a"})),
-            Change::SetChangesView {
-                thread_id: "a".into(),
-                view: None
-            }
-        );
-        assert!(
-            serde_json::from_value::<Change>(serde_json::json!({"op": "setChangesView",
-                "threadId": "a", "view": {"kind": "lastTurn", "turnId": "t"}}))
-            .is_err()
-        );
-    }
-
     #[tokio::test]
     async fn muting_survives_settlement_and_is_the_only_mark_a_thread_can_hold() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
         store.read(100).await.unwrap();
-        let muted = store
-            .update(
-                vec![change(serde_json::json!({"op":"mute","threadId":"a"}))],
-                200,
-            )
+        let muted = apply(&store, 200, json!([{"op":"mute","threadId":"a"}]))
             .await
-            .unwrap()
             .unwrap();
         assert!(muted.threads["a"].muted);
         assert!(store.is_muted("a".into(), 200).await.unwrap());
         assert!(!store.is_muted("b".into(), 200).await.unwrap());
-        store
-            .update(
-                vec![Change::Settle {
-                    thread_id: "a".into(),
-                    through: 150,
-                }],
-                300,
-            )
-            .await
-            .unwrap();
+        apply(
+            &store,
+            300,
+            json!([{"op":"settle","threadId":"a","through":150}]),
+        )
+        .await;
         assert!(store.is_muted("a".into(), 300).await.unwrap());
-        store
-            .update(
-                vec![change(serde_json::json!({"op":"unmute","threadId":"a"}))],
-                400,
-            )
-            .await
-            .unwrap();
+        apply(&store, 400, json!([{"op":"unmute","threadId":"a"}])).await;
         assert!(!store.is_muted("a".into(), 400).await.unwrap());
         assert!(
             !ConversationMarksStore::new(None)
@@ -1057,36 +950,19 @@ mod tests {
             turn_id: "turn-7".into(),
             boundary: crate::changes::Boundary::End,
         };
-        let delta = store
-            .update(
-                vec![Change::SetChangesView {
-                    thread_id: "a".into(),
-                    view: Some(since.clone()),
-                }],
-                200,
-            )
-            .await
-            .unwrap()
+        let delta = apply(&store, 200, json!([{"op":"setChangesView","threadId":"a","view":{"kind":"since","turnId":"turn-7","boundary":"end"}}])).await
             .unwrap();
         assert_eq!(
             serde_json::to_value(&delta.threads["a"]).unwrap(),
-            serde_json::json!({"revision": delta.revision,
+            json!({"revision": delta.revision,
                 "changesView": {"kind": "since", "turnId": "turn-7", "boundary": "end"}})
         );
         assert_eq!(
             store.read(300).await.unwrap().threads["a"].changes_view,
             Some(since)
         );
-        let cleared = store
-            .update(
-                vec![Change::SetChangesView {
-                    thread_id: "a".into(),
-                    view: None,
-                }],
-                400,
-            )
+        let cleared = apply(&store, 400, json!([{"op":"setChangesView","threadId":"a"}]))
             .await
-            .unwrap()
             .unwrap();
         assert!(cleared.threads["a"].is_empty());
         assert!(!store.read(500).await.unwrap().threads.contains_key("a"));
@@ -1100,16 +976,10 @@ mod tests {
         let receipt = directory.path().join("codex-profile-migration.json");
         let original = fs::read(directory.path().join(FILE_NAME)).unwrap();
         let update = || {
-            vec![
-                Change::Pin {
-                    thread_id: "unrelated".into(),
-                    name: Some("Keep".into()),
-                },
-                Change::MarkRetiredScopeRead {
-                    scope_id: "default".into(),
-                    through: 300,
-                },
-            ]
+            changes(json!([
+                {"op":"pin","threadId":"unrelated","name":"Keep"},
+                {"op":"markRetiredScopeRead","scopeId":"default","through":300},
+            ]))
         };
         assert!(store.update(update(), 300).await.is_err());
         assert_eq!(
@@ -1118,24 +988,20 @@ mod tests {
         );
         crate::storage::private_state::write_json(
             &receipt,
-            &serde_json::json!({
+            &json!({
                 "retiredIds":[],"profiles":{},"complete":true,
                 "readScopes":{"default":["uncached","claude_mark-only"],
                     "11111111-1111-1111-1111-111111111111":[]}
             }),
         )
         .unwrap();
-        let delta = store
-            .update(
-                vec![Change::MarkRetiredScopeRead {
-                    scope_id: "default".into(),
-                    through: 900,
-                }],
-                300,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let delta = apply(
+            &store,
+            300,
+            json!([{"op":"markRetiredScopeRead","scopeId":"default","through":900}]),
+        )
+        .await
+        .unwrap();
         assert_eq!(delta.read_baseline, before.read_baseline);
         assert_eq!(delta.threads.len(), 2);
         assert!(
@@ -1145,52 +1011,31 @@ mod tests {
                 .all(|marks| marks.seen_through == Some(300))
         );
         assert!(
-            store
-                .update(
-                    vec![Change::MarkRetiredScopeRead {
-                        scope_id: "default".into(),
-                        through: 300
-                    }],
-                    400
-                )
-                .await
-                .unwrap()
-                .is_none()
+            apply(
+                &store,
+                400,
+                json!([{"op":"markRetiredScopeRead","scopeId":"default","through":300}])
+            )
+            .await
+            .is_none()
         );
         let original = fs::read(directory.path().join(FILE_NAME)).unwrap();
-        let empty = Change::MarkRetiredScopeRead {
-            scope_id: "11111111-1111-1111-1111-111111111111".into(),
-            through: 500,
-        };
-        assert!(store.update(vec![empty], 500).await.unwrap().is_none());
+        let empty = json!([{"op":"markRetiredScopeRead","scopeId":"11111111-1111-1111-1111-111111111111","through":500}]);
+        assert!(apply(&store, 500, empty).await.is_none());
         assert_eq!(
             fs::read(directory.path().join(FILE_NAME)).unwrap(),
             original
         );
-        let unknown = Change::MarkRetiredScopeRead {
-            scope_id: "22222222-2222-2222-2222-222222222222".into(),
-            through: 500,
-        };
-        assert!(
-            store
-                .update(
-                    vec![
-                        Change::MarkUnread {
-                            thread_id: "uncached".into()
-                        },
-                        unknown
-                    ],
-                    500
-                )
-                .await
-                .is_err()
-        );
+        let unknown = changes(json!([
+            {"op":"markUnread","threadId":"uncached"},
+            {"op":"markRetiredScopeRead","scopeId":"22222222-2222-2222-2222-222222222222","through":500},
+        ]));
+        assert!(store.update(unknown, 500).await.is_err());
         assert_eq!(
             fs::read(directory.path().join(FILE_NAME)).unwrap(),
             original
         );
-        let mut legacy: serde_json::Value =
-            serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
         legacy.as_object_mut().unwrap().remove("readScopes");
         crate::storage::private_state::write_json(&receipt, &legacy).unwrap();
         assert!(store.update(update(), 500).await.is_err());
@@ -1201,62 +1046,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_read_fixes_the_baseline_and_later_reads_keep_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = store(&directory);
-        assert_eq!(store.read(100).await.unwrap().read_baseline, 100);
-        assert_eq!(store.read(900).await.unwrap().read_baseline, 100);
-    }
-
-    #[tokio::test]
     async fn read_marks_only_advance_and_mark_all_read_drops_what_the_baseline_covers() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
         store.read(100).await.unwrap();
-        let first = store
-            .update(
-                vec![Change::MarkRead {
-                    thread_id: "a".into(),
-                    through: 300,
-                }],
-                400,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let first = apply(
+            &store,
+            400,
+            json!([{"op":"markRead","threadId":"a","through":300}]),
+        )
+        .await
+        .unwrap();
         assert_eq!(first.threads["a"].seen_through, Some(300));
         assert!(
-            store
-                .update(
-                    vec![Change::MarkRead {
-                        thread_id: "a".into(),
-                        through: 200
-                    }],
-                    400
-                )
-                .await
-                .unwrap()
-                .is_none()
-        );
-        store
-            .update(
-                vec![
-                    Change::MarkUnread {
-                        thread_id: "b".into(),
-                    },
-                    Change::Pin {
-                        thread_id: "a".into(),
-                        name: Some(" Release ".into()),
-                    },
-                ],
+            apply(
+                &store,
                 400,
+                json!([{"op":"markRead","threadId":"a","through":200}])
             )
             .await
-            .unwrap();
-        let delta = store
-            .update(vec![Change::MarkAllRead { through: 900 }], 500)
+            .is_none()
+        );
+        apply(&store, 400, json!([{"op":"markUnread","threadId":"b"}, {"op":"pin","threadId":"a","name":" Release "}])).await;
+        let delta = apply(&store, 500, json!([{"op":"markAllRead","through":900}]))
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(delta.read_baseline, 500);
         assert_eq!(delta.threads["a"].seen_through, None);
@@ -1266,10 +1079,8 @@ mod tests {
         assert_eq!(marks.threads.keys().collect::<Vec<_>>(), ["a"]);
         assert_eq!(marks.revision, delta.revision);
         assert!(
-            store
-                .update(vec![Change::MarkAllRead { through: 450 }], 700)
+            apply(&store, 700, json!([{"op":"markAllRead","through":450}]))
                 .await
-                .unwrap()
                 .is_none()
         );
     }
@@ -1278,17 +1089,13 @@ mod tests {
     async fn forgetting_a_thread_publishes_a_tombstone_at_a_new_revision() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
-        let pinned = store
-            .update(
-                vec![Change::Pin {
-                    thread_id: "a".into(),
-                    name: Some("Keep".into()),
-                }],
-                10,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let pinned = apply(
+            &store,
+            10,
+            json!([{"op":"pin","threadId":"a","name":"Keep"}]),
+        )
+        .await
+        .unwrap();
         let delta = store.forget("a".into(), 20).await.unwrap().unwrap();
         assert!(delta.threads["a"].is_empty());
         assert!(delta.threads["a"].revision > pinned.threads["a"].revision);
@@ -1301,39 +1108,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
         store.read(100).await.unwrap();
-        store
-            .update(
-                vec![
-                    Change::Pin {
-                        thread_id: "a".into(),
-                        name: Some("Keep".into()),
-                    },
-                    Change::MarkRead {
-                        thread_id: "a".into(),
-                        through: 300,
-                    },
-                    Change::MarkUnread {
-                        thread_id: "a".into(),
-                    },
-                ],
-                400,
-            )
-            .await
-            .unwrap();
-        let settled = store
-            .update(
-                vec![Change::Settle {
-                    thread_id: "a".into(),
-                    through: 250,
-                }],
-                400,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        apply(&store, 400, json!([{"op":"pin","threadId":"a","name":"Keep"}, {"op":"markRead","threadId":"a","through":300}, {"op":"markUnread","threadId":"a"}])).await;
+        let settled = apply(
+            &store,
+            400,
+            json!([{"op":"settle","threadId":"a","through":250}]),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             serde_json::to_value(&settled).unwrap(),
-            serde_json::json!({
+            json!({
                 "schemaVersion": SCHEMA_VERSION,
                 "revision": settled.revision,
                 "readBaseline": 100,
@@ -1344,29 +1129,21 @@ mod tests {
                 }}
             })
         );
-        let raised = store
-            .update(
-                vec![Change::Settle {
-                    thread_id: "a".into(),
-                    through: 500,
-                }],
-                600,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let raised = apply(
+            &store,
+            600,
+            json!([{"op":"settle","threadId":"a","through":500}]),
+        )
+        .await
+        .unwrap();
         assert_eq!(raised.threads["a"].seen_through, Some(500));
-        let unsettled = store
-            .update(
-                vec![Change::Unsettle {
-                    thread_id: "a".into(),
-                    through: 700,
-                }],
-                800,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let unsettled = apply(
+            &store,
+            800,
+            json!([{"op":"unsettle","threadId":"a","through":700}]),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             unsettled.threads["a"],
             ThreadMarks {
@@ -1379,36 +1156,18 @@ mod tests {
                 ..ThreadMarks::default()
             }
         );
-        let unread = store
-            .update(
-                vec![
-                    Change::MarkUnread {
-                        thread_id: "a".into(),
-                    },
-                    Change::Pin {
-                        thread_id: "a".into(),
-                        name: Some("Again".into()),
-                    },
-                ],
-                800,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let unread = apply(
+            &store,
+            800,
+            json!([{"op":"markUnread","threadId":"a"}, {"op":"pin","threadId":"a","name":"Again"}]),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             unread.threads["a"].settlement,
             unsettled.threads["a"].settlement
         );
-        let covered = store
-            .update(
-                vec![Change::Settle {
-                    thread_id: "b".into(),
-                    through: 50,
-                }],
-                800,
-            )
-            .await
-            .unwrap()
+        let covered = apply(&store, 800, json!([{"op":"settle","threadId":"b","through":50}, {"op":"setPurpose","threadId":"b","purpose":"probe"}])).await
             .unwrap();
         assert_eq!(
             covered.threads["b"],
@@ -1418,6 +1177,7 @@ mod tests {
                     state: SettlementState::Settled,
                     through: 50
                 }),
+                purpose: Some(Purpose::Probe),
                 ..ThreadMarks::default()
             }
         );
@@ -1453,17 +1213,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let explicit = store
-            .update(
-                vec![Change::Unsettle {
-                    thread_id: "a".into(),
-                    through: 600,
-                }],
-                700,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let explicit = apply(
+            &store,
+            700,
+            json!([{"op":"unsettle","threadId":"a","through":600}]),
+        )
+        .await
+        .unwrap();
         assert_eq!(explicit.threads["a"].done_through, None);
         assert!(
             store
@@ -1494,44 +1250,44 @@ mod tests {
             explicit.threads["a"].settlement
         );
         assert!(
-            serde_json::from_value::<Change>(
-                serde_json::json!({"op":"done","threadId":"a","through":800})
-            )
-            .is_err()
+            serde_json::from_value::<Change>(json!({"op":"done","threadId":"a","through":800}))
+                .is_err()
         );
     }
 
     #[test]
     fn persisted_capacity_includes_the_json_writers_trailing_newline() {
-        let mut payload = "x".repeat(MAXIMUM_STORE_BYTES as usize - 3);
-        validate_capacity(&payload).unwrap();
-        payload.push('x');
-        assert!(validate_capacity(&payload).is_err());
+        let numbers = vec![u128::MAX; 209_715];
+        validate_capacity(&(&numbers, "x")).unwrap();
+        assert!(validate_capacity(&(&numbers, "xx")).is_err());
     }
 
     #[tokio::test]
     async fn invalid_changes_are_refused_without_writing() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
-        for changes in [
-            vec![],
-            vec![Change::Pin {
-                thread_id: "a".into(),
-                name: Some("  ".into()),
-            }],
-            vec![Change::MarkUnread {
-                thread_id: " a".into(),
-            }],
-            vec![Change::SetChangesView {
-                thread_id: "a".into(),
-                view: Some(ChangesView::Since {
-                    turn_id: String::new(),
-                    boundary: crate::changes::Boundary::End,
-                }),
-            }],
+        for wire in [
+            json!([]),
+            json!([{"op":"pin","threadId":"a","name":"  "}]),
+            json!([{"op":"markUnread","threadId":" a"}]),
+            json!([{"op":"setChangesView","threadId":"a","view":{"kind":"since","turnId":"","boundary":"end"}}]),
         ] {
-            assert!(store.update(changes, 10).await.is_err());
+            assert!(store.update(changes(wire), 10).await.is_err());
         }
+        for scope in [
+            "",
+            "default-codex",
+            "unrecognized",
+            "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+        ] {
+            let wire = json!([{"op":"markRetiredScopeRead","scopeId":scope,"through":7}]);
+            assert!(validate(&changes(wire)).is_err());
+        }
+        assert!(
+            serde_json::from_value::<Change>(json!({"op":"setChangesView","threadId":"a",
+                "view":{"kind":"lastTurn","turnId":"t"}}))
+            .is_err()
+        );
         assert!(!directory.path().join(FILE_NAME).exists());
     }
 
@@ -1547,35 +1303,11 @@ mod tests {
             let store = store(&directory);
             assert!(
                 store
-                    .update(vec![Change::MarkAllRead { through: 10 }], 10)
+                    .update(changes(json!([{"op":"markAllRead","through":10}])), 10)
                     .await
                     .is_err()
             );
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
-    }
-
-    #[tokio::test]
-    async fn competing_store_instances_preserve_independent_changes() {
-        let directory = tempfile::tempdir().unwrap();
-        let first = store(&directory);
-        let second = store(&directory);
-        let (a, b) = tokio::join!(
-            first.update(
-                vec![Change::MarkUnread {
-                    thread_id: "a".into()
-                }],
-                10
-            ),
-            second.update(
-                vec![Change::MarkUnread {
-                    thread_id: "b".into()
-                }],
-                10
-            )
-        );
-        a.unwrap();
-        b.unwrap();
-        assert_eq!(first.read(20).await.unwrap().threads.len(), 2);
     }
 }

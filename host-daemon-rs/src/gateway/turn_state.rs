@@ -708,6 +708,17 @@ fn visual_completion_preview_shows_the_title() {
         word_preview(&format!("Updated\n{marker}"), 20),
         "Updated Trip plan"
     );
+    let pasted = "<remotecoder_pasted_text_v2 id=\"77777777-2222-3333-4444-555555555555\" bytes=\"12\">\nfirst\nsecond\n</remotecoder_pasted_text_v2>";
+    for (text, expected) in [
+        (
+            format!("{pasted} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19"),
+            "[Pasted text] 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18...",
+        ),
+        (String::new(), "Claude task"),
+    ] {
+        let input = serde_json::json!([{"type": "text", "text": text}]);
+        assert_eq!(prompt_preview("claude_session", Some(&input)), expected);
+    }
 }
 
 #[cfg(test)]

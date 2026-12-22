@@ -334,172 +334,111 @@ impl Antigravity {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::time::Duration;
-
     use super::*;
-    use crate::providers::antigravity::tests::fake_agent;
-    use crate::providers::antigravity::{AntigravityEvent, AntigravitySettings};
-
-    async fn started(
-        root: &Path,
-    ) -> (
-        Arc<Antigravity>,
-        tokio::sync::mpsc::Receiver<AntigravityEvent>,
-    ) {
-        let (events, receiver) = tokio::sync::mpsc::channel(1024);
-        let provider = Antigravity::start(
-            AntigravitySettings::for_test(&fake_agent(root, "normal"), root),
-            events,
-            crate::agents::mcp::McpTokens::default(),
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-        tokio::time::timeout(Duration::from_secs(60), async {
-            while provider.health()["status"] == "unknown" {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        })
-        .await
-        .expect("discovery did not finish");
-        (provider, receiver)
-    }
-
-    async fn until(
-        events: &mut tokio::sync::mpsc::Receiver<AntigravityEvent>,
-        wanted: impl Fn(&serde_json::Value) -> bool,
-    ) {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                if let Some(AntigravityEvent::Notification(message)) = events.recv().await
-                    && wanted(&message)
-                {
-                    return;
-                }
-            }
-        })
-        .await
-        .expect("the expected notification did not arrive");
-    }
+    use crate::providers::antigravity::tests::{Harness, wait_for_delta};
 
     #[tokio::test]
-    async fn a_job_turn_stays_running_until_its_ending_is_saved() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let (provider, mut events) = started(&root).await;
+    async fn a_job_turn_stays_running_until_its_slot_retires() {
+        let mut harness = Harness::start("normal").await;
+        let provider = Arc::clone(&harness.provider);
         let thread = Antigravity::job_thread_id("agent-antigravity-held");
         assert!(
             provider
-                .open_job_thread(&thread, &root, None, "gemini-4-neon", None, None)
+                .open_job_thread(&thread, &harness.root, None, "gemini-4-neon", None, None)
                 .await
                 .is_ok()
         );
-        assert!(
-            provider
-                .dispatch_job(
-                    &thread,
-                    "input-1",
-                    "held",
-                    ("gemini-4-neon", None),
-                    SessionContext::default(),
-                    root.join("caller.sock")
-                )
-                .await
-                .is_ok()
-        );
-        until(&mut events, |message| {
-            message["method"] == "item/agentMessage/delta" && message["params"]["delta"] == "Done."
-        })
-        .await;
-
-        let (locked, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
-        let store = Arc::clone(&provider.store);
-        let holder = std::thread::spawn(move || {
-            let _held = store.hold_publications_for_test();
-            locked.0.send(()).unwrap();
-            let _ = release.1.recv();
-        });
-        locked.1.recv().unwrap();
-        std::fs::write(root.join("release"), "").unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while !provider.store.ending_reached_for_test(&thread, "input-1") {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let Ok(turn) = provider
+            .dispatch_job(
+                &thread,
+                "input-1",
+                "held",
+                ("gemini-4-neon", None),
+                SessionContext::default(),
+                harness.root.join("caller.sock"),
+            )
+            .await
+        else {
+            panic!("the job prompt was refused");
+        };
+        wait_for_delta(&mut harness, &turn).await;
+        let held = provider.admission.lock().await;
+        std::fs::write(harness.root.join("release"), "").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while provider.load(&thread).await.unwrap().turns[0].status == TurnStatus::InProgress {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the turn's ending never reached the store");
-        assert!(
-            matches!(
-                provider.inspect_job(&thread, "input-1").await,
-                Ok(JobTurn::Running { .. })
-            ),
-            "the job read an ending that was not saved yet"
-        );
-
-        release.0.send(()).unwrap();
-        holder.join().unwrap();
-        until(&mut events, |message| message["method"] == "turn/completed").await;
+        .expect("the turn's ending was never saved");
         assert!(matches!(
             provider.inspect_job(&thread, "input-1").await,
-            Ok(JobTurn::Completed { reply, .. }) if reply.ends_with("Done.")
+            Ok(JobTurn::Running { .. })
+        ));
+        drop(held);
+        harness.until_completed().await;
+        assert!(matches!(
+            provider.inspect_job(&thread, "input-1").await,
+            Ok(JobTurn::Completed { .. })
         ));
         provider.shutdown().await;
     }
 
     #[tokio::test]
     async fn a_job_whose_ending_cannot_be_saved_reads_failed() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let (provider, mut events) = started(&root).await;
+        let mut harness = Harness::start("normal").await;
+        let provider = Arc::clone(&harness.provider);
         let thread = Antigravity::job_thread_id("agent-antigravity-unsaved");
         assert!(
             provider
-                .open_job_thread(&thread, &root, None, "gemini-4-neon", None, None)
+                .open_job_thread(&thread, &harness.root, None, "gemini-4-neon", None, None)
                 .await
                 .is_ok()
         );
-        assert!(
-            provider
-                .dispatch_job(
-                    &thread,
-                    "input-1",
-                    "held",
-                    ("gemini-4-neon", None),
-                    SessionContext::default(),
-                    root.join("caller.sock")
-                )
-                .await
-                .is_ok()
-        );
-        until(&mut events, |message| {
-            message["method"] == "item/agentMessage/delta" && message["params"]["delta"] == "Done."
-        })
-        .await;
+        let Ok(turn) = provider
+            .dispatch_job(
+                &thread,
+                "input-1",
+                "held",
+                ("gemini-4-neon", None),
+                SessionContext::default(),
+                harness.root.join("caller.sock"),
+            )
+            .await
+        else {
+            panic!("the job prompt was refused");
+        };
+        wait_for_delta(&mut harness, &turn).await;
 
         provider.store.fill_for_test(0, 1 << 30);
-        std::fs::write(root.join("release"), "").unwrap();
-        until(&mut events, |message| message["method"] == "turn/completed").await;
-        let turn = provider.inspect_job(&thread, "input-1").await;
+        std::fs::write(harness.root.join("release"), "").unwrap();
+        let ended = harness.until_completed().await.pop().unwrap();
+        assert_eq!(ended["params"]["turn"]["status"], "failed");
+        assert!(
+            ended["params"]["turn"]["error"]
+                .to_string()
+                .contains("could not save how this response ended")
+        );
         assert!(matches!(
-            turn,
+            provider.inspect_job(&thread, "input-1").await,
             Ok(JobTurn::Failed { reason, .. }) if reason.contains("could not save how this response ended")
         ));
+        let read = provider
+            .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+            .await
+            .unwrap();
+        assert_eq!(read["thread"]["turns"][0]["status"], "failed");
         provider.shutdown().await;
     }
 
     #[tokio::test]
     async fn a_full_store_refuses_job_conversations_and_prompts_for_good() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let (provider, _events) = started(&root).await;
+        let Harness { root, provider, .. } = &Harness::start("normal").await;
         let first = Antigravity::job_thread_id("agent-antigravity-first");
         let second = Antigravity::job_thread_id("agent-antigravity-second");
         assert!(
             provider
-                .open_job_thread(&first, &root, None, "gemini-4-neon", None, None)
+                .open_job_thread(&first, root, None, "gemini-4-neon", None, None)
                 .await
                 .is_ok()
         );
@@ -520,7 +459,7 @@ mod tests {
         ));
         assert!(matches!(
             provider
-                .open_job_thread(&second, &root, None, "gemini-4-neon", None, None)
+                .open_job_thread(&second, root, None, "gemini-4-neon", None, None)
                 .await,
             Err(JobRefusal::Final(_))
         ));

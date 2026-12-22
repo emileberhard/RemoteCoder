@@ -36,7 +36,7 @@ fn version_prints_only_build_identity_without_loading_settings() {
 #[cfg(target_os = "macos")]
 #[test]
 fn failed_worker_sync_prevents_gateway_handoff_and_preserves_installed_selection() {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let bin = home.path().join("localbin/remote-coder-gateway");
     let state = home.path().join(".remote-coder");
     let commands = home.path().join("commands");
@@ -60,7 +60,7 @@ fn failed_worker_sync_prevents_gateway_handoff_and_preserves_installed_selection
         include_bytes!("../RemoteCoderGateway.template/Contents/Info.plist"),
     )
     .unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_remote-coder-codex-gateway"), &staged).unwrap();
+    std::fs::hard_link(env!("CARGO_BIN_EXE_remote-coder-codex-gateway"), &staged).unwrap();
     let installed = bin.join("remote-coder-codex-gateway");
     let old_binary = b"#!/bin/sh\necho '{\"version\": \"legacy\"}'\n";
     std::fs::write(&installed, old_binary).unwrap();
@@ -68,13 +68,7 @@ fn failed_worker_sync_prevents_gateway_handoff_and_preserves_installed_selection
     let old_worker = home.path().join("old-worker/agent-call");
     std::fs::create_dir_all(old_worker.parent().unwrap()).unwrap();
     std::fs::write(&old_worker, b"old worker").unwrap();
-    let host = nix::unistd::gethostname()
-        .unwrap()
-        .to_string_lossy()
-        .split('.')
-        .next()
-        .unwrap()
-        .to_owned();
+    let host = short_hostname();
     let config = serde_json::to_vec(&json!({
         "originGatewayUrl": "ws://127.0.0.1:8765/ws", "workerHost": host,
         "workerPath": old_worker, "workerConfigPath": state.join("carrier.json")
@@ -158,18 +152,12 @@ fn failed_worker_sync_prevents_gateway_handoff_and_preserves_installed_selection
 #[cfg(target_os = "macos")]
 #[test]
 fn install_worker_cli_emits_only_the_verified_contract_without_startup_banners() {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let commands = home.path().join("commands");
     let state = home.path().join(".remote-coder");
     std::fs::create_dir_all(&commands).unwrap();
     std::fs::create_dir_all(&state).unwrap();
-    let host = nix::unistd::gethostname()
-        .unwrap()
-        .to_string_lossy()
-        .split('.')
-        .next()
-        .unwrap()
-        .to_owned();
+    let host = short_hostname();
     std::fs::write(state.join("call-delivery.json"), serde_json::to_vec(&json!({
         "originGatewayUrl": "ws://127.0.0.1:8765/ws", "workerHost": host,
         "workerPath": "/fixture/old-worker/agent-call", "workerConfigPath": "/fixture/carrier.json"
@@ -181,46 +169,7 @@ fn install_worker_cli_emits_only_the_verified_contract_without_startup_banners()
         .path()
         .join("localbin/remote-coder-gateway/remote-coder-codex-gateway");
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
-    let version = installed
-        .parent()
-        .unwrap()
-        .join("versions")
-        .join("c".repeat(64));
-    let bundle = version.join("RemoteCoderGateway.app");
-    let binary = bundle.join("Contents/MacOS/remote-coder-codex-gateway");
-    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_remote-coder-codex-gateway"), &binary).unwrap();
-    std::fs::write(
-        bundle.join("Contents/Info.plist"),
-        include_bytes!("../RemoteCoderGateway.template/Contents/Info.plist"),
-    )
-    .unwrap();
-    std::fs::copy(
-        state.join("call-delivery.json"),
-        version.join("call-delivery.json"),
-    )
-    .unwrap();
-    std::fs::write(
-        version.join("pair.json"),
-        serde_json::to_vec(&json!({
-            "gatewayHash": sha256_hex(std::fs::read(&binary).unwrap()),
-            "configHash": sha256_hex(std::fs::read(version.join("call-delivery.json")).unwrap()),
-            "workerHash": env!("RC_CALL_WORKER_HASH")
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    std::os::unix::fs::symlink(
-        "RemoteCoderGateway.app/Contents/MacOS/remote-coder-codex-gateway",
-        version.join("remote-coder-codex-gateway"),
-    )
-    .unwrap();
-    std::os::unix::fs::symlink(
-        format!("versions/{}", "c".repeat(64)),
-        installed.parent().unwrap().join("current"),
-    )
-    .unwrap();
-    std::os::unix::fs::symlink("current/remote-coder-codex-gateway", &installed).unwrap();
+    std::fs::hard_link(env!("CARGO_BIN_EXE_remote-coder-codex-gateway"), &installed).unwrap();
     std::fs::write(
         state.join("worker-activation.json"),
         serde_json::to_vec(&json!({
@@ -244,6 +193,17 @@ fn install_worker_cli_emits_only_the_verified_contract_without_startup_banners()
     assert_eq!(result["workerHash"], env!("RC_CALL_WORKER_HASH"));
     assert_eq!(result["protocolVersion"], 1);
     assert!(!home.path().join("Library/Logs").exists());
+}
+
+#[cfg(target_os = "macos")]
+fn short_hostname() -> String {
+    nix::unistd::gethostname()
+        .unwrap()
+        .to_string_lossy()
+        .split('.')
+        .next()
+        .unwrap()
+        .to_owned()
 }
 
 #[cfg(target_os = "macos")]

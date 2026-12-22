@@ -218,8 +218,7 @@ pub(crate) fn clear(paths: &HostPaths, stage_id: u32, parent: u32) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, Read};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Command};
 
     struct Worker(Child);
     impl Drop for Worker {
@@ -246,57 +245,19 @@ mod tests {
     }
 
     #[test]
-    fn staging_owner_child() {
-        let Ok(home) = std::env::var("RC_STAGE_FIXTURE_HOME") else {
-            return;
-        };
-        let home = HostPaths::from_home(home.into()).unwrap();
-        let id = std::process::id();
-        prepare(&home, id, id).unwrap();
-        for file in paths(&home, id) {
-            write_stage(&file, b"old staging without a version command");
-        }
-        println!("STAGE_READY");
-        std::io::stdin().read_exact(&mut [0_u8]).unwrap();
-    }
-
-    #[test]
     fn dead_staging_owner_is_reclaimed_and_failure_cleanup_removes_only_its_stage() {
         let home = tempfile::tempdir().unwrap();
         let host = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let mut child = Worker(
-            Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "runtime::install::staging::tests::staging_owner_child",
-                    "--nocapture",
-                ])
-                .env("RC_STAGE_FIXTURE_HOME", home.path())
-                .env("TZ", "UTC")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let output = child.0.stdout.take().unwrap();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let reader = std::thread::spawn(move || {
-            for line in std::io::BufReader::new(output).lines() {
-                if line.unwrap() == "STAGE_READY" {
-                    sender.send(()).unwrap();
-                    return;
-                }
-            }
-        });
-        receiver
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+        let mut child = Worker(Command::new("/bin/sleep").arg("60").spawn().unwrap());
         let old_id = child.0.id();
+        prepare(&host, old_id, old_id).unwrap();
+        for file in paths(&host, old_id) {
+            write_stage(&file, b"old staging without a version command");
+        }
         assert!(prepare(&host, std::process::id(), std::process::id()).is_err());
         assert!(paths(&host, old_id).iter().all(|path| path.exists()));
         child.0.kill().unwrap();
         child.0.wait().unwrap();
-        reader.join().unwrap();
         prepare(&host, std::process::id(), std::process::id()).unwrap();
         assert!(paths(&host, old_id).iter().all(|path| !path.exists()));
         let installed = super::super::pair::directory(&host).join("remote-coder-codex-gateway");

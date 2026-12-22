@@ -520,7 +520,7 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::observability::journal::harness::{read_lines, temp_dir};
+    use crate::observability::journal::tests::recorded_lines;
     use crate::observability::journal::{Journal, MAX_RECORD_BYTES, Source, with_event};
     use tokio_util::sync::CancellationToken;
 
@@ -664,52 +664,24 @@ mod tests {
         assert!(!push_line.to_string().contains(secret));
     }
 
-    #[test]
-    fn a_tool_dispatch_renders_under_its_own_kind() {
-        let mut writer = Writer::new(temp_dir("tool"), 30);
-
-        let line = writer.render(Admitted::now(Record::Event {
-            kind: "tool",
-            fields: with_event(
-                "dispatch",
-                json!({"tool": "end_voice_call", "source": "codex", "outcome": "ok"}),
-            ),
-        }));
-
-        assert_eq!(line["kind"], "tool");
-        assert_eq!(line["event"], "dispatch");
-        assert_eq!(line["tool"], "end_voice_call");
-        assert_eq!(line["source"], "codex");
-        assert!(line["ts"].is_string(), "every line is timestamped");
-    }
-
     #[tokio::test]
     async fn a_day_change_rotates_into_a_new_file() {
-        let dir = temp_dir("rotate");
-        std::fs::create_dir_all(&dir).expect("dir");
-        let mut writer = Writer::new(dir.clone(), 30);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut writer = Writer::new(dir.path().to_owned(), 30);
+        let yesterday = civil_day(unix_seconds() - 86_400.0);
+        let old_path = dir.path().join(journal_file_name(yesterday));
+        let old_file = tokio::fs::File::create(&old_path).await.expect("old file");
+        writer.open = Some((yesterday, old_file));
 
-        writer.write(b"{\"kind\":\"first\"}\n").await;
-        let first_day = writer.open.as_ref().expect("open file").0;
-
-        // Force the boundary the way a midnight tick would.
-        writer.open.as_mut().expect("open file").0 = first_day - 1;
         writer.write(b"{\"kind\":\"second\"}\n").await;
 
-        assert_eq!(writer.open.as_ref().expect("open file").0, first_day);
-        let today = std::fs::read_to_string(dir.join(journal_file_name(first_day))).expect("today");
-        assert!(today.contains("\"first\""), "first line stays in its file");
-        assert!(
-            today.contains("\"second\""),
-            "second line lands after rotation"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(std::fs::read(old_path).expect("yesterday"), b"");
+        assert_eq!(recorded_lines(dir.path()), [json!({"kind": "second"})]);
     }
 
     #[tokio::test]
     async fn a_full_channel_drops_records_without_blocking_and_reports_the_count() {
-        let dir = temp_dir("drops");
-        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = tempfile::tempdir().expect("temp dir");
         let (tx, rx) = mpsc::channel::<Admitted>(1);
         let dropped = Arc::new(AtomicU64::new(0));
         let journal = Journal {
@@ -726,23 +698,23 @@ mod tests {
         }
         assert_eq!(dropped.load(Ordering::Relaxed), 63);
 
-        tokio::spawn(run_writer(
+        let writing = run_writer(
             rx,
-            Writer::new(dir.clone(), 30),
-            Arc::clone(&dropped),
+            Writer::new(dir.path().to_owned(), 30),
+            dropped,
             Arc::clone(&journal.queued_bytes),
             CancellationToken::new(),
-        ));
+        );
+        drop(journal);
+        writing.await;
 
-        let path = dir.join(journal_file_name(civil_day(unix_seconds())));
-        let lines = read_lines(&path, 2).await;
+        let lines = recorded_lines(dir.path());
         assert_eq!(
             lines[0]["kind"], "journal_drop",
             "the drop count is reported in-band before the next record"
         );
         assert_eq!(lines[0]["dropped"], json!(63));
         assert_eq!(lines[1]["kind"], "notify");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

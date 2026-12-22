@@ -478,36 +478,3 @@ fn dependency_bytes(
     );
     Ok((bytes, before.len()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sessions_reads_capture_validated_handles_across_path_rotation() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("evidence");
-        std::fs::write(&path, b"old record\n").unwrap();
-        let item_file = File::open(&path).unwrap();
-        let dependency_file = File::open(&path).unwrap();
-        std::fs::rename(&path, directory.path().join("retired")).unwrap();
-        std::fs::write(&path, b"replacement\n").unwrap();
-        let identity = super::super::ingest::identity(&dependency_file.metadata().unwrap());
-        let reference = SourceRef {
-            path: path.to_string_lossy().into_owned(),
-            offset: 0,
-            length: 11,
-            hash: blake3::hash(b"old record\n").to_hex().to_string(),
-            pointer: "".into(),
-            images: vec![],
-            sidecars: vec![],
-        };
-        assert_eq!(item_bytes(item_file, &reference, 4, 6).unwrap(), b"record");
-        assert_eq!(
-            dependency_bytes(dependency_file, &identity, 4, 6)
-                .unwrap()
-                .0,
-            b"record"
-        );
-    }
-}

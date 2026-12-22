@@ -121,15 +121,7 @@ jobs:
         uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: nextest@0.9.154
-      - name: Build the tests while tmux installs for the agent client tests
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        run: |
-          { brew list tmux >/dev/null 2>&1 || brew install tmux; } >"$RUNNER_TEMP/tmux.log" 2>&1 &
-          tmux_install=$!
-          cargo nextest run --manifest-path host-daemon-rs/Cargo.toml --locked --no-run
-          wait "$tmux_install" || { cat "$RUNNER_TEMP/tmux.log"; exit 1; }
+      - run: cargo nextest run --manifest-path host-daemon-rs/Cargo.toml --locked --no-run
       - run: cargo nextest run --manifest-path host-daemon-rs/Cargo.toml --locked
       - &write-pass
         name: Record checked commit
@@ -162,7 +154,7 @@ jobs:
       - name: Install native test tools
         run: |
           sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
-          sudo apt-get install --yes bubblewrap conntrack iproute2 lsof nftables tmux zsh
+          sudo apt-get install --yes bubblewrap conntrack iproute2 lsof nftables zsh
           test ! -e /usr/sbin/policy-rc.d && test ! -L /usr/sbin/policy-rc.d
           printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
           sudo chmod 755 /usr/sbin/policy-rc.d

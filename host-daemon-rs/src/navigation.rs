@@ -822,18 +822,6 @@ mod tests {
     }
 
     #[test]
-    fn event_storage_acknowledges_last_sequence_without_duplicating_it() {
-        let mut session = test_session();
-        let event = json!({ "sequence": 1, "kind": "location" });
-
-        assert!(store_event(&mut session, 1, event.clone(), 10).unwrap());
-        assert!(!store_event(&mut session, 1, event, 10).unwrap());
-
-        assert_eq!(session.latest_sequence, 1);
-        assert_eq!(session.events.len(), 1);
-    }
-
-    #[test]
     fn a_single_fix_session_asks_the_iphone_to_stop_with_its_first_event() {
         let mut session = test_session();
         session.single_fix = true;
@@ -896,6 +884,9 @@ mod tests {
             let event = json!({ "sequence": sequence, "kind": "location" });
             assert!(store_event(&mut session, sequence, event, chunk).unwrap());
         }
+        let repeated = json!({ "sequence": 3, "kind": "location" });
+        assert!(!store_event(&mut session, 3, repeated, chunk).unwrap());
+        assert_eq!(session.latest_sequence, 3);
 
         assert_eq!(session.events.len(), 2);
         assert_eq!(session.events.front().unwrap().sequence, 2);

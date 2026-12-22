@@ -427,12 +427,12 @@ mod tests {
             "username": "relay", "password": "secret",
         });
         std::fs::write(&file, route.to_string()).unwrap();
+        let endpoint = crate::http::relay::RelayEndpoint::load(&file)
+            .unwrap()
+            .unwrap();
+        assert_eq!(endpoint.target(), "mini.relay.example.com:20001");
         let mut configured = lan.state.clone();
-        configured.relay_route = crate::http::relay::RelayRoute::Published(
-            crate::http::relay::RelayEndpoint::load(&file)
-                .unwrap()
-                .unwrap(),
-        );
+        configured.relay_route = crate::http::relay::RelayRoute::Published(endpoint);
         let mut unavailable = lan.state.clone();
         unavailable.relay_route = crate::http::relay::RelayRoute::Unavailable;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -648,28 +648,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lan_listener_upgrades_websockets() {
-        let lan = LanHarness::start().await;
-        let stream = lan.connect(&lan.pin).await.expect("pinned handshake");
-        let mut request = format!("wss://{HOST}/ws").into_client_request().unwrap();
-        request.headers_mut().insert(
-            header::AUTHORIZATION,
-            format!("Bearer {OPERATOR}").parse().unwrap(),
-        );
-
-        let (mut socket, response) = tokio_tungstenite::client_async(request, stream)
-            .await
-            .expect("WebSocket upgrade over the LAN listener");
-
-        assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
-        match socket.next().await {
-            Some(Ok(Message::Text(text))) => assert!(text.contains("daemon/ready"), "{text}"),
-            other => panic!("expected the ready frame, got {other:?}"),
-        }
-        lan.stop().await;
-    }
-
-    #[tokio::test]
     async fn dictation_playback_requires_authorization_and_resolves_both_read_forms() {
         use futures_util::SinkExt;
         use tokio_tungstenite::tungstenite::Error;
@@ -704,6 +682,10 @@ mod tests {
             tokio_tungstenite::client_async(request, lan.connect(&lan.pin).await.unwrap())
                 .await
                 .unwrap();
+        match socket.next().await {
+            Some(Ok(Message::Text(text))) => assert!(text.contains("daemon/ready"), "{text}"),
+            other => panic!("expected the ready frame, got {other:?}"),
+        }
         for (id, params, client_id, standalone) in [
             (
                 1,
@@ -850,8 +832,16 @@ mod tests {
             let lan = LanHarness::start().await;
             let mut stream = lan.connect(&lan.pin).await.unwrap();
             let state = lan.state.clone();
+            let partial = lan
+                .directory
+                .path()
+                .join("uploads/00000000-0000-4000-8000-000000000001/.partial");
             let drained = async {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                while state.requests.slots.available_permits() == MAX_BUFFERED_REQUESTS
+                    && !std::fs::read(&partial).is_ok_and(|bytes| bytes == b"part")
+                {
+                    tokio::task::yield_now().await;
+                }
                 state.drain_transfers();
             };
             let ((status, _), ()) = tokio::time::timeout(Duration::from_secs(5), async {

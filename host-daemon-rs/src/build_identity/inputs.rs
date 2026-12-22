@@ -50,21 +50,12 @@ mod tests {
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[test]
-    fn build_identity_preserves_unknown_and_development_provenance() {
-        let unknown = parse(None, None, None).unwrap();
-        assert_eq!(unknown.version, "dev");
-        assert_eq!(unknown.commit, None);
-        assert_eq!(unknown.modified, None);
-        for (input, expected) in [("true", true), ("false", false)] {
-            let dev = parse(None, Some(COMMIT), Some(input)).unwrap();
-            assert_eq!(dev.version, "dev");
-            assert_eq!(dev.commit, Some(COMMIT));
-            assert_eq!(dev.modified, Some(expected));
-        }
-    }
-
-    #[test]
     fn build_identity_requires_clean_release_provenance_and_stable_numeric_semver() {
+        let dev = parse(None, Some(COMMIT), Some("true")).unwrap();
+        assert_eq!(
+            (dev.version, dev.commit, dev.modified),
+            ("dev", Some(COMMIT), Some(true))
+        );
         for version in ["3.20.0", "0.0.0", "3.999.999"] {
             let release = parse(Some(version), Some(COMMIT), Some("false")).unwrap();
             assert_eq!(release.version, version);

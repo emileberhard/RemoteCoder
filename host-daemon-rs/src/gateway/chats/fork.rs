@@ -697,16 +697,21 @@ mod tests {
             .collect()
     }
 
-    async fn turns(gateway: &Gateway, chat: &str) -> Vec<Value> {
-        let page = gateway
+    async fn history(gateway: &Gateway, chat: &str) -> Value {
+        gateway
             .chat_history_rpc(
                 chat,
                 "thread/turns/list",
                 &json!({"threadId":chat,"limit":10,"sortDirection":"asc","itemsView":"notLoaded"}),
             )
             .await
-            .unwrap();
-        page["data"]
+            .unwrap()["data"]
+            .take()
+    }
+
+    async fn turns(gateway: &Gateway, chat: &str) -> Vec<Value> {
+        history(gateway, chat)
+            .await
             .as_array()
             .unwrap()
             .iter()
@@ -722,6 +727,14 @@ mod tests {
             turns(gateway, SOURCE_THREAD).await,
             ["claude-turn-a", "t2", "claude-turn-b"]
         );
+        let switched = history(gateway, SOURCE_THREAD).await;
+        assert_eq!(
+            switched[1]["rcSwitch"],
+            selection(Harness::Codex, "gpt-a")
+                .marker(1, Coverage::Complete)
+                .unwrap()
+        );
+        assert!(switched[2].get("rcSwitch").is_none());
 
         let fork = gateway
             .fork_chat(SOURCE_THREAD, json!({"lastTurnId": "t2"}))

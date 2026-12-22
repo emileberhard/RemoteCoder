@@ -676,20 +676,9 @@ mod tests {
         let mut native = attach_native_transport(&gateway).await;
         let mut control = FakeControl::attach(&gateway, 2).await.requests;
         let (client_tx, _client_rx) = mpsc::channel(1);
-        gateway.clients.insert(
-            12,
-            crate::gateway::ClientTx {
-                antigravity: false,
-                antigravity_routes: false,
-                grant: crate::auth::installation_credentials::Grant::Operator,
-                content_subscriptions: Arc::default(),
-                query_response: None,
-                installation_id: None,
-                id: 12,
-                tx: client_tx,
-                closed: tokio_util::sync::CancellationToken::new(),
-            },
-        );
+        gateway
+            .clients
+            .insert(12, crate::gateway::tests::test_client(12, client_tx));
 
         let owner = Arc::clone(&gateway);
         let accepted =
@@ -752,6 +741,9 @@ mod tests {
                 ("q3".to_owned(), None)
             ]
         );
+        let restored = TestGateway::with_native_runtime(directory.path());
+        restored.load_turn_state().await.unwrap();
+        assert!(restored.native_mutations.contains(THREAD).await);
         assert!(matches!(
             native.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)

@@ -488,6 +488,8 @@ mod tests {
 
     #[tokio::test]
     async fn enrollment_is_idempotent_revocable_and_stores_only_a_digest() {
+        use std::os::unix::fs::MetadataExt;
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("credentials.json");
         let store = InstallationCredentials::new(
@@ -502,6 +504,7 @@ mod tests {
             .enroll(enroll(), "synthetic-operator-credential")
             .await
             .unwrap();
+        let published = fs::metadata(&path).unwrap().ino();
         assert_eq!(
             token,
             store
@@ -509,6 +512,7 @@ mod tests {
                 .await
                 .unwrap()
         );
+        assert_eq!(fs::metadata(&path).unwrap().ino(), published);
         assert!(!fs::read_to_string(&path).unwrap().contains(&token));
         let grant = store
             .authenticate(&token, "synthetic-operator-credential")
@@ -672,26 +676,6 @@ mod tests {
         for secret in [phone, shared, mac, tablet, descendant] {
             assert!(!saved.contains(&secret));
         }
-    }
-
-    #[tokio::test]
-    async fn repeated_enrollment_does_not_rewrite_the_store() {
-        use std::os::unix::fs::MetadataExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("credentials.json");
-        let store = InstallationCredentials::new(
-            path.clone(),
-            Arc::new(crate::cluster::members::Members::new(dir.path())),
-        );
-        let enroll = || Enrollment {
-            installation_id: "phone-1".into(),
-            label: "Test phone".into(),
-        };
-        store.enroll(enroll(), "operator").await.unwrap();
-        let published = fs::metadata(&path).unwrap().ino();
-        store.enroll(enroll(), "operator").await.unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().ino(), published);
     }
 
     #[tokio::test]

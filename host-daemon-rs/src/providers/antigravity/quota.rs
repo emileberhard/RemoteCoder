@@ -799,54 +799,10 @@ mod tests {
         assert_eq!(windows[0].resets_at, Some(1_796_594_119.0));
         assert!((windows[1].used_percent - 5.0).abs() < 1e-10);
         assert_eq!(windows[1].resets_at, None);
-    }
-
-    #[test]
-    fn unknown_windows_are_skipped_and_missing_gemini_buckets_fail() {
-        let skipped = parse_usage(
-            &usage(|output| {
-                output["command"]["data"]["groups"][0]["buckets"][1]["window"] = json!("daily");
-            }),
-            Some(0),
-            1.0,
-        )
-        .unwrap();
-        assert_eq!(skipped.len(), 1);
-        let missing = usage(|output| {
-            output["command"]["data"]["groups"]
-                .as_array_mut()
-                .unwrap()
-                .remove(0);
+        let unknown = usage(|output| {
+            output["command"]["data"]["groups"][0]["buckets"][1]["window"] = json!("daily");
         });
-        assert_eq!(
-            parse_usage(&missing, Some(0), 1.0).unwrap_err(),
-            QuotaError::Unexpected("missing gemini buckets")
-        );
-        assert_eq!(
-            parse_usage(b"Signed out", Some(0), 1.0).unwrap_err(),
-            QuotaError::Unexpected("not JSON")
-        );
-    }
-
-    #[test]
-    fn an_error_envelope_fails_one_read_without_stopping_reads() {
-        let envelope = br#"{"status":"ERROR","error":{"message":"quota service unavailable"}}"#;
-        assert_eq!(
-            parse_usage(envelope, Some(1), 1.0).unwrap_err(),
-            QuotaError::Exit(Some(1))
-        );
-        assert_eq!(
-            parse_usage(envelope, Some(0), 1.0).unwrap_err(),
-            QuotaError::Unexpected("status is not SUCCESS")
-        );
-        assert_eq!(
-            parse_usage(b"Signed out", Some(1), 1.0).unwrap_err(),
-            QuotaError::Exit(Some(1))
-        );
-        assert_eq!(
-            parse_usage(br#"{"status":"ERROR","num_turns":1}"#, Some(1), 1.0).unwrap_err(),
-            QuotaError::RanModelTurn
-        );
+        assert_eq!(parse_usage(&unknown, Some(0), 1.0).unwrap().len(), 1);
     }
 
     #[test]
@@ -865,14 +821,31 @@ mod tests {
                 QuotaError::RanModelTurn
             );
         }
-        assert_eq!(
-            parse_usage(
-                &usage(|output| output["status"] = json!("ERROR")),
-                Some(0),
-                1.0
-            )
-            .unwrap_err(),
-            QuotaError::Unexpected("status is not SUCCESS")
-        );
+        let failed = usage(|output| output["status"] = json!("ERROR"));
+        let bucketless = usage(|output| {
+            output["command"]["data"]["groups"][0].take();
+        });
+        let envelope = br#"{"status":"ERROR","error":{"message":"quota service unavailable"}}"#;
+        let not_success = QuotaError::Unexpected("status is not SUCCESS");
+        let no_buckets = QuotaError::Unexpected("missing gemini buckets");
+        let not_json = QuotaError::Unexpected("not JSON");
+        for (output, exit_code, expected) in [
+            (&failed[..], 0, &not_success),
+            (envelope, 0, &not_success),
+            (envelope, 1, &QuotaError::Exit(Some(1))),
+            (b"Signed out", 1, &QuotaError::Exit(Some(1))),
+            (b"Signed out", 0, &not_json),
+            (&bucketless, 0, &no_buckets),
+            (
+                br#"{"status":"ERROR","num_turns":1}"#,
+                1,
+                &QuotaError::RanModelTurn,
+            ),
+        ] {
+            assert_eq!(
+                &parse_usage(output, Some(exit_code), 1.0).unwrap_err(),
+                expected
+            );
+        }
     }
 }

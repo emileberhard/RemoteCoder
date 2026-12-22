@@ -366,34 +366,23 @@ async fn claude_accounts_routes_require_authorization_without_codex_availability
         Json(inventory(body["account"].clone())).into_response()
     }
     async fn refreshed(Json(body): Json<serde_json::Value>) -> Json<serde_json::Value> {
-        assert_eq!(body, serde_json::json!({"scope":"claude"}));
-        Json(inventory(serde_json::json!("second")))
+        Json(inventory(match body["scope"].as_str() {
+            Some("claude") => serde_json::json!("second"),
+            Some("codex") => serde_json::Value::Null,
+            _ => panic!("Unexpected refresh request: {body}"),
+        }))
     }
-    let key = harness.directory.path().join("router-key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_address = upstream.local_addr().unwrap();
     let upstream_app = axum::Router::new()
         .route("/accounts", get(listed))
         .route("/accounts/preference", put(preferred))
         .route("/accounts/refresh", post(refreshed));
-    let upstream_server = tokio::spawn(async move {
-        axum::serve(upstream, upstream_app).await.unwrap();
-    });
+    let (upstream, upstream_server) = crate::test_support::serve(upstream_app).await;
     let mut state = harness.state.clone();
-    state.router = Arc::new(
-        crate::providers::router::Router::new(Some(
-            crate::providers::router::RouterConfig::local_for_test(upstream_address, key),
-        ))
-        .unwrap(),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = router(state);
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    state.router = Arc::new(crate::test_support::fixture_router(
+        harness.directory.path(),
+        upstream,
+    ));
+    let (address, server) = crate::test_support::serve(router(state)).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let url = |path: &str| format!("http://{address}/claude/accounts{path}");
     for (request, preference) in [
@@ -413,6 +402,12 @@ async fn claude_accounts_routes_require_authorization_without_codex_availability
         (
             client.post(url("/refresh")).json(&serde_json::json!({})),
             serde_json::json!("second"),
+        ),
+        (
+            client
+                .post(url("/refresh"))
+                .json(&serde_json::json!({"scope":"codex"})),
+            serde_json::Value::Null,
         ),
     ] {
         let response = request.bearer_auth(OPERATOR).send().await.unwrap();
@@ -495,6 +490,20 @@ async fn claude_accounts_routes_require_authorization_without_codex_availability
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+    std::fs::set_permissions(
+        harness.directory.path().join("router-key"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let response = client
+        .get(url(""))
+        .bearer_auth(OPERATOR)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let value: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(value["error"]["code"], "router_key_unavailable");
     server.abort();
     upstream_server.abort();
     harness.stop().await;
@@ -504,12 +513,8 @@ async fn claude_accounts_routes_require_authorization_without_codex_availability
 async fn reset_routes_authenticate_and_refuse_unbound_codex_before_router_submission() {
     use axum::{Json, http::StatusCode, routing::post};
     use serde_json::{Value, json};
-    use std::os::unix::fs::PermissionsExt;
 
     let harness = LanHarness::start_scoped(true).await;
-    let key = harness.directory.path().join("reset-router-key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = requests.clone();
     let fake = axum::Router::new().route(
@@ -533,12 +538,10 @@ async fn reset_routes_authenticate_and_refuse_unbound_codex_before_router_submis
     );
     let (upstream, upstream_server) = crate::test_support::serve(fake).await;
     let mut state = harness.state.clone();
-    state.router = Arc::new(
-        crate::providers::router::Router::new(Some(
-            crate::providers::router::RouterConfig::local_for_test(upstream, key),
-        ))
-        .unwrap(),
-    );
+    state.router = Arc::new(crate::test_support::fixture_router(
+        harness.directory.path(),
+        upstream,
+    ));
     let (gateway, server) = crate::test_support::serve(super::router(state)).await;
     let client = reqwest::Client::new();
     let attempt = json!({"resetId":"offer","idempotencyKey":"E1741C43-3D9A-4448-9F4A-3C7E5906E852","generation":1});
@@ -554,24 +557,23 @@ async fn reset_routes_authenticate_and_refuse_unbound_codex_before_router_submis
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    for path in [&format!(
-        "http://{gateway}/accounts/default-codex/resets/redeem"
-    )] {
-        let mut changed = attempt.clone();
-        changed["generation"] = json!(2);
-        let refused = client
-            .post(path)
-            .bearer_auth(OPERATOR)
-            .json(&changed)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(refused.status(), StatusCode::CONFLICT);
-        assert_eq!(
-            refused.json::<Value>().await.unwrap()["error"]["code"],
-            "reset_account_changed"
-        );
-    }
+
+    let mut changed = attempt.clone();
+    changed["generation"] = json!(2);
+    let refused = client
+        .post(format!(
+            "http://{gateway}/accounts/default-codex/resets/redeem"
+        ))
+        .bearer_auth(OPERATOR)
+        .json(&changed)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["error"]["code"],
+        "reset_account_changed"
+    );
     let refused = client
         .post(&url)
         .bearer_auth(OPERATOR)
@@ -627,11 +629,7 @@ async fn reset_routes_authenticate_and_refuse_unbound_codex_before_router_submis
 async fn claude_reset_replies_before_its_tracked_claude_only_refresh_without_enrollments() {
     use axum::{Json, routing::post};
     use serde_json::{Value, json};
-    use std::os::unix::fs::PermissionsExt;
     let harness = LanHarness::start().await;
-    let key = harness.directory.path().join("reset-router-key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let entered = Arc::new(tokio::sync::Semaphore::new(0));
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let finished = Arc::new(tokio::sync::Semaphore::new(0));
@@ -661,12 +659,10 @@ async fn claude_reset_replies_before_its_tracked_claude_only_refresh_without_enr
     let (upstream, backend_server) = crate::test_support::serve(backend).await;
     let mut state = harness.state.clone();
     assert!(state.accounts.is_none());
-    state.router = Arc::new(
-        crate::providers::router::Router::new(Some(
-            crate::providers::router::RouterConfig::local_for_test(upstream, key),
-        ))
-        .unwrap(),
-    );
+    state.router = Arc::new(crate::test_support::fixture_router(
+        harness.directory.path(),
+        upstream,
+    ));
     let (address, server) = crate::test_support::serve(super::router(state)).await;
     let unavailable = reqwest::Client::new()
         .post(format!("http://{address}/accounts/default-codex/resets/redeem"))
@@ -713,11 +709,7 @@ async fn claude_reset_replies_before_its_tracked_claude_only_refresh_without_enr
 async fn codex_reset_outlives_its_client_and_gateway_stop_waits_for_its_refresh_admission() {
     use axum::{Json, routing::post};
     use serde_json::json;
-    use std::os::unix::fs::PermissionsExt;
     let harness = LanHarness::start_scoped(true).await;
-    let key = harness.directory.path().join("reset-router-key");
-    std::fs::write(&key, "fixture-key").unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let (entered, entered_rx) = tokio::sync::oneshot::channel();
     let entered = Arc::new(std::sync::Mutex::new(Some(entered)));
     let release = Arc::new(tokio::sync::Semaphore::new(0));
@@ -739,12 +731,10 @@ async fn codex_reset_outlives_its_client_and_gateway_stop_waits_for_its_refresh_
     let mut state = harness.state.clone();
     let gateway = state.gateway.clone();
     let accounts = state.accounts.clone().unwrap();
-    state.router = Arc::new(
-        crate::providers::router::Router::new(Some(
-            crate::providers::router::RouterConfig::local_for_test(upstream, key),
-        ))
-        .unwrap(),
-    );
+    state.router = Arc::new(crate::test_support::fixture_router(
+        harness.directory.path(),
+        upstream,
+    ));
     let observations = harness
         .directory
         .path()

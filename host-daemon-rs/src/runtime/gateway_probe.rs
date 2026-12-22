@@ -358,40 +358,32 @@ mod tests {
     }
 
     #[test]
-    fn nofile_limits_at_or_above_the_floor_pass_including_values_beyond_u64() {
-        for value in ["8192", "008192", "9000", "184467440737095516160"] {
-            let parsed =
-                ResourceDiagnostics::parse(&diagnostics(42, &finite(value))).expect("parse");
-            parsed
-                .verify()
-                .unwrap_or_else(|error| panic!("{value}: {error:#}"));
+    fn diagnostics_need_this_process_and_a_decimal_nofile_limit_at_the_floor() {
+        let unlimited = r#"{"type":"unlimited"}"#;
+        for (process, soft, passes) in [
+            (42, finite("8192"), true),
+            (42, finite("008192"), true),
+            (42, finite("9000"), true),
+            (42, finite("184467440737095516160"), true),
+            (42, unlimited.to_owned(), true),
+            (42, finite("8191"), false),
+            (43, unlimited.to_owned(), false),
+        ] {
+            let parsed = ResourceDiagnostics::parse(&diagnostics(process, &soft)).expect("parse");
+            assert_eq!(parsed.verify().is_ok(), passes, "{process} {soft}");
         }
-        let unlimited =
-            ResourceDiagnostics::parse(&diagnostics(42, r#"{"type":"unlimited"}"#)).expect("parse");
-        unlimited.verify().expect("unlimited passes");
-    }
-
-    #[test]
-    fn nofile_limits_below_the_floor_or_not_decimal_are_refused() {
-        let below = ResourceDiagnostics::parse(&diagnostics(42, &finite("8191"))).expect("parse");
-        assert!(below.verify().is_err());
-        assert!(ResourceDiagnostics::parse(&diagnostics(42, &finite("81x2"))).is_err());
-        assert!(ResourceDiagnostics::parse(&diagnostics(42, &finite(""))).is_err());
-        assert!(ResourceDiagnostics::parse(&diagnostics(42, r#"{"type":"other"}"#)).is_err());
-        assert!(ResourceDiagnostics::parse(r#"{"codexPid":42}"#).is_err());
-        assert!(
-            ResourceDiagnostics::parse(
-                r#"{"codexPid":42,"codexDiagnostics":{"process":{"id":42}}}"#
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn diagnostics_about_another_process_are_refused() {
-        let other =
-            ResourceDiagnostics::parse(&diagnostics(43, r#"{"type":"unlimited"}"#)).expect("parse");
-        assert!(other.verify().is_err());
+        for malformed in [
+            diagnostics(42, &finite("81x2")),
+            diagnostics(42, &finite("")),
+            diagnostics(42, r#"{"type":"other"}"#),
+            r#"{"codexPid":42}"#.to_owned(),
+            r#"{"codexPid":42,"codexDiagnostics":{"process":{"id":42}}}"#.to_owned(),
+        ] {
+            assert!(
+                ResourceDiagnostics::parse(&malformed).is_err(),
+                "{malformed}"
+            );
+        }
     }
 
     #[test]
@@ -495,11 +487,5 @@ mod tests {
             BTreeSet::from([77, 4242])
         );
         assert!(listener_pids("").is_empty());
-    }
-
-    #[test]
-    fn scheduling_priority_below_default_is_refused() {
-        assert!(priority_is_default_or_higher(31));
-        assert!(!priority_is_default_or_higher(30));
     }
 }

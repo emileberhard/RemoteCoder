@@ -637,34 +637,43 @@ mod tests {
         assert_eq!(current["agentOwnersCoverage"], "unavailable");
     }
 
-    #[test]
-    fn discovery_opus_timed_out_ownership_does_not_refresh_or_clear_known_owners() {
-        let mut discovery = Discovery::default();
-        discovery.observe_owners(
-            &[],
-            known_owners(HashMap::from([("child".into(), "parent".into())])),
-        );
-        let at = discovery.owners_at;
-        discovery.observe_owners(&[], None);
-        assert_eq!(discovery.owners_at, at);
-        assert_eq!(
-            discovery.owners.get("child").map(String::as_str),
-            Some("parent")
-        );
-        let mut unknown = Discovery::default();
-        unknown.observe_owners(&[], None);
-        assert!(unknown.owners_at.is_none());
-    }
-
     #[tokio::test(start_paused = true)]
-    async fn discovery_opus_ownership_coverage_waits_for_newly_active_threads() {
+    async fn discovery_opus_ownership_coverage_is_unavailable_until_observed_and_after_expiry() {
         let gateway = gateway();
+        let initial = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
+        assert_eq!(initial["agentOwnersCoverage"], "unavailable");
+        {
+            let mut discovery = gateway.activity.discovery.lock().unwrap();
+            discovery.observe_owners(
+                &[],
+                known_owners(HashMap::from([("child".into(), "parent".into())])),
+            );
+        }
+        let current = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
+        assert_eq!(current["agentOwnersCoverage"], "complete");
+        assert_eq!(current["agentOwners"]["child"], "parent");
+        tokio::time::advance(Duration::from_secs(20)).await;
+        gateway
+            .activity
+            .discovery
+            .lock()
+            .unwrap()
+            .observe_owners(&[], None);
+        let failed = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
+        assert_eq!(failed["agentOwnersCoverage"], "unavailable");
+        assert_eq!(failed["agentOwners"]["child"], "parent");
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let stale = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
+        assert_eq!(stale["agentOwners"], json!({}));
         gateway
             .activity
             .discovery
             .lock()
             .unwrap()
             .observe_owners(&[], known_owners(HashMap::new()));
+        let empty = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
+        assert_eq!(empty["agentOwnersCoverage"], "complete");
+        assert_eq!(empty["agentOwners"], json!({}));
         gateway.core.lock().await.turns.mark_active(
             &TurnKey::new("new-thread", "new-turn"),
             10.0,
@@ -681,41 +690,6 @@ mod tests {
             .observe_owners(&["new-thread".into()], known_owners(HashMap::new()));
         let observed = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
         assert_eq!(observed["agentOwnersCoverage"], "complete");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn discovery_opus_ownership_coverage_is_unavailable_until_observed_and_after_expiry() {
-        let gateway = gateway();
-        let initial = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
-        assert_eq!(initial["agentOwnersCoverage"], "unavailable");
-        {
-            let mut discovery = gateway.activity.discovery.lock().unwrap();
-            discovery.observe_owners(
-                &[],
-                known_owners(HashMap::from([("child".into(), "parent".into())])),
-            );
-        }
-        let current = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
-        assert_eq!(current["agentOwnersCoverage"], "complete");
-        assert_eq!(current["agentOwners"]["child"], "parent");
-        gateway
-            .activity
-            .discovery
-            .lock()
-            .unwrap()
-            .observe_owners(&[], None);
-        let failed = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
-        assert_eq!(failed["agentOwnersCoverage"], "unavailable");
-        assert_eq!(failed["agentOwners"]["child"], "parent");
-        gateway
-            .activity
-            .discovery
-            .lock()
-            .unwrap()
-            .observe_owners(&[], known_owners(HashMap::new()));
-        let empty = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
-        assert_eq!(empty["agentOwnersCoverage"], "complete");
-        assert_eq!(empty["agentOwners"], json!({}));
         tokio::time::advance(Duration::from_secs(31)).await;
         let expired = serde_json::to_value(gateway.activity_content().await.unwrap().1).unwrap();
         assert_eq!(expired["agentOwnersCoverage"], "unavailable");
@@ -759,23 +733,6 @@ mod tests {
         };
 
         assert_eq!(published.payload().expect("payload"), expected);
-    }
-
-    #[test]
-    fn unknown_turn_start_serializes_as_null() {
-        let entry = ActiveTurnEntry {
-            thread_id: "thread-1".into(),
-            turn_id: "turn-1".into(),
-            started_at_unix_seconds: None,
-            started_at_sequence: None,
-            last_seen_at_unix_seconds: 1.0,
-            prompt_preview: "working".into(),
-            cwd: None,
-            source: TurnSource::AppServer,
-        };
-
-        let value = serde_json::to_value(entry).expect("activity entry");
-        assert_eq!(value["startedAtUnixSeconds"], Value::Null);
     }
 
     fn gateway() -> crate::test_support::TestGateway {
@@ -1006,6 +963,17 @@ mod tests {
         );
         assert_eq!(next_text(&mut reads)["result"], first);
 
+        let sequence = gateway
+            .push_notification_history(
+                &json!({
+                    "method": "turn/started",
+                    "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}
+                })
+                .to_string(),
+                Some("thread-1".to_owned()),
+                crate::notifications::history::NotificationOrigin::Provider,
+            )
+            .await;
         gateway.core.lock().await.turns.mark_active(
             &TurnKey::new("thread-1", "turn-1"),
             10.0,
@@ -1016,7 +984,8 @@ mod tests {
         let changed = next_text(&mut pushes)["params"].clone();
         assert_eq!(changed["revision"], first_revision + 1);
         assert_eq!(changed["epoch"], first["epoch"]);
-        assert_eq!(changed["activeTurns"][0]["startedAtSequence"], Value::Null);
+        assert_eq!(changed["epoch"], gateway.notification_position().await.0);
+        assert_eq!(changed["activeTurns"][0]["startedAtSequence"], sequence);
         assert_eq!(changed["activeTurns"][0]["threadId"], "thread-1");
         assert_eq!(changed["activeTurns"][0]["source"], "gateway");
 
@@ -1081,35 +1050,5 @@ mod tests {
         let pushed = next_text(&mut pushes)["params"].clone();
         assert_eq!(pushed["activeTurns"][0]["threadId"], "chat-1");
         assert_eq!(pushed["activeTurns"][0]["turnId"], "turn-1");
-    }
-
-    #[tokio::test]
-    async fn a_gateway_turn_reports_the_sequence_of_its_stored_start() {
-        let gateway = gateway();
-        let (tx, mut pushes) = mpsc::channel(8);
-        gateway.clients.insert(1, test_client(1, tx));
-        let started = json!({
-            "method": "turn/started",
-            "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}
-        });
-        let sequence = gateway
-            .push_notification_history(
-                &started.to_string(),
-                Some("thread-1".to_owned()),
-                crate::notifications::history::NotificationOrigin::Provider,
-            )
-            .await;
-        gateway.core.lock().await.turns.mark_active(
-            &TurnKey::new("thread-1", "turn-1"),
-            10.0,
-            None,
-            Some(1),
-        );
-
-        gateway.refresh_activity().await.expect("publish");
-
-        let pushed = next_text(&mut pushes)["params"].clone();
-        assert_eq!(pushed["activeTurns"][0]["startedAtSequence"], sequence);
-        assert_eq!(pushed["epoch"], gateway.notification_position().await.0);
     }
 }

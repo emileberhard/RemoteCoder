@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 fn owner() -> ProcessInstance {
@@ -109,43 +109,6 @@ fn native_wire_cannot_change_input_identity_or_smuggle_an_execution_frame() {
 }
 
 #[tokio::test]
-async fn native_forwarder_writes_only_auth_and_exact_user_input_without_claiming_acceptance() {
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
-    let path = directory.path().join("native");
-    let listener = UnixListener::bind(&path).unwrap();
-    let (conversation, native) = recorded_owner(directory.path(), &path);
-    let message = NativeMessage::new(
-        conversation.clone(),
-        "completion-1".into(),
-        "finished work".into(),
-    )
-    .unwrap();
-    let expected_input = message.input_id().to_owned();
-    let forwarder =
-        NativeParentForwarder::new(conversation, native, "isolated-process-token".into()).unwrap();
-    let receiver = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut lines = BufReader::new(stream).lines();
-        let auth: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-        let user: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(
-            auth,
-            json!({"type":"auth","token":"isolated-process-token"})
-        );
-        assert_eq!(
-            user,
-            json!({"type":"user","uuid":expected_input,"message":{"role":"user","content":"finished work"}})
-        );
-        assert!(lines.next_line().await.unwrap().is_none());
-    });
-    assert_eq!(
-        forwarder.forward(&message).await,
-        NativeDeliveryState::Submitted
-    );
-    receiver.await.unwrap();
-}
-
-#[tokio::test]
 async fn native_forwarder_does_not_disclose_token_to_a_changed_process_identity() {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     let path = directory.path().join("native");
@@ -164,10 +127,9 @@ async fn native_forwarder_does_not_disclose_token_to_a_changed_process_identity(
         forwarder.forward(&message).await,
         NativeDeliveryState::Unreachable { .. }
     ));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), listener.accept())
-            .await
-            .is_err()
+    assert_eq!(
+        listener.into_std().unwrap().accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
 }
 

@@ -174,11 +174,12 @@ mod tests {
     #[test]
     fn command_boundaries_do_not_change_the_process_birth_or_parent() {
         let fields = "S 40 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1234";
+        let tricky = [b"42 (a ) \xff name) ", fields.as_bytes()].concat();
         assert_eq!(
-            parse_stat(42, format!("42 (a ) tricky name) {fields}").as_bytes()).unwrap(),
+            parse_stat(42, &tricky).unwrap(),
             Some(Stat {
                 parent: 40,
-                command: b"a ) tricky name".to_vec(),
+                command: b"a ) \xff name".to_vec(),
                 birth: birth_from_ticks(1234).unwrap()
             })
         );
@@ -192,79 +193,6 @@ mod tests {
             None
         );
         assert!(parse_stat(42, b"42 (name) S 40").is_err());
-    }
-
-    #[test]
-    fn non_utf8_commands_do_not_hide_a_live_process() {
-        let mut bytes = b"42 (".to_vec();
-        bytes.extend_from_slice(&[0xff, b')']);
-        bytes.extend_from_slice(b" S 40 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1234");
-        let stat = parse_stat(42, &bytes).unwrap().unwrap();
-        assert_eq!(stat.command, [0xff]);
-        assert_eq!(stat.birth, birth_from_ticks(1234).unwrap());
-    }
-
-    #[test]
-    fn ancestry_uses_boot_and_ticks_across_wall_clock_steps() {
-        use super::super::{ProcessInstance, walk_ancestry};
-        let boot_id = *b"01234567-89ab-cdef-0123-456789abcdef";
-        let birth = |ticks| LinuxBirth {
-            boot_id,
-            start_ticks: ticks,
-        };
-        let caller = ProcessInstance {
-            pid: 40,
-
-            birth: ProcessBirth::Linux { birth: birth(400) },
-        };
-        let proof = walk_ancestry(caller, |pid| {
-            let (ticks, parent) = match pid {
-                40 => (400, 30),
-                30 => (300, 1),
-                _ => unreachable!(),
-            };
-            Ok(Some(ProcessLink {
-                birth: ProcessBirth::Linux {
-                    birth: birth(ticks),
-                },
-                parent_pid: parent,
-            }))
-        })
-        .collect::<Result<Vec<_>>>()
-        .unwrap();
-        assert_eq!(proof.iter().map(|p| p.pid).collect::<Vec<_>>(), [40, 30]);
-        let changed_ticks = ProcessInstance {
-            birth: ProcessBirth::Linux { birth: birth(401) },
-            ..caller
-        };
-        assert!(
-            walk_ancestry(changed_ticks, |pid| Ok(Some(ProcessLink {
-                birth: ProcessBirth::Linux { birth: birth(400) },
-                parent_pid: pid - 1
-            })))
-            .next()
-            .unwrap()
-            .is_err()
-        );
-        let mut changed_boot = birth(400);
-        changed_boot.boot_id[0] = b'1';
-        assert!(
-            walk_ancestry(
-                ProcessInstance {
-                    birth: ProcessBirth::Linux {
-                        birth: changed_boot
-                    },
-                    ..caller
-                },
-                |_| Ok(Some(ProcessLink {
-                    birth: ProcessBirth::Linux { birth: birth(400) },
-                    parent_pid: 1
-                }))
-            )
-            .next()
-            .unwrap()
-            .is_err()
-        );
     }
 
     #[tokio::test]

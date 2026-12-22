@@ -144,6 +144,43 @@ fn await_full_pass(store: &Store) {
     std::fs::remove_file(&status).unwrap();
 }
 
+fn rescan(f: &Fixture, paths: &[PathBuf]) -> Value {
+    ingest::scan_scope(
+        &f.store,
+        &f.origins,
+        ingest::Scope::Changed(paths),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+}
+
+fn append(path: &Path, text: &str) {
+    let mut file = OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{}", json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}})).unwrap();
+}
+
+fn read(store: &Store, target: &str, offset: u64, length: usize) -> Result<Value> {
+    query::read(
+        &store.reader().unwrap(),
+        query::ReadRequest {
+            target: target.into(),
+            offset,
+            length: Some(length),
+            dependency: None,
+            local: true,
+        },
+    )
+}
+
+fn hits(store: &Store, term: &str) -> usize {
+    search(store, term)["hits"].as_array().unwrap().len()
+}
+
+fn item_key(store: &Store, term: &str) -> String {
+    let found = search(store, term);
+    found["hits"][0]["itemKey"].as_str().unwrap().into()
+}
+
 fn search(store: &Store, term: &str) -> Value {
     query::search(
         &store.reader().unwrap(),
@@ -195,17 +232,7 @@ fn sessions_evidence_survives_append_rewrite_and_exact_paging() {
         let mut actual = Vec::new();
         let mut offset = 0;
         loop {
-            let page = query::read(
-                &f.store.reader().unwrap(),
-                query::ReadRequest {
-                    target: key.into(),
-                    offset,
-                    length: Some(8191),
-                    dependency: None,
-                    local: true,
-                },
-            )
-            .unwrap();
+            let page = read(&f.store, key, offset, 65_521).unwrap();
             actual.extend(
                 base64::engine::general_purpose::STANDARD
                     .decode(page["base64"].as_str().unwrap())
@@ -245,65 +272,22 @@ fn sessions_evidence_survives_append_rewrite_and_exact_paging() {
     )
     .unwrap();
     scan(&f);
-    assert_eq!(
-        search(&f.store, "appendneedle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let old_key = search(&f.store, "codexmiddle")["hits"][0]["itemKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    assert_eq!(hits(&f.store, "appendneedle"), 1);
+    let old_key = item_key(&f.store, "codexmiddle");
     let rewritten = std::fs::read_to_string(&f.codex)
         .unwrap()
         .replace("codexmiddle", "rewritemid!");
     std::fs::write(&f.codex, rewritten).unwrap();
-    assert!(
-        query::read(
-            &f.store.reader().unwrap(),
-            query::ReadRequest {
-                target: old_key,
-                offset: 0,
-                length: None,
-                dependency: None,
-                local: true,
-            }
-        )
-        .is_err()
-    );
+    assert!(read(&f.store, &old_key, 0, 64).is_err());
     scan(&f);
-    assert!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        search(&f.store, "rewritemid!")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 0);
+    assert_eq!(hits(&f.store, "rewritemid!"), 1);
     std::fs::write(&f.sidecar, "sidecarrewritten").unwrap();
     scan(&f);
-    assert_eq!(
-        search(&f.store, "sidecarrewritten")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "sidecarrewritten"), 1);
     std::fs::remove_file(&f.claude).unwrap();
     scan(&f);
-    assert!(
-        search(&f.store, "sidecarrewritten")["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(hits(&f.store, "sidecarrewritten"), 0);
 }
 
 #[test]
@@ -336,13 +320,7 @@ fn sessions_feed_records_only_evidence_and_keeps_its_newest_rows() {
     )
     .unwrap();
     assert_eq!(scan(&f)["parseFailures"], 1);
-    assert_eq!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 1);
     let after: i64 = cursor.rsplit_once(':').unwrap().1.parse().unwrap();
     let evidence: Vec<String> = reopened
         .reader()
@@ -371,41 +349,6 @@ fn sessions_feed_records_only_evidence_and_keeps_its_newest_rows() {
     let error = changes::window(&reopened.reader().unwrap(), Some(&cursor)).unwrap_err();
     assert!(error.to_string().starts_with("cursor_expired:"));
     changes::window(&reopened.reader().unwrap(), Some(&head)).unwrap();
-}
-
-#[test]
-fn sessions_raw_session_read_and_missing_address() {
-    let f = fixture();
-    scan(&f);
-    let result = query::read(
-        &f.store.reader().unwrap(),
-        query::ReadRequest {
-            target: "codex-root".into(),
-            offset: 0,
-            length: Some(4 << 20),
-            dependency: None,
-            local: true,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        base64::engine::general_purpose::STANDARD
-            .decode(result["base64"].as_str().unwrap())
-            .unwrap(),
-        std::fs::read(&f.codex).unwrap()
-    );
-    let error = query::read(
-        &f.store.reader().unwrap(),
-        query::ReadRequest {
-            target: "missing-session".into(),
-            offset: 0,
-            length: None,
-            dependency: None,
-            local: true,
-        },
-    )
-    .unwrap_err();
-    assert_eq!(super::exit_code(&super::error_data(&error)), 3);
 }
 
 #[test]
@@ -472,7 +415,7 @@ fn sessions_previous_schema_rebuilds_projection_and_expires_cursor() {
     f.store
         .writer()
         .unwrap()
-        .execute_batch("CREATE TABLE padding(data BLOB); INSERT INTO padding VALUES(zeroblob(52428800)); PRAGMA user_version=5; PRAGMA wal_checkpoint(TRUNCATE);")
+        .execute_batch("CREATE TABLE padding(data BLOB); INSERT INTO padding VALUES(zeroblob(8388608)); PRAGMA user_version=5; PRAGMA wal_checkpoint(TRUNCATE);")
         .unwrap();
     let bytes = |store: &Store| {
         ["", "-wal"]
@@ -484,7 +427,7 @@ fn sessions_previous_schema_rebuilds_projection_and_expires_cursor() {
             })
             .sum::<u64>()
     };
-    assert!(bytes(&f.store) > 50 << 20);
+    assert!(bytes(&f.store) > 8 << 20);
     fixture_store(f.store.path.clone()).unwrap();
     assert!(bytes(&f.store) < 4 << 20, "{}", bytes(&f.store));
     let db = f.store.reader().unwrap();
@@ -541,13 +484,7 @@ fn sessions_spawn_then_resolve_catches_up_before_worker_scan() {
     assert!(page.sessions.iter().any(|h| h.thread_id == "newly-spawned"));
     worker.stop().unwrap();
     scan(&f);
-    assert_eq!(
-        search(&f.store, "afteridentityneedle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "afteridentityneedle"), 1);
     let next = fixture_store(f.store.path.clone()).unwrap();
     let worker = start_worker(&next, &f.origins);
     std::fs::write(f.codex.with_file_name("pending-identity.jsonl"), b"{").unwrap();
@@ -564,20 +501,22 @@ fn sessions_spawn_then_resolve_catches_up_before_worker_scan() {
 
 #[test]
 fn sessions_inventory_reports_an_ingest_failure_instead_of_waiting_out_the_backoff() {
-    use std::os::unix::fs::PermissionsExt;
     let f = fixture();
     scan(&f);
-    let locked = f.origins[0].path().join("2026");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     let worker = start_worker(&f.store, &f.origins);
-    for _ in 0..3 {
-        await_full_pass(&f.store);
-    }
+    await_full_pass(&f.store);
+    let budget = f.store.path.with_file_name(".storage.lock");
+    let budget = crate::storage::lock_file::open(&budget).unwrap();
+    budget.lock().unwrap();
+    write(
+        &f.codex.with_file_name("blocked.jsonl"),
+        &[codex_meta("blocked", None)],
+    );
     let error = ingest::refresh_inventory(&f.store).unwrap_err();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    drop(budget);
     worker.stop().unwrap();
     assert!(
-        format!("{error:#}").contains("Permission denied"),
+        format!("{error:#}").contains("another session writer owns the storage budget"),
         "{error:#}"
     );
 }
@@ -639,44 +578,16 @@ fn sessions_sql_is_read_only_and_bounded() {
 }
 
 #[tokio::test]
-async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
+async fn sessions_mirror_preserves_sidecars_and_reports_missing_ones() {
     let f = fixture();
     scan(&f);
     let destination = tempfile::tempdir().unwrap();
     let target = fixture_store(destination.path().join("state/catalog.sqlite3")).unwrap();
     let _worker = start_worker(&target, &[]);
-    let peer = f.store.clone();
-    let origins = f.origins.clone();
-    let call: mirror::Call = Arc::new(move |method: &'static str, params: Value| {
-        let peer = peer.clone();
-        let origins = origins.clone();
-        async move {
-            match method {
-                "sessions/mirror/list" => mirror::list(
-                    &peer,
-                    "fixture",
-                    params["cursor"].as_str().map(str::to_owned),
-                ),
-                "sessions/mirror/fetch" => {
-                    mirror::fetch(&peer, "fixture", serde_json::from_value(params)?)
-                }
-                "sessions/mirror/changes" => {
-                    mirror::delta(&peer, "fixture", &origins, serde_json::from_value(params)?)
-                }
-                _ => anyhow::bail!("Unexpected member method"),
-            }
-        }
-        .boxed()
-    });
+    let call = mirror_peer(&f, Default::default(), Default::default());
     let first = sync_mirror(&target, call.clone()).await.unwrap();
     assert!(first.complete);
-    assert_eq!(
-        search(&target, "sidecarmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&target, "sidecarmiddle"), 1);
     let sidecar_cached = || {
         target
             .reader()
@@ -717,15 +628,7 @@ async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
     assert_eq!(watermark, previous);
     std::fs::remove_dir_all(f.claude.parent().unwrap()).unwrap();
     scan(&f);
-    mirror::sync(
-        &target,
-        "fixture",
-        call,
-        tokio_util::sync::CancellationToken::new(),
-        Arc::default(),
-    )
-    .await
-    .unwrap();
+    sync_mirror(&target, call).await.unwrap();
     let remaining: i64 = target
         .reader()
         .unwrap()
@@ -739,20 +642,24 @@ async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
 }
 
 #[tokio::test]
-async fn sessions_cluster_coverage_preserves_link_failure_classes() {
-    let call: cluster::MemberCall = Arc::new(|host, _, _| {
+async fn sessions_cluster_search_keeps_hits_and_preserves_failure_classes() {
+    use crate::cluster::link::{Failure, LinkError};
+    use crate::wire::cluster::ErrorClass;
+    let call: cluster::MemberCall = Arc::new(|host, method, params| {
         async move {
-            let class = match host.as_str() {
-                "unsupported" => crate::wire::cluster::ErrorClass::Unsupported,
-                "refused" => crate::wire::cluster::ErrorClass::Refused,
-                _ => crate::wire::cluster::ErrorClass::Unavailable,
+            assert_eq!(method, "sessions/search");
+            assert_eq!(params["local"], true);
+            let (cause, class) = match host.as_str() {
+                "ok" => {
+                    return Ok(json!({"hits":[{"itemKey":"ok:item:1","host":host}],"cursor":null}));
+                }
+                "unavailable" => anyhow::bail!("offline"),
+                "unsupported" => (Failure::Local, ErrorClass::Unsupported),
+                "refused" => (Failure::Local, ErrorClass::Refused),
+                _ => (Failure::Transport, ErrorClass::Unavailable),
             };
-            Err(crate::cluster::link::LinkError {
-                cause: if host == "unreachable" {
-                    crate::cluster::link::Failure::Transport
-                } else {
-                    crate::cluster::link::Failure::Local
-                },
+            Err(LinkError {
+                cause,
                 class,
                 transmitted: false,
                 message: host,
@@ -761,10 +668,11 @@ async fn sessions_cluster_coverage_preserves_link_failure_classes() {
         }
         .boxed()
     });
+    let states = ["ok", "refused", "unavailable", "unreachable", "unsupported"];
     let result = cluster::search(
         "local-uuid",
         json!({"hits":[],"cursor":null}),
-        vec!["unsupported".into(), "refused".into(), "unreachable".into()],
+        states.map(String::from).to_vec(),
         query::Search {
             query: "fixture".into(),
             ..Default::default()
@@ -773,205 +681,20 @@ async fn sessions_cluster_coverage_preserves_link_failure_classes() {
     )
     .await
     .unwrap();
+    assert_eq!(result["hits"].as_array().unwrap().len(), 1);
     let coverage = result["coverage"].as_array().unwrap();
-    assert!(
-        coverage
-            .iter()
-            .any(|row| row["hostId"] == "local-uuid" && row["state"] == "ok")
-    );
-    for state in ["unsupported", "refused", "unreachable"] {
+    for (host, state) in states
+        .map(|state| (state, state))
+        .into_iter()
+        .chain([("local-uuid", "ok")])
+    {
         assert!(
             coverage
                 .iter()
-                .any(|row| row["hostId"] == state && row["state"] == state)
+                .any(|row| row["hostId"] == host && row["state"] == state),
+            "{host}: {coverage:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn sessions_cluster_search_keeps_unclassified_failures_unavailable() {
-    let call: cluster::MemberCall = Arc::new(|host, method, params| {
-        async move {
-            assert_eq!(method, "sessions/search");
-            assert_eq!(params["local"], true);
-            if host == "away" {
-                anyhow::bail!("offline");
-            }
-            Ok(json!({"hits":[{"itemKey":"peer:item:1","host":host}],"cursor":null}))
-        }
-        .boxed()
-    });
-    let result = cluster::search(
-        "local-uuid",
-        json!({"hits":[],"cursor":null}),
-        vec!["peer".into(), "away".into()],
-        query::Search {
-            query: "middle".into(),
-            ..Default::default()
-        },
-        call,
-    )
-    .await
-    .unwrap();
-    assert_eq!(result["hits"].as_array().unwrap().len(), 1);
-    assert!(
-        result["coverage"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["hostId"] == "away" && c["state"] == "unavailable")
-    );
-}
-
-#[test]
-#[ignore]
-fn sessions_measure_corpus() -> Result<()> {
-    let manifest = std::env::var("RC_SESSIONS_MEASURE_ORIGINS")?;
-    let origins: Vec<Origin> = serde_json::from_slice(&std::fs::read(manifest)?)?;
-    let store = Store::open(
-        PathBuf::from(std::env::var("RC_SESSIONS_MEASURE_DB")?),
-        super::storage::Capacity::Host,
-    )?;
-    if let Ok(mode) = std::env::var("RC_SESSIONS_MEASURE_IDLE") {
-        return super::idle_measurement::run(&store, &origins, &mode);
-    }
-    let started = Instant::now();
-    let outcome = ingest::scan(&store, &origins, &AtomicBool::new(false))?;
-    let ingest_seconds = started.elapsed().as_secs_f64();
-    println!(
-        "{}",
-        json!({"phase":"ingested","seconds":ingest_seconds,"outcome":outcome})
-    );
-    let db = store.writer()?;
-    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-    let normalized_bytes: i64 =
-        db.query_row("SELECT coalesce(sum(text_bytes),0) FROM item", [], |r| {
-            r.get(0)
-        })?;
-    let sessions: i64 = db.query_row("SELECT count(*) FROM session", [], |r| r.get(0))?;
-    ingest::catalog(
-        &db,
-        &[
-            PathBuf::from(std::env::var("HOME")?).join(".agents/skills"),
-            PathBuf::from(std::env::var("HOME")?).join(".claude/skills"),
-        ],
-    )?;
-    let skill_started = Instant::now();
-    let unused_query = query::rows(
-        &db,
-        "SELECT s.name,count(DISTINCT u.session_key) AS sessions FROM skill s LEFT JOIN v_skill_use u ON u.skill=s.name AND u.outcome='ok' AND julianday(u.at)>=julianday('now','-14 days') WHERE s.present=1 AND julianday(s.first_seen)<=julianday('now','-14 days') GROUP BY s.name ORDER BY sessions ASC",
-        [],
-    )?;
-    std::hint::black_box(unused_query);
-    let unused_query_seconds = skill_started.elapsed().as_secs_f64();
-    let agents: i64 = db.query_row(
-        "SELECT count(DISTINCT session_key) FROM v_skill_use WHERE skill='agents' AND outcome='ok'",
-        [],
-        |r| r.get(0),
-    )?;
-    let pair_programming:i64=db.query_row("SELECT count(DISTINCT session_key) FROM v_skill_use WHERE skill='pair-programming' AND outcome='ok'",[],|r|r.get(0))?;
-    let observed_agents: i64 = db.query_row(
-        "SELECT count(DISTINCT session_key) FROM v_skill_use WHERE skill='agents'",
-        [],
-        |r| r.get(0),
-    )?;
-    let observed_pair: i64 = db.query_row(
-        "SELECT count(DISTINCT session_key) FROM v_skill_use WHERE skill='pair-programming'",
-        [],
-        |r| r.get(0),
-    )?;
-    let roots: i64 = db.query_row(
-        "SELECT count(*) FROM session WHERE parent_session_key IS NULL",
-        [],
-        |r| r.get(0),
-    )?;
-    let root_agents:i64=db.query_row("SELECT count(DISTINCT u.session_key) FROM v_skill_use u JOIN session s USING(session_key) WHERE skill='agents' AND s.parent_session_key IS NULL",[],|r|r.get(0))?;
-    let skill_seconds = skill_started.elapsed().as_secs_f64();
-    let fts_bytes: Option<i64> = db
-        .query_row(
-            "SELECT sum(pgsize) FROM dbstat WHERE name LIKE 'item_fts_%'",
-            [],
-            |r| r.get(0),
-        )
-        .ok();
-    drop(db);
-    let mut times = Vec::new();
-    for _ in 0..10 {
-        for term in [
-            "SKILL.md",
-            "Process exited",
-            "codex-threads",
-            "permission",
-            "Continue target",
-            "pair-programming",
-            "PID start time",
-            "remote-coder",
-            "agents",
-            "FileRevision",
-        ] {
-            let started = Instant::now();
-            let result = query::search(
-                &store.reader()?,
-                &query::Search {
-                    query: term.into(),
-                    limit: Some(50),
-                    ..Default::default()
-                },
-            )?;
-            std::hint::black_box(result);
-            times.push(started.elapsed().as_secs_f64() * 1000.0);
-        }
-    }
-    times.sort_by(f64::total_cmp);
-    let lag_fixture = fixture();
-    let mut catchup_origins = origins.clone();
-    catchup_origins.extend(lag_fixture.origins.clone());
-    ingest::scan(&store, &catchup_origins, &AtomicBool::new(false))?;
-    let started = Instant::now();
-    writeln!(
-        OpenOptions::new().append(true).open(&lag_fixture.codex)?,
-        "{}",
-        json!({"type":"response_item","timestamp":"2026-10-27T11:00:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ingestlagneedle"}]}})
-    )?;
-    ingest::scan(&store, &catchup_origins, &AtomicBool::new(false))?;
-    let ingest_lag_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let report = json!({"normalizedBytes":normalized_bytes,"databaseBytes":store.path.metadata()?.len(),"ftsBytes":fts_bytes,"ingestSeconds":ingest_seconds,"searchP95Ms":times[94],"skillQuerySeconds":skill_seconds,"unusedSkillQuerySeconds":unused_query_seconds,"incrementalIngestMs":ingest_lag_ms,"pollIntervalMs":2000,"sessions":sessions,"agentsSkillSessions":agents,"observedAgentsSessions":observed_agents,"observedPairProgrammingSessions":observed_pair,"rootSessions":roots,"rootAgentsSessions":root_agents,"agentsSkillPercent":100.0*agents as f64/sessions as f64,"pairProgrammingSessions":pair_programming,"outcome":outcome});
-    std::fs::write(
-        std::env::var("RC_SESSIONS_MEASURE_REPORT")?,
-        serde_json::to_vec_pretty(&report)?,
-    )?;
-    println!("{report}");
-    Ok(())
-}
-
-#[test]
-#[ignore]
-fn sessions_audit_rejected_sources() -> Result<()> {
-    let origins: Vec<Origin> = serde_json::from_slice(&std::fs::read(std::env::var(
-        "RC_SESSIONS_MEASURE_ORIGINS",
-    )?)?)?;
-    let store = Store::open(
-        PathBuf::from(std::env::var("RC_SESSIONS_MEASURE_DB")?),
-        super::storage::Capacity::Host,
-    )?;
-    let mut db = store.writer()?;
-    let mut errors = std::collections::BTreeMap::<String, usize>::new();
-    for origin in origins.iter().filter(|o| o.provider == "claude") {
-        for path in ingest::files(origin)? {
-            let known: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM source WHERE origin_host=?1 AND path=?2)",
-                rusqlite::params![origin.host, origin.original(&path)?.to_string_lossy()],
-                |r| r.get(0),
-            )?;
-            if !known
-                && let Err(error) = ingest::ingest(&mut db, origin, &path, &AtomicBool::new(false))
-            {
-                *errors.entry(format!("{error:#}")).or_default() += 1;
-            }
-        }
-    }
-    println!("{}", serde_json::to_string(&errors)?);
-    Ok(())
 }
 
 #[test]
@@ -1059,9 +782,17 @@ fn sessions_budget_counts_catalog_wal_and_temporary_mirrors() {
         })
         .unwrap();
     assert!((before + 4096..=before + 4200).contains(&storage.usage().unwrap().used_bytes));
-    let lease = storage.lease(1).unwrap();
-    assert!(f.store.writer().is_err());
-    drop(lease);
+    let other_process = crate::storage::lock_file::open(&root.join(".storage.lock")).unwrap();
+    other_process.lock().unwrap();
+    assert!(
+        f.store
+            .writer()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("another session writer owns the storage budget")
+    );
+    drop(other_process);
     assert!(f.store.writer().is_ok());
 }
 
@@ -1169,62 +900,6 @@ fn sessions_accounting_recovers_dirty_writes_without_request_walks() {
 }
 
 #[test]
-#[ignore]
-fn sessions_measure_populated_mirror() -> Result<()> {
-    let store = Store::open(
-        PathBuf::from(std::env::var("RC_SESSIONS_MEASURE_DB")?),
-        super::storage::Capacity::Host,
-    )?;
-    let mut times = Vec::new();
-    for _ in 0..10 {
-        for term in [
-            "SKILL.md",
-            "Process exited",
-            "codex-threads",
-            "permission",
-            "Continue target",
-            "pair-programming",
-            "PID start time",
-            "remote-coder",
-            "agents",
-            "FileRevision",
-        ] {
-            let started = Instant::now();
-            std::hint::black_box(query::search(
-                &store.reader()?,
-                &query::Search {
-                    query: term.into(),
-                    limit: Some(50),
-                    ..Default::default()
-                },
-            )?);
-            times.push(started.elapsed().as_secs_f64() * 1000.0);
-        }
-    }
-    times.sort_by(f64::total_cmp);
-    let db = store.reader()?;
-    let started = Instant::now();
-    let counts = query::rows(
-        &db,
-        "SELECT s.origin_host,CASE WHEN ?1 THEN 'top_level' ELSE 'all' END,count(DISTINCT s.session_key),count(DISTINCT CASE WHEN u.skill='agents' THEN s.session_key END),count(DISTINCT CASE WHEN u.skill='agents' AND u.outcome='ok' THEN s.session_key END),count(DISTINCT CASE WHEN u.skill='pair-programming' THEN s.session_key END) FROM session s LEFT JOIN skill_observation u USING(session_key) WHERE s.origin_host IN ('mini','macbook') AND (?1=0 OR s.parent_session_key IS NULL) GROUP BY s.origin_host",
-        [0],
-    )?;
-    let roots = query::rows(
-        &db,
-        "SELECT s.origin_host,'top_level',count(DISTINCT s.session_key),count(DISTINCT CASE WHEN u.skill='agents' THEN s.session_key END),count(DISTINCT CASE WHEN u.skill='agents' AND u.outcome='ok' THEN s.session_key END),count(DISTINCT CASE WHEN u.skill='pair-programming' THEN s.session_key END) FROM session s LEFT JOIN skill_observation u USING(session_key) WHERE s.origin_host IN ('mini','macbook') AND s.parent_session_key IS NULL GROUP BY s.origin_host",
-        [],
-    )?;
-    let skill_query_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let report = json!({"searchP95Ms":times[94],"skillQueryMs":skill_query_ms,"all":counts,"topLevel":roots,"storage":store.storage.usage()?});
-    std::fs::write(
-        std::env::var("RC_SESSIONS_MEASURE_REPORT")?,
-        serde_json::to_vec_pretty(&report)?,
-    )?;
-    println!("{report}");
-    Ok(())
-}
-
-#[test]
 fn sessions_scoped_reconcile_reclaims_deleted_sources_and_updates_sidecars() {
     let f = fixture();
     scan(&f);
@@ -1233,27 +908,10 @@ fn sessions_scoped_reconcile_reclaims_deleted_sources_and_updates_sidecars() {
     std::fs::remove_file(&f.codex).unwrap();
     std::fs::write(&f.sidecar, "changedsidecarevidence").unwrap();
     let paths = [f.codex.clone(), f.sidecar.parent().unwrap().to_owned()];
-    let result = ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(&paths),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    let result = rescan(&f, &paths);
     assert_eq!(result["parseFailures"], 0);
-    assert!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        search(&f.store, "changedsidecarevidence")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 0);
+    assert_eq!(hits(&f.store, "changedsidecarevidence"), 1);
     let db = f.store.reader().unwrap();
     let remaining: i64 = db
         .query_row("SELECT count(*) FROM session", [], |r| r.get(0))
@@ -1281,20 +939,8 @@ fn sessions_scoped_reconcile_reclaims_deleted_sources_and_updates_sidecars() {
     drop(db);
     std::fs::write(&f.codex, "malformed outside the scoped subtree\n").unwrap();
     std::fs::write(&f.sidecar, "anotherchangedsidecar").unwrap();
-    ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(&[f.claude.parent().unwrap().to_owned()]),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    assert_eq!(
-        search(&f.store, "anotherchangedsidecar")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    rescan(&f, &[f.claude.parent().unwrap().to_owned()]);
+    assert_eq!(hits(&f.store, "anotherchangedsidecar"), 1);
     let count: i64 = f
         .store
         .reader()
@@ -1323,13 +969,7 @@ fn sessions_missing_provider_root_preserves_rows_without_tombstones() {
     std::fs::remove_dir_all(f.origins[0].path()).unwrap();
     scan(&f);
     assert_eq!(counts(), before);
-    ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(&[f.origins[0].path()]),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    rescan(&f, &[f.origins[0].path()]);
     assert_eq!(counts(), before);
     let reason: String = f
         .store
@@ -1383,92 +1023,43 @@ fn sessions_inventory_accepts_known_exact_duplicates_without_transferring_owners
 }
 
 #[test]
-fn sessions_claude_filename_owns_inherited_queue_identity() {
+fn sessions_claude_paths_decide_identity_ancestry_and_evidence() {
     let f = fixture();
-    let path = f.claude.with_file_name("fork.jsonl");
+    let fork = f.claude.with_file_name("fork.jsonl");
+    let session = f.claude.with_extension("");
+    let nested = session.join("subagents/workflows/workflow/agent-nested.jsonl");
+    let journal = session.join("subagents/workflows/workflow/journal.jsonl");
+    let tool_result = session.join("tool-results/records.jsonl");
+    let prompt = json!({"type":"user","sessionId":"root","message":{"content":"pathfixture"}});
     write(
-        &path,
+        &fork,
         &[
             json!({"type":"queue-operation","sessionId":"root"}),
-            json!({"type":"user","sessionId":"root","message":{"content":"inheritedqueuefixture"}}),
+            prompt.clone(),
         ],
     );
+    write(&nested, std::slice::from_ref(&prompt));
+    write(&journal, &[json!({"type":"started","agentId":"fixture"})]);
+    write(&tool_result, &[prompt]);
     assert_eq!(scan(&f)["parseFailures"], 0);
     let db = f.store.reader().unwrap();
     let owner: String = db.query_row("SELECT src.local_path FROM session s JOIN source src USING(source_id) WHERE s.thread_id='claude_fork'", [], |row|row.get(0)).unwrap();
-    assert_eq!(Path::new(&owner), path);
-}
-
-#[test]
-fn sessions_claude_workflow_children_keep_the_session_ancestor() {
-    let f = fixture();
-    let path = f
-        .claude
-        .with_extension("")
-        .join("subagents/workflows/workflow/agent-nested.jsonl");
-    write(
-        &path,
-        &[json!({"type":"user","sessionId":"root","message":{"content":"workflowchildfixture"}})],
-    );
-    assert_eq!(scan(&f)["parseFailures"], 0);
-    let db = f.store.reader().unwrap();
+    assert_eq!(Path::new(&owner), fork);
     let parent: String = db.query_row("SELECT p.thread_id FROM session c JOIN session p ON p.session_key=c.parent_session_key WHERE c.thread_id='claude:root:nested'", [], |row|row.get(0)).unwrap();
     assert_eq!(parent, "claude_root");
-}
-
-#[test]
-fn sessions_claude_workflow_journals_are_not_transcripts() {
-    let f = fixture();
-    let path = f
-        .claude
-        .with_extension("")
-        .join("subagents/workflows/workflow/journal.jsonl");
-    write(&path, &[json!({"type":"started","agentId":"fixture"})]);
-    assert_eq!(scan(&f)["parseFailures"], 0);
-    assert!(!f.origins[1].is_transcript(&path));
-    let count: i64 = f
-        .store
-        .reader()
+    let rows = |table: &str, path: &Path| {
+        db.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE local_path=?1"),
+            [path.to_string_lossy()],
+            |row| row.get::<_, i64>(0),
+        )
         .unwrap()
-        .query_row(
-            "SELECT count(*) FROM source WHERE local_path=?1",
-            [path.to_string_lossy().as_ref()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
-}
-
-#[test]
-fn sessions_claude_tool_result_jsonl_stays_evidence() {
-    let f = fixture();
-    let path = f
-        .claude
-        .with_extension("")
-        .join("tool-results/records.jsonl");
-    write(
-        &path,
-        &[json!({"type":"user","sessionId":"root","message":{"content":"toolresultjsonlfixture"}})],
-    );
-    assert_eq!(scan(&f)["parseFailures"], 0);
-    assert!(!f.origins[1].is_transcript(&path));
-    let db = f.store.reader().unwrap();
-    let count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM source WHERE local_path=?1",
-            [path.to_string_lossy().as_ref()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
-    let evidence: i64 = db
-        .query_row(
-            "SELECT count(*) FROM dependency WHERE local_path=?1",
-            [path.to_string_lossy().as_ref()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(evidence, 1);
+    };
+    for path in [&journal, &tool_result] {
+        assert!(!f.origins[1].is_transcript(path));
+        assert_eq!(rows("source", path), 0);
+    }
+    assert_eq!(rows("dependency", &tool_result), 1);
 }
 
 #[test]
@@ -1485,44 +1076,33 @@ fn sessions_read_seeks_all_address_forms_and_rejects_ambiguous_ids() {
             |row| row.get(0),
         )
         .unwrap();
-    let read = |target: &str| {
-        query::read(
-            &f.store.reader().unwrap(),
-            query::ReadRequest {
-                target: target.into(),
-                offset: 0,
-                length: Some(4 << 20),
-                dependency: None,
-                local: true,
-            },
-        )
-    };
     let expected = std::fs::read(&f.codex).unwrap();
-    for address in [&canonical, "codex-root", "fixture:codex-root"] {
-        let result = read(address).unwrap();
+    for (address, length) in [
+        (canonical.as_str(), 4 << 20),
+        ("codex-root", 64),
+        ("fixture:codex-root", 64),
+    ] {
+        let result = read(&f.store, address, 0, length).unwrap();
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(result["base64"].as_str().unwrap())
             .unwrap();
-        assert_eq!(bytes, expected);
+        assert_eq!(bytes, expected[..length.min(expected.len())]);
     }
-    assert!(
-        read("absent-session")
-            .unwrap_err()
-            .to_string()
-            .starts_with("not_found:")
-    );
+    let absent = read(&f.store, "absent-session", 0, 64).unwrap_err();
+    assert!(absent.to_string().starts_with("not_found:"));
+    assert_eq!(super::exit_code(&super::error_data(&absent)), 3);
     let mut other = f.origins[0].clone();
     other.host = "other".into();
     ingest::scan(&f.store, &[other], &AtomicBool::new(false)).unwrap();
     assert!(
-        read("codex-root")
+        read(&f.store, "codex-root", 0, 64)
             .unwrap_err()
             .to_string()
             .starts_with("usage: ambiguous")
     );
-    assert!(read(&canonical).is_ok());
-    assert!(read("fixture:codex-root").is_ok());
-    assert!(read("other:codex-root").is_ok());
+    for address in [&canonical, "fixture:codex-root", "other:codex-root"] {
+        assert!(read(&f.store, address, 0, 64).is_ok());
+    }
 }
 
 #[test]
@@ -1602,10 +1182,7 @@ fn sessions_thread_suffix_seeks_unique_ambiguous_and_missing_keys() {
 fn sessions_incremental_append_preserves_items_and_reconcile_verifies_the_chain() {
     let f = fixture();
     scan(&f);
-    let old_key = search(&f.store, "codexmiddle")["hits"][0]["itemKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let old_key = item_key(&f.store, "codexmiddle");
     let old_revision: i64 = f
         .store
         .reader()
@@ -1617,14 +1194,8 @@ fn sessions_incremental_append_preserves_items_and_reconcile_verifies_the_chain(
         )
         .unwrap();
     for text in ["firstchainappend", "secondchainappend"] {
-        writeln!(OpenOptions::new().append(true).open(&f.codex).unwrap(), "{}", json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}})).unwrap();
-        let result = ingest::scan_scope(
-            &f.store,
-            &f.origins,
-            ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        append(&f.codex, text);
+        let result = rescan(&f, std::slice::from_ref(&f.codex));
         assert_eq!(result["parseFailures"], 0);
     }
     let db = f.store.reader().unwrap();
@@ -1691,13 +1262,7 @@ fn sessions_metadata_only_changes_keep_items_in_place() {
     let (_, revision) = source_stamp(&f.store, &f.codex);
     std::fs::set_permissions(&f.codex, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::set_permissions(&f.codex, std::fs::Permissions::from_mode(0o644)).unwrap();
-    ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    rescan(&f, std::slice::from_ref(&f.codex));
     assert_eq!(item_rows(&f.store), items);
     assert_eq!(
         source_stamp(&f.store, &f.codex),
@@ -1751,25 +1316,13 @@ fn sessions_verified_copy_replacing_a_source_appends_in_place() {
     let (first, last, count) = item_rows(&f.store);
     let copy = f.codex.with_extension("copy");
     std::fs::copy(&f.codex, &copy).unwrap();
-    writeln!(OpenOptions::new().append(true).open(&copy).unwrap(), "{}", json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"replacedcopyappend"}]}})).unwrap();
+    append(&copy, "replacedcopyappend");
     std::fs::rename(&copy, &f.codex).unwrap();
-    ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    rescan(&f, std::slice::from_ref(&f.codex));
     assert_eq!(item_rows(&f.store), (first, last + 1, count + 1));
     assert_eq!(scan(&f)["ingested"], 0);
     assert_eq!(item_rows(&f.store), (first, last + 1, count + 1));
-    assert_eq!(
-        search(&f.store, "replacedcopyappend")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "replacedcopyappend"), 1);
 }
 
 #[test]
@@ -1800,94 +1353,36 @@ fn sessions_reconcile_repairs_a_growing_rewrite_that_preserves_both_windows() {
         .unwrap();
     assert!(middle > 64 << 10);
     assert!(raw.len() - middle > 64 << 10);
-    let old_key = search(&f.store, "codexmiddle")["hits"][0]["itemKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let old_key = item_key(&f.store, "codexmiddle");
     let mut file = OpenOptions::new().write(true).open(&f.codex).unwrap();
     file.seek(SeekFrom::Start(middle as u64)).unwrap();
     file.write_all(b"rewritemid!").unwrap();
     drop(file);
-    writeln!(OpenOptions::new().append(true).open(&f.codex).unwrap(),"{}",json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"afterhiddenrewrite"}]}})).unwrap();
-    let result = ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    append(&f.codex, "afterhiddenrewrite");
+    let result = rescan(&f, std::slice::from_ref(&f.codex));
     assert_eq!(result["parseFailures"], 0);
-    assert_eq!(
-        search(&f.store, "afterhiddenrewrite")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(
-        query::read(
-            &f.store.reader().unwrap(),
-            query::ReadRequest {
-                target: old_key,
-                offset: 0,
-                length: None,
-                dependency: None,
-                local: true,
-            }
-        )
-        .is_err()
-    );
+    assert_eq!(hits(&f.store, "afterhiddenrewrite"), 1);
+    assert_eq!(hits(&f.store, "codexmiddle"), 1);
+    assert!(read(&f.store, &old_key, 0, 64).is_err());
     assert_eq!(scan(&f)["parseFailures"], 0);
-    assert!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        search(&f.store, "rewritemid!")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 0);
+    assert_eq!(hits(&f.store, "rewritemid!"), 1);
 }
 
 #[test]
 fn sessions_active_malformed_record_keeps_a_gap_and_indexes_following_appends() {
     let f = fixture();
     scan(&f);
-    let append = |text: &str| {
-        writeln!(OpenOptions::new().append(true).open(&f.codex).unwrap(),"{}",json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}})).unwrap();
-    };
-    let incremental = || {
-        ingest::scan_scope(
-            &f.store,
-            &f.origins,
-            ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-            &AtomicBool::new(false),
-        )
-        .unwrap()
-    };
+    let incremental = || rescan(&f, std::slice::from_ref(&f.codex));
     let gap_start = f.codex.metadata().unwrap().len();
     writeln!(
         OpenOptions::new().append(true).open(&f.codex).unwrap(),
         "{{malformed}}"
     )
     .unwrap();
-    append("aftergapfirst");
+    append(&f.codex, "aftergapfirst");
     assert_eq!(incremental()["parseFailures"], 1);
-    let first = search(&f.store, "aftergapfirst")["hits"][0]["itemKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let first = item_key(&f.store, "aftergapfirst");
     let revision = || {
         f.store
             .reader()
@@ -1900,16 +1395,10 @@ fn sessions_active_malformed_record_keeps_a_gap_and_indexes_following_appends() 
             .unwrap()
     };
     let before = revision();
-    append("aftergapsecond");
+    append(&f.codex, "aftergapsecond");
     assert_eq!(incremental()["parseFailures"], 1);
     assert_eq!(revision(), before);
-    assert_eq!(
-        search(&f.store, "aftergapsecond")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "aftergapsecond"), 1);
     let db = f.store.reader().unwrap();
     let (offset, failure, state): (i64, String, String) = db
         .query_row(
@@ -2058,13 +1547,7 @@ fn sessions_rotation_retires_only_proven_missing_identity_owners() {
     worker.stop().unwrap();
     let outcome = ingest::scan(&f.store, &f.origins, &AtomicBool::new(false)).unwrap();
     assert_eq!(outcome["parseFailures"], 0);
-    assert_eq!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 1);
     let owner: String = f.store.reader().unwrap().query_row("SELECT src.local_path FROM session s JOIN source src USING(source_id) WHERE s.thread_id='codex-root'",[],|r|r.get(0)).unwrap();
     assert_eq!(
         std::fs::canonicalize(owner).unwrap(),
@@ -2223,36 +1706,6 @@ fn sessions_search_uses_descending_fts_order_and_exact_dates() -> Result<()> {
         !plan.iter().any(|line| line.contains("TEMP B-TREE")),
         "{plan:?}"
     );
-    let mut samples = Vec::new();
-    for (term, since) in [
-        ("SKILL.md", None),
-        ("Process exited", None),
-        ("codex-threads", None),
-        ("permission", None),
-        ("Continue target", None),
-        ("pair-programming", None),
-        ("PID start time", None),
-        ("remote-coder", None),
-        ("agents", None),
-        ("FileRevision", None),
-        ("SKILL.md", Some("2026-10-15T00:00:00Z")),
-    ] {
-        let mut milliseconds = Vec::new();
-        for _ in 0..5 {
-            let started = Instant::now();
-            query::search(
-                &db,
-                &query::Search {
-                    query: term.into(),
-                    since: since.map(str::to_owned),
-                    ..Default::default()
-                },
-            )?;
-            milliseconds.push(started.elapsed().as_secs_f64() * 1000.0);
-        }
-        samples.push(json!({"term":term,"since":since,"sampleMs":milliseconds}));
-    }
-    println!("{}", json!({"searchFixtureSamples":samples,"plan":plan}));
     let mut request = query::Search {
         query: "SKILL.md".into(),
         limit: Some(1),
@@ -2467,13 +1920,7 @@ async fn sessions_mirror_skips_failed_transfers_until_full_reconciliation_and_pr
     let repaired = sync_mirror(&target, call.clone()).await?;
     assert!(repaired.full);
     assert_eq!(repaired.state, mirror::SyncState::Synced);
-    assert_eq!(
-        search(&target, "deltauniquetext")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&target, "deltauniquetext"), 1);
     std::fs::remove_file(&new)?;
     scan(&f);
     sync_mirror(&target, call.clone()).await?;
@@ -2524,13 +1971,7 @@ async fn sessions_mirror_replays_changes_that_race_the_initial_listing() -> Resu
     });
     sync_mirror(&target, call.clone()).await?;
     sync_mirror(&target, call).await?;
-    assert_eq!(
-        search(&target, "racinguniquetext")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&target, "racinguniquetext"), 1);
     Ok(())
 }
 
@@ -2624,11 +2065,7 @@ async fn sessions_mirror_appends_verified_growth_and_replaces_a_changed_prefix()
         |row| row.get(0),
     )?;
     let inode = std::fs::metadata(&path)?.ino();
-    writeln!(
-        OpenOptions::new().append(true).open(&f.codex)?,
-        "{}",
-        json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"appendedmirrorneedle"}]}})
-    )?;
+    append(&f.codex, "appendedmirrorneedle");
     scan(&f);
     sync_mirror(&target, peer.clone()).await?;
     assert_eq!(std::fs::metadata(&path)?.ino(), inode);

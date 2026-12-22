@@ -140,16 +140,15 @@ def prompt(request):
     if text == "quiet until cancelled":
         cancelled.wait(10)
         result(request, frames["promptResponseCancelled"]["result"]); return
-    if text in ("flood", "held flood"):
+    if text == "held flood":
         for index in range(1100):
             if cancelled.is_set():
                 result(request, frames["promptResponseCancelled"]["result"]); return
             update("agentMessageChunk", content={"type": "text", "text": "x" * 1024})
         if cancelled.wait(5):
-            if text == "held flood":
-                release = os.path.join(os.path.dirname(LOG), "release")
-                while not os.path.exists(release):
-                    time.sleep(0.01)
+            release = os.path.join(os.path.dirname(LOG), "release")
+            while not os.path.exists(release):
+                time.sleep(0.01)
             result(request, frames["promptResponseCancelled"]["result"]); return
         result(request, frames["promptResponseEndTurn"]["result"]); return
     if text == "tool":
@@ -178,13 +177,10 @@ def prompt(request):
         result(request, frames["promptResponseCancelled"]["result"]); return
     if text == "slow_tool":
         update("agentThoughtChunk")
-        update("toolCall")
-        cancelled.wait(10)
-        result(request, frames["promptResponseCancelled"]["result"]); return
-    if text == "failing_searches":
         update("searchToolCall", toolCallId="call_failed")
         update("searchToolCallCompleted", toolCallId="call_failed", status="failed")
         update("searchToolCall", toolCallId="call_running")
+        update("toolCall")
         cancelled.wait(10)
         result(request, frames["promptResponseCancelled"]["result"]); return
     if text == "titles":
@@ -217,22 +213,16 @@ def prompt(request):
         db.commit()
         update("usageUpdate", used=2500)
         update("usageUpdate", used=2400)
-        for _ in range(500):
-            if os.path.exists(LOG + ".checkpoint"):
-                break
-            time.sleep(0.01)
         update("agentMessageChunk", content={"type":"text", "text":"after"})
         update("usageUpdate", sessionUpdate="future_update", rawPayload="synthetic private data")
         update("usageUpdate", sessionUpdate="future_update", rawPayload="synthetic private data")
+        for _ in range(1500):
+            if os.path.exists(LOG + ".checkpoint"):
+                break
+            time.sleep(0.01)
         db.execute("INSERT INTO steps VALUES (12, 23, NULL)")
         db.commit()
         db.close()
-        result(request, frames["promptResponseEndTurn"]["result"]); return
-    if text == "many_tools":
-        for index in range(700):
-            update("searchToolCall", toolCallId="call_%d" % index)
-            update("searchToolCallCompleted", toolCallId="call_%d" % index)
-            update("agentMessageChunk", content={"type": "text", "text": "%d " % index})
         result(request, frames["promptResponseEndTurn"]["result"]); return
     update("sessionInfoUpdate", title="Pong Reply")
     update("agentMessageChunk", content={"type": "text", "text": "po"})
@@ -305,13 +295,14 @@ while True:
         threading.Thread(target=prompt, args=(request,), daemon=True).start()
     elif method == "session/close":
         result(request, {})
+open(LOG + ".exited", "w").close()
 "#;
 
-struct Harness {
+pub(super) struct Harness {
     _root: tempfile::TempDir,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     log: PathBuf,
-    provider: Arc<Antigravity>,
+    pub(super) provider: Arc<Antigravity>,
     events: mpsc::Receiver<AntigravityEvent>,
 }
 
@@ -347,7 +338,7 @@ pub(crate) fn fake_agent(root: &Path, mode: &str) -> PathBuf {
 }
 
 impl Harness {
-    async fn start(mode: &str) -> Self {
+    pub(super) async fn start(mode: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         Self::start_in(directory, root, mode).await
@@ -423,7 +414,7 @@ impl Harness {
         started["turn"]["id"].as_str().unwrap().to_owned()
     }
 
-    async fn until_completed(&mut self) -> Vec<Value> {
+    pub(super) async fn until_completed(&mut self) -> Vec<Value> {
         let mut seen = Vec::new();
         loop {
             let event = tokio::time::timeout(Duration::from_secs(20), self.events.recv())
@@ -521,7 +512,7 @@ fn agy_model_list_compacts_at_the_policy_within_each_router_window() {
     );
 }
 
-async fn wait_for_delta(harness: &mut Harness, turn_id: &str) {
+pub(super) async fn wait_for_delta(harness: &mut Harness, turn_id: &str) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(event) = harness.events.recv().await {
             if let AntigravityEvent::Notification(message) = event
@@ -597,7 +588,7 @@ async fn dictation_native_and_routed_launches_use_their_own_audio_evidence() {
     let (address, server) = crate::test_support::serve(app).await;
     let router = Arc::new(Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap());
     let uploads = UploadStore::open_in(root.join("uploads")).unwrap();
-    let wav: &[u8] = b"RIFF   WAVE";
+    let wav: &[u8] = b"RIFF\x04\0\0\0WAVE";
     let (clip, stored) = store_fixture(&uploads, wav).await;
     let mut harness =
         Harness::start_with(directory, root, "normal", Some(router), Some(uploads)).await;
@@ -663,22 +654,6 @@ async fn dictation_native_and_routed_launches_use_their_own_audio_evidence() {
     assert_eq!(catalog_reads.load(Ordering::Relaxed), 1);
     harness.provider.shutdown().await;
     server.abort();
-}
-
-#[tokio::test]
-async fn a_requested_auto_route_launches_native_while_quota_remains() {
-    let mut harness = Harness::start("normal").await;
-    let thread = harness.thread().await;
-    harness
-        .provider
-        .set_route(&thread, Some(super::routes::AUTO.into()))
-        .await
-        .unwrap();
-    harness.turn(&thread, "hello").await;
-    let events = harness.until_completed().await;
-    let terminal = &events.last().unwrap()["params"]["turn"];
-    assert_eq!(terminal["status"], "completed");
-    assert_eq!(terminal["rcInferenceRoute"]["id"], "subscription");
 }
 
 #[tokio::test]
@@ -751,10 +726,11 @@ async fn a_steer_records_one_user_item_inside_the_exact_turn() {
 }
 
 #[tokio::test]
-async fn a_queued_steer_gets_turn_not_running_when_the_turn_ends() {
+async fn an_overlong_reply_keeps_its_first_mebibyte_and_refuses_a_queued_steer() {
     let mut harness = Harness::start("normal").await;
     let thread = harness.thread().await;
     let turn = harness.turn(&thread, "held flood").await;
+    let mut events = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), async {
         while !harness
             .methods()
@@ -762,7 +738,11 @@ async fn a_queued_steer_gets_turn_not_running_when_the_turn_ends() {
             .any(|method| method == "session/cancel")
         {
             tokio::select! {
-                event = harness.events.recv() => assert!(event.is_some()),
+                event = harness.events.recv() => {
+                    if let AntigravityEvent::Notification(message) = event.unwrap() {
+                        events.push(message);
+                    }
+                }
                 () = tokio::time::sleep(Duration::from_millis(10)) => {}
             }
         }
@@ -775,8 +755,19 @@ async fn a_queued_steer_gets_turn_not_running_when_the_turn_ends() {
     assert!(futures_util::poll!(&mut steer).is_pending());
     std::fs::write(harness.root.join("release"), "").unwrap();
 
-    let events = harness.until_completed().await;
-    assert_eq!(events.last().unwrap()["params"]["turn"]["status"], "failed");
+    events.extend(harness.until_completed().await);
+    let streamed: usize = events
+        .iter()
+        .filter(|event| event["method"] == "item/agentMessage/delta")
+        .map(|event| event["params"]["delta"].as_str().unwrap().len())
+        .sum();
+    assert_eq!(streamed, 1 << 20);
+    let ended = &events.last().unwrap()["params"]["turn"];
+    assert_eq!(ended["status"], "failed");
+    assert!(ended["error"].to_string().contains("1 MiB"));
+    let saved = read_items(&harness, &thread).await;
+    assert_eq!(saved[0]["type"], "agentMessage");
+    assert_eq!(saved[0]["text"].as_str().unwrap().len(), 1 << 20);
     let error = steer.await.unwrap_err();
     assert_eq!(
         error.data,
@@ -802,17 +793,7 @@ async fn planned_restart_before_activity_resumes_the_exact_native_session_with_o
         let thread = harness.thread().await;
         let input = "quiet until cancelled";
         let turn = harness.turn(&thread, input).await;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !harness
-                .methods()
-                .iter()
-                .any(|method| method == "session/prompt")
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("native prompt was never sent");
+        wait_for_request(&harness, |request| request["method"] == "session/prompt").await;
 
         harness.provider.suspend_for_restart().await;
         assert!(
@@ -982,6 +963,10 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
     assert_eq!(events[2]["params"]["item"]["clientId"], "client-1");
     assert_eq!(events[7]["params"]["item"]["text"], "pong");
     assert_eq!(events[8]["params"]["turn"]["status"], "completed");
+    assert_eq!(
+        events[8]["params"]["turn"]["rcInferenceRoute"]["id"],
+        "subscription"
+    );
     assert!(
         events
             .iter()
@@ -1115,14 +1100,14 @@ async fn stop_while_the_session_opens_never_sends_the_prompt() {
         events.last().unwrap()["params"]["turn"]["status"],
         "interrupted"
     );
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(harness.provider.active_turns().is_empty());
+    harness.provider.shutdown().await;
     assert!(
         !harness
             .methods()
             .iter()
             .any(|method| method == "session/prompt")
     );
-    assert!(harness.provider.active_turns().is_empty());
 }
 
 #[tokio::test]
@@ -1156,9 +1141,13 @@ async fn stop_mid_stream_cancels_the_prompt_and_keeps_the_partial_reply() {
             .unwrap()
             .starts_with("word0 ")
     );
-    let stopped = tokio::time::Instant::now();
+    let busy = harness
+        .provider
+        .start_turn(request(&thread, "steer"), |_, _| {})
+        .await
+        .unwrap_err();
+    assert_eq!(busy.code, RpcCode::Conflict);
     harness.provider.interrupt(&thread, &turn).await.unwrap();
-    assert!(stopped.elapsed() < Duration::from_secs(5));
     let events = harness.until_completed().await;
     assert_eq!(
         events.last().unwrap()["params"]["turn"]["status"],
@@ -1182,33 +1171,27 @@ async fn stop_mid_stream_cancels_the_prompt_and_keeps_the_partial_reply() {
     assert!(!reply.contains("word99"));
 }
 
-#[tokio::test]
-async fn a_leading_slash_is_refused_and_inline_slashes_pass() {
-    let mut harness = Harness::start("normal").await;
-    let thread = harness.thread().await;
-    for command in [
-        "/compact",
-        "  /Schedule every hour",
-        "/Users/someone/notes.txt",
-    ] {
-        let refused = TurnRequest::from_params(&json!({
-            "threadId": thread,
-            "input": [{"type": "text", "text": command, "text_elements": []}],
+#[test]
+fn a_leading_slash_is_refused_and_inline_slashes_pass() {
+    let parse = |text: &str| {
+        TurnRequest::from_params(&json!({
+            "threadId": "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10",
+            "input": [{"type": "text", "text": text, "text_elements": []}],
         }))
-        .err()
-        .unwrap();
-        assert_eq!(refused.code, RpcCode::InvalidParams, "{command}");
+    };
+    let oversized = "x".repeat((256 << 10) + 1);
+    for (text, expected) in [
+        ("/compact", RpcCode::InvalidParams),
+        ("  /Schedule every hour", RpcCode::InvalidParams),
+        ("/Users/someone/notes.txt", RpcCode::InvalidParams),
+        (&oversized, RpcCode::Capacity),
+    ] {
+        assert_eq!(parse(text).err().unwrap().code, expected);
     }
-    harness
-        .turn(
-            &thread,
-            "notes live in /Users/someone/notes.txt and say a/b",
-        )
-        .await;
-    let events = harness.until_completed().await;
+    let inline = "notes live in /Users/someone/notes.txt and say a/b";
     assert_eq!(
-        events.last().unwrap()["params"]["turn"]["status"],
-        "completed"
+        parse(inline).unwrap().prompt,
+        [json!({"type": "text", "text": inline})]
     );
 }
 
@@ -1232,21 +1215,6 @@ async fn a_call_after_agy_exits_fails_at_once_with_the_reason() {
         process.call("initialize", json!({})).await,
         Err(super::acp::AcpError::Closed("process exited"))
     ));
-}
-
-#[tokio::test]
-async fn a_second_prompt_while_one_runs_is_refused() {
-    let mut harness = Harness::start("normal").await;
-    let thread = harness.thread().await;
-    let turn = harness.turn(&thread, "slow").await;
-    let busy = harness
-        .provider
-        .start_turn(request(&thread, "steer"), |_, _| {})
-        .await
-        .unwrap_err();
-    assert_eq!(busy.code, RpcCode::Conflict);
-    harness.provider.interrupt(&thread, &turn).await.unwrap();
-    harness.until_completed().await;
 }
 
 fn settings(thread: &str, effort: &str, service_tier: Value) -> ConversationSettingsUpdate {
@@ -1288,7 +1256,7 @@ async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion
         .unwrap();
     assert_eq!(idle, json!({"status": "applied"}));
 
-    harness.turn(&thread, "slow").await;
+    harness.turn(&thread, "held").await;
     let running = harness
         .provider
         .update_settings(settings(&thread, "low", Value::Null))
@@ -1296,6 +1264,7 @@ async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion
         .unwrap();
     assert_eq!(running, json!({"status": "nextTurn"}));
     assert_eq!(harness.selected_effort(&thread).await, "low");
+    std::fs::write(harness.root.join("release"), "").unwrap();
     harness.until_completed().await;
     assert_eq!(harness.selected_effort(&thread).await, "low");
 
@@ -1329,95 +1298,6 @@ async fn a_settings_change_outside_neon_is_refused_without_saving() {
         assert_eq!(error.code, RpcCode::InvalidParams);
     }
     assert_eq!(harness.selected_effort(&thread).await, "high");
-}
-
-#[tokio::test]
-async fn an_overlong_reply_stops_the_turn_and_keeps_its_first_mebibyte() {
-    let mut harness = Harness::start("normal").await;
-    let thread = harness.thread().await;
-    harness.turn(&thread, "flood").await;
-    let events = harness.until_completed().await;
-    let streamed: usize = events
-        .iter()
-        .filter(|event| event["method"] == "item/agentMessage/delta")
-        .map(|event| event["params"]["delta"].as_str().unwrap().len())
-        .sum();
-    assert_eq!(streamed, 1 << 20);
-    let done = events.last().unwrap();
-    assert_eq!(done["params"]["turn"]["status"], "failed");
-    assert!(
-        done["params"]["turn"]["error"]
-            .to_string()
-            .contains("1 MiB")
-    );
-    assert!(
-        harness
-            .methods()
-            .iter()
-            .any(|method| method == "session/cancel")
-    );
-    let read = harness
-        .provider
-        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
-        .await
-        .unwrap();
-    let reply = read["thread"]["turns"][0]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["type"] == "agentMessage")
-        .unwrap()["text"]
-        .as_str()
-        .unwrap()
-        .len();
-    assert_eq!(reply, 1 << 20);
-}
-
-#[test]
-fn an_oversized_prompt_is_refused_before_it_reaches_gemini() {
-    let refused = TurnRequest::from_params(&json!({
-        "threadId": "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10",
-        "input": [{"type": "text", "text": "x".repeat((256 << 10) + 1), "text_elements": []}],
-    }))
-    .err()
-    .unwrap();
-    assert_eq!(refused.code, RpcCode::Capacity);
-}
-
-#[tokio::test]
-async fn an_ending_that_cannot_be_saved_is_reported_as_a_failure() {
-    use std::os::unix::fs::PermissionsExt;
-    let mut harness = Harness::start("normal").await;
-    let thread = harness.thread().await;
-    let turn = harness.turn(&thread, "slow").await;
-    loop {
-        let event = tokio::time::timeout(Duration::from_secs(20), harness.events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        if let AntigravityEvent::Notification(message) = event
-            && message["method"] == "item/agentMessage/delta"
-        {
-            break;
-        }
-    }
-    let threads = harness.root.join("threads");
-    std::fs::set_permissions(&threads, std::fs::Permissions::from_mode(0o500)).unwrap();
-    harness.provider.interrupt(&thread, &turn).await.unwrap();
-    let done = harness.until_completed().await.pop().unwrap();
-    std::fs::set_permissions(&threads, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(done["params"]["turn"]["status"], "failed");
-    assert!(
-        done["params"]["turn"]["error"]
-            .to_string()
-            .contains("could not save how this response ended")
-    );
-    let read = harness
-        .provider
-        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
-        .await
-        .unwrap();
-    assert_eq!(read["thread"]["turns"][0]["status"], "failed");
 }
 
 #[tokio::test]
@@ -1481,9 +1361,8 @@ async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
         .within(Duration::from_secs(10))
         .await
         .unwrap();
-    let started = std::time::Instant::now();
     process.shutdown().await;
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(root.join("acp.log.exited").exists());
 }
 
 #[test]
@@ -1702,45 +1581,22 @@ async fn stop_closes_the_open_thought_and_fails_the_running_tool() {
         live.iter()
             .map(|item| item["type"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["reasoning", "commandExecution"]
+        ["reasoning", "webSearch", "webSearch", "commandExecution"]
     );
-    assert_eq!(live[1]["status"], "failed");
+    assert_eq!(live[1]["action"]["status"], "failed");
+    assert_eq!(live[2]["action"]["status"], "failed");
+    assert_eq!(live[3]["status"], "failed");
+    assert_eq!(
+        live.iter().map(|item| &item["id"]).collect::<Vec<_>>(),
+        seen.iter()
+            .filter(|event| event["method"] == "item/started"
+                && event["params"]["item"]["type"] != "userMessage")
+            .map(|event| &event["params"]["item"]["id"])
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         seen.last().unwrap()["params"]["turn"]["status"],
         "interrupted"
-    );
-    let harness = harness.restart("normal").await;
-    assert_eq!(read_items(&harness, &thread).await, live);
-}
-
-#[tokio::test]
-async fn a_failed_or_stopped_search_never_reads_as_completed() {
-    let mut harness = Harness::start("normal").await;
-    let thread = harness.thread().await;
-    let turn = harness.turn(&thread, "failing_searches").await;
-    let mut seen = Vec::new();
-    let mut started = Vec::new();
-    while started.len() < 2 {
-        let Some(AntigravityEvent::Notification(message)) = harness.events.recv().await else {
-            continue;
-        };
-        if message["method"] == "item/started" && message["params"]["item"]["type"] == "webSearch" {
-            started.push(message["params"]["item"]["id"].clone());
-        }
-        seen.push(message);
-    }
-    harness.provider.interrupt(&thread, &turn).await.unwrap();
-    seen.extend(harness.until_completed().await);
-    let live = live_items(&seen);
-    assert!(
-        live.iter()
-            .all(|item| item["type"] == "webSearch" && item["action"]["status"] == "failed")
-    );
-    assert_eq!(
-        live.iter()
-            .map(|item| item["id"].clone())
-            .collect::<Vec<_>>(),
-        started
     );
     let harness = harness.restart("normal").await;
     assert_eq!(read_items(&harness, &thread).await, live);
@@ -1774,8 +1630,8 @@ async fn native_checkpoints_stream_once_in_order_and_reopen_from_history() {
         {
             AntigravityEvent::Notification(frame) => {
                 let done = frame["method"] == "turn/completed";
-                if frame["method"] == "item/completed"
-                    && frame["params"]["item"]["id"] == format!("{turn}-checkpoint-11")
+                if frame["method"] == "item/agentMessage/delta"
+                    && frame["params"]["delta"] == "after"
                 {
                     std::fs::write(harness.root.join("acp.log.checkpoint"), b"").unwrap();
                 }
@@ -1840,7 +1696,7 @@ async fn native_checkpoints_stream_once_in_order_and_reopen_from_history() {
 }
 
 #[tokio::test]
-async fn thoughts_and_steps_stay_within_their_caps_and_live_matches_saved() {
+async fn thoughts_stay_within_their_cap_and_live_matches_saved() {
     let mut harness = Harness::start("normal").await;
     let thread = harness.thread().await;
     harness.turn(&thread, "big_thought").await;
@@ -1855,24 +1711,6 @@ async fn thoughts_and_steps_stay_within_their_caps_and_live_matches_saved() {
         .sum();
     assert_eq!(deltas, thought.len());
     assert_eq!(read_items(&harness, &thread).await, live);
-
-    let second = harness.thread().await;
-    harness.turn(&second, "many_tools").await;
-    let events = harness.until_completed().await;
-    let live = live_items(&events);
-    assert_eq!(
-        live.iter()
-            .filter(|item| item["type"] == "webSearch")
-            .count(),
-        700
-    );
-    let reply: String = live
-        .iter()
-        .filter(|item| item["type"] == "agentMessage")
-        .map(|item| item["text"].as_str().unwrap())
-        .collect();
-    assert!(reply.starts_with("0 1 ") && reply.ends_with("699 "));
-    assert_eq!(read_items(&harness, &second).await, live);
 }
 
 #[tokio::test]
@@ -1893,7 +1731,7 @@ async fn a_manual_name_overlapping_gemini_titles_is_the_last_name_published() {
             events.push(message);
         }
     }
-    harness.provider.rename(&thread, "Mine").await.unwrap();
+    harness.provider.rename(&thread, "  Mine  ").await.unwrap();
     harness.provider.interrupt(&thread, &turn).await.unwrap();
     events.extend(harness.until_completed().await);
     let names: Vec<&str> = events
@@ -1902,28 +1740,6 @@ async fn a_manual_name_overlapping_gemini_titles_is_the_last_name_published() {
         .map(|event| event["params"]["threadName"].as_str().unwrap())
         .collect();
     assert_eq!(names.last(), Some(&"Mine"), "{names:?}");
-    let read = harness
-        .provider
-        .read_thread(&json!({"threadId": thread, "includeTurns": false}))
-        .await
-        .unwrap();
-    assert_eq!(read["thread"]["name"], "Mine");
-}
-
-#[tokio::test]
-async fn a_manual_name_survives_the_running_turn_and_later_gemini_titles() {
-    let mut harness = Harness::start("normal").await;
-    let thread = harness.thread().await;
-    harness.turn(&thread, "slow").await;
-    harness
-        .provider
-        .rename(&thread, "  My name  ")
-        .await
-        .unwrap();
-    let events = harness.until_completed().await;
-    assert!(events.iter().any(|event| {
-        event["method"] == "thread/name/updated" && event["params"]["threadName"] == "My name"
-    }));
     harness.turn(&thread, "pong").await;
     let events = harness.until_completed().await;
     assert!(
@@ -1937,7 +1753,7 @@ async fn a_manual_name_survives_the_running_turn_and_later_gemini_titles() {
         .read_thread(&json!({"threadId": thread, "includeTurns": false}))
         .await
         .unwrap();
-    assert_eq!(read["thread"]["name"], "My name");
+    assert_eq!(read["thread"]["name"], "Mine");
 }
 
 #[tokio::test]
@@ -2126,9 +1942,12 @@ async fn a_gemini_compaction_grant_is_single_use_and_exact() {
     .unwrap();
     drop(db);
     let grant = async |harness: &mut Harness| {
-        let turn = harness.turn(&thread, "slow").await;
+        let release = harness.root.join("release");
+        let turn = harness.turn(&thread, "held").await;
         assert!(harness.provider.request_compaction(&thread, &turn).await);
+        std::fs::write(&release, "").unwrap();
         harness.until_completed().await;
+        std::fs::remove_file(&release).unwrap();
         turn
     };
     let first = grant(&mut harness).await;

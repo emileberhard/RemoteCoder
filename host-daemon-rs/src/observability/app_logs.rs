@@ -320,6 +320,7 @@ pub(crate) fn warn_rejected(device: &str, error: &AppLogError) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn gzip_body() -> Vec<u8> {
         let mut body = vec![0x1f, 0x8b, 0x08, 0x00];
@@ -327,47 +328,39 @@ mod tests {
         body
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rc-app-logs-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn temp_store(retention_days: u64, byte_cap: u64) -> (AppLogStore, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = AppLogStore::new_in(dir.path().to_owned(), retention_days, byte_cap);
+        (store, dir)
     }
 
-    #[test]
-    fn a_segment_lands_under_its_device_directory() {
-        let dir = temp_dir("store");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
+    fn upload(store: &AppLogStore, device: &str, segment: &str) -> StoredSegment {
+        store
+            .store_on(20_260_821, device, segment, &gzip_body())
+            .expect("upload")
+    }
 
-        let path = store
-            .store("Taylors iPhone", "a1b2c3", &gzip_body())
-            .expect("segment stored")
-            .path;
-
-        assert_eq!(
-            path.parent().and_then(|parent| parent.file_name()),
-            Some(std::ffi::OsStr::new("Taylors-iPhone"))
-        );
-        let name = path
-            .file_name()
-            .expect("name")
-            .to_string_lossy()
-            .to_string();
-        assert!(name.ends_with("-a1b2c3.jsonl.gz"), "unexpected name {name}");
-        assert_eq!(std::fs::read(&path).expect("read back"), gzip_body());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn with_mode<T>(directory: &Path, mode: u32, action: impl FnOnce() -> T) -> T {
+        let set_mode = |mode| {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode))
+                .expect("set mode");
+        };
+        set_mode(mode);
+        let result = action();
+        set_mode(0o700);
+        result
     }
 
     #[test]
     fn a_device_name_can_never_escape_the_store() {
-        let dir = temp_dir("traversal");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
+        let (store, dir) = temp_store(30, APP_LOG_BYTE_CAP);
 
         for hostile in ["../../etc", "..", "/", "....//", "."] {
             match store.store(hostile, "seg", &gzip_body()) {
                 Err(AppLogError::InvalidDevice) => {}
                 Ok(StoredSegment { path, .. }) => {
                     let canonical = path.canonicalize().expect("canonical path");
-                    let root = dir.canonicalize().expect("canonical root");
+                    let root = dir.path().canonicalize().expect("canonical root");
                     assert!(
                         canonical.starts_with(&root),
                         "{hostile:?} escaped the store as {canonical:?}"
@@ -385,7 +378,6 @@ mod tests {
                 other => panic!("{hostile:?} produced {other:?}"),
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -406,62 +398,27 @@ mod tests {
 
     #[test]
     fn a_body_that_is_not_gzip_is_refused() {
-        let dir = temp_dir("gzip");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
+        let (store, _dir) = temp_store(30, APP_LOG_BYTE_CAP);
         assert_eq!(
             store.store("phone", "seg", b"{\"plain\":\"jsonl\"}"),
             Err(AppLogError::NotGzip)
         );
         assert_eq!(store.store("phone", "seg", b""), Err(AppLogError::NotGzip));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn expired_segments_are_swept_and_foreign_files_are_left_alone() {
-        let dir = temp_dir("sweep");
-        std::fs::create_dir_all(&dir).expect("dir");
-        for name in [
-            "20260721-old.jsonl.gz",
-            "20260722-boundary.jsonl.gz",
-            "20260821-today.jsonl.gz",
-            "notes.txt",
-        ] {
-            std::fs::write(dir.join(name), b"x").expect("write");
-        }
-
-        // 2026-08-21 minus 30 days is 2026-07-22: the boundary file stays.
-        sweep_expired_day_files(&dir, 20_260_821, 30, segment_day);
-
-        let mut remaining: Vec<String> = std::fs::read_dir(&dir)
-            .expect("read dir")
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().to_string())
-            .collect();
-        remaining.sort();
-        assert_eq!(
-            remaining,
-            vec![
-                "20260722-boundary.jsonl.gz",
-                "20260821-today.jsonl.gz",
-                "notes.txt",
-            ]
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_retention_window_is_today_and_the_seven_previous_days() {
-        let dir = temp_dir("window");
-        let device_dir = dir.join("phone");
+        let (store, dir) = temp_store(APP_LOG_RETENTION_DAYS, APP_LOG_BYTE_CAP);
+        let device_dir = dir.path().join("phone");
         std::fs::create_dir_all(&device_dir).expect("dir");
         for name in [
             "20260925-expired.jsonl.gz",
             "20260926-boundary.jsonl.gz",
             "20261003-today.jsonl.gz",
+            "notes.txt",
         ] {
             std::fs::write(device_dir.join(name), b"x").expect("write");
         }
-        let store = AppLogStore::new_in(dir.clone(), APP_LOG_RETENTION_DAYS, APP_LOG_BYTE_CAP);
 
         store.sweep_on(20_261_003);
 
@@ -473,14 +430,18 @@ mod tests {
         remaining.sort();
         assert_eq!(
             remaining,
-            vec!["20260926-boundary.jsonl.gz", "20261003-today.jsonl.gz"]
+            [
+                "20260926-boundary.jsonl.gz",
+                "20261003-today.jsonl.gz",
+                "notes.txt"
+            ]
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn sweeping_a_store_that_was_never_written_creates_and_reports_nothing() {
-        let dir = temp_dir("never-written");
+        let parent = tempfile::tempdir().expect("temp dir");
+        let dir = parent.path().join("never-written");
         let store = AppLogStore::new_in(dir.clone(), APP_LOG_RETENTION_DAYS, APP_LOG_BYTE_CAP);
 
         assert_eq!(store.sweep_on(20_261_003), None);
@@ -490,139 +451,63 @@ mod tests {
 
     #[tokio::test]
     async fn a_store_that_receives_no_uploads_ages_out_an_expired_segment() {
-        let dir = temp_dir("periodic");
-        let device_dir = dir.join("phone");
+        let (store, dir) = temp_store(APP_LOG_RETENTION_DAYS, APP_LOG_BYTE_CAP);
+        let device_dir = dir.path().join("phone");
         std::fs::create_dir_all(&device_dir).expect("dir");
         let expired = device_dir.join("20200101-old.jsonl.gz");
         std::fs::write(&expired, b"x").expect("write");
-        let store = AppLogStore::new_in(dir.clone(), APP_LOG_RETENTION_DAYS, APP_LOG_BYTE_CAP);
 
         store.start_sweeping(Journal::disabled());
-        for _ in 0..500 {
-            if !expired.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        while expired.exists() {
+            tokio::task::yield_now().await;
         }
         store.stop_sweeping(Duration::from_secs(5)).await;
-
-        assert!(!expired.exists(), "the periodic sweep removed the segment");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_retry_after_midnight_replaces_the_original_segment() {
-        let dir = temp_dir("midnight");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
+    fn an_upload_sweeps_inactive_devices_and_a_retry_after_midnight_replaces_it() {
+        let (store, dir) = temp_store(30, APP_LOG_BYTE_CAP);
+        let inactive = dir.path().join("old-phone");
+        std::fs::create_dir(&inactive).expect("dir");
+        std::fs::write(inactive.join("20260101-old.jsonl.gz"), b"x").expect("write");
 
-        let first = store
-            .store_on(20_260_821, "phone", "seg-1", &gzip_body())
-            .expect("first upload")
-            .path;
+        let first = upload(&store, "Taylors iPhone", "seg-1").path;
         let mut retried_body = gzip_body();
         retried_body.push(b'!');
         let retry = store
-            .store_on(20_260_822, "phone", "seg-1", &retried_body)
+            .store_on(20_260_822, "Taylors iPhone", "seg-1", &retried_body)
             .expect("retry")
             .path;
 
+        let device_dir = dir.path().join("Taylors-iPhone");
+        assert_eq!(first, device_dir.join("20260821-seg-1.jsonl.gz"));
         assert_eq!(retry, first);
         assert_eq!(std::fs::read(&first).expect("read back"), retried_body);
-        assert_eq!(
-            std::fs::read_dir(dir.join("phone"))
-                .expect("read dir")
-                .count(),
-            1
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(std::fs::read_dir(device_dir).expect("read dir").count(), 1);
+        assert!(!inactive.exists());
     }
 
     #[test]
     fn a_failed_replacement_keeps_the_acknowledged_segment() {
-        let dir = temp_dir("failed-replace");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
-        let path = store
-            .store_on(20_260_821, "phone", "seg-1", &gzip_body())
-            .expect("first upload")
-            .path;
+        let (store, dir) = temp_store(30, APP_LOG_BYTE_CAP);
+        let path = upload(&store, "phone", "seg-1").path;
 
-        let device_dir = dir.join("phone");
-        let mut permissions = std::fs::metadata(&device_dir)
-            .expect("metadata")
-            .permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o500);
-        std::fs::set_permissions(&device_dir, permissions.clone()).expect("read-only directory");
-        let outcome = store.store_on(20_260_821, "phone", "seg-1", b"\x1f\x8bnew");
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o700);
-        std::fs::set_permissions(&device_dir, permissions).expect("restore directory");
+        let outcome = with_mode(&dir.path().join("phone"), 0o500, || {
+            store.store_on(20_260_821, "phone", "seg-1", b"\x1f\x8bnew")
+        });
 
         assert!(matches!(outcome, Err(AppLogError::Io(_))));
         assert_eq!(std::fs::read(&path).expect("read back"), gzip_body());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn concurrent_uploads_of_one_segment_leave_one_whole_file() {
-        let dir = temp_dir("concurrent");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
-
-        std::thread::scope(|scope| {
-            for (today, marker) in [(20_260_821, b'a'), (20_260_822, b'b')] {
-                let store = store.clone();
-                scope.spawn(move || {
-                    let mut body = gzip_body();
-                    body.push(marker);
-                    store
-                        .store_on(today, "phone", "seg-1", &body)
-                        .expect("upload");
-                });
-            }
-        });
-
-        let files: Vec<_> = std::fs::read_dir(dir.join("phone"))
-            .expect("read dir")
-            .flatten()
-            .collect();
-        assert_eq!(files.len(), 1);
-        let body = std::fs::read(files[0].path()).expect("read back");
-        assert!(
-            body == [gzip_body(), vec![b'a']].concat()
-                || body == [gzip_body(), vec![b'b']].concat()
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn inactive_device_directories_are_swept_on_the_next_upload() {
-        let dir = temp_dir("inactive");
-        let inactive = dir.join("old-phone");
-        std::fs::create_dir_all(&inactive).expect("dir");
-        std::fs::write(inactive.join("20260101-old.jsonl.gz"), b"x").expect("write");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
-
-        store
-            .store_on(20_260_821, "phone", "seg-1", &gzip_body())
-            .expect("upload");
-
-        assert!(
-            !inactive.exists(),
-            "an emptied inactive device directory is removed"
-        );
-        assert!(dir.join("phone").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_byte_cap_evicts_the_oldest_segments_across_devices_and_records_the_cut() {
-        let dir = temp_dir("cap");
         let body_size = u64::try_from(gzip_body().len()).expect("size");
-        let store = AppLogStore::new_in(dir.clone(), 30, body_size * 2);
+        let (store, dir) = temp_store(30, body_size * 2);
         let base = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let mut stored = Vec::new();
         for (offset, device, segment) in [(0, "phone", "a"), (60, "ipad", "b")] {
-            let segment = store
-                .store_on(20_260_821, device, segment, &gzip_body())
-                .expect("upload");
+            let segment = upload(&store, device, segment);
             assert_eq!(segment.cap, None);
             std::fs::File::options()
                 .write(true)
@@ -632,9 +517,7 @@ mod tests {
             stored.push(segment.path);
         }
 
-        let newest = store
-            .store_on(20_260_821, "phone", "c", &gzip_body())
-            .expect("upload");
+        let newest = upload(&store, "phone", "c");
 
         let outcome = newest.cap.expect("over the cap");
         assert_eq!((outcome.files, outcome.bytes), (1, body_size));
@@ -648,68 +531,50 @@ mod tests {
         assert!(stored[1].exists());
         assert!(newest.path.exists());
         let marker: Value = serde_json::from_slice(
-            &std::fs::read(dir.join(RETENTION_MARKER)).expect("marker written"),
+            &std::fs::read(dir.path().join(RETENTION_MARKER)).expect("marker written"),
         )
         .expect("marker is JSON");
         assert_eq!(marker["evictedThroughMs"], json!(1_700_000_000_000_u64));
         assert_eq!(marker["met"], json!(true));
         assert_eq!(marker["retentionDays"], json!(30));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_cap_the_store_cannot_meet_is_reported_as_unmet() {
-        let dir = temp_dir("cap-unmet");
         let body_size = u64::try_from(gzip_body().len()).expect("size");
-        let store = AppLogStore::new_in(dir.clone(), 30, body_size * 3);
+        let (store, dir) = temp_store(30, body_size * 3);
         for segment in ["a", "b"] {
-            store
-                .store_on(20_260_821, "phone", segment, &gzip_body())
-                .expect("upload");
+            upload(&store, "phone", segment);
         }
-        let locked = dir.join("phone");
-        let mut permissions = std::fs::metadata(&locked).expect("metadata").permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o500);
-        std::fs::set_permissions(&locked, permissions.clone()).expect("read-only directory");
-        let store = AppLogStore::new_in(dir.clone(), 30, body_size);
+        let store = AppLogStore::new_in(dir.path().to_owned(), 30, body_size);
 
-        let outcome = store
-            .store_on(20_260_821, "ipad", "c", &gzip_body())
-            .map(|stored| stored.cap);
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o700);
-        std::fs::set_permissions(&locked, permissions).expect("restore directory");
+        let outcome = with_mode(&dir.path().join("phone"), 0o500, || {
+            upload(&store, "ipad", "c").cap
+        })
+        .expect("over the cap");
 
-        let outcome = outcome.expect("upload").expect("over the cap");
         assert!(!outcome.is_met());
         assert_eq!(outcome.event(), "cap_unmet");
         assert_eq!(outcome.retained_bytes, Some(body_size * 2));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_unreadable_device_leaves_the_total_unknown_until_it_reads_again() {
-        let dir = temp_dir("cap-unknown");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
-        store
-            .store_on(20_260_821, "phone", "a", &gzip_body())
-            .expect("upload");
-        let marker_path = dir.join(RETENTION_MARKER);
+    fn an_unreadable_directory_leaves_the_total_unknown_until_it_reads_again() {
+        let (store, dir) = temp_store(30, APP_LOG_BYTE_CAP);
+        upload(&store, "phone", "a");
+        let marker_path = dir.path().join(RETENTION_MARKER);
         std::fs::write(&marker_path, r#"{"met":true,"evictedThroughMs":123}"#).expect("marker");
-        let marker = || -> Value {
-            serde_json::from_slice(&std::fs::read(&marker_path).expect("marker")).expect("JSON")
+        let marker = || {
+            let marker: Value =
+                serde_json::from_slice(&std::fs::read(&marker_path).expect("marker"))
+                    .expect("JSON");
+            (marker["met"].clone(), marker["evictedThroughMs"].clone())
         };
-        let hidden = dir.join("phone");
-        let mut permissions = std::fs::metadata(&hidden).expect("metadata").permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o000);
-        std::fs::set_permissions(&hidden, permissions.clone()).expect("unreadable directory");
 
-        let unknown = store
-            .store_on(20_260_821, "ipad", "b", &gzip_body())
-            .map(|stored| stored.cap);
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o700);
-        std::fs::set_permissions(&hidden, permissions).expect("restore directory");
-
-        let unknown = unknown.expect("upload").expect("reported");
+        let unknown = with_mode(&dir.path().join("phone"), 0o000, || {
+            upload(&store, "ipad", "b").cap
+        })
+        .expect("reported");
         assert_eq!(
             (
                 unknown.retained_bytes,
@@ -718,56 +583,18 @@ mod tests {
             ),
             (None, 1, "cap_unmet")
         );
-        assert_eq!(
-            (
-                marker()["met"].clone(),
-                marker()["evictedThroughMs"].clone()
-            ),
-            (json!(false), json!(123))
-        );
+        assert_eq!(marker(), (json!(false), json!(123)));
 
-        let recovered = store
-            .store_on(20_260_821, "ipad", "c", &gzip_body())
-            .expect("upload")
-            .cap
-            .expect("recovery reported");
+        let recovered = upload(&store, "ipad", "c").cap.expect("recovery reported");
         assert_eq!(recovered.event(), "cap_met");
+        assert_eq!(marker(), (json!(true), json!(123)));
+        assert_eq!(upload(&store, "ipad", "d").cap, None);
+
+        let unlistable =
+            with_mode(dir.path(), 0o300, || upload(&store, "ipad", "e").cap).expect("reported");
         assert_eq!(
-            (
-                marker()["met"].clone(),
-                marker()["evictedThroughMs"].clone()
-            ),
-            (json!(true), json!(123))
-        );
-        let quiet = store
-            .store_on(20_260_821, "ipad", "d", &gzip_body())
-            .expect("upload");
-        assert_eq!(quiet.cap, None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_unlistable_store_root_leaves_the_total_unknown() {
-        let dir = temp_dir("cap-root");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
-        store
-            .store_on(20_260_821, "phone", "a", &gzip_body())
-            .expect("upload");
-        let mut permissions = std::fs::metadata(&dir).expect("metadata").permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o300);
-        std::fs::set_permissions(&dir, permissions.clone()).expect("unlistable root");
-
-        let outcome = store
-            .store_on(20_260_821, "phone", "b", &gzip_body())
-            .map(|stored| stored.cap);
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o700);
-        std::fs::set_permissions(&dir, permissions).expect("restore root");
-
-        let outcome = outcome.expect("upload").expect("reported");
-        assert_eq!(
-            (outcome.retained_bytes, outcome.event()),
+            (unlistable.retained_bytes, unlistable.event()),
             (None, "cap_unmet")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

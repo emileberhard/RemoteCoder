@@ -216,8 +216,11 @@ mod tests {
             )
             .unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let snapshot = ClaudeAuth::new(settings.clone()).refresh().await;
+            let auth = ClaudeAuth::new(settings.clone());
+            let snapshot = auth.refresh().await;
             assert_eq!(snapshot.ok(), logged_in);
+            std::fs::remove_file(&executable).unwrap();
+            assert_eq!(auth.refresh().await.ok(), logged_in);
             assert_eq!(
                 health_json(&settings, Some(&snapshot), 0)["authentication"],
                 "native"

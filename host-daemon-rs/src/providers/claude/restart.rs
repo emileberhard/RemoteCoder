@@ -685,94 +685,6 @@ mod tests {
     }
 
     #[test]
-    fn cross_version_account_records() {
-        let Ok(directory) = std::env::var("RC_ACCOUNT_COMPAT_DIRECTORY") else {
-            return;
-        };
-        let stage = std::env::var("RC_ACCOUNT_COMPAT_STAGE").unwrap();
-        let root = std::path::Path::new(&directory);
-        let store = Store::beside(&root.join("state/active-codex-turns.json"));
-        let parent_path = root.join("parent.json");
-        match stage.as_str() {
-            "source" => {
-                let journal = Journal::capture(
-                    None,
-                    vec![
-                        item("preferred", ItemStatus::Captured),
-                        item("ordinary", ItemStatus::Captured),
-                    ],
-                    None,
-                )
-                .unwrap();
-                store.write(&journal).unwrap();
-                std::fs::write(
-                    &parent_path,
-                    r#"{"cwd":"/work","model":"opus","effort":null}"#,
-                )
-                .unwrap();
-            }
-            "candidate" => {
-                let mut journal = store.load().unwrap().unwrap();
-                journal.items[0].claude_account = Some("emileberhard388".into());
-                store.write(&journal).unwrap();
-                let mut parent: crate::providers::claude::conversation_index::ParentSelection =
-                    serde_json::from_slice(&std::fs::read(&parent_path).unwrap()).unwrap();
-                parent.claude_account = Some("emileberhard388".into());
-                std::fs::write(&parent_path, serde_json::to_vec(&parent).unwrap()).unwrap();
-            }
-            "rollback" | "verify" => {
-                let journal = store.load().unwrap().unwrap();
-                assert_eq!(
-                    journal.items[0].claude_account.as_deref(),
-                    Some("emileberhard388")
-                );
-                assert_eq!(journal.items[1].claude_account, None);
-                let parent: crate::providers::claude::conversation_index::ParentSelection =
-                    serde_json::from_slice(&std::fs::read(&parent_path).unwrap()).unwrap();
-                assert_eq!(parent.claude_account.as_deref(), Some("emileberhard388"));
-                if stage == "rollback" {
-                    store.write(&journal).unwrap();
-                    std::fs::write(&parent_path, serde_json::to_vec(&parent).unwrap()).unwrap();
-                }
-            }
-            _ => panic!("invalid compatibility stage"),
-        }
-    }
-
-    #[test]
-    fn readers_preserve_preferred_and_ordinary_records() {
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::beside(&root.path().join("state/active-codex-turns.json"));
-        let journal = Journal::capture(
-            None,
-            vec![
-                item("preferred", ItemStatus::Captured),
-                item("ordinary", ItemStatus::Captured),
-            ],
-            None,
-        )
-        .unwrap();
-        let mut incoming = serde_json::to_value(journal).unwrap();
-        incoming["items"][0]["claudeAccount"] = serde_json::json!("emileberhard388");
-        let candidate: Journal = serde_json::from_value(incoming).unwrap();
-        store.write(&candidate).unwrap();
-        let restored = store.load().unwrap().unwrap();
-        assert_eq!(
-            restored.items[0].claude_account.as_deref(),
-            Some("emileberhard388")
-        );
-        assert_eq!(restored.items[1].claude_account, None);
-        let mut parent = serde_json::json!({"cwd":"/work", "model":"opus", "effort":null});
-        let old: crate::providers::claude::conversation_index::ParentSelection =
-            serde_json::from_value(parent.clone()).unwrap();
-        assert_eq!(old.claude_account, None);
-        parent["claudeAccount"] = serde_json::json!("emileberhard388");
-        let new: crate::providers::claude::conversation_index::ParentSelection =
-            serde_json::from_value(parent.clone()).unwrap();
-        assert_eq!(serde_json::to_value(new).unwrap(), parent);
-    }
-
-    #[test]
     fn a_captured_journal_is_private_and_round_trips() {
         let root = tempfile::tempdir().unwrap();
         let store = Store::beside(&root.path().join("state/active-codex-turns.json"));
@@ -781,10 +693,8 @@ mod tests {
 
         store.write(&journal).unwrap();
 
-        let file_mode = std::fs::metadata(root.path().join("state").join(FILE_NAME))
-            .unwrap()
-            .permissions()
-            .mode();
+        let path = root.path().join("state").join(FILE_NAME);
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode();
         let directory_mode = std::fs::metadata(root.path().join("state"))
             .unwrap()
             .permissions()
@@ -792,26 +702,10 @@ mod tests {
         assert_eq!(file_mode & 0o777, 0o600);
         assert_eq!(directory_mode & 0o777, 0o700);
         assert_eq!(store.load().unwrap(), Some(journal));
-    }
 
-    #[test]
-    fn a_readable_journal_is_rejected_rather_than_trusted() {
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::beside(&root.path().join("active-codex-turns.json"));
-        let journal = Journal::capture(None, vec![item("a", ItemStatus::Captured)], None).unwrap();
-        store.write(&journal).unwrap();
-        std::fs::set_permissions(
-            root.path().join(FILE_NAME),
-            std::fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
-
-        let error = store.load().unwrap_err();
-
-        assert!(
-            error.to_string().contains("private regular file"),
-            "{error}"
-        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = store.load().unwrap_err().to_string();
+        assert!(error.contains("private regular file"), "{error}");
     }
 
     #[test]

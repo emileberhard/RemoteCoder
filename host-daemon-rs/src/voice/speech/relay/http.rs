@@ -16,11 +16,7 @@ use super::{Admitted, Ledger, Rejection, SpeechRelay, Stop};
 
 pub(super) const MAX_REQUEST_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
-const REQUEST_BODY_IDLE_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_millis(300)
-} else {
-    Duration::from_secs(30)
-};
+const REQUEST_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const FORWARDED_REQUEST_HEADERS: [HeaderName; 10] = [
     header::ACCEPT,
@@ -317,6 +313,11 @@ mod tests {
         assert!(response.headers().get(REJECTION_HEADER).is_none());
         let body: Value = response.json().await.unwrap();
         assert_eq!(body, json!({"detail": "bad audio", "key": ROUTER_KEY}));
+
+        let records = harness.relayed().await;
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert!(records[0]["bodyEndMs"].is_u64(), "{records:?}");
+        assert_eq!(records[0]["outcome"], "completed");
     }
 
     #[tokio::test]
@@ -355,27 +356,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_relay_records_the_end_of_a_fixed_length_upload() {
-        let harness = Harness::start(SpeechClients::All).await;
-        let response = harness
-            .post("/speech/openai/v1/audio/transcriptions", OPERATOR)
-            .header("content-type", "audio/wav")
-            .body("audio-bytes")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        response.bytes().await.unwrap();
-
-        let records = harness.relayed().await;
-        let [record] = records.as_slice() else {
-            panic!("expected one relayed record, got {records:?}");
-        };
-        assert!(record["bodyEndMs"].is_u64(), "{record}");
-        assert_eq!(record["outcome"], "completed");
-    }
-
-    #[tokio::test]
     async fn http_relay_streams_the_response_before_the_provider_finishes() {
         let harness = Harness::start(SpeechClients::All).await;
         let mut response = harness
@@ -400,44 +380,32 @@ mod tests {
         assert!(response.chunk().await.unwrap().is_none());
     }
 
-    #[tokio::test]
-    async fn http_relay_frees_the_slot_of_a_client_that_stops_sending() {
-        let harness = Harness::start(SpeechClients::All).await;
-        let transcription = "/speech/openai/v1/audio/transcriptions";
-
-        let paced =
+    #[tokio::test(start_paused = true)]
+    async fn a_request_body_fails_once_it_goes_quiet_but_not_while_it_is_slow() {
+        let slow = || {
             futures_util::stream::iter(["slow ", "but ", "live"]).then(|chunk| async move {
                 tokio::time::sleep(REQUEST_BODY_IDLE_TIMEOUT / 2).await;
                 Ok::<_, std::io::Error>(Bytes::from_static(chunk.as_bytes()))
-            });
-        let response = harness
-            .post(transcription, OPERATOR)
-            .body(reqwest::Body::wrap_stream(paced))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let echoed: Value = response.json().await.unwrap();
-        assert_eq!(echoed["body"], "slow but live");
+            })
+        };
+        let failure = Arc::new(OnceLock::new());
+        let relay = |body: Body| {
+            let end = UploadEnd {
+                started: Instant::now(),
+                declared_length: None,
+                ended: Arc::default(),
+            };
+            let limited = limited_body(body, Arc::default(), Arc::clone(&failure), end);
+            axum::body::to_bytes(Body::new(limited), usize::MAX)
+        };
 
-        let (stall, chunks) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
-        stall
-            .send(Ok(Bytes::from_static(b"partial")))
-            .await
-            .unwrap();
-        let stalled = futures_util::stream::unfold(chunks, |mut chunks| async move {
-            chunks.recv().await.map(|chunk| (chunk, chunks))
-        });
-        let request = tokio::spawn(
-            harness
-                .post(transcription, OPERATOR)
-                .body(reqwest::Body::wrap_stream(stalled))
-                .send(),
-        );
-        harness.wait_for_free_slots(MAX_CONCURRENT_RELAYS - 1).await;
-        harness.wait_for_free_slots(MAX_CONCURRENT_RELAYS).await;
-        drop(stall);
-        request.abort();
+        let relayed = relay(Body::from_stream(slow())).await.unwrap();
+        assert_eq!(relayed.as_ref(), b"slow but live");
+        assert!(failure.get().is_none());
+
+        let then_quiet = slow().chain(futures_util::stream::pending());
+        assert!(relay(Body::from_stream(then_quiet)).await.is_err());
+        assert!(matches!(failure.get(), Some(Rejection::ClientStalled)));
     }
 
     #[tokio::test]

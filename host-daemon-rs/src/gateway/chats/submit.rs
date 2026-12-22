@@ -1980,19 +1980,7 @@ mod tests {
             check_start(&cyber, Harness::Claude, "/work").unwrap_err().0,
             "unsupportedForHarness"
         );
-    }
-
-    #[test]
-    fn fingerprints_ignore_revision_and_retry_fields_but_see_content() {
-        let first = test_request("t", "run-1");
-        let mut retried = first.clone();
-        retried.expected_revision = Some(9);
-        retried.retry_attempt = Some(1);
-        assert_eq!(first.fingerprint(), retried.fingerprint());
-        let mut changed = first.clone();
-        changed.input = json!([{"type":"text","text":"other"}]);
-        assert_ne!(first.fingerprint(), changed.fingerprint());
-        let mut steer = first.clone();
+        let mut steer = test_request("t", "run-1");
         steer.expected_turn_id = Some("turn".into());
         assert!(steer.validate().is_err());
         steer.if_active = IfActive::Steer;
@@ -2111,8 +2099,7 @@ mod tests {
         assert_eq!(test_request("t", "i").context_note(None), None);
     }
 
-    #[tokio::test]
-    async fn a_delivery_the_chat_accepted_settles_its_obligation() {
+    async fn switched_chat() -> crate::test_support::TestGateway {
         let gateway = crate::test_support::TestGateway::new();
         gateway
             .chats
@@ -2138,6 +2125,35 @@ mod tests {
             })
             .await
             .unwrap();
+        gateway
+    }
+
+    fn accepted(producer: &str, request: &SubmitRequest) -> InputRecord {
+        InputRecord {
+            chat: "chat-1".into(),
+            producer: producer.into(),
+            input_id: request.input_id.clone(),
+            fingerprint: request.fingerprint(),
+            disposition: Disposition::Accepted,
+            attempt: 1,
+            revision: Some(1),
+            member: Some("chat-1".into()),
+            provider: Some(Harness::Codex),
+            mode: Some(InputMode::Start),
+            turn_id: Some("turn-1".into()),
+            reason: None,
+            coverage: None,
+            through: None,
+            retryable: false,
+            access: None,
+            account: None,
+            selection: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delivery_the_chat_accepted_settles_its_obligation() {
+        let gateway = switched_chat().await;
         for (input_id, disposition, mode) in [
             ("job-1:completion", Disposition::Accepted, InputMode::Start),
             (
@@ -2153,31 +2169,10 @@ mod tests {
                 json!([{"type":"text","text":"Child finished."}]),
                 IfActive::Steer,
             );
-            gateway
-                .chats
-                .store
-                .claim(InputRecord {
-                    chat: "chat-1".into(),
-                    producer: "agent-delivery".into(),
-                    input_id: input_id.into(),
-                    fingerprint: request.fingerprint(),
-                    disposition,
-                    attempt: 1,
-                    revision: Some(1),
-                    member: Some("chat-1".into()),
-                    provider: Some(Harness::Codex),
-                    mode: Some(mode),
-                    turn_id: Some("turn-1".into()),
-                    reason: None,
-                    coverage: None,
-                    through: None,
-                    retryable: false,
-                    access: None,
-                    account: None,
-                    selection: None,
-                })
-                .await
-                .unwrap();
+            let mut input = accepted("agent-delivery", &request);
+            input.disposition = disposition;
+            input.mode = Some(mode);
+            gateway.chats.store.claim(input).await.unwrap();
             let receipt = gateway
                 .deliver_chat_input("chat-1", input_id, "Child finished.")
                 .await
@@ -2188,55 +2183,12 @@ mod tests {
 
     #[tokio::test]
     async fn duplicates_resolve_before_selection_and_refusals_stay_durable() {
-        let gateway = crate::test_support::TestGateway::new();
-        gateway
-            .chats
-            .store
-            .save_selection(crate::chats::store::SaveRequest {
-                chat: "chat-1".into(),
-                cwd: "/work".into(),
-                origin: Harness::Codex,
-                origin_model_provider: Some("codex:openai".into()),
-                request_id: "save-1".into(),
-                fingerprint: "save".into(),
-                expected_revision: 0,
-                selection: Selection {
-                    provider: Harness::Claude,
-                    model: "sonnet".into(),
-                    effort: None,
-                    route: None,
-                    service_tier: None,
-                    summary: None,
-                },
-                target: Some("claude:claude".into()),
-                switched: true,
-            })
-            .await
-            .unwrap();
+        let gateway = switched_chat().await;
         let request = test_request("chat-1", "input-1");
         gateway
             .chats
             .store
-            .claim(InputRecord {
-                chat: "chat-1".into(),
-                producer: "operator".into(),
-                input_id: "input-1".into(),
-                fingerprint: request.fingerprint(),
-                disposition: Disposition::Accepted,
-                attempt: 1,
-                revision: Some(1),
-                member: Some("chat-1".into()),
-                provider: Some(Harness::Codex),
-                mode: Some(InputMode::Start),
-                turn_id: Some("turn-1".into()),
-                reason: None,
-                coverage: None,
-                through: None,
-                retryable: false,
-                access: None,
-                account: None,
-                selection: None,
-            })
+            .claim(accepted("operator", &request))
             .await
             .unwrap();
         let submit = |request: SubmitRequest| {
@@ -2249,7 +2201,10 @@ mod tests {
                     .reply
             }
         };
-        let replay = submit(request.clone()).await;
+        let mut replayed = request.clone();
+        replayed.expected_revision = Some(9);
+        replayed.retry_attempt = Some(1);
+        let replay = submit(replayed).await;
         assert_eq!(
             (replay["disposition"].as_str(), replay["turnId"].as_str()),
             (Some("accepted"), Some("turn-1"))

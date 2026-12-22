@@ -1056,32 +1056,10 @@ mod tests {
     use super::*;
     use crate::test_support::{FakeControl, TestGateway};
 
-    const CHAT: &str = "chat";
-
-    fn row(position: u64, member: &str, turn: &str, switch: Option<Value>) -> TimelineTurn {
-        TimelineTurn {
-            position,
-            member: member.into(),
-            turn: turn.into(),
-            switch,
-        }
-    }
-
     fn at(cursor: Option<&str>, skip: usize) -> Scan {
         Scan::At {
             cursor: cursor.map(str::to_owned),
             skip,
-        }
-    }
-
-    fn placement(rows: &[TimelineTurn], reached: Option<u64>, remaining: bool) -> Placement {
-        Placement {
-            rows: rows
-                .iter()
-                .map(|row| (row.turn.clone(), row.clone()))
-                .collect(),
-            reached,
-            remaining,
         }
     }
 
@@ -1100,215 +1078,67 @@ mod tests {
     }
 
     #[test]
-    fn cursors_round_trip_and_accept_legacy_and_native_shapes() {
-        let cursor = Cursor::Timeline {
-            bound: Some(4),
-            open: None,
-            scans: BTreeMap::from([("member".into(), at(Some("native"), 2))]),
-        };
+    fn older_cursors_still_parse() {
+        let older = |cursor: &str| Cursor::parse(&json!({"cursor": cursor}), Direction::Desc);
         assert_eq!(
-            Cursor::parse(&json!({"cursor": cursor.encode()}), Direction::Desc),
-            cursor
-        );
-        let origin = Cursor::Origin {
-            inner: Some("native".into()),
-            skip: 3,
-            boundary: Boundary::Found(at(None, 7)),
-        };
-        assert_eq!(
-            Cursor::parse(&json!({"cursor": origin.encode()}), Direction::Asc),
-            origin
-        );
-        assert_eq!(
-            Cursor::parse(
-                &json!({"cursor": r#"{"phase":"timeline","bound":4,"open":[5,"member-cursor"]}"#}),
-                Direction::Desc
-            ),
+            older(r#"{"phase":"timeline","bound":4,"open":[5,"member-cursor"]}"#),
             Cursor::Timeline {
                 bound: Some(4),
                 open: Some((5, "member-cursor".into())),
                 scans: BTreeMap::new(),
             }
         );
+        let origin = older(r#"{"phase":"origin","inner":"x"}"#);
         assert_eq!(
-            Cursor::parse(
-                &json!({"cursor": r#"{"phase":"origin","inner":"x"}"#}),
-                Direction::Asc
-            ),
+            origin,
             Cursor::Origin {
                 inner: Some("x".into()),
                 skip: 0,
                 boundary: Boundary::Unknown,
             }
         );
-        assert_eq!(
-            Cursor::parse(&json!({"cursor": "12"}), Direction::Desc),
-            Cursor::Origin {
-                inner: Some("12".into()),
-                skip: 0,
-                boundary: Boundary::Ahead,
-            }
-        );
-        assert_eq!(
-            Cursor::parse(&json!({}), Direction::Asc),
-            Cursor::Origin {
-                inner: None,
-                skip: 0,
-                boundary: Boundary::Ahead,
-            }
-        );
+        assert_eq!(origin.origin_scan("chat", Direction::Asc), None);
+        let timeline = older(r#"{"phase":"timeline","bound":3}"#);
+        assert_eq!(timeline.origin_scan("chat", Direction::Desc), None);
+        assert_eq!(older("12"), Cursor::native("12".into()));
     }
 
     #[test]
-    fn origin_only_paging_continues_natively_only_where_no_indexed_row_is_skipped() {
-        let desc = Direction::Desc;
-        let asc = Direction::Asc;
-        assert_eq!(Cursor::start(desc).origin_scan(CHAT, desc), Some(START));
-        assert_eq!(Cursor::start(asc).origin_scan(CHAT, asc), Some(START));
-        let legacy_asc = Cursor::Origin {
-            inner: Some("n".into()),
-            skip: 0,
-            boundary: Boundary::Unknown,
-        };
-        assert_eq!(legacy_asc.origin_scan(CHAT, asc), None);
-        assert_eq!(legacy_asc.origin_scan(CHAT, desc), Some(at(Some("n"), 0)));
-        let legacy_timeline = Cursor::Timeline {
-            bound: Some(3),
-            open: None,
-            scans: BTreeMap::new(),
-        };
-        assert_eq!(legacy_timeline.origin_scan(CHAT, desc), None);
-        assert_eq!(
-            Cursor::Timeline {
+    fn a_native_page_without_indexed_turns_still_leads_to_the_indexed_ones() {
+        let leads_to = |scan: Scan| {
+            Some(Cursor::Timeline {
                 bound: None,
                 open: None,
-                scans: BTreeMap::new(),
-            }
-            .origin_scan(CHAT, asc),
-            None
-        );
-        let scanned = Cursor::Timeline {
-            bound: Some(3),
-            open: None,
-            scans: BTreeMap::from([(CHAT.into(), at(Some("n"), 1))]),
-        };
-        assert_eq!(scanned.origin_scan(CHAT, asc), Some(at(Some("n"), 1)));
-        let open = Cursor::Timeline {
-            bound: Some(3),
-            open: Some((3, "items".into())),
-            scans: BTreeMap::new(),
-        };
-        assert_eq!(open.origin_scan(CHAT, desc), Some(at(Some("items"), 0)));
-    }
-
-    #[test]
-    fn origin_only_cursors_leave_the_native_walk_only_when_indexed_rows_remain() {
-        let desc = Direction::Desc;
-        let start = Cursor::start(desc);
-        let indexed = [row(9, CHAT, "t9", None)];
-        let timeline = |bound| Cursor::Timeline {
-            bound,
-            open: None,
-            scans: BTreeMap::from([(CHAT.into(), at(Some("n"), 0))]),
-        };
-        assert_eq!(
-            origin_next(
-                CHAT,
-                desc,
-                &start,
-                Some("n".into()),
-                Some(9),
-                &placement(&indexed, Some(9), true),
-                false
-            ),
-            Some(timeline(Some(9)))
-        );
-        assert_eq!(
-            origin_next(
-                CHAT,
-                desc,
-                &start,
-                Some("n".into()),
-                None,
-                &placement(&indexed, Some(9), false),
-                false
-            ),
-            Some(Cursor::Origin {
-                inner: Some("n".into()),
-                skip: 0,
-                boundary: Boundary::Unknown,
+                scans: BTreeMap::from([("chat".into(), scan)]),
             })
+        };
+        let older_rows_remain = Placement {
+            rows: HashMap::new(),
+            reached: None,
+            remaining: true,
+        };
+        let next = origin_next(
+            "chat",
+            Direction::Desc,
+            &Cursor::start(Direction::Desc),
+            Some("n".into()),
+            None,
+            &older_rows_remain,
+            false,
         );
-        assert_eq!(
-            origin_next(
-                CHAT,
-                desc,
-                &start,
-                Some("n".into()),
-                None,
-                &placement(&[], None, true),
-                false
-            ),
-            Some(timeline(None))
+        assert_eq!(next, leads_to(at(Some("n"), 0)));
+        let (_, next) = walk_origin(
+            "chat",
+            Direction::Asc,
+            None,
+            0,
+            Boundary::Ahead,
+            page(&["u0"], None),
+            "id",
+            &HashSet::new(),
+            5,
         );
-        assert_eq!(
-            origin_next(
-                CHAT,
-                desc,
-                &start,
-                None,
-                Some(9),
-                &placement(&indexed, Some(9), true),
-                false
-            ),
-            None
-        );
-        let asc = Direction::Asc;
-        let ahead = Cursor::start(asc);
-        assert_eq!(
-            origin_next(
-                CHAT,
-                asc,
-                &ahead,
-                Some("n".into()),
-                None,
-                &placement(&[], None, false),
-                false
-            ),
-            Some(Cursor::Origin {
-                inner: Some("n".into()),
-                skip: 0,
-                boundary: Boundary::Ahead,
-            })
-        );
-        assert_eq!(
-            origin_next(
-                CHAT,
-                asc,
-                &ahead,
-                Some("n".into()),
-                None,
-                &placement(&indexed, Some(9), false),
-                false
-            ),
-            Some(timeline(Some(9)))
-        );
-        assert_eq!(
-            origin_next(
-                CHAT,
-                asc,
-                &ahead,
-                Some("n".into()),
-                Some(9),
-                &placement(&indexed, Some(9), false),
-                true
-            ),
-            Some(Cursor::Timeline {
-                bound: Some(9),
-                open: Some((9, "n".into())),
-                scans: BTreeMap::new(),
-            })
-        );
+        assert_eq!(next, leads_to(at(None, 1)));
     }
 
     #[test]
@@ -1351,109 +1181,15 @@ mod tests {
         assert_eq!(requests, SCAN_PAGES);
         assert_ne!(scan.at, Scan::End);
         assert_eq!(scan.resume, START);
-    }
-
-    #[test]
-    fn merged_rows_keep_public_order_markers_and_report_missing_turns() {
-        let marker = json!({"provider":"claude"});
-        let rows = [
-            row(3, "a", "t3", None),
-            row(2, "b", "t2", Some(marker.clone())),
-            row(1, "a", "t1", None),
-        ];
-        let mut first = scanning("a", START, &["t3", "t1"]);
-        first.absorb(None, 0, page(&["t3"], None));
-        let mut second = scanning("b", START, &["t2"]);
-        second.absorb(None, 0, page(&["t2"], Some("n")));
+        let rows = [TimelineTurn {
+            position: 1,
+            member: "m".into(),
+            turn: "z".into(),
+            switch: None,
+        }];
         let mut result = HistoryPage::default();
-        let mut scans = BTreeMap::new();
-        let limited = scanning("a", START, &["t1"]);
-        assert!(merge_rows(&rows, vec![limited], &mut scans, &mut result).is_err());
+        assert!(merge_rows(&rows, vec![scan], &mut BTreeMap::new(), &mut result).is_err());
         assert_eq!(result.len(), 0);
-        merge_rows(&rows, vec![first, second], &mut scans, &mut result).unwrap();
-        assert_eq!(result.len(), 3);
-        assert_eq!(result.data[0]["id"], "t3");
-        assert_eq!(result.data[0]["status"], "completed");
-        assert_eq!(result.data[1]["id"], "t2");
-        assert_eq!(result.data[1]["rcSwitch"], marker);
-        assert_eq!(
-            result.unavailable,
-            [json!({"id":"t1","position":1,"rcSwitch":null})]
-        );
-        assert_eq!(scans["a"], at(None, 1));
-        assert_eq!(scans["b"], at(Some("n"), 0));
-    }
-
-    #[test]
-    fn the_origin_walk_filters_indexed_turns_and_resumes_inside_a_page() {
-        let indexed = HashSet::from(["i1".to_owned(), "i2".to_owned()]);
-        let (delivered, next) = walk_origin(
-            CHAT,
-            Direction::Desc,
-            Some("c".into()),
-            0,
-            Boundary::Unknown,
-            page(&["i2", "u3", "i1", "u2", "u1"], Some("n")),
-            "id",
-            &indexed,
-            2,
-        );
-        assert_eq!(
-            delivered
-                .iter()
-                .map(|turn| turn["id"].clone())
-                .collect::<Vec<_>>(),
-            [json!("u3"), json!("u2")]
-        );
-        assert_eq!(
-            next,
-            Some(Cursor::Origin {
-                inner: Some("c".into()),
-                skip: 4,
-                boundary: Boundary::Unknown,
-            })
-        );
-
-        let (delivered, next) = walk_origin(
-            CHAT,
-            Direction::Asc,
-            Some("c".into()),
-            1,
-            Boundary::Ahead,
-            page(&["u0", "u1", "i1", "i2"], None),
-            "id",
-            &indexed,
-            5,
-        );
-        assert_eq!(delivered.len(), 1);
-        assert_eq!(
-            next,
-            Some(Cursor::Timeline {
-                bound: None,
-                open: None,
-                scans: BTreeMap::from([(CHAT.into(), at(Some("c"), 2))]),
-            })
-        );
-
-        let (_, next) = walk_origin(
-            CHAT,
-            Direction::Asc,
-            None,
-            0,
-            Boundary::Ahead,
-            page(&["u0"], None),
-            "id",
-            &indexed,
-            5,
-        );
-        assert_eq!(
-            next,
-            Some(Cursor::Timeline {
-                bound: None,
-                open: None,
-                scans: BTreeMap::from([(CHAT.into(), at(None, 1))]),
-            })
-        );
     }
 
     #[test]
@@ -1462,13 +1198,6 @@ mod tests {
         rewrite_thread(&mut page, "chat");
         assert_eq!(page[0]["threadId"], "chat");
         assert_eq!(page[0]["item"]["threadId"], "quoted");
-    }
-
-    #[test]
-    fn public_entries_drop_member_ordinals() {
-        let mut page = json!([{"turnId":"t","startedAtOrdinal":0,"item":{"id":"a"}}]);
-        without_ordinals(&mut page);
-        assert_eq!(page, json!([{"turnId":"t","item":{"id":"a"}}]));
     }
 
     #[tokio::test]
@@ -1544,125 +1273,238 @@ mod tests {
         assert_eq!(seen[1]["cursor"], "native-2");
     }
 
-    fn native_items(items: &[(&str, &str)], params: &Value) -> Value {
-        let descending = params["sortDirection"] == "desc";
-        let mut listed = items
+    const ORIGIN_TURNS: [(&str, &str); 3] = [("before", "abc"), ("t1", "de"), ("t3", "h")];
+    const OTHER_TURNS: [(&str, &str); 2] = [("t2", "fg"), ("t4", "ij")];
+
+    fn native_page(method: &str, params: &Value) -> Value {
+        let other = params["threadId"].as_str().unwrap().starts_with('2');
+        let turns = if other {
+            &OTHER_TURNS[..]
+        } else {
+            &ORIGIN_TURNS[..]
+        };
+        let mut listed = turns
             .iter()
             .filter(|(turn, _)| params["turnId"].is_null() || params["turnId"] == **turn)
+            .flat_map(|(turn, items)| match method {
+                "thread/turns/list" => vec![(turn.to_string(), json!({"id": turn}))],
+                _ => items
+                    .chars()
+                    .map(|item| {
+                        let entry =
+                            json!({"turnId": turn, "startedAtOrdinal": 7, "item": {"id": item}});
+                        (item.to_string(), entry)
+                    })
+                    .collect(),
+            })
             .collect::<Vec<_>>();
-        if descending {
+        if params["sortDirection"] == "desc" {
             listed.reverse();
         }
         if let Some(cursor) = params["cursor"].as_str() {
             let (id, inclusive) = cursor
                 .strip_suffix('!')
                 .map_or((cursor, false), |id| (id, true));
-            let anchor = listed.iter().position(|(_, item)| *item == id).unwrap();
+            let anchor = listed.iter().position(|(entry, _)| entry == id).unwrap();
             listed.drain(..anchor + usize::from(!inclusive));
         }
-        let more = listed.len() > params["limit"].as_u64().unwrap() as usize;
-        listed.truncate(params["limit"].as_u64().unwrap() as usize);
+        let limit = params["limit"].as_u64().unwrap() as usize;
+        let more = listed.len() > limit;
+        listed.truncate(limit);
         json!({
-            "data": listed.iter().map(|(turn, item)| json!({"turnId": turn, "item": {"id": item}})).collect::<Vec<_>>(),
-            "nextCursor": listed.last().filter(|_| more).map(|(_, item)| item),
-            "backwardsCursor": listed.first().map(|(_, item)| format!("{item}!")),
+            "nextCursor": listed.last().filter(|_| more).map(|(id, _)| id),
+            "backwardsCursor": listed.first().map(|(id, _)| format!("{id}!")),
+            "data": listed.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>(),
         })
+    }
+
+    async fn serve_native_history(gateway: &TestGateway) -> tokio::task::JoinHandle<()> {
+        let mut control = FakeControl::attach(gateway, 16).await.requests;
+        let gateway = Arc::clone(gateway);
+        tokio::spawn(async move {
+            while let Some(raw) = control.recv().await {
+                let request: Value = serde_json::from_str(&raw).unwrap();
+                let result = match request["method"].as_str() {
+                    Some(method @ ("thread/items/list" | "thread/turns/list")) => {
+                        native_page(method, &request["params"])
+                    }
+                    _ => json!({}),
+                };
+                if let Some(id) = request["id"].as_str()
+                    && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
+                {
+                    let _ = reply.send(Ok(result));
+                }
+            }
+        })
+    }
+
+    async fn save_chat(gateway: &Gateway, chat: &str) {
+        use crate::chats::{Harness, Selection, store::SaveRequest};
+        let request = SaveRequest {
+            chat: chat.into(),
+            cwd: "/work".into(),
+            origin: Harness::Codex,
+            origin_model_provider: Some("codex:openai".into()),
+            request_id: "save".into(),
+            fingerprint: "f".into(),
+            expected_revision: 0,
+            selection: Selection {
+                provider: Harness::Codex,
+                model: "model".into(),
+                effort: None,
+                route: None,
+                service_tier: None,
+                summary: None,
+            },
+            target: None,
+            switched: true,
+        };
+        gateway.chats.store.save_selection(request).await.unwrap();
+    }
+
+    async fn add_member(gateway: &Gateway, chat: &str, native: &str) {
+        use crate::chats::{Harness, Member, MemberState};
+        let member = Member {
+            native: native.into(),
+            chat: chat.into(),
+            harness: Harness::Codex,
+            model_provider: Some("codex:other".into()),
+            state: MemberState::Resumable,
+            coverage: 0,
+        };
+        gateway.chats.store.add_member(member).await.unwrap();
+    }
+
+    async fn history_page(
+        gateway: &Gateway,
+        chat: &str,
+        method: &str,
+        direction: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> (Vec<String>, Value) {
+        let params = json!({"sortDirection": direction, "cursor": cursor, "limit": limit});
+        let page = gateway
+            .chat_history_rpc(chat, method, &params)
+            .await
+            .unwrap();
+        let entries = page["data"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.get("startedAtOrdinal").is_none())
+        );
+        let ids = entries
+            .iter()
+            .map(|entry| entry["item"].get("id").unwrap_or(&entry["id"]))
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
+        (ids, page)
+    }
+
+    async fn walk_history(
+        gateway: &Gateway,
+        chat: &str,
+        method: &str,
+        direction: &str,
+        limit: usize,
+        mut before_page: impl AsyncFnMut(usize),
+    ) -> Vec<String> {
+        let mut walked = Vec::new();
+        let mut cursor = None;
+        for index in 0.. {
+            before_page(index).await;
+            let (ids, page) =
+                history_page(gateway, chat, method, direction, cursor.as_deref(), limit).await;
+            walked.extend(ids);
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        if direction == "desc" {
+            walked.reverse();
+        }
+        walked
+    }
+
+    #[tokio::test]
+    async fn a_walk_delivers_every_entry_once_when_the_chat_switches_between_pages() {
+        let directory = tempfile::tempdir().unwrap();
+        let gateway = TestGateway::with_native_runtime(directory.path());
+        let responder = serve_native_history(&gateway).await;
+        let store = &gateway.chats.store;
+        let mut chats = 0;
+        for (method, native, added) in [
+            ("thread/turns/list", "before t1 t3", " t2 t4"),
+            ("thread/items/list", "a b c d e h", " f g i j"),
+        ] {
+            for (direction, limit, switch_at) in ["asc", "desc"].into_iter().flat_map(|direction| {
+                (1..=4).flat_map(move |limit| (0..=4).map(move |page| (direction, limit, page)))
+            }) {
+                chats += 1;
+                let chat = format!("1{chats:07}-2222-4333-8444-555555555555");
+                let other = format!("2{chats:07}-2222-4333-8444-555555555555");
+                save_chat(&gateway, &chat).await;
+                for turn in ["t1", "t3"] {
+                    store.observe_turn(&chat, &chat, turn).await.unwrap();
+                }
+                let mut expected = native.to_owned();
+                let walked =
+                    walk_history(&gateway, &chat, method, direction, limit, async |page| {
+                        if page == switch_at {
+                            add_member(&gateway, &chat, &other).await;
+                            for turn in ["t2", "t4"] {
+                                store.observe_turn(&chat, &other, turn).await.unwrap();
+                            }
+                            if page == 0 || direction == "asc" {
+                                expected += added;
+                            }
+                        }
+                    })
+                    .await;
+                assert_eq!(
+                    walked.join(" "),
+                    expected,
+                    "{method} {direction}, limit {limit}, switched before page {switch_at}"
+                );
+            }
+        }
+        responder.abort();
     }
 
     #[tokio::test]
     async fn a_page_of_a_switched_chat_can_be_read_onwards_in_both_directions() {
-        use crate::chats::{Harness, Member, MemberState};
-
         const ORIGIN: &str = "11111111-2222-4333-8444-555555555555";
         const OTHER: &str = "22222222-2222-4333-8444-555555555555";
-        let origin = [
-            ("before", "a"),
-            ("before", "b"),
-            ("before", "c"),
-            ("t1", "d"),
-            ("t1", "e"),
-            ("t3", "h"),
-        ];
-        let other = [("t2", "f"), ("t2", "g"), ("t4", "i"), ("t4", "j")];
         let directory = tempfile::tempdir().unwrap();
         let gateway = TestGateway::with_native_runtime(directory.path());
-        let mut control = FakeControl::attach(&gateway, 16).await.requests;
-        let responder = {
-            let gateway = Arc::clone(&gateway);
-            tokio::spawn(async move {
-                while let Some(raw) = control.recv().await {
-                    let request: Value = serde_json::from_str(&raw).unwrap();
-                    let params = &request["params"];
-                    let result = match request["method"].as_str() {
-                        Some("thread/items/list") if params["threadId"] == ORIGIN => {
-                            native_items(&origin, params)
-                        }
-                        Some("thread/items/list") => native_items(&other, params),
-                        _ => json!({}),
-                    };
-                    if let Some(id) = request["id"].as_str()
-                        && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
-                    {
-                        let _ = reply.send(Ok(result));
-                    }
-                }
-            })
-        };
+        let responder = serve_native_history(&gateway).await;
         let store = &gateway.chats.store;
-        store
-            .save_selection(crate::chats::store::SaveRequest {
-                chat: ORIGIN.into(),
-                cwd: "/work".into(),
-                origin: Harness::Codex,
-                origin_model_provider: Some("codex:openai".into()),
-                request_id: "save".into(),
-                fingerprint: "f".into(),
-                expected_revision: 0,
-                selection: crate::chats::Selection {
-                    provider: Harness::Codex,
-                    model: "model".into(),
-                    effort: None,
-                    route: None,
-                    service_tier: None,
-                    summary: None,
-                },
-                target: None,
-                switched: true,
-            })
-            .await
-            .unwrap();
-        store
-            .add_member(Member {
-                native: OTHER.into(),
-                chat: ORIGIN.into(),
-                harness: Harness::Codex,
-                model_provider: Some("codex:other".into()),
-                state: MemberState::Resumable,
-                coverage: 0,
-            })
-            .await
-            .unwrap();
+        save_chat(&gateway, ORIGIN).await;
+        add_member(&gateway, ORIGIN, OTHER).await;
         for (member, turn) in [(ORIGIN, "t1"), (OTHER, "t2"), (ORIGIN, "t3"), (OTHER, "t4")] {
             store.observe_turn(ORIGIN, member, turn).await.unwrap();
         }
 
         let everything = "abcdefghij";
         let page = async |direction: &str, cursor: Option<&str>, limit: usize| {
-            let page = gateway
-                .chat_items_page(
-                    ORIGIN,
-                    &json!({"sortDirection": direction, "cursor": cursor, "limit": limit}),
-                )
-                .await
-                .unwrap();
-            let ids = page["data"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|entry| entry["item"]["id"].as_str().unwrap())
-                .collect::<String>();
+            let (ids, page) = history_page(
+                &gateway,
+                ORIGIN,
+                "thread/items/list",
+                direction,
+                cursor,
+                limit,
+            )
+            .await;
             let cursor = |key: &str| page[key].as_str().map(str::to_owned);
-            (ids, cursor("nextCursor"), cursor("backwardsCursor"))
+            (
+                ids.concat(),
+                cursor("nextCursor"),
+                cursor("backwardsCursor"),
+            )
         };
         let walk = async |direction: &str, mut cursor: Option<String>| {
             let mut all = String::new();
@@ -1712,6 +1554,32 @@ mod tests {
             }
             assert!(pages >= everything.len() / limit);
         }
+        for direction in ["asc", "desc"] {
+            for limit in 1..=4 {
+                let turns = walk_history(
+                    &gateway,
+                    ORIGIN,
+                    "thread/turns/list",
+                    direction,
+                    limit,
+                    async |_| {},
+                )
+                .await;
+                assert_eq!(
+                    turns,
+                    ["before", "t1", "t2", "t3", "t4"],
+                    "{direction} {limit}"
+                );
+            }
+        }
+        store.observe_turn(ORIGIN, OTHER, "t5").await.unwrap();
+        let (ids, page) =
+            history_page(&gateway, ORIGIN, "thread/turns/list", "desc", None, 2).await;
+        assert_eq!(ids, ["t4"]);
+        assert_eq!(
+            page["rcUnavailableTurns"],
+            json!([{"id":"t5","position":5,"rcSwitch":null}])
+        );
         responder.abort();
     }
 }

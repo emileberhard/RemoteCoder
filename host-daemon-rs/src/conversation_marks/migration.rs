@@ -267,13 +267,21 @@ fn migrate(legacy: LegacyDocument, handoff_owned: &HashSet<String>) -> Document 
 mod tests {
     use super::*;
     use crate::conversation_marks::{ConversationMarksStore, FILE_NAME};
+    use serde_json::json;
     use std::fs;
+
+    fn store(directory: &tempfile::TempDir) -> ConversationMarksStore {
+        ConversationMarksStore::new(Some(Location {
+            directory: directory.path().into(),
+            handoff_records: directory.path().join("conversation-handoffs.json"),
+        }))
+    }
 
     #[tokio::test]
     async fn version_five_wins_over_older_files_and_is_left_for_rollback() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("conversation-marks.v5.json");
-        let original = serde_json::json!({"schemaVersion":5,"revision":7,"readBaseline":10,
+        let original = json!({"schemaVersion":5,"revision":7,"readBaseline":10,
             "threads":{"a":{"revision":6,"pinned":true,"manualName":true,"seenThrough":50}},
             "pendingNativeUnarchive":["b"],
             "pendingRenames":{"a":{"name":"Kept","revision":7}}})
@@ -281,14 +289,10 @@ mod tests {
         fs::write(&path, &original).unwrap();
         fs::write(
             directory.path().join("conversation-marks.v4.json"),
-            serde_json::json!({"schemaVersion":4,"revision":1,"readBaseline":10,"threads":{}})
-                .to_string(),
+            json!({"schemaVersion":4,"revision":1,"readBaseline":10,"threads":{}}).to_string(),
         )
         .unwrap();
-        let store = ConversationMarksStore::new(Some(Location {
-            directory: directory.path().into(),
-            handoff_records: directory.path().join("handoffs"),
-        }));
+        let store = store(&directory);
 
         let marks = store.read(100).await.unwrap();
         assert_eq!((marks.schema_version, marks.revision), (SCHEMA_VERSION, 7));
@@ -302,113 +306,92 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn version_four_pins_become_flags_and_durable_pending_names() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("conversation-marks.v4.json");
-        let original = serde_json::json!({"schemaVersion":4,"revision":3,"readBaseline":10,
-            "threads":{"a":{"revision":3,"pinName":"My name","changesView":{"kind":"lastTurn"}}}})
-        .to_string();
-        fs::write(&path, &original).unwrap();
-        let store = ConversationMarksStore::new(Some(Location {
-            directory: directory.path().into(),
-            handoff_records: directory.path().join("handoffs"),
-        }));
-        let marks = store.read(100).await.unwrap();
+    async fn versions_two_to_four_import_once_and_stay_for_rollback() {
+        let import = async |name: &str, document: serde_json::Value, older: &str| {
+            let directory = tempfile::tempdir().unwrap();
+            let original = document.to_string();
+            fs::write(directory.path().join(name), &original).unwrap();
+            fs::write(directory.path().join(older), "older rollback state").unwrap();
+            let store = store(&directory);
+            let marks = store.read(100).await?;
+            store
+                .complete_native_unarchives(vec!["done".into()], 200)
+                .await?;
+            for (file, content) in [(name, original.as_str()), (older, "older rollback state")] {
+                assert_eq!(
+                    fs::read_to_string(directory.path().join(file)).unwrap(),
+                    content
+                );
+            }
+            assert!(directory.path().join(FILE_NAME).exists());
+            assert_eq!(marks.schema_version, SCHEMA_VERSION);
+            let renames = store.pending_renames(200).await?;
+            let unarchives = store.pending_native_unarchives(200).await?;
+            anyhow::Ok((marks, renames, unarchives))
+        };
+
+        let (marks, renames, _) = import(
+            "conversation-marks.v4.json",
+            json!({"schemaVersion":4,"revision":3,"readBaseline":10,"threads":{
+                "a":{"revision":3,"pinName":"My name","changesView":{"kind":"lastTurn"}}}}),
+            "conversation-marks.v3.json",
+        )
+        .await
+        .unwrap();
         assert!(marks.threads["a"].pinned);
-        assert_eq!(
-            store.pending_renames(100).await.unwrap()["a"].name,
-            "My name"
-        );
-        assert_eq!(fs::read_to_string(path).unwrap(), original);
         assert!(marks.threads["a"].changes_view.is_some());
-    }
+        assert_eq!(renames["a"].name, "My name");
 
-    #[tokio::test]
-    async fn version_three_import_keeps_done_suggestions_and_leaves_the_rollback_file_untouched() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("conversation-marks.v3.json");
-        let old = serde_json::json!({"schemaVersion":3,"revision":4,"readBaseline":10,"threads":{
-            "a":{"revision":4,"pinName":"Keep","doneThrough":90}
-        }})
-        .to_string();
-        fs::write(&path, &old).unwrap();
-        fs::write(
-            directory.path().join("conversation-marks.v2.json"),
-            b"older rollback state",
+        let (marks, _, _) = import(
+            "conversation-marks.v3.json",
+            json!({"schemaVersion":3,"revision":4,"readBaseline":10,"threads":{
+                "a":{"revision":4,"pinName":"Keep","doneThrough":90}}}),
+            "conversation-marks.v2.json",
         )
+        .await
         .unwrap();
-        let store = ConversationMarksStore::new(Some(Location {
-            directory: directory.path().into(),
-            handoff_records: directory.path().join("handoffs"),
-        }));
+        assert_eq!(marks.revision, 4);
+        assert_eq!(marks.threads["a"].done_through, Some(90));
+        assert!(marks.threads["a"].pinned);
 
-        let imported = store.read(100).await.unwrap();
-        assert_eq!(
-            (imported.schema_version, imported.revision),
-            (SCHEMA_VERSION, 4)
-        );
-        assert_eq!(imported.threads["a"].done_through, Some(90));
-        assert!(imported.threads["a"].pinned);
-        assert_eq!(fs::read_to_string(&path).unwrap(), old);
-        assert!(directory.path().join(FILE_NAME).exists());
-
-        let invalid = tempfile::tempdir().unwrap();
-        fs::write(
-            invalid.path().join("conversation-marks.v3.json"),
-            serde_json::json!({"schemaVersion":3,"revision":1,"readBaseline":0,"threads":{
-                "a":{"revision":1,"changesView":{"kind":"lastTurn"}}
-            }})
-            .to_string(),
+        let (marks, _, unarchives) = import(
+            "conversation-marks.v2.json",
+            json!({"schemaVersion":2,"revision":7,"readBaseline":10,"threads":{
+                "a":{"revision":7,"seenThrough":30,"markedUnread":true,"pinName":"Keep",
+                    "purpose":"automation","settlement":{"state":"active","through":40}}},
+                "pendingNativeUnarchive":["done","native"]}),
+            LEGACY_FILE_NAME,
         )
+        .await
         .unwrap();
-        let store = ConversationMarksStore::new(Some(Location {
-            directory: invalid.path().into(),
-            handoff_records: invalid.path().join("handoffs"),
-        }));
-        assert!(store.read(100).await.is_err());
-    }
+        assert_eq!((marks.revision, marks.read_baseline), (7, 10));
+        assert_eq!(
+            marks.threads["a"],
+            ThreadMarks {
+                revision: 7,
+                seen_through: Some(30),
+                marked_unread: true,
+                pinned: true,
+                purpose: Some(Purpose::Automation),
+                settlement: Some(Settlement {
+                    state: SettlementState::Active,
+                    through: 40
+                }),
+                ..ThreadMarks::default()
+            }
+        );
+        assert_eq!(unarchives, ["native"]);
 
-    #[tokio::test]
-    async fn version_two_import_preserves_all_marks_and_pending_work_without_writing_older_files() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("conversation-marks.v2.json");
-        let old = serde_json::json!({"schemaVersion":2,"revision":7,"readBaseline":10,"threads":{
-            "a":{"revision":7,"seenThrough":30,"markedUnread":true,"pinName":"Keep","purpose":"automation","settlement":{"state":"active","through":40}}
-        },"pendingNativeUnarchive":["native"]}).to_string();
-        fs::write(&path, &old).unwrap();
-        let legacy = directory.path().join(LEGACY_FILE_NAME);
-        fs::write(&legacy, b"older rollback state").unwrap();
-        let store = ConversationMarksStore::new(Some(Location {
-            directory: directory.path().into(),
-            handoff_records: directory.path().join("handoffs"),
-        }));
-        let imported = store.read(100).await.unwrap();
-        assert_eq!(imported.schema_version, SCHEMA_VERSION);
-        assert_eq!(imported.revision, 7);
-        assert_eq!(imported.read_baseline, 10);
-        assert!(imported.threads["a"].pinned);
-        assert_eq!(imported.threads["a"].seen_through, Some(30));
-        assert!(imported.threads["a"].marked_unread);
-        assert_eq!(imported.threads["a"].purpose, Some(Purpose::Automation));
-        assert_eq!(
-            imported.threads["a"].settlement,
-            Some(Settlement {
-                state: SettlementState::Active,
-                through: 40
-            })
-        );
-        assert_eq!(imported.threads["a"].done_through, None);
-        assert_eq!(
-            store.pending_native_unarchives(100).await.unwrap(),
-            ["native"]
-        );
-        store
-            .complete_native_unarchives(vec!["native".into()], 200)
+        assert!(
+            import(
+                "conversation-marks.v3.json",
+                json!({"schemaVersion":3,"revision":1,"readBaseline":0,"threads":{
+                    "a":{"revision":1,"changesView":{"kind":"lastTurn"}}}}),
+                "conversation-marks.v2.json",
+            )
             .await
-            .unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), old);
-        assert_eq!(fs::read(&legacy).unwrap(), b"older rollback state");
-        assert!(directory.path().join(FILE_NAME).exists());
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -416,7 +399,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let legacy_path = directory.path().join(LEGACY_FILE_NAME);
         let handoffs_path = directory.path().join("conversation-handoffs.json");
-        let legacy = serde_json::to_vec(&serde_json::json!({
+        let legacy = serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "revision": 9,
             "readBaseline": 10,
@@ -434,7 +417,7 @@ mod tests {
         fs::write(&legacy_path, &legacy).unwrap();
         fs::write(
             &handoffs_path,
-            serde_json::to_vec(&serde_json::json!([
+            serde_json::to_vec(&json!([
                 {
                     "request": {"threadId": "codex-source"},
                     "snapshot": {"id": "codex-snapshot", "path": "/archived"},
@@ -453,10 +436,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let store = ConversationMarksStore::new(Some(Location {
-            directory: directory.path().to_path_buf(),
-            handoff_records: handoffs_path,
-        }));
+        let store = store(&directory);
         let settled = |through| {
             Some(Settlement {
                 state: SettlementState::Settled,

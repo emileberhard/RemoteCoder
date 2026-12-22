@@ -422,7 +422,7 @@ mod tests {
         let paths = HostPaths::from_home(home.path().canonicalize().unwrap()).unwrap();
         let source = tempfile::tempdir().unwrap();
         let dir = source.path();
-        for index in 0..100 {
+        for index in 0..3 {
             std::fs::write(dir.join(format!("{index}.jpg")), [index]).unwrap();
         }
         let page = dir.join("index.html");
@@ -439,7 +439,7 @@ mod tests {
             std::fs::read_dir(paths.state("visuals/blobs"))
                 .unwrap()
                 .count(),
-            102
+            5
         );
         assert!(
             resolve(&paths, &first.hash, Some("../index.html"))

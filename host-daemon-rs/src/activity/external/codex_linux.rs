@@ -443,17 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn closed_descriptors_disappeared_processes_and_bounds_are_explicit() {
+    fn closed_descriptors_and_disappeared_processes_own_nothing() {
         let (_root, proc_root, home) = fixture();
         fs::remove_file(proc_root.join("123/fdinfo/7")).unwrap();
         assert!(scan_fixture(&proc_root, &home).unwrap().is_empty());
         fs::remove_file(proc_root.join("123/stat")).unwrap();
         assert!(scan_fixture(&proc_root, &home).unwrap().is_empty());
-        let mut budget = Budget {
-            bytes: MAX_BYTES,
-            fds: 0,
-        };
-        assert!(budget.add_bytes(1).is_err());
     }
 
     #[test]

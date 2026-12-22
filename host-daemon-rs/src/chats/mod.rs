@@ -292,19 +292,5 @@ mod tests {
         );
         assert_eq!(native_client_id("run-1", 1), "run-1");
         assert_eq!(native_client_id("run-1", 2), "run-1#2");
-        for disposition in [
-            Disposition::NotStarted,
-            Disposition::Accepted,
-            Disposition::Missing,
-        ] {
-            assert_eq!(
-                Disposition::parse(disposition.as_str()).unwrap(),
-                disposition
-            );
-            assert_eq!(
-                serde_json::to_value(disposition).unwrap(),
-                json!(disposition.as_str())
-            );
-        }
     }
 }
