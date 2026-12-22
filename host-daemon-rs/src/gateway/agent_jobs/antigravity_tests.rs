@@ -603,6 +603,15 @@ async fn a_message_to_a_gemini_chat_starts_its_next_turn_once_or_steers_the_runn
     );
     assert_eq!(message("running", "steered prompt").await, "accepted");
     until_idle().await;
+    let read = provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    let turns = read["thread"]["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["id"].as_str(), turn.as_deref());
+    let answer = turns[0]["items"].as_array().unwrap().last().unwrap();
+    assert!(answer["text"].as_str().unwrap().ends_with("steered reply"));
     assert_eq!(redeliver("idle", "steer hold", None).await, "recorded");
     assert_eq!(redeliver("idle", "other text", None).await, "blocked");
     assert_eq!(
