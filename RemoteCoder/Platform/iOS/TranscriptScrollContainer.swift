@@ -353,7 +353,7 @@ final class TranscriptScrollContainer: UIScrollView {
             y += heights[position] + TranscriptLayout.spacing
         }
         guard let last = placements.last,
-              let next = TranscriptRowIndex(rows: placements, bounds: CGRect(x: 0, y: top, width: bounds.width, height: last.maxY - top)) else {
+              let next = TranscriptRowIndex(rows: placements, bounds: CGRect(x: 0, y: top, width: bounds.width, height: y - top)) else {
             index = nil
             return
         }

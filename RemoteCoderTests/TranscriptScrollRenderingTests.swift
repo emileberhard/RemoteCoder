@@ -347,7 +347,7 @@ struct TranscriptScrollRenderingTests {
             fixture.request = TranscriptRowRequest(rowID: id, anchor: .top, motion: index == 60 ? .instant : .animated)
             try await Task.sleep(for: .milliseconds(500))
             try await settle(scroll)
-            #expect(abs(try top(of: id, in: scroll) - scroll.adjustedContentInset.top) < 40 || index == 0)
+            #expect(abs(try top(of: id, in: scroll) - scroll.verticalScrollIndicatorInsets.top) < 14)
             #expect(try container(scroll).mountedRowIDs.contains(id))
             #expect(try container(scroll).mountedRowIDs.count < 60)
         }
@@ -367,6 +367,7 @@ struct TranscriptScrollRenderingTests {
         try await settle(scroll)
         let transcript = try container(scroll)
         transcript.showLatest(animated: true)
+        transcript.stopScrollingAndZooming()
         transcript.scrollViewWillBeginDragging(transcript)
         transcript.scrollViewDidEndDragging(transcript, willDecelerate: false)
         #expect(!transcript.follow.isFollowingLatest)
@@ -705,8 +706,7 @@ extension TranscriptScrollRenderingTests {
         let scroll = try await waitForScroll(in: host.view)
         try await Task.sleep(for: .milliseconds(300))
         try await settle(scroll)
-        #expect(fixture.attempts > 0)
-        #expect(fixture.attempts < 10, "A refused read must not be retried on every update")
+        #expect(fixture.attempts == 0, "A read must wait until the model can start it")
         #expect(fixture.started == 0)
         fixture.canLoadHistory = true
         for _ in 0..<100 where fixture.started == 0 { try await Task.sleep(for: .milliseconds(10)) }
