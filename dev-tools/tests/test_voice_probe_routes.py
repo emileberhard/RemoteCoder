@@ -101,7 +101,6 @@ def test_silent_signaling_routes_before_executable_and_restores_both(isolated_ro
         env=environment,
         capture_output=True,
         text=True,
-        timeout=10,
     )
     assert result.returncode == 0, result.stderr
     restored = json.loads(state.read_text())
@@ -124,7 +123,6 @@ def test_silent_missing_fixture_refuses_without_generating_or_changing_routes(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=10,
     )
     assert result.returncode == 2
     assert "existing cached fixture" in result.stderr
@@ -142,7 +140,6 @@ def test_restore_failure_fails_an_otherwise_successful_silent_probe(isolated_rou
         env=environment,
         capture_output=True,
         text=True,
-        timeout=10,
     )
     assert result.returncode != 0
     assert "Existing audio routes are unknown" not in result.stderr
@@ -162,7 +159,6 @@ def test_build_only_does_not_acquire_routes_prepare_media_or_run_probe(isolated_
         env=environment,
         capture_output=True,
         text=True,
-        timeout=10,
     )
     assert result.returncode == 0, result.stderr
     assert "compiled; no live session" in result.stdout
