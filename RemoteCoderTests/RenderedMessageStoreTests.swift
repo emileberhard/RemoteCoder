@@ -17,7 +17,7 @@ struct RenderedMessageStoreTests {
         store.dropPendingWordHaptics(for: message.id)
         #expect(!store.hasPendingWordHaptics(for: message.id))
         #expect(store.nextStreamingHaptic(for: message.id, at: begin + 0.08) == nil)
-        store.trim(keeping: [])
+        store.trim()
         #expect(store.nextStreamingHaptic(for: message.id, at: begin + 0.1) == nil)
         let next = ChatMessage(role: .codex, text: "New reply", isStreaming: true)
         await store.prepare([next])
@@ -38,24 +38,6 @@ struct RenderedMessageStoreTests {
         let history = ChatMessage(role: .codex, text: "Finished history")
         await store.prepare([history])
         #expect(!store.hasPendingWordHaptics(for: history.id))
-        store.retire()
-    }
-
-    @Test func readingFramePresenceDoesNotObserveStreamingPayloadRevisions() async {
-        let store = RenderedMessageStore(renderer: Self.rawRenderer)
-        var message = ChatMessage(role: .codex, text: "First render", isStreaming: true)
-        await store.prepare([message])
-        let changed = Mutex(false)
-        withObservationTracking { _ = store.hasPresentation(for: message.id) } onChange: { changed.withLock { $0 = true } }
-        for revision in 1...10 {
-            message.text = "Payload revision \(revision)"
-            await store.prepare([message])
-        }
-        #expect(!changed.withLock { $0 })
-        #expect(store[message.id]?.sourceText == "Payload revision 10")
-        store.trim(keeping: [])
-        #expect(changed.withLock { $0 })
-        #expect(!store.hasPresentation(for: message.id))
         store.retire()
     }
 
@@ -139,7 +121,8 @@ struct RenderedMessageStoreTests {
         let changed = Mutex(false)
         withObservationTracking { _ = store[visible.id] } onChange: { changed.withLock { $0 = true } }
         await store.prepare([message(bytes: 1)])
-        store.trim(keeping: [visible.id])
+        store.presentedIDs = { [visible.id] }
+        store.trim()
         #expect(!changed.withLock { $0 })
     }
 
@@ -160,7 +143,7 @@ struct RenderedMessageStoreTests {
     @Test func presentedWindowSurvivesWarmingBeyondTheReusableBudget() async {
         let store = RenderedMessageStore(renderer: Self.rawRenderer)
         let presented = [message(bytes: 4 * 1_024 * 1_024), message(bytes: 4 * 1_024 * 1_024)]
-        store.retainPresented(Set(presented.map(\.id)))
+        store.presentedIDs = { Set(presented.map(\.id)) }
         await store.prepare(presented)
         let initiallyReady = store.hasRendered(presented)
         #expect(initiallyReady)
@@ -174,11 +157,13 @@ struct RenderedMessageStoreTests {
         #expect(store[warmed[0].id] == nil)
         #expect(store[warmed[1].id] != nil)
         #expect(store[warmed[2].id] != nil)
-        store.trim(keeping: Set(warmed.map(\.id)))
+        store.presentedIDs = { Set((presented + warmed).map(\.id)) }
+        store.trim()
         let readyAfterTrimming = store.hasRendered(presented)
         #expect(readyAfterTrimming)
         #expect(!changed.withLock { $0 })
-        store.retainPresented([])
+        store.presentedIDs = { [] }
+        store.evictIfNeeded()
         #expect(store[presented[0].id] == nil)
         #expect(store[presented[1].id] == nil)
         #expect(store[warmed[1].id] != nil)
@@ -192,7 +177,7 @@ struct RenderedMessageStoreTests {
             return await Self.rawRenderer(input)
         })
         let oversized = message(bytes: 9 * 1_024 * 1_024)
-        store.retainPresented([oversized.id])
+        store.presentedIDs = { [oversized.id] }
         await store.prepareMounting([oversized])
         let mountingReady = store.hasRendered([oversized])
         let openingReady = store.hasOpeningRendered([oversized])
@@ -203,7 +188,8 @@ struct RenderedMessageStoreTests {
         #expect(renders.withLock { $0 } == 1)
         let sourceMatches = store[oversized.id]?.sourceText == oversized.text
         #expect(sourceMatches)
-        store.retainPresented([])
+        store.presentedIDs = { [] }
+        store.evictIfNeeded()
         #expect(store[oversized.id] == nil)
     }
 
@@ -249,7 +235,8 @@ struct RenderedMessageStoreTests {
         await store.prepare([visible])
         let changed = Mutex(false)
         withObservationTracking { _ = store[visible.id] } onChange: { changed.withLock { $0 = true } }
-        store.trim(keeping: [visible.id])
+        store.presentedIDs = { [visible.id] }
+        store.trim()
         #expect(!changed.withLock { $0 })
     }
 
@@ -258,7 +245,8 @@ struct RenderedMessageStoreTests {
         let first = message(bytes: 4 * 1_024 * 1_024)
         let second = message(bytes: 4 * 1_024 * 1_024)
         await store.prepare([first, second])
-        store.trim(keeping: [second.id])
+        store.presentedIDs = { [second.id] }
+        store.trim()
         let third = message(bytes: 4 * 1_024 * 1_024)
         await store.prepare([third])
         #expect(store[first.id] == nil)
@@ -321,7 +309,8 @@ struct RenderedMessageStoreTests {
         visible.text = "New"
         store.ensureRendered([visible])
         await gate.waitForStart()
-        store.trim(keeping: [visible.id])
+        store.presentedIDs = { [visible.id] }
+        store.trim()
         #expect(store[cached.id] == nil)
         #expect(store[visible.id]?.sourceText == "Old")
         await gate.release()

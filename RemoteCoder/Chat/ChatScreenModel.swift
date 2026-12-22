@@ -44,14 +44,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private(set) var changeSummary: ChangeSummaryModel?
     private(set) var contextWindowUsage: ContextWindowUsage?
     private(set) var compaction: ConversationCompaction?
-    @ObservationIgnored private var preparingRenderWindows: [UUID: Set<UUID>] = [:]
+    @ObservationIgnored private var preparingRenderWindows: [UUID: [ChatMessage]] = [:]
     @ObservationIgnored private(set) var messages: [ChatMessage] = [] {
-        didSet { target.retainPresentedRenders() }
+        didSet { renderedMessages.evictIfNeeded() }
     }
 
-    var renderWindowIDs: Set<UUID> {
-        Set(messages.map(\.id)).union(preparingRenderWindows.values.flatMap { $0 })
-    }
+    var renderWindowIDs: [UUID] { messages.map(\.id) + preparingRenderWindows.values.joined().map(\.id) }
     private var projectedForkBoundaries: [UUID: ForkBoundary] = [:]
     var forkBoundaries: [UUID: ForkBoundary] {
         guard let activeSessionID else { return projectedForkBoundaries.filter { $0.value.isTurnEnd } }
@@ -461,11 +459,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             return
         }
         let preparationID = UUID()
-        preparingRenderWindows[preparationID] = Set(snapshot.messages.map(\.id))
-        target.retainPresentedRenders()
+        preparingRenderWindows[preparationID] = snapshot.messages
         defer {
             preparingRenderWindows.removeValue(forKey: preparationID)
-            target.retainPresentedRenders()
+            renderedMessages.evictIfNeeded()
         }
         if streamItems.isEmpty || showsRecentPresentation {
             await renderedMessages.prepareOpening(snapshot.messages)
@@ -520,7 +517,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let previous = presentation
         presentation = next
         if next.presented != previous.presented {
-            target.retainPresentedRenders()
+            renderedMessages.evictIfNeeded()
             if next.presented { renderedMessages.ensureRendered(messages) }
             presentedChanged(next.presented)
         }

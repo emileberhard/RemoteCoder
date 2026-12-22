@@ -44,8 +44,7 @@ final class TranscriptScrollContainer: UIScrollView {
     }
 
     private let rowsView = TranscriptRowsView()
-    private var items: [ChatStreamItem] = []
-    private var order: [String] = []
+    private var order: [TranscriptLogicalRow] = []
     private var rows: [String: TranscriptLogicalRow] = [:]
     private var hosts: [String: TranscriptRowHost] = [:]
     private(set) var index: TranscriptRowIndex?
@@ -112,36 +111,37 @@ final class TranscriptScrollContainer: UIScrollView {
     private var isAtBottom: Bool { maximumOffset - contentOffset.y <= 1 }
     private var readingViewport: CGRect { bounds.inset(by: insets) }
 
-    func setRows(_ inputs: [TranscriptRowInputs], items: [ChatStreamItem], presentations: TranscriptRowPresentations,
+    func setRows(_ inputs: [TranscriptRowInputs], presentations: TranscriptRowPresentations,
                  renderedMessages: RenderedMessageStore, reservedBottom: CGFloat, animatesChanges: Bool,
                  environment: EnvironmentValues, environmentInputs: TranscriptHostEnvironment,
                  content: @escaping (TranscriptRowInputs) -> AnyView) {
         let span = PerfBuild.span("rows.update"); defer { span.end() }
         let refreshesHosts = self.environmentInputs != environmentInputs || self.renderedMessages !== renderedMessages
             || presentationOwner != ObjectIdentifier(presentations)
-        self.items = items
         self.environment = environment
         self.environmentInputs = environmentInputs
         self.renderedMessages = renderedMessages
         presentationOwner = ObjectIdentifier(presentations)
         rowContent = content
-        let next = inputs.map(\.row.id)
-        let reorders = next != order
+        let reorders = inputs.count != order.count || zip(inputs, order).contains { $0.row.id != $1.id }
         let estimateWidth = columnWidth > 0 ? columnWidth : 360
         if reorders {
-            joinsOlderPage = order.first.flatMap { rows[$0]?.inputs.row }.map { $0.isHistoryEdge && $0 != inputs.first?.row } ?? false
-            let ids = Set(next)
-            for id in order where !ids.contains(id) { forget(id) }
-            if animatesChanges, follow.isFollowingLatest, isAtRest, next.last != order.last, !order.isEmpty { motion = AppControlMotion.move }
-            order = next
+            joinsOlderPage = order.first.map { $0.inputs.row.isHistoryEdge && $0.inputs.row != inputs.first?.row } ?? false
+            let ids = Set(inputs.map(\.row.id))
+            for row in order where !ids.contains(row.id) { forget(row.id) }
+            if animatesChanges, follow.isFollowingLatest, isAtRest, inputs.last?.row.id != order.last?.id, !order.isEmpty {
+                motion = AppControlMotion.move
+            }
+            order = inputs.map { input in
+                if let row = rows[input.row.id] { return row }
+                let row = logicalRow(input, presentations: presentations, width: estimateWidth, environment: environmentInputs)
+                rows[row.id] = row
+                return row
+            }
             visibility.retainRows(ids)
         }
-        for input in inputs {
-            let id = input.row.id
-            guard let row = rows[id] else {
-                rows[id] = logicalRow(input, presentations: presentations, width: estimateWidth, environment: environmentInputs)
-                continue
-            }
+        for (row, input) in zip(order, inputs) {
+            let id = row.id
             row.presentation.bind(to: presentations)
             guard refreshesHosts || row.inputs != input else { continue }
             if animatesChanges, changesFold(from: row.inputs.row, to: input.row) { motion = AppControlMotion.move }
@@ -183,7 +183,7 @@ final class TranscriptScrollContainer: UIScrollView {
 
     func retire() {
         preparation?.cancel()
-        for id in order { forget(id) }
+        for row in order { forget(row.id) }
         order.removeAll()
         events = TranscriptScrollEvents()
         environment = nil
@@ -329,14 +329,14 @@ final class TranscriptScrollContainer: UIScrollView {
 
     private func isReady(_ id: String) -> Bool {
         guard let message = rows[id]?.inputs.row.message else { return true }
-        return renderedMessages?.hasRendered([message]) == true
+        return renderedMessages?.isReady(message) == true
     }
 
-    private var hasOlderEdge: Bool { order.first.map(isEdge) == true }
+    private var hasOlderEdge: Bool { order.first?.inputs.row.isHistoryEdge == true }
 
-    private func pixelAligned(_ value: CGFloat) -> CGFloat {
-        let scale = traitCollection.displayScale
-        return (value * scale).rounded(.up) / scale
+    private var endsAtNewerEdge: Bool {
+        guard case .content(.historyEdge(let edge)) = order.last?.inputs.row.kind else { return false }
+        return edge.kind == .newer
     }
 
     private func stillRow() -> TranscriptRowIndex.Row? {
@@ -352,9 +352,9 @@ final class TranscriptScrollContainer: UIScrollView {
     }
 
     private func topOfUnbrokenRun(_ visible: [TranscriptRowIndex.Row]) -> TranscriptRowIndex.Row? {
-        guard var top = visible.last, var position = order.lastIndex(of: top.id) else { return nil }
+        guard var top = visible.last, var position = order.lastIndex(where: { $0.id == top.id }) else { return nil }
         for row in visible.dropLast().reversed() {
-            guard position > 0, order[position - 1] == row.id else { break }
+            guard position > 0, order[position - 1].id == row.id else { break }
             position -= 1
             top = row
         }
@@ -366,16 +366,17 @@ final class TranscriptScrollContainer: UIScrollView {
         geometryIsStale = false
         let still = stillRow()
         joinsOlderPage = false
-        let heights = order.map { pixelAligned(rows[$0]?.height ?? 0) }
+        let scale = traitCollection.displayScale
+        let heights = order.map { ($0.height * scale).rounded(.up) / scale }
         var top = index?.first?.minY ?? 0
         var above: CGFloat = 0
-        for (position, id) in order.enumerated() {
+        for (position, row) in order.enumerated() {
             if let still {
-                if id == still.id {
+                if row.id == still.id {
                     top = still.minY - above
                     break
                 }
-            } else if !isEdge(id), let previous = index?.row(for: id) {
+            } else if !row.inputs.row.isHistoryEdge, let previous = index?.row(for: row.id) {
                 top = previous.minY - above
                 break
             }
@@ -384,14 +385,15 @@ final class TranscriptScrollContainer: UIScrollView {
         var placements: [TranscriptRowIndex.Row] = []
         placements.reserveCapacity(order.count)
         var y = top
-        for (position, id) in order.enumerated() {
-            guard let row = rows[id]?.inputs.row else { continue }
-            placements.append(.init(id: id, role: row.isReadingTarget ? .reading : .content, startsTurn: row.startsTurn,
+        for (position, logical) in order.enumerated() {
+            let row = logical.inputs.row
+            placements.append(.init(id: row.id, role: row.isReadingTarget ? .reading : .content, startsTurn: row.startsTurn,
                                     mountCost: row.mountCost, minY: y, maxY: y + heights[position]))
             y += heights[position] + TranscriptLayout.spacing
         }
         guard let last = placements.last,
-              let next = TranscriptRowIndex(rows: placements, bounds: CGRect(x: 0, y: top, width: bounds.width, height: y - top)) else {
+              let next = TranscriptRowIndex(rows: placements, bounds: CGRect(x: 0, y: top, width: bounds.width, height: y - top),
+                                             following: index) else {
             index = nil
             return
         }
@@ -455,9 +457,9 @@ final class TranscriptScrollContainer: UIScrollView {
         let retained = wanted.insetBy(dx: 0, dy: -height * Reach.retained)
         let kept = Set(index.rows(in: retained).map(\.id)).union(pinnedRows).union(editedRow.map { [$0] } ?? [])
         for id in Array(hosts.keys) where !kept.contains(id) { removeHost(id) }
-        let nearest = index.rows(in: wanted).sorted { distance(to: $0) < distance(to: $1) }
+        let missing = preparesAhead ? index.rows(in: wanted).filter { hosts[$0.id] == nil && isReady($0.id) } : []
         let budget = isAtRest ? Reach.restingBudget : Reach.movingBudget
-        for row in nearest where preparesAhead && hosts[row.id] == nil && isReady(row.id) {
+        for row in nearestFirst(missing) {
             guard frameSpent < budget, hosts.count < Reach.hostLimit else {
                 hasPendingRows = hosts.count < Reach.hostLimit
                 break
@@ -474,12 +476,15 @@ final class TranscriptScrollContainer: UIScrollView {
         max(0, bounds.minY - row.maxY, row.minY - bounds.maxY)
     }
 
+    private func nearestFirst(_ rows: [TranscriptRowIndex.Row]) -> [TranscriptRowIndex.Row] {
+        rows.sorted { distance(to: $0) < distance(to: $1) }
+    }
+
     private func prepareRenders(_ region: CGRect) {
         guard preparation == nil, let index, let renderedMessages else { return }
-        let missing = index.rows(in: region).sorted { distance(to: $0) < distance(to: $1) }.lazy
-            .filter { !self.isReady($0.id) }.compactMap { self.rows[$0.id]?.inputs.row.message }.prefix(32)
+        let missing = index.rows(in: region).filter { !isReady($0.id) }
         guard !missing.isEmpty else { return }
-        let messages = Array(missing)
+        let messages = nearestFirst(missing).prefix(32).compactMap { rows[$0.id]?.inputs.row.message }
         preparation = Task { [weak self] in
             await renderedMessages.prepareMounting(messages)
             guard let self, !Task.isCancelled else { return }
@@ -602,7 +607,7 @@ final class TranscriptScrollContainer: UIScrollView {
     private func settled() {
         destination = nil
         let away: TranscriptFollowState.Rest = visibility.isFarFromLatest ? .reading : .nearby
-        _ = follow.endUserScroll(at: isAtBottom ? .latest : away, of: items)
+        _ = follow.endUserScroll(at: isAtBottom ? .latest : away, endsAtNewerEdge: endsAtNewerEdge)
         change(to: .idle)
         geometryIsStale = true
         setNeedsLayout()
@@ -684,8 +689,8 @@ extension TranscriptScrollContainer: UIScrollViewDelegate {
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { settled() }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
-        guard let first = order.first(where: { !isEdge($0) }) else { return false }
-        reveal(first, anchor: .top, animated: true)
+        guard let first = order.first(where: { !$0.inputs.row.isHistoryEdge }) else { return false }
+        reveal(first.id, anchor: .top, animated: true)
         return false
     }
 }
@@ -711,7 +716,6 @@ struct TranscriptPreparation: ViewModifier {
 struct TranscriptScrollSurface: UIViewRepresentable {
     let container: TranscriptScrollContainer
     let rows: [TranscriptRowInputs]
-    let items: [ChatStreamItem]
     let presentations: TranscriptRowPresentations
     let renderedMessages: RenderedMessageStore
     let reservedBottom: CGFloat
@@ -729,7 +733,7 @@ struct TranscriptScrollSurface: UIViewRepresentable {
         let environment = context.environment
         container.events = events
         container.hasHistoryRoom = hasHistoryRoom
-        container.setRows(rows, items: items, presentations: presentations, renderedMessages: renderedMessages,
+        container.setRows(rows, presentations: presentations, renderedMessages: renderedMessages,
                           reservedBottom: reservedBottom,
                           animatesChanges: environment.appEnergyPolicy.animatesDecorations(sceneActive: environment.scenePhase == .active,
                               visible: environment.surfaceVisibility.isVisible, reduceMotion: environment.accessibilityReduceMotion),

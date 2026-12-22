@@ -639,7 +639,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         let documentSize = CGSize(width: viewportSize.width,
                                   height: max(documentBottom - documentTop, Self.pixelAligned(viewportSize.height, scale: scale)))
         let bounds = CGRect(origin: CGPoint(x: 0, y: documentTop), size: documentSize)
-        guard let nextIndex = TranscriptRowIndex(rows: placements, bounds: bounds) else { return false }
+        guard let nextIndex = TranscriptRowIndex(rows: placements, bounds: bounds, following: index) else { return false }
         isWritingGeometry = true
         defer { isWritingGeometry = false }
         geometryDirty = false

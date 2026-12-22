@@ -124,7 +124,7 @@ private struct PageProbeView: View {
             .onChange(of: messages) { probe?.shownMessages = messages }
             .background {
                 if let transcript, let probe {
-                    TranscriptScrollSurface(container: transcript, rows: items.flatMap(TranscriptRow.make).map(inputs), items: items,
+                    TranscriptScrollSurface(container: transcript, rows: items.flatMap(TranscriptRow.make).map(inputs),
                                             presentations: presentations, renderedMessages: renderedMessages, reservedBottom: 0,
                                             hasHistoryRoom: false, events: TranscriptScrollEvents()) { _ in AnyView(Text(probe.shownMessages.joined())) }
                 }

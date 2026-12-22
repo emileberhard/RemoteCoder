@@ -5,6 +5,36 @@ import Testing
 @testable import RemoteCoder
 
 struct TranscriptScrollTests {
+    @MainActor @Test func rowsRebuiltFromTheFirstChangeMatchRowsBuiltAfresh() {
+        let projection = TranscriptRowProjection()
+        var reply = ChatMessage(role: .codex, text: "Reply", isStreaming: true)
+        let question = ChatStreamItem.message(ChatMessage(role: .user, text: "Question"))
+        let queued = ChatStreamItem.message(ChatMessage(role: .user, text: "Queued"))
+        let older = ChatStreamItem.message(ChatMessage(role: .codex, text: "Older"))
+        var stream = TranscriptStream([question, .message(reply), queued])
+        var seen: Set<String> = []
+
+        func expectFreshRows(_ items: [ChatStreamItem]) {
+            stream = TranscriptStream(items, following: stream)
+            let rows = projection.rows(for: stream)
+            #expect(rows == TranscriptRowProjection().rows(for: stream))
+            #expect(rows.allSatisfy { projection.row(for: $0.id) == $0 })
+            seen.formUnion(rows.map(\.id))
+            #expect(seen.subtracting(rows.map(\.id)).allSatisfy { projection.row(for: $0) == nil })
+        }
+
+        expectFreshRows([question, .message(reply), queued])
+        reply.text = "Reply that ended"
+        reply.isStreaming = false
+        expectFreshRows([question, .message(reply), queued])
+        expectFreshRows([older, question, .message(reply), queued])
+        expectFreshRows([older, .message(reply)])
+        let shown = projection.currentRows
+        #expect(projection.rows(for: TranscriptStream([older, older], following: stream)) == shown)
+        expectFreshRows([older, .message(reply), queued])
+        expectFreshRows([])
+    }
+
     @Test func aShortLatestTurnGetsOnlyTheMissingViewportHeight() {
         #expect(TranscriptLayout.tailPadding(heights: [100, 500, 60, 40, 20],
             latestTurnIndex: 2, minimumTurnHeight: 700) == 588)
@@ -22,7 +52,7 @@ struct TranscriptScrollTests {
     @Test func completingATopScrollCannotSilentlyReenableFollowing() {
         var state = TranscriptFollowState()
         state.revealRow()
-        let followsAfterAnimation = state.endUserScroll(at: .latest, of: [])
+        let followsAfterAnimation = state.endUserScroll(at: .latest, endsAtNewerEdge: false)
         #expect(!followsAfterAnimation)
         #expect(!state.isFollowingLatest)
     }
@@ -30,11 +60,11 @@ struct TranscriptScrollTests {
     @Test func onlyAnExplicitJumpOrUserScrollToTheEndFollows() {
         var state = TranscriptFollowState()
         state.beginUserScroll()
-        let followsAwayFromBottom = state.endUserScroll(at: .reading, of: [])
+        let followsAwayFromBottom = state.endUserScroll(at: .reading, endsAtNewerEdge: false)
         #expect(!followsAwayFromBottom)
         #expect(!state.isFollowingLatest)
         state.beginUserScroll()
-        let followsAtBottom = state.endUserScroll(at: .latest, of: [])
+        let followsAtBottom = state.endUserScroll(at: .latest, endsAtNewerEdge: false)
         #expect(followsAtBottom)
         #expect(state.isFollowingLatest)
         state.revealRow()
@@ -43,14 +73,13 @@ struct TranscriptScrollTests {
     }
 
     @Test func restingOnANewerHistoryEdgeKeepsReadingInsteadOfFollowing() {
-        let latest = ChatStreamItem.message(ChatMessage(role: .codex, text: "Loaded page"))
         var state = TranscriptFollowState()
         state.beginUserScroll()
-        let followsAtNewerEdge = state.endUserScroll(at: .latest, of: [latest, .historyEdge(HistoryEdge(kind: .newer, cursor: "later"))])
+        let followsAtNewerEdge = state.endUserScroll(at: .latest, endsAtNewerEdge: true)
         #expect(!followsAtNewerEdge)
         #expect(!state.isFollowingLatest)
         state.beginUserScroll()
-        let followsAtLatest = state.endUserScroll(at: .latest, of: [latest])
+        let followsAtLatest = state.endUserScroll(at: .latest, endsAtNewerEdge: false)
         #expect(followsAtLatest)
     }
 
@@ -60,7 +89,7 @@ struct TranscriptScrollTests {
         state.readHistory()
         #expect(state.isUserScrolling)
         #expect(!state.isFollowingLatest)
-        let follows = state.endUserScroll(at: .latest, of: [])
+        let follows = state.endUserScroll(at: .latest, endsAtNewerEdge: false)
         #expect(follows)
         #expect(!state.isUserScrolling)
     }

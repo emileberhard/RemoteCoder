@@ -20,14 +20,17 @@ struct TranscriptRowIndex {
     private let shortRunway: [Bool]
     let latestEnd: CGFloat?
 
-    init?(rows: [Row], bounds: CGRect) {
+    init?(rows: [Row], bounds: CGRect, following previous: TranscriptRowIndex?) {
         let span = PerfBuild.span("native.index"); defer { span.end() }
         guard bounds.minY.isFinite, bounds.maxY.isFinite, bounds.width.isFinite,
               bounds.width > 0, bounds.height.isFinite, bounds.height >= 0 else {
             Self.reject("invalid document dimensions")
             return nil
         }
-        var positions: [String: Int] = [:]
+        let known = previous.flatMap { previous in
+            previous.rows.count == rows.count && zip(previous.rows, rows).allSatisfy { $0.id == $1.id } ? previous.positions : nil
+        }
+        var positions = known ?? [:]
         var previousEnd = bounds.minY
         var shortRunway: [Bool] = []
         var turns = 0
@@ -49,7 +52,7 @@ struct TranscriptRowIndex {
                 Self.reject("negative row budget at \(position)")
                 return nil
             }
-            guard positions[row.id] == nil else {
+            guard known != nil || positions.updateValue(position, forKey: row.id) == nil else {
                 Self.reject("duplicate row identity")
                 return nil
             }
@@ -61,7 +64,6 @@ struct TranscriptRowIndex {
                 return nil
             }
             cost = nextCost
-            positions[row.id] = position
             previousEnd = row.maxY
         }
         self.rows = rows

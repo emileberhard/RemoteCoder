@@ -15,10 +15,10 @@ struct TranscriptFollowState {
         rest = .reading
     }
 
-    mutating func endUserScroll(at destination: Rest, of items: [ChatStreamItem]) -> Bool {
+    mutating func endUserScroll(at destination: Rest, endsAtNewerEdge: Bool) -> Bool {
         guard isUserScrolling else { return false }
         isUserScrolling = false
-        rest = items.endsAtNewerHistoryEdge ? .reading : destination
+        rest = endsAtNewerEdge ? .reading : destination
         return isFollowingLatest
     }
 

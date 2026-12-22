@@ -70,6 +70,7 @@ struct TranscriptHostEnvironment: Equatable {
 @MainActor
 final class TranscriptLogicalRow {
     var inputs: TranscriptRowInputs
+    var id: String { inputs.row.id }
     let presentation: TranscriptRowPresentation
     var height: CGFloat
 

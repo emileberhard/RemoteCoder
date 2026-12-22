@@ -97,20 +97,33 @@ with its `ios-perf` command. This section holds what is specific to RemoteCoder.
    build --signing development` keeps `get-task-allow`, so Instruments can attach.
    Don't edit sources until it ends; a source change rejects the build.
 4. **Run a journey.** The harness build accepts `-perfJourney` (`PerfJourney.swift`)
-   with `host`, `threads`, `steps` (`drawer`, `open`, `newChat`, `type`), `repeats`,
-   `arms` and `graphTraceLevel`. The private `ios-perf` config names the device and
-   the chats: pick four of different sizes and providers, and hold two others out
-   for the final check.
+   with `host`, `threads`, `steps`, `repeats`, `arms` and `graphTraceLevel`. The
+   private `ios-perf` config names the device and the chats: pick four of different
+   sizes and providers, and hold two others out for the final check. The app must
+   already show a chat when it launches.
+
+   | Step | Measures |
+   |---|---|
+   | `drawer`, `open`, `newChat` | opening the drawer, switching chat, a new chat |
+   | `type` | raising the keyboard and typing |
+   | `history` | hard flicks up through a long chat: screens passed, time stuck at the top, blank time, rows that moved |
+   | `watch`, `watchType` | a recorded turn replayed at its real pace, alone or while typing |
+
+   `watch` reads the file named by `recording` from the app's container: gateway
+   events of one turn with their times. Judge it by `hitchMs` and the longest block.
 5. **Switch variants with arms.** An arm is a comma-separated list for
    `PerfBuild.apply`: names read through `PerfBuild.isDisabled` or `mountCap=N`.
    Delete arms that did not pay off.
+6. **Take two laps.** The app keeps the last five chats built, and the harness empties
+   them when the arm changes. The first lap shows first visits; the second shows the
+   returns that dominate real use. Check the second lap on the build that ships.
 
 Chats stay connected to the live gateway during a journey, so a running turn can
 keep a step from going quiet. Use `perf-sim scenario` for a frozen workload.
 
-Baseline for a warm chat switch on the iPhone 14 Plus, December 2026: content
-110–135 ms after the tap, 350–445 ms of main-thread time, 47,000 graph updates and
-24,000 new graph nodes. Most of it is SwiftUI rebuilding, not app functions.
+Baselines on the iPhone 14 Plus, December 2026. Returning to a kept chat: messages
+92–112 ms after the tap, settled after 340–390 ms, 600–1,200 M main-thread
+instructions. Watching the recorded 19-second turn: WATCHBASE.
 
 ## Lab traces
 

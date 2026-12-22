@@ -487,7 +487,7 @@ struct TranscriptScrollRenderingTests {
         container.frame = controller.view.bounds
         container.setRows(rows.map { TranscriptRowInputs(row: $0, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil,
                                                          canSendQueuedMessage: false) },
-                          items: [], presentations: presentations, renderedMessages: store, reservedBottom: 0, animatesChanges: false,
+                          presentations: presentations, renderedMessages: store, reservedBottom: 0, animatesChanges: false,
                           environment: environment, environmentInputs: TranscriptHostEnvironment(environment, themeStore: AppThemeStore(), codeExportPresenter: nil)) { _ in AnyView(OccurrenceProbeRow(probe: probe)) }
         try #require(await waitUntil { container.mountedRowIDs.count == 1 && loadedHeight(in: container) > 6_000 })
         try await settle(container)

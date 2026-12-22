@@ -255,7 +255,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     #if os(iOS)
     private func transcript(in container: TranscriptScrollContainer) -> some View {
         let rows = container.rowProjection.rows(for: stream)
-        return TranscriptScrollSurface(container: container, rows: rows.map(rowInputs), items: stream.items, presentations: rowPresentations,
+        return TranscriptScrollSurface(container: container, rows: rows.map(rowInputs), presentations: rowPresentations,
             renderedMessages: renderedMessages, reservedBottom: bottomBarHeight, hasHistoryRoom: canPrefetchOlderHistory, events: events(of: container)) { inputs in
                 AnyView(rowView(inputs.row))
             }
@@ -443,7 +443,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         case .decelerating:
             follow.beginUserScroll()
         case .idle:
-            if follow.endUserScroll(at: atBottom ? .latest : .reading, of: stream.items) {
+            if follow.endUserScroll(at: atBottom ? .latest : .reading, endsAtNewerEdge: stream.items.endsAtNewerHistoryEdge) {
                 native.latest(animated: false)
             }
         default: break
@@ -790,8 +790,8 @@ final class TranscriptFollow {
     func revealRow() { apply { $0.revealRow() } }
     func followLatest() { apply { $0.followLatest() } }
 
-    func endUserScroll(at destination: TranscriptFollowState.Rest, of items: [ChatStreamItem]) -> Bool {
-        apply { $0.endUserScroll(at: destination, of: items) }
+    func endUserScroll(at destination: TranscriptFollowState.Rest, endsAtNewerEdge: Bool) -> Bool {
+        apply { $0.endUserScroll(at: destination, endsAtNewerEdge: endsAtNewerEdge) }
     }
 
     private func apply<Result>(_ operation: (inout TranscriptFollowState) -> Result) -> Result {
@@ -992,6 +992,7 @@ final class TranscriptRowProjection {
     private static let logger = AppLogger(category: "Transcript")
     private var stream = TranscriptStream.empty
     private(set) var currentRows: [TranscriptRow] = []
+    private var rowCounts: [Int] = []
     private var positions: [String: Int] = [:]
 
     func row(for id: String) -> TranscriptRow? {
@@ -999,17 +1000,24 @@ final class TranscriptRowProjection {
     }
 
     func rows(for stream: TranscriptStream) -> [TranscriptRow] {
-        guard stream != self.stream else { return currentRows }
-        self.stream = stream
+        let shared = zip(stream.revisions, self.stream.revisions).lazy.prefix { $0 == $1 }.count
+        guard shared < max(stream.items.count, rowCounts.count) else { return currentRows }
         PerfBuild.count("transcriptRowProjections")
-        let rows = projected(stream)
-        let isRearranged = rows.count != currentRows.count || rows.indices.contains {
-            rows[$0].revision != currentRows[$0].revision && rows[$0].id != currentRows[$0].id
+        let changed = zip(stream.items, stream.revisions).dropFirst(shared).map { item, revision in
+            TranscriptRow.make(item).map { row in
+                var row = row
+                row.revision = revision
+                return row
+            }
         }
+        let start = rowCounts[..<shared].reduce(0, +)
+        let rows = changed.flatMap(\.self)
+        let isRearranged = rows.count != currentRows.count - start || zip(rows, currentRows[start...]).contains { $0.id != $1.id }
         if isRearranged {
-            var positions: [String: Int] = [:]
-            for (position, row) in rows.enumerated() {
-                guard positions.updateValue(position, forKey: row.id) == nil else {
+            var positions = positions
+            for row in currentRows[start...] { positions[row.id] = nil }
+            for (offset, row) in rows.enumerated() {
+                guard positions.updateValue(start + offset, forKey: row.id) == nil else {
                     PerfBuild.count("transcriptProjectionRejected")
                     Self.logger.error("Rejected transcript projection with duplicate row identities")
                     return currentRows
@@ -1017,26 +1025,10 @@ final class TranscriptRowProjection {
             }
             self.positions = positions
         }
-        currentRows = rows
-        return rows
-    }
-
-    private func projected(_ stream: TranscriptStream) -> [TranscriptRow] {
-        let starts = Dictionary(currentRows.enumerated().map { ($1.revision, $0) }, uniquingKeysWith: { first, _ in first })
-        var rows: [TranscriptRow] = []
-        rows.reserveCapacity(currentRows.count + stream.items.count)
-        for (item, revision) in zip(stream.items, stream.revisions) {
-            if let start = starts[revision] {
-                rows.append(contentsOf: currentRows[start...].prefix { $0.revision == revision })
-            } else {
-                rows.append(contentsOf: TranscriptRow.make(item).map { row in
-                    var row = row
-                    row.revision = revision
-                    return row
-                })
-            }
-        }
-        return rows
+        self.stream = stream
+        currentRows.replaceSubrange(start..., with: rows)
+        rowCounts.replaceSubrange(shared..., with: changed.map(\.count))
+        return currentRows
     }
 }
 
