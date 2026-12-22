@@ -680,6 +680,19 @@ impl LiveActivityProbe {
             server,
         }
     }
+
+    pub(crate) async fn follow(&self, gateway: &crate::gateway::Gateway) {
+        let mut registration = crate::devices::fixture_registration_json(1);
+        registration["tokens"]["fleetActivity"] = serde_json::json!({
+            "token": "f1".repeat(32),
+            "hosts": [gateway.host_identity().await.unwrap().host_id],
+        });
+        self.service
+            .devices()
+            .register(serde_json::from_value(registration).unwrap())
+            .await
+            .unwrap();
+    }
 }
 
 impl Drop for LiveActivityProbe {

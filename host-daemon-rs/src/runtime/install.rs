@@ -1,5 +1,5 @@
 use super::{RECOVERY_TIMEOUT, require_gateway_env, wait_for_phase};
-use crate::config::{ConfigSources, HostPaths};
+use crate::config::HostPaths;
 use crate::runtime::bootstrap::ensure_normal_daemon;
 use crate::runtime::desktop::{reconcile_desktop, stop_desktop};
 use crate::runtime::install::package::{
@@ -19,7 +19,6 @@ use tokio::process::Command as TokioCommand;
 
 mod bundle;
 pub(crate) mod call_worker;
-pub(crate) mod claude_state;
 pub(super) mod package;
 pub(crate) mod pair;
 pub(super) mod prepared;
@@ -91,7 +90,6 @@ async fn restore_prepared_entry_after_error(
 ) -> Result<()> {
     match recovery.rollback_unactivated(env_file).await {
         Ok(()) => {
-            claude_state::ClaudeStateBackup::for_host()?.restore()?;
             restore_gateway_launchagent(true).await?;
             Err(error).context(
                 "candidate install failed before activation; prepared source handoff was recovered",
@@ -149,7 +147,6 @@ async fn install_version_matched_runtime(
             let gateway_was_loaded = gateway_launchagent_is_loaded().await.unwrap_or(true);
             return match recovery.rollback_unactivated(env_file).await {
                 Ok(()) => {
-                    claude_state::ClaudeStateBackup::for_host()?.restore()?;
                     restore_gateway_launchagent(gateway_was_loaded).await?;
                     Err(error).context("candidate preflight failed; prepared source handoff was recovered")
                 }
@@ -185,7 +182,6 @@ async fn install_version_matched_runtime(
             let rollback = restore_source_before_activation(recovery, env_file).await;
             return match rollback {
                 Ok(()) => {
-                    claude_state::ClaudeStateBackup::for_host()?.restore()?;
                     restore_gateway_launchagent(gateway_was_loaded).await?;
                     Err(error).context("pre-activation runtime preparation failed; source runtime was restored")
                 }
@@ -209,7 +205,6 @@ async fn install_version_matched_runtime(
         let rollback = restore_source_before_activation(recovery, env_file).await;
         return match rollback {
             Ok(()) => {
-                claude_state::ClaudeStateBackup::for_host()?.restore()?;
                 restore_gateway_launchagent(gateway_was_loaded).await?;
                 result.context("pre-activation runtime install failed; source runtime was restored")
             }
@@ -231,7 +226,6 @@ async fn install_version_matched_runtime(
     let gateway_restore = if swap_pending {
         Ok(())
     } else {
-        claude_state::ClaudeStateBackup::for_host()?.restore()?;
         restore_gateway_launchagent(gateway_was_loaded).await
     };
     let result = match (result, gateway_restore) {
@@ -294,18 +288,6 @@ async fn prepared_handoff_install_transaction(
     }
 
     super::control_owner::wait_for_control_owner_exit(store, RECOVERY_GATEWAY_EXIT_TIMEOUT).await?;
-    let paths = HostPaths::from_env()?;
-    let claude_home = ConfigSources::load(env_file)?
-        .optional_string("RC_CLAUDE_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| paths.home().join(".claude"));
-    let codex_home = app_server
-        .child_environment()
-        .get("CODEX_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from))
-        .unwrap_or_else(|| paths.home().join(".codex"));
-    claude_state::ClaudeStateBackup::for_host()?.capture(&claude_home, &codex_home)?;
     let journal = activate_staged_runtime(store, &journal.generation_id, staged)?;
     let target_server = crate::providers::codex::daemon::CodexAppServer::for_runtime(
         staged.paths.current.join("bin/codex"),

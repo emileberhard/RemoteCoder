@@ -23,19 +23,7 @@ pub(crate) struct RecoveryJournal {
     pub runtime_swap: Option<RuntimeSwap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_identity: Option<super::identity::PackageIdentity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<AccountRecovery>,
     pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AccountRecovery {
-    pub account_id: String,
-    pub enrollment_generation: u64,
-    pub native_directory: PathBuf,
-    pub source_sha256: String,
-    pub target_sha256: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -189,7 +177,6 @@ impl RecoveryJournal {
             tasks,
             runtime_swap: None,
             package_identity: None,
-            account: None,
             error: None,
         };
         journal.validate()?;
@@ -208,24 +195,6 @@ impl RecoveryJournal {
         }
         if self.capability.len() < 32 {
             bail!("recovery capability is too short");
-        }
-        if let Some(account) = &self.account
-            && (account.account_id.len() != 36
-                || account.enrollment_generation == 0
-                || !account.native_directory.is_absolute()
-                || account.source_sha256.len() != 64
-                || !account
-                    .source_sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit())
-                || account.target_sha256.len() != 64
-                || !account
-                    .target_sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit())
-                || self.runtime_swap.is_some())
-        {
-            bail!("invalid account recovery identity");
         }
         if let Some(identity) = &self.package_identity {
             identity.validate()?;

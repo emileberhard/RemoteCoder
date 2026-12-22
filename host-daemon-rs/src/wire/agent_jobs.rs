@@ -206,33 +206,16 @@ pub(crate) struct CaptureParams {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum CaptureWire {
-    Current {
-        pid: u32,
-        birth: crate::platform::process::ProcessBirth,
-    },
-    Darwin {
-        pid: u32,
-        #[serde(rename = "startedAtUnixMicros")]
-        started_micros: u64,
-    },
+#[serde(deny_unknown_fields)]
+struct CaptureWire {
+    pid: u32,
+    birth: crate::platform::process::ProcessBirth,
 }
 
 impl TryFrom<CaptureWire> for CaptureParams {
     type Error = &'static str;
 
-    fn try_from(wire: CaptureWire) -> Result<Self, Self::Error> {
-        let (pid, birth) = match wire {
-            CaptureWire::Current { pid, birth } => (pid, birth),
-            CaptureWire::Darwin {
-                pid,
-                started_micros,
-            } => (
-                pid,
-                crate::platform::process::ProcessBirth::Darwin { started_micros },
-            ),
-        };
+    fn try_from(CaptureWire { pid, birth }: CaptureWire) -> Result<Self, Self::Error> {
         if pid == 0 || !birth.is_valid() {
             return Err("caller requires a compatible process birth proof");
         }
@@ -320,7 +303,7 @@ mod capture_tests {
 
     #[test]
     fn capture_birth_is_camel_case_and_has_exactly_one_form() {
-        let legacy = json!({"pid":42,"startedAtUnixMicros":123});
+        let untagged = json!({"pid":42,"startedAtUnixMicros":123});
         let current = json!({"pid":42,"birth":{"platform":"darwin","startedMicros":123}});
         let linux = json!({"pid":42,"birth":{"platform":"linux","birth":{"bootId":"01234567-89ab-cdef-0123-456789abcdef","startTicks":123}}});
         assert_eq!(
@@ -333,10 +316,7 @@ mod capture_tests {
             .unwrap(),
             current
         );
-        assert_eq!(
-            serde_json::from_value::<CaptureParams>(legacy.clone()).is_ok(),
-            cfg!(target_os = "macos")
-        );
+        assert!(serde_json::from_value::<CaptureParams>(untagged).is_err());
         assert_eq!(
             serde_json::from_value::<CaptureParams>(current.clone()).is_ok(),
             cfg!(target_os = "macos")

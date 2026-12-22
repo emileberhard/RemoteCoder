@@ -317,7 +317,6 @@ impl Gateway {
     ) {
         tokio::join!(
             self.project_live_activity_loop(rx),
-            self.broadcast_live_activity_loop(),
             self.fleet_live_activity_loop(),
             self.referenced_threads_loop()
         );
@@ -345,20 +344,6 @@ impl Gateway {
                 crate::observability::journal::Source::Gateway,
             ) {
                 warn!(%error, "fleet Live Activity broadcast failed");
-            }
-        }
-    }
-
-    async fn broadcast_live_activity_loop(&self) {
-        let mut updates = self.apns.live_activity_updates();
-        updates.mark_changed();
-        while updates.changed().await.is_ok() {
-            let snapshot = updates.borrow_and_update().clone();
-            if let Err(error) = self.broadcast_json_or_drop(
-                &json!({"method":"daemon/liveActivity/changed","params":snapshot}),
-                crate::observability::journal::Source::Gateway,
-            ) {
-                warn!(%error, "Live Activity snapshot broadcast failed");
             }
         }
     }
@@ -959,7 +944,6 @@ mod startup_tests {
         restart::Store::beside(&path)
             .write(
                 &restart::Journal::capture(
-                    None,
                     vec![stub.item(SESSION, restart::ItemStatus::Captured)],
                     None,
                 )
@@ -1062,7 +1046,6 @@ mod startup_tests {
             let stub = StubClaude::new();
             let path = stub.turn_state_path();
             let journal = restart::Journal::capture(
-                None,
                 vec![stub.item(SESSION, restart::ItemStatus::Captured)],
                 None,
             )
@@ -1099,15 +1082,17 @@ mod startup_tests {
             settings.settings.clone(),
             directory.path().join("turn-state.json"),
         );
+        probe.follow(&gateway).await;
         probe
             .service
             .report_live_activity(
-                None,
+                gateway.local_host_id().await.as_deref(),
                 SourceProjection {
                     content: LiveActivityContent {
                         active_task_count: 2,
                         ..LiveActivityContent::default()
                     },
+                    running_roots: [("a".into(), "a".into()), ("b".into(), "b".into())].into(),
                     ..SourceProjection::default()
                 },
             )
@@ -1129,7 +1114,7 @@ mod startup_tests {
                 available: true,
             },
         );
-        let mut updates = probe.service.live_activity_updates();
+        let mut updates = probe.service.peer_live_activity_reports();
         let mut control = crate::test_support::FakeControl::attach(&gateway, 32).await;
         let (sender, receiver) = watch::channel(active_tasks_live_activity_snapshot(
             &*gateway.core.lock().await,
@@ -1158,7 +1143,8 @@ mod startup_tests {
             published = updates.wait_for(|update| {
                 update
                     .as_ref()
-                    .is_some_and(|update| update.content.active_task_count == 1)
+                    .and_then(|report| report.projection.as_ref())
+                    .is_some_and(|projection| projection.content.active_task_count == 1)
             }) => assert!(published.is_ok()),
         }
         let requests = probe.requests.lock().unwrap().clone();
@@ -1178,7 +1164,7 @@ mod startup_tests {
             .report_live_activity(None, SourceProjection::default())
             .await;
         gateway.core.lock().await.finished_turns = FinishedTurns(None);
-        let mut updates = gateway.apns.live_activity_updates();
+        let mut updates = gateway.apns.peer_live_activity_reports();
         gateway.start_live_activity().await;
         let changed = tokio::time::timeout(Duration::from_secs(30), updates.changed()).await;
         let observed = updates.borrow().clone();
@@ -1187,7 +1173,7 @@ mod startup_tests {
             task.abort();
         }
         assert!(changed.is_ok());
-        assert!(observed.is_none());
+        assert!(observed.unwrap().projection.is_none());
     }
 
     #[tokio::test]
@@ -1231,7 +1217,7 @@ mod startup_tests {
                 available: true,
             },
         );
-        let mut updates = gateway.apns.live_activity_updates();
+        let mut updates = gateway.apns.peer_live_activity_reports();
         gateway.start_live_activity().await;
         let result = tokio::time::timeout(Duration::from_secs(30), updates.changed()).await;
         let observed = updates.borrow().clone();
@@ -1240,7 +1226,7 @@ mod startup_tests {
             task.abort();
         }
         assert!(result.is_ok());
-        let observed = observed.unwrap();
+        let observed = observed.unwrap().projection.unwrap();
         assert_eq!(observed.content.attention_count, 1);
         assert_eq!(observed.content.attention[0].thread_id, "root");
     }

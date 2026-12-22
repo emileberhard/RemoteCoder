@@ -1,7 +1,5 @@
 use super::{Accounts, usage};
-use crate::accounts::types::{
-    AccountId, AccountSnapshot, AccountState, DEFAULT_CLAUDE, DEFAULT_CODEX,
-};
+use crate::accounts::types::{AccountSnapshot, AccountState, DEFAULT_CLAUDE, DEFAULT_CODEX};
 use crate::providers::Provider;
 use crate::time::unix_seconds;
 use anyhow::{Context, Result};
@@ -16,8 +14,7 @@ pub(crate) struct Directory {
     pub schema_version: u8,
     pub managed_codex: bool,
     pub accounts: Vec<AccountSnapshot>,
-    pub retired_claude_account_ids: Vec<AccountId>,
-    pub retired_codex_account_ids: Vec<AccountId>,
+    pub retired_claude_account_ids: [String; 0],
     pub refreshing: bool,
 }
 
@@ -157,15 +154,8 @@ impl Accounts {
             }
         }
         drop(snapshots);
-        let mut retired_claude_account_ids =
-            self.retired_claude_ids.iter().cloned().collect::<Vec<_>>();
-        retired_claude_account_ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        let mut retired_codex_account_ids =
-            self.retired_codex_ids.iter().cloned().collect::<Vec<_>>();
-        retired_codex_account_ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         Directory {
-            retired_claude_account_ids,
-            retired_codex_account_ids,
+            retired_claude_account_ids: [],
             schema_version: 2,
             managed_codex: self.host.uses_router_quota(),
             accounts,

@@ -93,15 +93,7 @@ impl Gateway {
     ) -> Result<()> {
         let req_id = obj.get("id").cloned().unwrap_or(Value::Null);
         let params = obj.get("params").cloned().unwrap_or(Value::Null);
-        let response =
-            if crate::rpc::dispatch::routes_antigravity(method, obj) && !out_tx.antigravity {
-                Err(RpcError::new(
-                    RpcCode::Unavailable,
-                    "Update RemoteCoder to open Antigravity conversations",
-                ))
-            } else {
-                self.voice_rpc(client_id, method, params).await
-            };
+        let response = self.voice_rpc(client_id, method, params).await;
         self.respond(out_tx, req_id, response, None)
             .await
             .map(|_| ())

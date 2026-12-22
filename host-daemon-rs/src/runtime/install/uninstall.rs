@@ -1,5 +1,5 @@
 use super::package::remove_path;
-use super::transaction::{LEGACY_DESKTOP_LAUNCHER, log_step};
+use super::transaction::log_step;
 use crate::config::host_profile::DesktopMode;
 use crate::config::{CodexSettings, ConfigSources, GatewayEndpoint, HostPaths, codex_home};
 use crate::providers::codex::daemon::CodexAppServer;
@@ -69,7 +69,7 @@ pub(in crate::runtime) struct UninstallTransaction<'a> {
     paths: HostPaths,
     gateway: LaunchdService,
     desktop: LaunchdService,
-    removable: [PathBuf; 4],
+    removable: [PathBuf; 3],
 }
 
 impl<'a> UninstallTransaction<'a> {
@@ -88,7 +88,6 @@ impl<'a> UninstallTransaction<'a> {
             gateway.plist().to_path_buf(),
             desktop.plist().to_path_buf(),
             bin_dir.join("launch-codex-gateway"),
-            bin_dir.join(LEGACY_DESKTOP_LAUNCHER),
         ];
         Ok(Self {
             env_file,

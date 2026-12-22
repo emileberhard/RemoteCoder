@@ -397,17 +397,6 @@ async fn run(
     let _control_owner = runtime::ControlOwnerLease::acquire(
         &runtime::recovery::RecoveryStore::new(runtime::recovery::RecoveryStore::default_path()?),
     )?;
-    if !recovery_only {
-        tokio::task::spawn_blocking({
-            let home = settings.host_paths.home().to_path_buf();
-            let claude_home = settings.claude.claude_home.clone();
-            move || accounts::claude_migration::run(&home, &claude_home)
-        })
-        .await??;
-    }
-    if !recovery_only {
-        runtime::retire_codex_accounts(&settings).await?;
-    }
     let codex = Arc::new(if recovery_only {
         CodexAppServer::for_runtime(
             settings.codex_path.clone(),

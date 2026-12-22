@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use serde_json::json;
 
 use super::*;
@@ -17,31 +15,6 @@ fn registration_with(seed: u8, edit: impl FnOnce(&mut serde_json::Value)) -> Dev
     let mut value = fixture_registration_json(seed);
     edit(&mut value);
     serde_json::from_value(value).expect("edited fixture registration")
-}
-
-fn legacy_registry(directory: &Path) -> (DeviceRegistry, HostPaths) {
-    let paths = HostPaths::from_home(directory.to_path_buf()).expect("host paths");
-    let registry = DeviceRegistry {
-        bundle_id: DEFAULT_BUNDLE_ID.to_owned(),
-        path: paths.state("devices.json"),
-        legacy: Some(Arc::new(
-            legacy::Sources::under(directory).expect("legacy sources"),
-        )),
-        _directory: None,
-    };
-    (registry, paths)
-}
-
-fn write_legacy_alert(paths: &HostPaths, token: &str, host: Option<&str>, fingerprint: &str) {
-    std::fs::write(paths.state("apns_device_token"), token).expect("legacy token");
-    std::fs::write(paths.state("apns_environment"), "development").expect("legacy environment");
-    if let Some(host) = host {
-        std::fs::write(
-            paths.state("apns_notification_identity.json"),
-            json!({"hostID": host, "tokenFingerprint": fingerprint}).to_string(),
-        )
-        .expect("legacy identity");
-    }
 }
 
 #[tokio::test]
@@ -69,77 +42,6 @@ async fn concurrent_registrations_through_separate_handles_are_all_kept() {
 }
 
 #[tokio::test]
-async fn legacy_sources_serve_only_while_the_registry_was_never_written() {
-    let directory = tempfile::tempdir().unwrap();
-    let (registry, paths) = legacy_registry(directory.path());
-    let token = Token::try_from(alert_token(9)).unwrap();
-    let host = "BBBBBBBB-0000-0000-0000-000000000002";
-    write_legacy_alert(&paths, token.as_str(), Some(host), &token.fingerprint());
-
-    let legacy_targets = registry.alert_targets().await.unwrap();
-    assert_eq!(legacy_targets.len(), 1);
-    assert_eq!(legacy_targets[0].destination.token, token);
-    assert_eq!(legacy_targets[0].host_id.as_deref(), Some(host));
-    assert_eq!(legacy_targets[0].host_binding, "bound");
-
-    registry.register(registration(1)).await.unwrap();
-    let registered = registry.alert_targets().await.unwrap();
-    assert_eq!(registered.len(), 1);
-    assert_eq!(registered[0].destination.token.as_str(), alert_token(1));
-
-    assert!(
-        registry
-            .unregister(&registration(1).device_id)
-            .await
-            .unwrap()
-    );
-    assert!(registry.alert_targets().await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn legacy_alert_with_a_rotated_token_carries_no_host() {
-    let directory = tempfile::tempdir().unwrap();
-    let (registry, paths) = legacy_registry(directory.path());
-    let token = Token::try_from(alert_token(9)).unwrap();
-    write_legacy_alert(
-        &paths,
-        token.as_str(),
-        Some("BBBBBBBB-0000-0000-0000-000000000002"),
-        "rotated",
-    );
-    let targets = registry.alert_targets().await.unwrap();
-    assert_eq!(targets[0].host_id, None);
-    assert_eq!(targets[0].host_binding, "mismatch");
-}
-
-#[tokio::test]
-async fn legacy_token_is_removed_only_when_it_is_still_the_rejected_one() {
-    let directory = tempfile::tempdir().unwrap();
-    let (registry, paths) = legacy_registry(directory.path());
-    write_legacy_alert(&paths, &alert_token(9), None, "");
-    let rejected = registry
-        .alert_targets()
-        .await
-        .unwrap()
-        .remove(0)
-        .destination;
-    let file = paths.state("apns_device_token");
-
-    std::fs::write(&file, alert_token(10)).unwrap();
-    registry.invalidate(&rejected, TokenKind::Alert).await;
-    assert!(file.exists());
-
-    let current = registry
-        .alert_targets()
-        .await
-        .unwrap()
-        .remove(0)
-        .destination;
-    registry.invalidate(&current, TokenKind::Alert).await;
-    assert!(!file.exists());
-}
-
-#[tokio::test]
 async fn registering_replaces_the_devices_whole_token_set() {
     let registry = DeviceRegistry::temporary();
     registry.register(registration(1)).await.unwrap();
@@ -153,13 +55,6 @@ async fn registering_replaces_the_devices_whole_token_set() {
     let targets = registry.alert_targets().await.unwrap();
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].destination.token.as_str(), alert_token(7));
-    assert!(
-        registry
-            .live_activity_destinations()
-            .await
-            .unwrap()
-            .is_empty()
-    );
     assert!(registry.voip_destination().await.unwrap().is_none());
     assert!(registry.location_target().await.unwrap().is_none());
 
@@ -173,7 +68,7 @@ async fn registering_replaces_the_devices_whole_token_set() {
     assert_eq!(targets.len(), 1);
     assert_eq!(
         targets[0].destination.device_id(),
-        Some(registration(2).device_id.as_str())
+        registration(2).device_id.as_str()
     );
 }
 
@@ -217,7 +112,7 @@ async fn the_registry_holds_at_most_thirty_two_devices() {
     for seed in 1..=32u8 {
         store.upsert(registration(seed), 1).unwrap();
     }
-    private_state::write_json(&registry.path, &store.versioned()).unwrap();
+    private_state::write_json(&registry.path, &store).unwrap();
     assert!(matches!(
         registry.register(registration(33)).await,
         Err(RegisterError::Full(_))
@@ -228,13 +123,10 @@ async fn the_registry_holds_at_most_thirty_two_devices() {
 
 #[tokio::test]
 async fn an_unreadable_registry_is_reported_and_never_overwritten() {
-    let mut fleet = DeviceStore::default();
-    fleet.upsert(with_fleet(1, json!([FLEET_A])), 1).unwrap();
-    let version_one_with_fleet = serde_json::to_string(&fleet).unwrap();
     for contents in [
         "{not json",
+        r#"{"version":1,"devices":[]}"#,
         r#"{"version":3,"devices":[]}"#,
-        &version_one_with_fleet,
     ] {
         let registry = DeviceRegistry::temporary();
         std::fs::write(&registry.path, contents).unwrap();
@@ -260,18 +152,9 @@ fn with_fleet(seed: u8, hosts: serde_json::Value) -> DeviceRegistration {
     })
 }
 
-fn stored_version(registry: &DeviceRegistry) -> u64 {
-    let document: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&registry.path).unwrap()).unwrap();
-    document["version"].as_u64().unwrap()
-}
-
 #[tokio::test]
-async fn a_fleet_activity_registration_migrates_the_registry_one_way() {
+async fn a_fleet_activity_registration_keeps_its_declared_hosts() {
     let registry = DeviceRegistry::temporary();
-    registry.register(registration(1)).await.unwrap();
-    assert_eq!(stored_version(&registry), 1);
-
     registry
         .register(with_fleet(1, json!([FLEET_A, FLEET_B])))
         .await
@@ -283,15 +166,9 @@ async fn a_fleet_activity_registration_migrates_the_registry_one_way() {
         targets[0].hosts,
         vec![FLEET_A.to_lowercase(), FLEET_B.to_lowercase()]
     );
-    assert_eq!(
-        registry.live_activity_destinations().await.unwrap().len(),
-        1
-    );
-    assert_eq!(stored_version(&registry), 2);
 
     registry.register(registration(1)).await.unwrap();
     assert!(registry.fleet_activity_targets().await.unwrap().is_empty());
-    assert_eq!(stored_version(&registry), 2);
 }
 
 #[tokio::test]
@@ -327,13 +204,13 @@ async fn voip_and_location_go_to_the_most_recently_registered_device() {
         .await
         .unwrap();
     let voip = registry.voip_destination().await.unwrap().unwrap();
-    assert_eq!(voip.device_id(), Some(registration(2).device_id.as_str()));
+    assert_eq!(voip.device_id(), registration(2).device_id);
     let location = registry.location_target().await.unwrap().unwrap();
     assert_eq!(location.navigation.event_base_url, "https://second.example");
 
     registry.register(registration(1)).await.unwrap();
     let voip = registry.voip_destination().await.unwrap().unwrap();
-    assert_eq!(voip.device_id(), Some(registration(1).device_id.as_str()));
+    assert_eq!(voip.device_id(), registration(1).device_id);
 }
 
 #[tokio::test]
@@ -344,7 +221,7 @@ async fn tokens_never_appear_in_debug_output_or_the_journaled_entry() {
     let debug = format!("{:?}", registration(1));
     let target = format!("{:?}", registry.alert_targets().await.unwrap());
     for text in [recorded, debug, target] {
-        for kind in [0xa1u8, 0xa2, 0xa3, 0xa4] {
+        for kind in [0xa1u8, 0xa3, 0xa4] {
             assert!(
                 !text.contains(&format!("{kind:02x}01").repeat(16)),
                 "{text}"
@@ -410,19 +287,11 @@ async fn the_shared_fixture_registration_is_accepted() {
 fn device_settings_use_the_gateway_configuration_source() {
     let directory = tempfile::tempdir().unwrap();
     let paths = HostPaths::from_home(directory.path().to_owned()).unwrap();
-    let token = directory.path().join("fixture-token");
-    std::fs::write(&token, alert_token(77)).unwrap();
-    let sources = crate::config::ConfigSources::from_file_vars(std::collections::HashMap::from([
-        ("RC_APNS_BUNDLE_ID".into(), "fixture.bundle.dev".into()),
-        ("RC_PUSH_BROKER_ENV".into(), "production".into()),
-        ("RC_APNS_TOKEN_FILE".into(), token.to_str().unwrap().into()),
-    ]));
+    let sources =
+        crate::config::ConfigSources::from_file_vars(std::collections::HashMap::from([(
+            "RC_APNS_BUNDLE_ID".into(),
+            "fixture.bundle.dev".into(),
+        )]));
     let registry = DeviceRegistry::open(&paths, &sources).unwrap();
     assert_eq!(registry.bundle_id(), "fixture.bundle.dev");
-    let targets = registry.legacy.as_ref().unwrap().alert_targets();
-    assert_eq!(targets.len(), 1);
-    assert_eq!(
-        targets[0].destination.environment,
-        PushEnvironment::Production
-    );
 }

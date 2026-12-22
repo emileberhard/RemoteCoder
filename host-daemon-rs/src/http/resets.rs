@@ -1,7 +1,7 @@
 use super::server::{HttpState, auth::Authorized};
-use crate::accounts::{AccountsBusy, GatewayStopping, types::AccountId};
+use crate::accounts::{AccountsBusy, GatewayStopping};
 use crate::providers::router::{Router, RouterError};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use axum::{
     Json,
     extract::{Path, State},
@@ -18,7 +18,18 @@ struct RedemptionKey(String);
 impl TryFrom<String> for RedemptionKey {
     type Error = anyhow::Error;
     fn try_from(value: String) -> Result<Self> {
-        Ok(Self(AccountId::try_from(value)?.into()))
+        ensure!(
+            value.len() == 36
+                && value.bytes().enumerate().all(|(i, b)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                }),
+            "Idempotency key must be a UUID"
+        );
+        Ok(Self(value.to_ascii_lowercase()))
     }
 }
 impl From<RedemptionKey> for String {

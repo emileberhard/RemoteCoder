@@ -41,13 +41,6 @@ struct SummaryRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CheckoutsRequest {
-    thread_id: Option<String>,
-    directory: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TurnRequest {
     thread_id: String,
     turn_id: Option<String>,
@@ -265,15 +258,6 @@ impl Gateway {
                 absolute(&request.directory)?;
                 serde_json::to_value(self.changes.read(request).await?)
             }
-            "changes/checkouts" => {
-                let request: CheckoutsRequest = decode_params(params)?;
-                absolute(&request.directory)?;
-                serde_json::to_value(
-                    self.changes
-                        .admit(|admission| self.checkouts(request, admission))
-                        .await?,
-                )
-            }
             "changes/summary" => {
                 let request: SummaryRequest = decode_params(params)?;
                 absolute(&request.directory)?;
@@ -350,13 +334,7 @@ impl Gateway {
         let source = request.source;
         let discovery = tokio::time::timeout_at(
             deadline,
-            self.checkouts(
-                CheckoutsRequest {
-                    thread_id: Some(request.thread_id),
-                    directory: request.directory,
-                },
-                admission,
-            ),
+            self.checkouts(&request.thread_id, request.directory, admission),
         )
         .await
         .context("Checkout discovery exceeded the summary deadline")??;
@@ -365,36 +343,32 @@ impl Gateway {
 
     async fn checkouts(
         &self,
-        request: CheckoutsRequest,
+        thread: &str,
+        directory: String,
         admission: Admission,
     ) -> Result<Discovery> {
-        let mut observations = Observations::default();
-        let mut complete = true;
-        if let Some(thread) = &request.thread_id {
-            let unlimited = AtomicUsize::new(usize::MAX);
-            let mut own = HistoryReader::new(thread, None, CONVERSATION_PAGES);
-            let (read, (children, listed)) =
-                tokio::join!(self.read_back(&mut own, None, &unlimited), async {
-                    let (mut children, listed) =
-                        self.conversation_agents::<Observations>(thread).await;
-                    self.read_children(&mut children, None, &unlimited).await;
-                    (children, listed)
-                });
-            read?;
-            complete = listed
-                && own.exhausted
-                && children.iter().all(|child| {
-                    child
-                        .history
-                        .as_ref()
-                        .is_some_and(|history| history.exhausted)
-                });
-            observations = own.collected;
-            for history in children.into_iter().filter_map(|child| child.history) {
-                observations.absorb(history.collected);
-            }
+        let unlimited = AtomicUsize::new(usize::MAX);
+        let mut own = HistoryReader::<Observations>::new(thread, None, CONVERSATION_PAGES);
+        let (read, (children, listed)) =
+            tokio::join!(self.read_back(&mut own, None, &unlimited), async {
+                let (mut children, listed) = self.conversation_agents::<Observations>(thread).await;
+                self.read_children(&mut children, None, &unlimited).await;
+                (children, listed)
+            });
+        read?;
+        let complete = listed
+            && own.exhausted
+            && children.iter().all(|child| {
+                child
+                    .history
+                    .as_ref()
+                    .is_some_and(|history| history.exhausted)
+            });
+        let mut observations = own.collected;
+        for history in children.into_iter().filter_map(|child| child.history) {
+            observations.absorb(history.collected);
         }
-        let folder = PathBuf::from(request.directory);
+        let folder = PathBuf::from(directory);
         admission
             .blocking(move || checkouts::discover(observations, &folder, complete))
             .await

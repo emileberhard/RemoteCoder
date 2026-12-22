@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -115,10 +114,6 @@ impl Root {
         result.with_context(|| format!("examining {} without following symlinks", path.display()))
     }
 
-    pub(crate) fn read_directory(&self, path: &Path) -> Result<Vec<OsString>> {
-        self.read_directory_bounded(path, usize::MAX)
-    }
-
     pub(crate) fn read_directory_bounded(
         &self,
         path: &Path,
@@ -135,61 +130,6 @@ impl Root {
             directory_names(directory, maximum)
         })();
         result.with_context(|| format!("listing {} without following symlinks", path.display()))
-    }
-
-    pub(crate) fn read_link(&self, path: &Path) -> Result<PathBuf> {
-        let result = (|| -> Result<PathBuf> {
-            let (parent, name) = self
-                .parent(path, false)?
-                .context("symlink parent is absent")?;
-            let name = cstring(&name)?;
-            let mut bytes = vec![0u8; 256];
-            loop {
-                let count = unsafe {
-                    libc::readlinkat(
-                        parent.as_raw_fd(),
-                        name.as_ptr(),
-                        bytes.as_mut_ptr().cast(),
-                        bytes.len(),
-                    )
-                };
-                ensure!(
-                    count >= 0,
-                    "reading symlink failed: {}",
-                    std::io::Error::last_os_error()
-                );
-                let count = usize::try_from(count)?;
-                if count < bytes.len() {
-                    bytes.truncate(count);
-                    return Ok(PathBuf::from(OsString::from_vec(bytes)));
-                }
-                ensure!(bytes.len() < 1_048_576, "symlink target is too long");
-                bytes.resize(bytes.len() * 2, 0);
-            }
-        })();
-        result.with_context(|| format!("reading symlink {}", path.display()))
-    }
-
-    pub(crate) fn create_link(&self, path: &Path, target: &Path) -> Result<()> {
-        let result = (|| -> Result<()> {
-            let (parent, name) = self
-                .parent(path, true)?
-                .context("symlink destination parent is absent")?;
-            ensure!(
-                entry_metadata(&parent, &name)?.is_none(),
-                "symlink destination already exists"
-            );
-            let name = cstring(&name)?;
-            let target = cstring(target.as_os_str())?;
-            let status =
-                unsafe { libc::symlinkat(target.as_ptr(), parent.as_raw_fd(), name.as_ptr()) };
-            if status != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            parent.sync_all()?;
-            Ok(())
-        })();
-        result.with_context(|| format!("creating symlink {}", path.display()))
     }
 
     pub(crate) fn remove_file(&self, path: &Path) -> Result<()> {
@@ -220,49 +160,6 @@ impl Root {
             format!(
                 "removing entry tree {} without following symlinks",
                 path.display()
-            )
-        })
-    }
-
-    pub(crate) fn rename_directory(&self, source: &Path, target: &Path) -> Result<()> {
-        let result = (|| -> Result<()> {
-            let (source_parent, source_name) = self
-                .parent(source, false)?
-                .context("rename source parent is absent")?;
-            ensure!(
-                entry_metadata(&source_parent, &source_name)?
-                    .is_some_and(|metadata| kind(&metadata) == EntryKind::Directory),
-                "rename source is not a directory"
-            );
-            let (target_parent, target_name) = self
-                .parent(target, true)?
-                .context("rename destination parent is absent")?;
-            ensure!(
-                entry_metadata(&target_parent, &target_name)?.is_none(),
-                "rename destination already exists"
-            );
-            let source_name = cstring(&source_name)?;
-            let target_name = cstring(&target_name)?;
-            let status = unsafe {
-                libc::renameat(
-                    source_parent.as_raw_fd(),
-                    source_name.as_ptr(),
-                    target_parent.as_raw_fd(),
-                    target_name.as_ptr(),
-                )
-            };
-            if status != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            source_parent.sync_all()?;
-            target_parent.sync_all()?;
-            Ok(())
-        })();
-        result.with_context(|| {
-            format!(
-                "renaming directory {} to {} without following symlinks",
-                source.display(),
-                target.display()
             )
         })
     }
@@ -320,37 +217,6 @@ impl Root {
         result.with_context(|| format!("locking {} without following symlinks", path.display()))
     }
 
-    pub(crate) fn validate_path(&self, path: &Path) -> Result<()> {
-        let result = (|| -> Result<()> {
-            if path == self.path.as_path() {
-                return Ok(());
-            }
-            let Some((parent, name)) = self.parent(path, false)? else {
-                return Ok(());
-            };
-            if let Some(metadata) = entry_metadata(&parent, &name)? {
-                ensure!(
-                    metadata.st_mode & libc::S_IFMT != libc::S_IFLNK,
-                    "entry is a symlink"
-                );
-            }
-            Ok(())
-        })();
-        result.with_context(|| format!("validating {} without following symlinks", path.display()))
-    }
-
-    pub(crate) fn write_json(&self, path: &Path, value: &impl Serialize) -> Result<()> {
-        self.write(path, |file| {
-            serde_json::to_writer(&mut *file, value)?;
-            file.write_all(b"\n")?;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn replace(&self, path: &Path, contents: &[u8]) -> Result<()> {
-        self.write(path, |file| Ok(file.write_all(contents)?))
-    }
-
     pub(crate) fn write_read_only(&self, path: &Path, contents: &[u8]) -> Result<()> {
         self.write(path, |file| {
             file.write_all(contents)?;
@@ -372,34 +238,6 @@ impl Root {
             temporary.commit(&name)
         })();
         result.with_context(|| format!("writing {} without following symlinks", path.display()))
-    }
-
-    pub(crate) fn clone_from(
-        &self,
-        source_root: &Root,
-        source: &Path,
-        target: &Path,
-    ) -> Result<()> {
-        let result = (|| -> Result<()> {
-            let (source_parent, source_name) = source_root
-                .parent(source, false)?
-                .context("clone source parent is absent")?;
-            let mut source_file = open_regular(&source_parent, &source_name, libc::O_RDONLY)?
-                .context("clone source is absent")?;
-            let (parent, name) = self
-                .parent(target, true)?
-                .context("clone destination parent is absent")?;
-            reject_non_regular(&parent, &name)?;
-            let temporary = Temporary::clone(&parent, &mut source_file)?;
-            temporary.commit(&name)
-        })();
-        result.with_context(|| {
-            format!(
-                "cloning {} to {} without following symlinks",
-                source.display(),
-                target.display()
-            )
-        })
     }
 
     pub(crate) fn ensure_directory(&self, path: &Path) -> Result<()> {
@@ -669,53 +507,6 @@ impl<'a> Temporary<'a> {
         })
     }
 
-    fn clone(parent: &'a File, source: &mut File) -> Result<Self> {
-        #[cfg(target_os = "macos")]
-        {
-            let name = Self::name()?;
-            let status = unsafe {
-                libc::fclonefileat(source.as_raw_fd(), parent.as_raw_fd(), name.as_ptr(), 0)
-            };
-            if status == 0 {
-                let opened =
-                    open_regular(parent, OsStr::from_bytes(name.as_bytes()), libc::O_WRONLY)
-                        .and_then(|file| file.context("cloned temporary file disappeared"));
-                let file = match opened {
-                    Ok(file) => file,
-                    Err(error) => {
-                        unsafe {
-                            libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0);
-                        }
-                        return Err(error);
-                    }
-                };
-                let temporary = Self {
-                    parent,
-                    name,
-                    file,
-                    committed: false,
-                };
-                temporary
-                    .file
-                    .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                temporary.file.sync_all()?;
-                return Ok(temporary);
-            }
-            let error = std::io::Error::last_os_error();
-            if !matches!(
-                error.raw_os_error(),
-                Some(libc::EXDEV | libc::ENOTSUP | libc::EINVAL | libc::ENOSYS)
-            ) {
-                return Err(error.into());
-            }
-        }
-        let temporary = Self::create(parent)?;
-        let mut file = temporary.file()?;
-        std::io::copy(source, &mut file)?;
-        file.sync_all()?;
-        Ok(temporary)
-    }
-
     fn file(&self) -> Result<File> {
         Ok(self.file.try_clone()?)
     }
@@ -784,24 +575,10 @@ mod tests {
         symlink(outside.path(), &directory_link).unwrap();
         for path in [&file_link, &directory_link.join("history.json")] {
             assert!(root.read(path).is_err());
-            assert!(root.replace(path, b"replacement").is_err());
-            assert!(
-                root.write_json(path, &serde_json::json!({"changed": true}))
-                    .is_err()
-            );
-            assert!(root.validate_path(path).is_err());
+            assert!(root.write_read_only(path, b"replacement").is_err());
             assert!(root.lock_file(path).is_err());
         }
         assert!(root.ensure_directory(&directory_link).is_err());
-        let source = home.path().join("source");
-        root.replace(&source, b"source").unwrap();
-        for link in [&file_link, &directory_link.join("history.json")] {
-            assert!(root.clone_from(&root, &source, link).is_err());
-        }
-        assert!(
-            root.clone_from(&root, &file_link, &home.path().join("copied"))
-                .is_err()
-        );
         assert_eq!(std::fs::read(outside_file).unwrap(), b"outside original");
         assert!(
             std::fs::symlink_metadata(&file_link)
@@ -815,7 +592,6 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
-        assert!(!home.path().join("copied").exists());
         assert!(Root::open(&directory_link).is_err());
     }
 
@@ -870,19 +646,15 @@ mod tests {
     }
 
     #[test]
-    fn no_follow_clone_is_private_and_independent_and_paths_cannot_escape() {
+    fn no_follow_writes_are_private_and_paths_cannot_escape() {
         let home = tempfile::tempdir().unwrap();
         let boundary = home.path().join("new/profile");
         let root = Root::open(&boundary).unwrap();
-        let source = boundary.join("original");
-        let target = boundary.join("nested/copy");
-        root.replace(&source, b"original").unwrap();
-        root.clone_from(&root, &source, &target).unwrap();
-        root.replace(&source, b"changed").unwrap();
-        assert_eq!(root.read(&target).unwrap().unwrap(), b"original");
+        let target = boundary.join("nested/file");
+        root.write_read_only(&target, b"original").unwrap();
         assert_eq!(
             std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
-            0o600
+            0o400
         );
         assert_eq!(
             std::fs::metadata(target.parent().unwrap())
@@ -893,14 +665,13 @@ mod tests {
             0o700
         );
         assert!(
-            root.replace(&boundary.join("../escaped"), b"escape")
+            root.write_read_only(&boundary.join("../escaped"), b"escape")
                 .is_err()
         );
         assert!(root.read(&home.path().join("outside")).is_err());
         assert!(root.read(&boundary.join("missing/file")).unwrap().is_none());
-        root.validate_path(&boundary.join("missing/file")).unwrap();
         assert!(!boundary.join("missing").exists());
-        let lock = root.lock_file(&boundary.join("migration.lock")).unwrap();
+        let lock = root.lock_file(&boundary.join("store.lock")).unwrap();
         assert_eq!(lock.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
@@ -910,21 +681,20 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let root = Root::open(home.path()).unwrap();
         let tree = home.path().join("snapshot");
-        root.replace(&tree.join("nested/file"), b"owned").unwrap();
+        root.write_read_only(&tree.join("nested/file"), b"owned")
+            .unwrap();
         let outside_file = outside.path().join("keep");
         std::fs::write(&outside_file, b"outside").unwrap();
-        root.create_link(&tree.join("alias"), outside.path())
-            .unwrap();
-        root.create_link(&tree.join("dangling"), &outside.path().join("missing"))
-            .unwrap();
-        let first = root.read_directory(home.path()).unwrap();
-        assert_eq!(first, root.read_directory(home.path()).unwrap());
+        symlink(outside.path(), tree.join("alias")).unwrap();
+        symlink(outside.path().join("missing"), tree.join("dangling")).unwrap();
+        let first = root.read_directory_bounded(home.path(), 8).unwrap();
+        assert_eq!(first, root.read_directory_bounded(home.path(), 8).unwrap());
         assert_eq!(first, vec![OsString::from("snapshot")]);
         assert_eq!(
             root.entry_kind(&tree.join("alias")).unwrap(),
             Some(EntryKind::Symlink)
         );
-        assert!(root.read_directory(&tree.join("alias")).is_err());
+        assert!(root.read_directory_bounded(&tree.join("alias"), 8).is_err());
         assert!(root.read_directory_bounded(&tree, 1).is_err());
         root.remove_tree(&tree).unwrap();
         assert_eq!(root.entry_kind(&tree).unwrap(), None);

@@ -136,10 +136,6 @@ impl Gateway {
         self.chats.store.switched_chat(thread)
     }
 
-    pub(crate) fn is_switched_conversation(&self, thread: &str) -> bool {
-        self.switched_chat(thread).is_some()
-    }
-
     pub(super) async fn resolve_chat(&self, thread: &str) -> Result<String, RpcError> {
         if let Some(chat) = self.chats.store.switched_chat(thread) {
             return Ok(chat);
@@ -530,7 +526,7 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn save_chat_selection(&self, client: &ClientTx, params: Value) -> RpcResult {
+    pub(super) async fn save_chat_selection(&self, params: Value) -> RpcResult {
         let keeps_route = params["selection"].get("route").is_none();
         let mut request: SaveParams =
             serde_json::from_value(params).map_err(|error| invalid(error.to_string()))?;
@@ -559,7 +555,7 @@ impl Gateway {
         {
             return self.save_reply(&chat, replayed).await;
         }
-        let row = self.catalog_row(client, &request.selection).await?;
+        let row = self.catalog_row(&request.selection).await?;
         let target = compatibility(
             request.selection.provider,
             &self.target_provider(&request.selection, &row)?,
@@ -805,11 +801,7 @@ impl Gateway {
             .map_err(|error| RouteError::from_router(error).into())
     }
 
-    async fn catalog_row(
-        &self,
-        client: &ClientTx,
-        selection: &Selection,
-    ) -> Result<Value, RpcError> {
+    async fn catalog_row(&self, selection: &Selection) -> Result<Value, RpcError> {
         let mut rows = Vec::new();
         let mut cursor = Value::Null;
         for _ in 0..MAX_CATALOG_PAGES {
@@ -822,7 +814,7 @@ impl Gateway {
                 break;
             }
         }
-        rows.extend(self.antigravity_model_rows(client).await);
+        rows.extend(self.antigravity_model_rows().await);
         let row = rows
             .into_iter()
             .find(|row| {

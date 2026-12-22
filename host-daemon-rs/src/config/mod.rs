@@ -22,8 +22,7 @@ pub(crate) const REQUIRED_CODEX_TARGET: &str = env!("RC_REQUIRED_CODEX_TARGET");
 pub(crate) const REQUIRED_CODEX_VERSION: &str = env!("RC_REQUIRED_CODEX_VERSION");
 pub(crate) const REQUIRED_CODEX_SOURCE_COMMIT: &str = env!("RC_REQUIRED_CODEX_SOURCE_COMMIT");
 pub(crate) const REQUIRED_CODEX_SHA256: &str = env!("RC_REQUIRED_CODEX_SHA256");
-pub(crate) const REQUIRED_EXEC_SERVER_SHA256: Option<&str> =
-    option_env!("RC_REQUIRED_EXEC_SERVER_SHA256");
+pub(crate) const REQUIRED_EXEC_SERVER_SHA256: &str = env!("RC_REQUIRED_EXEC_SERVER_SHA256");
 pub(crate) const REQUIRED_CODE_MODE_HOST_SHA256: &str = env!("RC_REQUIRED_CODE_MODE_HOST_SHA256");
 const CODE_MODE_HOST_NAME: &str = if cfg!(windows) {
     "codex-code-mode-host.exe"
@@ -699,7 +698,6 @@ impl ConfigSources {
                     && !key.starts_with("RC_CLAUDE_")
                     && !key.starts_with("RC_PUSH_BROKER_")
                     && !key.starts_with("RC_APNS_")
-                    && key.as_str() != "RC_LIVE_ACTIVITY_TOKEN_FILE"
             })
             .filter(|(key, value)| !key.trim().is_empty() && !value.trim().is_empty())
             .map(|(key, value)| (key.to_string(), value.to_string()))

@@ -55,7 +55,7 @@ pub(crate) struct PackageManifest {
     pub(crate) target: String,
     pub(crate) variant: String,
     pub(crate) entrypoint: String,
-    pub(crate) exec_server: Option<String>,
+    pub(crate) exec_server: String,
     pub(crate) resources_dir: String,
     pub(crate) path_dir: String,
     pub(crate) linux_sandbox: Option<LinuxSandbox>,
@@ -89,8 +89,7 @@ pub(in crate::runtime) fn validate_runtime_package(package_dir: &Path) -> Result
         || manifest.target != REQUIRED_CODEX_TARGET
         || manifest.variant != "codex"
         || manifest.entrypoint != "bin/codex"
-        || manifest.exec_server.as_deref()
-            != REQUIRED_EXEC_SERVER_SHA256.map(|_| "bin/codex-exec-server")
+        || manifest.exec_server != "bin/codex-exec-server"
         || manifest.resources_dir != "codex-resources"
         || manifest.path_dir != "codex-path"
     {
@@ -112,10 +111,8 @@ pub(in crate::runtime) fn validate_runtime_package(package_dir: &Path) -> Result
     for (name, approved) in [
         ("bin/codex", REQUIRED_CODEX_SHA256),
         ("bin/codex-code-mode-host", REQUIRED_CODE_MODE_HOST_SHA256),
-    ]
-    .into_iter()
-    .chain(REQUIRED_EXEC_SERVER_SHA256.map(|hash| ("bin/codex-exec-server", hash)))
-    {
+        ("bin/codex-exec-server", REQUIRED_EXEC_SERVER_SHA256),
+    ] {
         let declared = manifest
             .binaries
             .get(name)
@@ -165,17 +162,15 @@ pub(super) fn stage_runtime_package(package_dir: &Path) -> Result<StagedRuntime>
 }
 
 fn write_installed_approval(package: &Path) -> Result<()> {
-    let mut approval = serde_json::json!({
+    let approval = serde_json::json!({
         "codexCliVersion": REQUIRED_CODEX_VERSION,
         "codexForkCommit": REQUIRED_CODEX_SOURCE_COMMIT,
         "runtimeHashes": {
             "bin/codex": REQUIRED_CODEX_SHA256,
             "bin/codex-code-mode-host": REQUIRED_CODE_MODE_HOST_SHA256,
+            "bin/codex-exec-server": REQUIRED_EXEC_SERVER_SHA256,
         },
     });
-    if let Some(hash) = REQUIRED_EXEC_SERVER_SHA256 {
-        approval["runtimeHashes"]["bin/codex-exec-server"] = serde_json::json!(hash);
-    }
     let manifest_sha256 = sha256_file(&package.join("codex-package.json"))?;
     let directory = package
         .parent()

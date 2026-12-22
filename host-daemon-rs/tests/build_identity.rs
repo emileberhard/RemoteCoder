@@ -80,15 +80,19 @@ fn failed_worker_sync_prevents_gateway_handoff_and_preserves_installed_selection
     let version = compatibility["codexCliVersion"].as_str().unwrap();
     let codex = package.join("bin/codex");
     let code_host = package.join("bin/codex-code-mode-host");
+    let exec_server = package.join("bin/codex-exec-server");
     std::fs::write(&codex, format!("#!/bin/sh\necho 'codex-cli {version}'\n")).unwrap();
     std::fs::write(&code_host, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(&exec_server, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::write(package.join("codex-package.json"), serde_json::to_vec(&json!({
         "layoutVersion": 1, "version": version, "sourceCommit": "b".repeat(40),
         "target": "aarch64-apple-darwin", "variant": "codex", "entrypoint": "bin/codex",
+        "execServer": "bin/codex-exec-server",
         "resourcesDir": "codex-resources", "pathDir": "codex-path",
         "binaries": {
             "bin/codex": {"sha256": sha256_hex(std::fs::read(&codex).unwrap())},
-            "bin/codex-code-mode-host": {"sha256": sha256_hex(std::fs::read(&code_host).unwrap())}
+            "bin/codex-code-mode-host": {"sha256": sha256_hex(std::fs::read(&code_host).unwrap())},
+            "bin/codex-exec-server": {"sha256": sha256_hex(std::fs::read(&exec_server).unwrap())}
         }
     })).unwrap()).unwrap();
     std::fs::write(
@@ -110,6 +114,7 @@ fn failed_worker_sync_prevents_gateway_handoff_and_preserves_installed_selection
         &staged,
         &codex,
         &code_host,
+        &exec_server,
         &commands.join("uv"),
         &commands.join("ssh"),
         &commands.join("launchctl"),

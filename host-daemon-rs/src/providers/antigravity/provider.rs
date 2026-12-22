@@ -21,8 +21,7 @@ use super::store::{
     TurnKind, TurnRecord, TurnStatus, UNSAVED_ENDING,
 };
 use super::{
-    AntigravitySettings, LEGACY_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id,
-    wire,
+    AntigravitySettings, NEON_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id, wire,
 };
 use crate::agents::mcp::{McpTokenLease, McpTokens};
 use crate::files::upload::UploadStore;
@@ -72,7 +71,6 @@ const DISCOVERY_RETRY: Duration = Duration::from_secs(300);
 const DISCOVERY_ATTEMPTS: u32 = 6;
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(10);
 const MAX_LIST_LIMIT: usize = 200;
-const DEFAULT_EFFORT: &str = "high";
 const RECOVERY_NOTICE: &str = "RemoteCoder recovery notice: a planned gateway restart interrupted the current turn. Check your native session history for the original request below. If it is there, continue its remaining work. If it is missing, handle it now as the user's request. First inspect prior tool results and the current workspace state. Commands may have produced effects before being interrupted. Check any uncertain effect before retrying and never repeat completed file edits, commands, messages or other side effects. If you cannot determine whether an action already took effect, leave it alone and explain the uncertainty.";
 const REPLY_TOO_LONG: &str = "Gemini's reply passed RemoteCoder's 1 MiB limit, so RemoteCoder stopped it and kept the first part";
 
@@ -348,9 +346,6 @@ impl Antigravity {
         router: Option<Arc<Router>>,
         uploads: Option<UploadStore>,
     ) -> anyhow::Result<Arc<Self>> {
-        let migration_settings = settings.clone();
-        tokio::task::spawn_blocking(move || super::migration::migrate(&migration_settings))
-            .await??;
         let account = nix::unistd::User::from_uid(nix::unistd::getuid())?
             .map(|user| user.name)
             .ok_or_else(|| anyhow::anyhow!("the OS account has no passwd entry"))?;
@@ -358,12 +353,6 @@ impl Antigravity {
             settings.threads_dir(),
             crate::time::unix_millis(),
         )?);
-        tokio::task::spawn_blocking({
-            let settings = settings.clone();
-            let store = Arc::clone(&store);
-            move || super::migration::split_thread_stores(&settings, &store)
-        })
-        .await??;
         let closing = CancellationToken::new();
         let tasks = TaskTracker::new();
         let quota = quota::spawn_actor(
@@ -495,28 +484,6 @@ impl Antigravity {
         )
         .await;
         Ok(())
-    }
-
-    pub(crate) fn legacy_model_rows(self: &Arc<Self>) -> Vec<Value> {
-        let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
-        let Some(name) = catalog.models.get(LEGACY_MODEL) else {
-            drop(catalog);
-            self.spawn_discovery();
-            return Vec::new();
-        };
-        let default = catalog
-            .efforts
-            .iter()
-            .find(|effort| *effort == DEFAULT_EFFORT)
-            .or_else(|| catalog.efforts.first())
-            .map_or(DEFAULT_EFFORT, String::as_str);
-        vec![model_row(
-            LEGACY_MODEL,
-            name,
-            &catalog.efforts,
-            Some(default),
-            false,
-        )]
     }
 
     pub(crate) async fn model_rows(self: &Arc<Self>) -> Vec<Value> {
@@ -700,19 +667,6 @@ impl Antigravity {
         Ok(())
     }
 
-    pub(crate) fn client_health(&self, routes: bool) -> Value {
-        let mut health = self.health();
-        if !routes {
-            let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
-            health["modelAvailable"] = json!(
-                catalog
-                    .configuration_seen
-                    .then_some(catalog.models.contains_key(LEGACY_MODEL))
-            );
-        }
-        health
-    }
-
     pub(crate) async fn check_quota(&self) -> bool {
         self.quota.check_now().await
     }
@@ -867,7 +821,6 @@ impl Antigravity {
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": cwd,
             "reasoningEffort": (!effort.is_empty()).then_some(&effort),
-            "rcSelectedEffort": effort,
         }))
     }
 
@@ -898,7 +851,6 @@ impl Antigravity {
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": record.cwd,
             "reasoningEffort": effort,
-            "rcSelectedEffort": record.effort,
         }))
     }
 
@@ -3041,7 +2993,7 @@ impl Antigravity {
         let native = {
             let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
             catalog.models.contains_key(model)
-                || (!catalog.configuration_seen && model == LEGACY_MODEL)
+                || (!catalog.configuration_seen && model == NEON_MODEL)
         };
         if native
             || self

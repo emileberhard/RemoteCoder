@@ -13,7 +13,7 @@ use crate::runtime::desktop::control::MacOsDesktop;
 use crate::runtime::desktop::observe::record_decision;
 use crate::runtime::desktop::reconcile::{check_chatgpt, launch_chatgpt};
 use crate::runtime::desktop::stop::{DesktopStopAuthority, stop_chatgpt};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde_json::json;
 
 /// Runs one desktop action. Separated from `run` so the invocation's opening
@@ -251,32 +251,7 @@ pub(in crate::runtime) fn record_bundled_codex_version(
 /// one" so the caller can record an inconclusive observation separately from
 /// a confirmed version mismatch.
 pub(super) fn read_bundled_codex_version(application: &std::path::Path) -> Result<String> {
-    let mut selected = None;
-    for relative in [
-        "Contents/Resources/codex",
-        "Contents/Resources/codex-cli/bin/codex",
-    ] {
-        let executable = application.join(relative);
-        match std::fs::symlink_metadata(&executable) {
-            Ok(_) => {
-                ensure!(
-                    selected.is_none(),
-                    "ChatGPT bundled Codex layout is ambiguous: both official executable paths are present"
-                );
-                selected = Some(executable);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "failed to inspect ChatGPT bundled Codex path {}",
-                        executable.display()
-                    )
-                });
-            }
-        }
-    }
-    let executable = selected.context("ChatGPT bundled Codex layout is missing")?;
+    let executable = application.join("Contents/Resources/codex-cli/bin/codex");
     let output = std::process::Command::new(executable)
         .arg("--version")
         .output()

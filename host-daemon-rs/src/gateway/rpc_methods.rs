@@ -4,8 +4,7 @@ use super::{ClientTx, Gateway, claude_effort_wire_value, claude_fast_mode, threa
 use crate::agents::tools::{Caller, ToolOutcome};
 use crate::devices::{DeviceRegistration, RegisterError};
 use crate::navigation::{
-    NavigationManager, NavigationSessionParams, NextNavigationEventParams,
-    RegisterNavigationDeviceParams, StartNavigationParams,
+    NavigationManager, NavigationSessionParams, NextNavigationEventParams, StartNavigationParams,
 };
 use crate::observability::journal::Source;
 use crate::providers::claude::TurnControlError;
@@ -64,10 +63,7 @@ impl Gateway {
             OwnedRoute::NativeCompaction => {
                 self.codex_compact_start(client_id, object, params).await
             }
-            OwnedRoute::Agents => self
-                .cluster_agents_rpc(method, params)
-                .await
-                .map(|page| withhold_antigravity_conversations(page, out.antigravity)),
+            OwnedRoute::Agents => self.cluster_agents_rpc(method, params).await,
             OwnedRoute::Cluster => self.cluster_rpc(&out.grant, method, params).await,
             OwnedRoute::PeerLiveActivity => {
                 self.peer_live_activity_rpc(client_id, &out.grant, params)
@@ -98,14 +94,10 @@ impl Gateway {
                 return self.handle_daemon_active_turns(out, Some(id)).await;
             }
             OwnedRoute::Execution => self.inspect_execution(params).await,
-            OwnedRoute::LiveActivity if method == "daemon/liveActivity/fleet" => self
+            OwnedRoute::LiveActivity => self
                 .fleet_live_activity(params)
                 .await
                 .map_err(|error| RpcError::new(RpcCode::InvalidParams, format!("{error:#}"))),
-            OwnedRoute::LiveActivity => {
-                let snapshot = self.apns.live_activity_updates().borrow().clone();
-                Ok(json!(snapshot))
-            }
             OwnedRoute::ReplayNotifications => {
                 return self
                     .handle_daemon_replay_notifications(out, Some(id), Some(params))
@@ -116,7 +108,7 @@ impl Gateway {
                 async {
                     let mut listing = self.model_list(params).await?;
                     let rows = if listing["nextCursor"].is_null() {
-                        self.antigravity_model_rows(out).await
+                        self.antigravity_model_rows().await
                     } else {
                         Vec::new()
                     };
@@ -173,7 +165,7 @@ impl Gateway {
             },
             OwnedRoute::Devices => self.devices_rpc(method, params).await,
             OwnedRoute::Metadata => self.metadata_rpc(method, params).await,
-            OwnedRoute::Marks => self.marks_rpc(method, params, out.antigravity).await,
+            OwnedRoute::Marks => self.marks_rpc(method, params).await,
             OwnedRoute::VisualState => self.visual_state_rpc(method, params).await,
             OwnedRoute::Favorites => self.favorites_rpc(method, params).await,
             OwnedRoute::Preferences => self.preferences_rpc(method, params).await,
@@ -199,7 +191,7 @@ impl Gateway {
                 OwnedRoute::Subscriptions => self.set_chat_subscriptions(out, params).await,
                 OwnedRoute::Chats => self.chats_rpc(out, method, params).await,
                 OwnedRoute::Settings if params.get("requestId").is_some() => {
-                    self.save_chat_selection(out, params).await
+                    self.save_chat_selection(params).await
                 }
                 OwnedRoute::Settings => self.save_native_settings(params).await,
                 _ => Err(RpcError::new(RpcCode::Internal, "unrouted chat request")),
@@ -248,12 +240,7 @@ impl Gateway {
         }
     }
 
-    async fn marks_rpc(
-        self: &Arc<Self>,
-        method: &str,
-        params: Value,
-        antigravity: bool,
-    ) -> RpcResult {
+    async fn marks_rpc(self: &Arc<Self>, method: &str, params: Value) -> RpcResult {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Update {
@@ -262,14 +249,7 @@ impl Gateway {
         let now = unix_seconds() as i64;
         match method {
             "conversation/marks/read" => {
-                let mut marks = self.marks.read(now).await?;
-                if !antigravity {
-                    marks.threads.retain(|thread, _| {
-                        !crate::providers::antigravity::is_antigravity_thread_id(thread)
-                    });
-                }
-                let mut snapshot = json!(marks);
-                snapshot["supportsRetiredScopeRead"] = true.into();
+                let mut snapshot = json!(self.marks.read(now).await?);
                 snapshot["defaultChangesView"] =
                     json!(crate::conversation_marks::ChangesView::LastTurn {});
                 Ok(snapshot)
@@ -278,14 +258,6 @@ impl Gateway {
                 let Update { changes } = decode_params(params)?;
                 crate::conversation_marks::validate(&changes)
                     .map_err(|error| RpcError::new(RpcCode::InvalidParams, format!("{error:#}")))?;
-                if changes.iter().any(|change| {
-                    matches!(
-                        change,
-                        crate::conversation_marks::Change::Pin { name: Some(_), .. }
-                    )
-                }) {
-                    return self.update_named_pins(changes, now).await;
-                }
                 let delta = self.marks.update(changes, now).await?;
                 if let Some(delta) = &delta {
                     self.publish_marks(delta).await;
@@ -378,24 +350,8 @@ impl Gateway {
 
     pub(super) async fn publish_marks(&self, delta: &crate::conversation_marks::Marks) {
         let notification = json!({ "method": "conversation/marks/changed", "params": delta });
-        let is_gemini =
-            |thread: &String| crate::providers::antigravity::is_antigravity_thread_id(thread);
-        if delta.threads.keys().any(is_gemini) {
-            let mut legacy = delta.clone();
-            legacy.threads.retain(|thread, _| !is_gemini(thread));
-            let legacy = json!({"method":"conversation/marks/changed","params":legacy});
-            for client in self.snapshot_clients() {
-                let message = if client.antigravity {
-                    &notification
-                } else {
-                    &legacy
-                };
-                let _ = self.send_json_awaiting_capacity(&client, message).await;
-            }
-        } else {
-            self.broadcast_json_awaiting_capacity(&notification, Source::Gateway)
-                .await;
-        }
+        self.broadcast_json_awaiting_capacity(&notification, Source::Gateway)
+            .await;
         self.refresh_live_activity().await;
     }
 
@@ -423,55 +379,6 @@ impl Gateway {
             Err(error) => warn!(
                 thread_id,
                 method, "conversation marks lifecycle record failed: {error:#}"
-            ),
-        }
-    }
-
-    pub(super) async fn drain_pending_native_unarchives(&self) {
-        let pending = match self
-            .marks
-            .pending_native_unarchives(unix_seconds() as i64)
-            .await
-        {
-            Ok(pending) => pending,
-            Err(error) => {
-                warn!("settled conversations awaiting native unarchive are unreadable: {error:#}");
-                return;
-            }
-        };
-        if pending.is_empty() {
-            return;
-        }
-        let mut completed = Vec::new();
-        for thread_id in pending {
-            match self
-                .call_control(
-                    "thread/unarchive",
-                    json!({ "threadId": thread_id.as_str() }),
-                )
-                .await
-            {
-                Ok(_) => completed.push(thread_id),
-                Err(error) if leaves_nothing_to_unarchive(&error) => completed.push(thread_id),
-                Err(error) => warn!(
-                    thread_id = thread_id.as_str(),
-                    "settled conversation stays natively archived until the next start: {error:#}"
-                ),
-            }
-        }
-        let restored = completed.len();
-        match self
-            .marks
-            .complete_native_unarchives(completed, unix_seconds() as i64)
-            .await
-        {
-            Ok(remaining) => info!(
-                restored,
-                remaining, "settled conversations restored to the native thread list"
-            ),
-            Err(error) => warn!(
-                restored,
-                "native unarchive progress was not recorded: {error:#}"
             ),
         }
     }
@@ -557,10 +464,6 @@ impl Gateway {
 
     async fn navigation_rpc(&self, method: &str, params: Value) -> RpcResult {
         let result = match method {
-            "navigation/device/register" => {
-                let params = decode_params::<RegisterNavigationDeviceParams>(params)?;
-                self.navigation.register_device(params).await
-            }
             "navigation/start" => {
                 let params = decode_params::<StartNavigationParams>(params)?;
                 self.navigation
@@ -1492,7 +1395,6 @@ impl Gateway {
         struct Params {
             limit: Option<u64>,
             cursor: Option<String>,
-            search_term: Option<String>,
             archived: Option<bool>,
         }
         let params: Params = if params.is_null() {
@@ -1509,7 +1411,6 @@ impl Gateway {
         let query = crate::providers::claude::history::ThreadListQuery::new(
             params.limit.unwrap_or(30),
             params.cursor.as_deref(),
-            params.search_term.as_deref(),
         )
         .map_err(claude_history_error)?;
         let phase = crate::observability::read_phase::ReadPhase::new(
@@ -2142,35 +2043,6 @@ async fn host_info(gateway: &Gateway) -> RpcResult {
         antigravity_item_fork: true,
         internal_battery: crate::platform::battery::internal_battery(),
     }))
-}
-
-fn leaves_nothing_to_unarchive(error: &anyhow::Error) -> bool {
-    serde_json::from_str::<Value>(&error.to_string()).is_ok_and(|reply| {
-        reply["message"].as_str().is_some_and(|message| {
-            message.starts_with("no archived rollout found")
-                || message.starts_with("invalid session id")
-        })
-    })
-}
-
-pub(super) fn withhold_antigravity_conversations(mut page: Value, client_opted_in: bool) -> Value {
-    if client_opted_in {
-        return page;
-    }
-    for agent in page
-        .get_mut("agents")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        if agent["threadId"]
-            .as_str()
-            .is_some_and(crate::providers::antigravity::is_antigravity_thread_id)
-        {
-            agent["capabilities"]["openConversation"] = Value::Bool(false);
-        }
-    }
-    page
 }
 
 #[cfg(test)]

@@ -133,8 +133,6 @@ struct ClientTx {
     tx: mpsc::Sender<ClientCommand>,
     closed: tokio_util::sync::CancellationToken,
     query_response: Option<Arc<transport::queries::ResponseClaim>>,
-    antigravity: bool,
-    antigravity_routes: bool,
 }
 
 impl ClientTx {
@@ -492,19 +490,13 @@ impl Gateway {
         let metadata_path = turn_state_path
             .as_ref()
             .map(|path| path.with_file_name("session-metadata-v2.json"));
-        let navigation_device_path = turn_state_path
-            .as_ref()
-            .map(|path| path.with_file_name("navigation-device.json"));
         let calls_path = turn_state_path
             .as_ref()
             .map(|path| path.with_file_name("agent-calls.json"));
-        let marks_location = turn_state_path
+        let marks_directory = turn_state_path
             .as_deref()
             .and_then(Path::parent)
-            .map(|directory| crate::conversation_marks::Location {
-                directory: directory.to_path_buf(),
-                handoff_records: directory.join("conversation-handoffs.json"),
-            });
+            .map(Path::to_path_buf);
         let visual_state = turn_state_path.as_deref().and_then(Path::parent).and_then(|root| {
             if let Err(error) = crate::storage::visual_skill::install(root) {
                 journal.runtime("visual_state", serde_json::json!({"outcome":"skill_install_failed","error":error.to_string()}));
@@ -532,11 +524,7 @@ impl Gateway {
             .and_then(Path::parent)
             .map(crate::user_preferences::UserPreferencesStore::new);
         let projects = Default::default();
-        let navigation = Arc::new(NavigationManager::new(
-            Arc::clone(&apns),
-            journal.clone(),
-            navigation_device_path,
-        ));
+        let navigation = Arc::new(NavigationManager::new(Arc::clone(&apns), journal.clone()));
         let next_client_id = Arc::new(AtomicU64::new(1));
         let request_budgets = Default::default();
         let claude_projections =
@@ -647,7 +635,7 @@ impl Gateway {
             }),
             recovery_store: recovery_path.map(RecoveryStore::new),
             metadata: crate::conversations::ConversationMetadataStore::new(metadata_path),
-            marks: crate::conversation_marks::ConversationMarksStore::new(marks_location),
+            marks: crate::conversation_marks::ConversationMarksStore::new(marks_directory),
             visual_state,
             favorites,
             tool_media,
@@ -747,7 +735,6 @@ impl Gateway {
             );
         }
         self.start_live_activity().await;
-        self.start_pending_rename_drain();
 
         // Gateway-owned voice and observer work gets one control connection.
         // Each remote client opens its own independent app-server connection.

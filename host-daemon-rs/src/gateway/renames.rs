@@ -1,6 +1,5 @@
 use super::Gateway;
 use crate::providers::ConversationProvider;
-use crate::providers::claude::is_claude_thread_id;
 use crate::rpc::error::{RpcCode, RpcData};
 use crate::rpc::{RpcError, RpcResult};
 use crate::tasks::owned_tasks::OwnedTasks;
@@ -10,35 +9,22 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 const MAX_RENAME_THREADS: usize = 1_024;
 const MAX_RENAME_NAME_BYTES: usize = 4_096;
 const CALLER_WAIT: Duration = Duration::from_secs(30);
 
+#[derive(Default)]
 pub(super) struct Renames {
     threads: Mutex<HashMap<String, Weak<RenameState>>>,
     tasks: OwnedTasks,
-    drain_wake: Notify,
-    update_capacity: Arc<Semaphore>,
-}
-
-impl Default for Renames {
-    fn default() -> Self {
-        Self {
-            threads: Mutex::new(HashMap::new()),
-            tasks: OwnedTasks::default(),
-            drain_wake: Notify::new(),
-            update_capacity: Arc::new(Semaphore::new(64)),
-        }
-    }
 }
 
 struct RenameState {
     generation: AtomicU64,
     serial: Arc<tokio::sync::Mutex<()>>,
     capacity: Arc<Semaphore>,
-    pending_capacity: Arc<Semaphore>,
 }
 
 pub(super) struct Candidate {
@@ -86,7 +72,6 @@ impl Renames {
             generation: AtomicU64::new(0),
             serial: Arc::new(tokio::sync::Mutex::new(())),
             capacity: Arc::new(Semaphore::new(2)),
-            pending_capacity: Arc::new(Semaphore::new(1)),
         });
         threads.insert(thread.to_owned(), Arc::downgrade(&state));
         Ok(state)
@@ -96,13 +81,6 @@ impl Renames {
         let state = self.state(thread)?;
         let generation = state.generation.load(Ordering::Acquire);
         Ok(Candidate { state, generation })
-    }
-
-    fn invalidate_existing(&self, thread: &str) {
-        let threads = self.threads.lock().expect("rename registry poisoned");
-        if let Some(state) = threads.get(thread).and_then(Weak::upgrade) {
-            state.generation.fetch_add(1, Ordering::AcqRel);
-        }
     }
 
     pub(super) async fn stop(&self) {
@@ -129,13 +107,6 @@ impl Gateway {
                 "thread name exceeds 4096 bytes",
             ));
         }
-        let pending = self
-            .marks
-            .pending_renames(crate::time::unix_seconds() as i64)
-            .await
-            .map_err(RpcError::from)?
-            .get(thread)
-            .cloned();
         let state = self.renames.state(thread)?;
         let admission = Arc::clone(&state.capacity)
             .try_acquire_owned()
@@ -150,15 +121,6 @@ impl Gateway {
             .tasks
             .spawn("manual rename admission", async move {
                 let result = async {
-                    gateway
-                        .marks
-                        .cancel_pending_rename(
-                            thread.clone(),
-                            pending,
-                            crate::time::unix_seconds() as i64,
-                        )
-                        .await
-                        .map_err(RpcError::from)?;
                     gateway
                         .commit_rename(&thread, &name, state, Rename::Manual, admission)
                         .await?
@@ -180,12 +142,6 @@ impl Gateway {
         self: &Arc<Self>,
         thread: &str,
     ) -> Result<(Candidate, String)> {
-        let pending = self
-            .marks
-            .pending_renames(crate::time::unix_seconds() as i64)
-            .await?
-            .get(thread)
-            .cloned();
         let state = self
             .renames
             .state(thread)
@@ -202,14 +158,6 @@ impl Gateway {
             .tasks
             .spawn("regenerate name admission", async move {
                 let result = async {
-                    gateway
-                        .marks
-                        .cancel_pending_rename(
-                            thread.clone(),
-                            pending,
-                            crate::time::unix_seconds() as i64,
-                        )
-                        .await?;
                     let _guard =
                         tokio::time::timeout(CALLER_WAIT, Arc::clone(&state.serial).lock_owned())
                             .await?;
@@ -267,255 +215,6 @@ impl Gateway {
         self.commit_rename(thread, name, candidate.state, rename, permit)
             .await
             .map_err(|error| anyhow::anyhow!("title rename failed: {error:?}"))
-    }
-
-    pub(super) async fn update_named_pins(
-        self: &Arc<Self>,
-        changes: Vec<crate::conversation_marks::Change>,
-        now: i64,
-    ) -> RpcResult {
-        let permit = Arc::clone(&self.renames.update_capacity)
-            .try_acquire_owned()
-            .map_err(|_| RpcError::capacity())?;
-        let gateway = Arc::clone(self);
-        let (reply, receiver) = oneshot::channel();
-        if !self.renames.tasks.spawn("named pin update", async move {
-            let _permit = permit;
-            for change in &changes {
-                if let crate::conversation_marks::Change::Pin {
-                    thread_id,
-                    name: Some(_),
-                } = change
-                {
-                    gateway.renames.invalidate_existing(thread_id);
-                }
-            }
-            let result = gateway.marks.update(changes, now).await;
-            if let Ok(delta) = &result {
-                gateway.wake_pending_renames();
-                if let Some(delta) = delta {
-                    gateway.publish_marks(delta).await;
-                }
-            }
-            let _ = reply.send(result);
-            Ok(())
-        }) {
-            return Err(RpcError::draining());
-        }
-        let delta = receiver.await.map_err(|_| RpcError::draining())??;
-        Ok(json!({ "delta": delta }))
-    }
-
-    pub(super) fn wake_pending_renames(&self) {
-        self.renames.drain_wake.notify_one();
-    }
-
-    pub(super) fn start_pending_rename_drain(self: &Arc<Self>) {
-        let gateway = Arc::clone(self);
-        self.renames.tasks.spawn("pending conversation renames", async move {
-            let mut failures = HashMap::new();
-            loop {
-                gateway.renames.drain_wake.notified().await;
-                let mut backoff = Duration::from_secs(5);
-                loop {
-                    if !gateway.drain_pending_renames(&mut failures).await { break; }
-                    tokio::select! {
-                        _ = gateway.renames.drain_wake.notified() => backoff = Duration::from_secs(5),
-                        _ = tokio::time::sleep(backoff) => backoff = (backoff * 2).min(Duration::from_secs(300)),
-                    }
-                }
-            }
-        });
-    }
-
-    async fn drain_pending_renames(
-        self: &Arc<Self>,
-        failures: &mut HashMap<String, (u64, String)>,
-    ) -> bool {
-        let pending = match self
-            .marks
-            .pending_renames(crate::time::unix_seconds() as i64)
-            .await
-        {
-            Ok(pending) => {
-                failures.remove("");
-                pending
-            }
-            Err(error) => {
-                record_drain_failure(
-                    failures,
-                    "",
-                    0,
-                    format!("pending renames unavailable: {error:#}"),
-                );
-                return true;
-            }
-        };
-        failures.retain(|thread, _| pending.contains_key(thread));
-        for (thread, pending) in pending {
-            let Ok(state) = self.renames.state(&thread) else {
-                continue;
-            };
-            let Ok(permit) = Arc::clone(&state.pending_capacity).try_acquire_owned() else {
-                continue;
-            };
-            let gateway = Arc::clone(self);
-            let task_thread = thread.clone();
-            let task_pending = pending.clone();
-            let (reply, receiver) = oneshot::channel();
-            if !self
-                .renames
-                .tasks
-                .spawn("pending conversation rename", async move {
-                    let _state = state;
-                    let result = gateway
-                        .drain_pending_rename(&task_thread, &task_pending)
-                        .await;
-                    drop(permit);
-                    if let Ok(current) = gateway
-                        .marks
-                        .pending_renames(crate::time::unix_seconds() as i64)
-                        .await
-                        && current
-                            .get(&task_thread)
-                            .is_some_and(|newer| newer != &task_pending)
-                    {
-                        gateway.wake_pending_renames();
-                    }
-                    let _ = reply.send(result);
-                    Ok(())
-                })
-            {
-                return false;
-            }
-            let failure = match tokio::time::timeout(CALLER_WAIT, receiver).await {
-                Ok(Ok(Ok(()))) => None,
-                Ok(Ok(Err(error))) => Some(format!("pending rename retained: {error:#}")),
-                Ok(Err(_)) => Some("pending rename owner stopped".to_owned()),
-                Err(_) => Some("pending rename is still awaiting its provider".to_owned()),
-            };
-            if let Some(failure) = failure {
-                record_drain_failure(failures, &thread, pending.revision, failure);
-            } else {
-                failures.remove(&thread);
-            }
-        }
-        match self
-            .marks
-            .pending_renames(crate::time::unix_seconds() as i64)
-            .await
-        {
-            Ok(remaining) => !remaining.is_empty(),
-            Err(error) => {
-                record_drain_failure(
-                    failures,
-                    "",
-                    0,
-                    format!("pending renames unavailable: {error:#}"),
-                );
-                true
-            }
-        }
-    }
-
-    async fn drain_pending_rename(
-        &self,
-        thread: &str,
-        pending: &crate::conversation_marks::PendingRename,
-    ) -> Result<()> {
-        let name = pending.name.as_str();
-        let state = self
-            .renames
-            .state(thread)
-            .map_err(|error| anyhow::anyhow!("rename admission failed: {error:?}"))?;
-        let generation = state.generation.load(Ordering::Acquire);
-        let _serial =
-            tokio::time::timeout(CALLER_WAIT, Arc::clone(&state.serial).lock_owned()).await?;
-        let is_current =
-            || state.generation.load(Ordering::Acquire) == generation && !self.is_draining();
-        if !is_current() {
-            return Ok(());
-        }
-        let header = match self.review_header(thread).await {
-            Ok(header) => header,
-            Err(error)
-                if !is_claude_thread_id(thread)
-                    && error.is::<crate::runtime::rpc::ThreadNotFound>() =>
-            {
-                self.marks
-                    .complete_pending_rename(
-                        thread.to_owned(),
-                        pending.clone(),
-                        crate::time::unix_seconds() as i64,
-                    )
-                    .await?;
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        };
-        let header = &header["thread"];
-        if matches_displayed_title(header, name) {
-            self.marks
-                .complete_pending_rename(
-                    thread.to_owned(),
-                    pending.clone(),
-                    crate::time::unix_seconds() as i64,
-                )
-                .await?;
-            return Ok(());
-        }
-        if !is_current() {
-            return Ok(());
-        }
-        let (current, previous, delta) = self
-            .marks
-            .begin_pending_rename(
-                thread.to_owned(),
-                pending.clone(),
-                crate::time::unix_seconds() as i64,
-            )
-            .await?;
-        if let Some(delta) = delta {
-            self.publish_marks(&delta).await;
-        }
-        if !current || !is_current() {
-            if current
-                && !previous
-                && let Some(delta) = self
-                    .marks
-                    .clear_manual_name(thread.to_owned(), crate::time::unix_seconds() as i64)
-                    .await?
-            {
-                self.publish_marks(&delta).await;
-            }
-            return Ok(());
-        }
-        if let Err(failure) = self
-            .write_thread_name(&json!({"threadId":thread,"name":name}))
-            .await
-        {
-            if matches!(failure, RenameFailure::Definite(_))
-                && !previous
-                && let Some(delta) = self
-                    .marks
-                    .clear_manual_name(thread.to_owned(), crate::time::unix_seconds() as i64)
-                    .await?
-            {
-                self.publish_marks(&delta).await;
-            }
-            return Err(anyhow::anyhow!(
-                "provider rename failed: {:?}",
-                failure.into_error()
-            ));
-        }
-        self.marks
-            .complete_pending_rename(
-                thread.to_owned(),
-                pending.clone(),
-                crate::time::unix_seconds() as i64,
-            )
-            .await?;
-        Ok(())
     }
 
     async fn commit_rename(
@@ -599,7 +298,7 @@ impl Gateway {
                 .title_protection(thread.to_owned(), crate::time::unix_seconds() as i64)
                 .await
                 .map_err(RpcError::from)?;
-            if (!requested && protection.title_exclusion().is_some()) || protection.pending_rename {
+            if !requested && protection.title_exclusion().is_some() {
                 return Ok(None);
             }
             let header = self.review_header(thread).await.map_err(RpcError::from)?;
@@ -688,39 +387,6 @@ impl Gateway {
     }
 }
 
-fn record_drain_failure(
-    failures: &mut HashMap<String, (u64, String)>,
-    thread: &str,
-    revision: u64,
-    failure: String,
-) {
-    let state = (revision, failure);
-    if failures.get(thread) == Some(&state) {
-        return;
-    }
-    tracing::warn!(thread_id = thread, failure = %state.1, "pending rename failed");
-    failures.insert(thread.to_owned(), state);
-}
-
-fn matches_displayed_title(header: &Value, name: &str) -> bool {
-    if let Some(current) = header["name"]
-        .as_str()
-        .filter(|value| !value.trim().is_empty())
-    {
-        return name == current;
-    }
-    let preview = header["preview"].as_str().unwrap_or_default();
-    let needle = name
-        .trim()
-        .trim_end_matches('…')
-        .trim_end_matches('.')
-        .trim_end();
-    if needle.is_empty() {
-        return false;
-    }
-    preview.contains(needle) || crate::prompt_summary::prompt_summary(preview).contains(needle)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,65 +413,6 @@ mod tests {
         request
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn failed_pending_name_retries_after_backoff_without_an_external_wake() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        gateway
-            .marks
-            .update(
-                vec![Change::Pin {
-                    thread_id: "thread".into(),
-                    name: Some("Keep".into()),
-                }],
-                1,
-            )
-            .await
-            .unwrap();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        gateway.start_pending_rename_drain();
-        gateway.wake_pending_renames();
-        answer(
-            &gateway,
-            &mut control,
-            json!({"result":{"thread":{"name":"Current"}}}),
-        )
-        .await;
-        let write = next_request(&mut control).await;
-        assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
-        reply(
-            &gateway,
-            &write,
-            json!({"error":{"code":-32603,"message":"rejected"}}),
-        )
-        .await;
-        tokio::time::advance(Duration::from_secs(4)).await;
-        assert!(control.requests.try_recv().is_err());
-        tokio::time::advance(Duration::from_secs(1)).await;
-        let retry = next_request(&mut control).await;
-        assert_eq!(retry["method"], "thread/read");
-        assert!(!gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
-        assert_eq!(
-            gateway.marks.pending_renames(2).await.unwrap()["thread"].name,
-            "Keep"
-        );
-        reply(
-            &gateway,
-            &retry,
-            json!({"result":{"thread":{"name":"Current"}}}),
-        )
-        .await;
-        answer(&gateway, &mut control, json!({"result":{}})).await;
-        loop {
-            if gateway.marks.pending_renames(2).await.unwrap().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
-        gateway.renames.stop().await;
-    }
-
     #[tokio::test]
     async fn a_lost_provider_reply_keeps_manual_name_protection() {
         let gateway = TestGateway::new();
@@ -822,194 +429,6 @@ mod tests {
         gateway.control_requests.lock().unwrap().clear();
         assert!(rename.await.unwrap().is_err());
         assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
-    }
-
-    #[tokio::test]
-    async fn an_unavailable_claude_header_keeps_the_pending_name() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        let thread = "claude_11111111-2222-4333-8444-555555555555";
-        gateway
-            .marks
-            .update(
-                vec![Change::Pin {
-                    thread_id: thread.into(),
-                    name: Some("Keep".into()),
-                }],
-                1,
-            )
-            .await
-            .unwrap();
-        let pending = gateway.marks.pending_renames(2).await.unwrap()[thread].clone();
-        assert!(
-            gateway
-                .drain_pending_rename(thread, &pending)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            gateway.marks.pending_renames(3).await.unwrap().get(thread),
-            Some(&pending)
-        );
-    }
-
-    #[tokio::test]
-    async fn oversized_manual_name_does_not_cancel_the_pending_name() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        gateway
-            .marks
-            .update(
-                vec![Change::Pin {
-                    thread_id: "thread".into(),
-                    name: Some("Keep".into()),
-                }],
-                1,
-            )
-            .await
-            .unwrap();
-        let error = gateway
-            .rename_thread(&json!({"threadId":"thread","name":"x".repeat(4097)}))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, RpcCode::InvalidParams);
-        assert_eq!(
-            gateway.marks.pending_renames(2).await.unwrap()["thread"].name,
-            "Keep"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_stalled_carry_over_does_not_block_the_next_and_its_late_reply_precedes_manual_rename()
-     {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        gateway
-            .marks
-            .update(
-                vec![
-                    Change::Pin {
-                        thread_id: "a".into(),
-                        name: Some("Old A".into()),
-                    },
-                    Change::Pin {
-                        thread_id: "b".into(),
-                        name: Some("Old B".into()),
-                    },
-                ],
-                1,
-            )
-            .await
-            .unwrap();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let drain = tokio::spawn({
-            let gateway = gateway.clone();
-            async move { gateway.drain_pending_renames(&mut HashMap::new()).await }
-        });
-        let read_a = next_request(&mut control).await;
-        assert_eq!(read_a["params"]["threadId"], "a");
-        reply(
-            &gateway,
-            &read_a,
-            json!({"result":{"thread":{"name":"Current A"}}}),
-        )
-        .await;
-        let write_a = next_request(&mut control).await;
-        assert_eq!(write_a["params"]["name"], "Old A");
-        tokio::time::advance(Duration::from_secs(31)).await;
-        let read_b = next_request(&mut control).await;
-        assert_eq!(read_b["params"]["threadId"], "b");
-        reply(
-            &gateway,
-            &read_b,
-            json!({"result":{"thread":{"name":"Current B"}}}),
-        )
-        .await;
-        let write_b = next_request(&mut control).await;
-        assert_eq!(write_b["params"]["name"], "Old B");
-        reply(&gateway, &write_b, json!({"result":{}})).await;
-        drain.await.unwrap();
-        assert!(
-            gateway
-                .marks
-                .pending_renames(2)
-                .await
-                .unwrap()
-                .contains_key("a")
-        );
-        let manual = tokio::spawn({
-            let gateway = gateway.clone();
-            async move {
-                gateway
-                    .rename_thread(&json!({"threadId":"a","name":"Manual A"}))
-                    .await
-            }
-        });
-        while gateway
-            .marks
-            .pending_renames(2)
-            .await
-            .unwrap()
-            .contains_key("a")
-        {
-            tokio::task::yield_now().await;
-        }
-        assert!(control.requests.try_recv().is_err());
-        reply(&gateway, &write_a, json!({"result":{}})).await;
-        let manual_write = next_request(&mut control).await;
-        assert_eq!(manual_write["params"]["name"], "Manual A");
-        reply(&gateway, &manual_write, json!({"result":{}})).await;
-        manual.await.unwrap().unwrap();
-        assert!(gateway.marks.read(3).await.unwrap().threads["a"].manual_name);
-    }
-
-    #[tokio::test]
-    async fn a_named_pin_arriving_during_automatic_read_invalidates_the_rename() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        let candidate = gateway.renames.candidate("thread").unwrap();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let automatic = tokio::spawn({
-            let gateway = gateway.clone();
-            async move {
-                gateway
-                    .rename_automatically("thread", "Automatic", "Original", candidate, false)
-                    .await
-            }
-        });
-        let read = next_request(&mut control).await;
-        gateway
-            .update_named_pins(
-                vec![Change::Pin {
-                    thread_id: "thread".into(),
-                    name: Some("Mine".into()),
-                }],
-                1,
-            )
-            .await
-            .unwrap();
-        reply(
-            &gateway,
-            &read,
-            json!({"result":{"thread":{"name":"Original"}}}),
-        )
-        .await;
-        assert!(automatic.await.unwrap().unwrap().is_none());
-        gateway.renames.stop().await;
-    }
-
-    #[test]
-    fn displayed_title_comparison_covers_wrapped_and_ellipsized_previews() {
-        let header = json!({"name":null,"preview":"Read <remotecoder_pasted_text_v2 id=\"11111111-2222-4333-8444-555555555555\" bytes=\"4\">\ndata\n</remotecoder_pasted_text_v2>"});
-        assert!(matches_displayed_title(&header, "Read [Pasted text]"));
-        assert!(matches_displayed_title(
-            &json!({"name":null,"preview":"First line and more"}),
-            "First line…"
-        ));
-        assert!(!matches_displayed_title(
-            &json!({"name":"Original","preview":"First line"}),
-            "First line"
-        ));
     }
 
     #[tokio::test]
@@ -1044,36 +463,6 @@ mod tests {
                 .get("thread")
                 .is_none_or(|mark| !mark.manual_name)
         );
-    }
-
-    #[tokio::test]
-    async fn regeneration_cancels_the_older_pending_name() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        let pin = |name: &str| Change::Pin {
-            thread_id: "thread".into(),
-            name: Some(name.into()),
-        };
-        gateway.marks.update(vec![pin("Old")], 1).await.unwrap();
-        gateway
-            .marks
-            .record_manual_name("thread".into(), 1)
-            .await
-            .unwrap();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let admission = tokio::spawn({
-            let gateway = gateway.clone();
-            async move { gateway.prepare_regenerate("thread").await }
-        });
-        answer(
-            &gateway,
-            &mut control,
-            json!({"result":{"thread":{"id":"thread","name":"Old","ephemeral":false}}}),
-        )
-        .await;
-        let _candidate = admission.await.unwrap().unwrap();
-        assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
-        assert!(gateway.marks.pending_renames(2).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1127,168 +516,6 @@ mod tests {
                 !successful
             );
         }
-    }
-
-    #[tokio::test]
-    async fn a_named_pin_after_manual_admission_is_not_canceled_by_the_queued_rename() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        let pin = |name: &str| Change::Pin {
-            thread_id: "thread".into(),
-            name: Some(name.into()),
-        };
-        gateway.marks.update(vec![pin("Old")], 1).await.unwrap();
-        let state = gateway.renames.state("thread").unwrap();
-        let guard = state.serial.lock().await;
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let manual = tokio::spawn({
-            let gateway = gateway.clone();
-            async move {
-                gateway
-                    .rename_thread(&json!({"threadId":"thread","name":"Manual"}))
-                    .await
-            }
-        });
-        while !gateway.marks.pending_renames(2).await.unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-        gateway.marks.update(vec![pin("New")], 3).await.unwrap();
-        drop(guard);
-        let write = next_request(&mut control).await;
-        assert_eq!(write["params"]["name"], "Manual");
-        reply(&gateway, &write, json!({"result":{}})).await;
-        manual.await.unwrap().unwrap();
-        assert_eq!(
-            gateway.marks.pending_renames(4).await.unwrap()["thread"].name,
-            "New"
-        );
-    }
-
-    #[tokio::test]
-    async fn confirmed_missing_codex_thread_drops_only_its_matching_pending_name() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        gateway
-            .marks
-            .update(
-                vec![Change::Pin {
-                    thread_id: "missing".into(),
-                    name: Some("Old".into()),
-                }],
-                1,
-            )
-            .await
-            .unwrap();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let draining = tokio::spawn({
-            let gateway = gateway.clone();
-            async move {
-                {
-                    let pending =
-                        gateway.marks.pending_renames(1).await.unwrap()["missing"].clone();
-                    gateway.drain_pending_rename("missing", &pending).await
-                }
-            }
-        });
-        answer(
-            &gateway,
-            &mut control,
-            json!({"error":{"code":-32600,"message":"thread not loaded: missing"}}),
-        )
-        .await;
-        draining.await.unwrap().unwrap();
-        assert!(gateway.marks.pending_renames(2).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_newer_named_pin_fences_an_in_flight_carry_over() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        gateway
-            .marks
-            .update(
-                vec![Change::Pin {
-                    thread_id: "thread".into(),
-                    name: Some("Old".into()),
-                }],
-                1,
-            )
-            .await
-            .unwrap();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let draining = tokio::spawn({
-            let gateway = gateway.clone();
-            async move {
-                {
-                    let pending = gateway.marks.pending_renames(1).await.unwrap()["thread"].clone();
-                    gateway.drain_pending_rename("thread", &pending).await
-                }
-            }
-        });
-        let read = next_request(&mut control).await;
-        assert_eq!(read["method"], "thread/read");
-        gateway
-            .marks
-            .update(
-                vec![Change::Pin {
-                    thread_id: "thread".into(),
-                    name: Some("New".into()),
-                }],
-                2,
-            )
-            .await
-            .unwrap();
-        reply(
-            &gateway,
-            &read,
-            json!({"result":{"thread":{"name":"Current","preview":"Preview"}}}),
-        )
-        .await;
-        draining.await.unwrap().unwrap();
-        assert!(control.requests.try_recv().is_err());
-        assert_eq!(
-            gateway.marks.pending_renames(3).await.unwrap()["thread"].name,
-            "New"
-        );
-    }
-
-    #[tokio::test]
-    async fn carry_over_skips_the_shown_preview_without_creating_a_manual_name() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        let shown = "a".repeat(250);
-        let preview = format!("{shown}👨‍👩‍👧‍👦after");
-        gateway
-            .marks
-            .update(
-                vec![Change::Pin {
-                    thread_id: "thread".into(),
-                    name: Some(shown.clone()),
-                }],
-                1,
-            )
-            .await
-            .unwrap();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let draining = tokio::spawn({
-            let gateway = gateway.clone();
-            async move {
-                {
-                    let pending = gateway.marks.pending_renames(1).await.unwrap()["thread"].clone();
-                    gateway.drain_pending_rename("thread", &pending).await
-                }
-            }
-        });
-        answer(
-            &gateway,
-            &mut control,
-            json!({"result":{"thread":{"name":null,"preview":preview}}}),
-        )
-        .await;
-        draining.await.unwrap().unwrap();
-        assert!(control.requests.try_recv().is_err());
-        assert!(gateway.marks.pending_renames(2).await.unwrap().is_empty());
-        assert!(!gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
     }
 
     #[tokio::test(start_paused = true)]

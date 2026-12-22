@@ -699,7 +699,6 @@ async fn pins_do_not_exclude_titles_and_manual_names_do_not_exclude_done_review(
         .update(
             vec![Change::Pin {
                 thread_id: thread.into(),
-                name: None,
             }],
             1,
         )
@@ -752,13 +751,12 @@ async fn pins_do_not_exclude_titles_and_manual_names_do_not_exclude_done_review(
 }
 
 #[tokio::test]
-async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchanged() {
+async fn codex_rename_applies_only_when_title_turn_and_activity_are_unchanged() {
     for change in [
         "none",
         "title",
         "turn",
         "active",
-        "pin",
         "tool",
         "repair",
         "repairEcho",
@@ -834,20 +832,6 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                             "repairGoal" if attempts == 2 => {
                                 state["latest"]["items"][0] =
                                     user("Stop repairing and inspect a different disk");
-                            }
-                            "pin" => {
-                                control_gateway
-                                    .marks
-                                    .update(
-                                        vec![Change::Pin {
-                                            thread_id: "11111111-2222-4333-8444-555555555555"
-                                                .into(),
-                                            name: Some("My pinned name".into()),
-                                        }],
-                                        1,
-                                    )
-                                    .await
-                                    .unwrap();
                             }
                             _ => {}
                         }
@@ -1320,7 +1304,6 @@ async fn done_verdicts_survive_read_marks_and_unrelated_activity_but_respect_uns
                         }),
                         "pin" => Some(Change::Pin {
                             thread_id,
-                            name: Some("Keep".into()),
                         }),
                         "purpose" => Some(Change::SetPurpose {
                             thread_id,
@@ -1420,7 +1403,6 @@ async fn early_title_names_only_an_untitled_running_first_turn() {
                 .update(
                     vec![Change::Pin {
                         thread_id: "11111111-2222-4333-8444-555555555555".into(),
-                        name: None,
                     }],
                     1,
                 )

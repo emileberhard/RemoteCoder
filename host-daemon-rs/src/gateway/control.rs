@@ -318,12 +318,6 @@ impl Gateway {
                                     gateway.bootstrap_app_server_active_turns().await;
                                     Ok(())
                                 });
-                                let gateway = Arc::clone(&self);
-                                generation.spawn("native unarchive drain", async move {
-                                    gateway.drain_pending_native_unarchives().await;
-                                    Ok(())
-                                });
-                                self.wake_pending_renames();
                             }
                             Ok(Err(error)) => {
                                 warn!(%error, "Codex restart recovery failed");

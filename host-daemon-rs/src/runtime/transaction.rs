@@ -6,7 +6,6 @@ use crate::config::HostPaths;
 use crate::providers::codex::daemon::CodexAppServer;
 use crate::runtime::bootstrap::{RuntimeLease, disable_remote_control, ensure_normal_daemon};
 use crate::runtime::desktop::{reconcile_desktop, stop_desktop};
-use crate::runtime::install::claude_state::ClaudeStateBackup;
 use crate::runtime::install::package::{RuntimePaths, restore_previous_runtime};
 use crate::runtime::install::{
     recover_through_temporary_gateway, wait_for_temporary_recovery_exit,
@@ -56,7 +55,6 @@ impl<'a> RecoveryTransaction<'a> {
         ensure!(
             journal.generation_id == generation_id
                 && journal.phase == RecoveryPhase::Completed
-                && journal.account.is_none()
                 && journal.runtime_swap.is_none(),
             "failed recovery retry requires the exact completed default generation without a pending runtime swap"
         );
@@ -135,8 +133,7 @@ impl<'a> RecoveryTransaction<'a> {
                     && current.phase == RecoveryPhase::Completed
                     && current.capability == original.capability
                     && current.package_identity == original.package_identity
-                    && current.runtime_swap == original.runtime_swap
-                    && current.account == original.account =>
+                    && current.runtime_swap == original.runtime_swap =>
             {
                 if let Err(cancellation) = self.app_server.run_lifecycle("cancel-restart").await {
                     return Err(error).context(format!(
@@ -231,78 +228,6 @@ impl<'a> RecoveryTransaction<'a> {
     }
 
     pub(super) async fn rollback(&self, env_file: Option<&Path>) -> Result<()> {
-        self.restore_codex_state_before_recovery().await?;
-        self.rollback_runtime(env_file).await?;
-        self.restore_claude_state().await
-    }
-
-    async fn restore_codex_state_before_recovery(&self) -> Result<()> {
-        let backup = ClaudeStateBackup::for_host()?;
-        if !backup.has_codex_files()? {
-            return Ok(());
-        }
-        if crate::accounts::codex_migration::is_committed(HostPaths::from_env()?.home())? {
-            return backup.restore();
-        }
-        unload_gateway_launchagent().await?;
-        super::control_owner::wait_for_control_owner_exit(
-            self.store,
-            super::install::RECOVERY_GATEWAY_EXIT_TIMEOUT,
-        )
-        .await?;
-        if self.app_server.recorded_daemon_is_live().await? {
-            if let Some(journal) = self.store.load()?
-                && journal.phase != RecoveryPhase::Completed
-            {
-                self.app_server.run_lifecycle("prepare-restart").await?;
-                self.store.update(&journal.generation_id, |current| {
-                    for task in &mut current.tasks {
-                        if matches!(
-                            task.status,
-                            RecoveryTaskStatus::Running
-                                | RecoveryTaskStatus::Retryable
-                                | RecoveryTaskStatus::Suspended
-                        ) {
-                            task.status = RecoveryTaskStatus::Captured;
-                        }
-                    }
-                    current.phase = RecoveryPhase::Captured;
-                    Ok(())
-                })?;
-                let mut rpc = RpcClient::connect(self.app_server).await?;
-                super::accounts::finish_account_capture(
-                    &mut rpc,
-                    self.store,
-                    &journal.generation_id,
-                )
-                .await?;
-                drop(rpc);
-                self.app_server.stop().await?;
-                self.store
-                    .set_phase(&journal.generation_id, RecoveryPhase::DaemonStopped)?;
-            } else {
-                self.restart_transaction(RuntimeDestination::Stopped)
-                    .await?;
-            }
-        }
-        backup.restore()
-    }
-
-    async fn restore_claude_state(&self) -> Result<()> {
-        let backup = ClaudeStateBackup::for_host()?;
-        if !backup.is_pending()? {
-            return Ok(());
-        }
-        unload_gateway_launchagent().await?;
-        super::control_owner::wait_for_control_owner_exit(
-            self.store,
-            super::install::RECOVERY_GATEWAY_EXIT_TIMEOUT,
-        )
-        .await?;
-        backup.restore()
-    }
-
-    async fn rollback_runtime(&self, env_file: Option<&Path>) -> Result<()> {
         let Some(previous) = self.store.load()? else {
             return Ok(());
         };
@@ -375,12 +300,6 @@ impl<'a> RecoveryTransaction<'a> {
     }
 
     pub(super) async fn rollback_unactivated(&self, env_file: Option<&Path>) -> Result<()> {
-        self.restore_codex_state_before_recovery().await?;
-        self.rollback_unactivated_runtime(env_file).await?;
-        self.restore_claude_state().await
-    }
-
-    async fn rollback_unactivated_runtime(&self, env_file: Option<&Path>) -> Result<()> {
         let mut journal = completed_journal_if_absent(self.store)?;
         if journal.phase == RecoveryPhase::Completed {
             ensure_normal_daemon(self.app_server).await?;
@@ -556,21 +475,10 @@ impl<'a> RecoveryTransaction<'a> {
     pub(super) async fn complete_recovery_inner(&self, generation_id: &str) -> Result<()> {
         // Only local daemon and turn recovery can keep admission fenced. Desktop
         // and the external relay have their own retry owners.
-        let account_recovery = self
-            .store
-            .load()?
-            .context("restart recovery journal disappeared")?
-            .account
-            .is_some();
-        if account_recovery {
-            self.app_server.verify_package_provenance().await?;
-        }
         self.complete_native_finalization(generation_id).await?;
-        if !account_recovery {
-            disable_remote_control(self.app_server).await;
-            if let Err(error) = reconcile_desktop(self.app_server, "recovery-complete").await {
-                warn!(%error, "ChatGPT shared-daemon reconciliation was deferred");
-            }
+        disable_remote_control(self.app_server).await;
+        if let Err(error) = reconcile_desktop(self.app_server, "recovery-complete").await {
+            warn!(%error, "ChatGPT shared-daemon reconciliation was deferred");
         }
         Ok(())
     }
@@ -662,17 +570,10 @@ impl<'a> RecoveryTransaction<'a> {
                 "native exact recovery may still be running; default daemon remains fenced",
             );
         }
-        let is_account = match loaded {
-            Ok(Some(journal)) => journal.account.is_some(),
-            Ok(None) => false,
-            Err(lookup_error) => {
-                cleanup_errors.push(format!("reading recovery journal failed: {lookup_error:#}"));
-                false
-            }
-        };
-        if !is_account
-            && let Err(cleanup_error) = stop_desktop(self.app_server, "recovery-failed").await
-        {
+        if let Err(lookup_error) = loaded {
+            cleanup_errors.push(format!("reading recovery journal failed: {lookup_error:#}"));
+        }
+        if let Err(cleanup_error) = stop_desktop(self.app_server, "recovery-failed").await {
             cleanup_errors.push(format!("stopping ChatGPT failed: {cleanup_error:#}"));
         }
         let daemon_stopped = match self.app_server.stop().await {
@@ -857,20 +758,7 @@ pub(super) fn mark_recovery_failed_closed(
                 task.status = RecoveryTaskStatus::Suspended;
             }
         }
-        journal.phase = if journal.account.is_some()
-            && journal.package_identity.is_some()
-            && matches!(
-                journal.phase,
-                RecoveryPhase::RuntimeInstalled
-                    | RecoveryPhase::DaemonStarted
-                    | RecoveryPhase::Recovering
-                    | RecoveryPhase::Recovered
-                    | RecoveryPhase::Completed
-            ) {
-            RecoveryPhase::RuntimeInstalled
-        } else {
-            RecoveryPhase::DaemonStopped
-        };
+        journal.phase = RecoveryPhase::DaemonStopped;
     }
     journal.error = Some(format!("recovery failed closed: {error}"));
 }

@@ -58,7 +58,6 @@ pub(crate) struct LifecycleOutput {
 #[serde(rename_all = "camelCase")]
 struct PidRecord {
     pid: u32,
-    #[serde(alias = "linuxProcessIdentity")]
     process_identity: ProcessIdentity,
     executable_identity: Option<ExecutableIdentity>,
 }
@@ -87,7 +86,6 @@ pub(crate) struct CodexAppServer {
     codex_path: PathBuf,
     expected_version: String,
     child_env: HashMap<String, String>,
-    isolated_environment: bool,
     socket_path: PathBuf,
     pid_file: PathBuf,
     info: RwLock<Option<CodexAppServerInfo>>,
@@ -111,7 +109,6 @@ impl CodexAppServer {
             codex_path,
             expected_version: REQUIRED_CODEX_VERSION.to_owned(),
             child_env,
-            isolated_environment: false,
             socket_path: codex_home
                 .join("app-server-control")
                 .join("app-server-control.sock"),
@@ -138,15 +135,6 @@ impl CodexAppServer {
         let identity = crate::runtime::identity::PackageIdentity::read(&codex_path)?;
         let mut server = Self::new(codex_path, child_env);
         server.expected_version = identity.version;
-        Ok(server)
-    }
-
-    pub(crate) fn isolated_for_runtime(
-        codex_path: PathBuf,
-        child_env: HashMap<String, String>,
-    ) -> Result<Self> {
-        let mut server = Self::for_runtime(codex_path, child_env)?;
-        server.isolated_environment = true;
         Ok(server)
     }
 
@@ -405,17 +393,6 @@ impl CodexAppServer {
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true);
-        if self.isolated_environment {
-            command.env_clear();
-            command.args([
-                "-c",
-                "forced_login_method=\"chatgpt\"",
-                "-c",
-                "cli_auth_credentials_store=\"file\"",
-                "-c",
-                "model_provider=\"openai\"",
-            ]);
-        }
         for (key, value) in &self.child_env {
             command.env(key, value);
         }

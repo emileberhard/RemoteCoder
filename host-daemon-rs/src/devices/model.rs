@@ -7,8 +7,7 @@ use crate::ids::{format_uuid, is_session_uuid, parse_uuid};
 use crate::push::PushEnvironment;
 
 pub(super) const MAX_DEVICES: usize = 32;
-const STORE_VERSION: u8 = 1;
-const FLEET_STORE_VERSION: u8 = 2;
+const STORE_VERSION: u8 = 2;
 const MIN_TOKEN_CHARS: usize = 32;
 const MAX_TOKEN_CHARS: usize = 256;
 const MAX_AUTHORIZATION_BYTES: usize = 512;
@@ -17,15 +16,13 @@ const MAX_EVENT_BASE_URL_BYTES: usize = 2048;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenKind {
     Alert,
-    LiveActivity,
     FleetActivity,
     Location,
     Voip,
 }
 
-const TOKEN_KINDS: [TokenKind; 5] = [
+const TOKEN_KINDS: [TokenKind; 4] = [
     TokenKind::Alert,
-    TokenKind::LiveActivity,
     TokenKind::FleetActivity,
     TokenKind::Location,
     TokenKind::Voip,
@@ -35,7 +32,6 @@ impl TokenKind {
     fn name(self) -> &'static str {
         match self {
             Self::Alert => "alert",
-            Self::LiveActivity => "liveActivity",
             Self::FleetActivity => "fleetActivity",
             Self::Location => "location",
             Self::Voip => "voip",
@@ -169,8 +165,6 @@ pub(crate) struct DeviceTokens {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) alert: Option<Token>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) live_activity: Option<Token>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) fleet_activity: Option<FleetActivityRegistration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) voip: Option<Token>,
@@ -182,7 +176,6 @@ impl DeviceTokens {
     pub(super) fn get(&self, kind: TokenKind) -> Option<&Token> {
         match kind {
             TokenKind::Alert => self.alert.as_ref(),
-            TokenKind::LiveActivity => self.live_activity.as_ref(),
             TokenKind::FleetActivity => self.fleet_activity.as_ref().map(|fleet| &fleet.token),
             TokenKind::Voip => self.voip.as_ref(),
             TokenKind::Location => self.location.as_ref().map(|location| &location.token),
@@ -192,7 +185,6 @@ impl DeviceTokens {
     pub(super) fn clear(&mut self, kind: TokenKind) {
         match kind {
             TokenKind::Alert => self.alert = None,
-            TokenKind::LiveActivity => self.live_activity = None,
             TokenKind::FleetActivity => self.fleet_activity = None,
             TokenKind::Voip => self.voip = None,
             TokenKind::Location => self.location = None,
@@ -296,9 +288,7 @@ impl Default for DeviceStore {
 impl DeviceStore {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == self.required_version()
-                || (self.version == FLEET_STORE_VERSION
-                    && self.required_version() == STORE_VERSION),
+            self.version == STORE_VERSION,
             "unsupported device registry version"
         );
         for entry in &self.devices {
@@ -374,20 +364,6 @@ impl DeviceStore {
             None => self.devices.push(entry),
         }
         Ok(())
-    }
-
-    pub(super) fn required_version(&self) -> u8 {
-        if self.holders(TokenKind::FleetActivity).next().is_some() {
-            FLEET_STORE_VERSION
-        } else {
-            STORE_VERSION
-        }
-    }
-
-    pub(super) fn versioned(&self) -> Self {
-        let mut store = self.clone();
-        store.version = store.version.max(self.required_version());
-        store
     }
 
     pub(super) fn remove(&mut self, device_id: &str) -> bool {

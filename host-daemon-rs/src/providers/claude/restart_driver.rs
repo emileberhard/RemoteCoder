@@ -9,9 +9,7 @@ use tokio::sync::{Mutex, watch};
 use tracing::{error, info, warn};
 
 use super::conversation_index::TurnRecovery;
-use super::restart::{
-    self, Cause, Item, ItemStatus, MAX_DISPATCH_ATTEMPTS, RecoveryAccount, Store,
-};
+use super::restart::{self, Item, ItemStatus, MAX_DISPATCH_ATTEMPTS, Store};
 use super::{ClaudeSupervisor, ResumeDelivery};
 use crate::gateway::admission::{ConversationAdmission, ConversationBusy};
 use crate::observability::journal::Journal;
@@ -223,22 +221,14 @@ impl ClaudeRestartDriver {
                 return;
             }
         };
-        let refusal = match (&agent, journal.account.is_none()) {
-            (None, _) => Some("Claude is not enabled in the restarted gateway".to_owned()),
-            (_, false) => Some(format!(
-                "the task was recorded for {} but this gateway serves the host-default profile",
-                describe_account(journal.account.as_ref())
-            )),
-            _ => None,
-        };
         let pending = journal
             .items
             .iter()
             .filter(|item| item.status.is_pending())
             .cloned()
             .collect::<Vec<_>>();
-        match (agent, refusal) {
-            (Some(agent), None) => {
+        match agent {
+            Some(agent) => {
                 wait_until_listening(listening).await;
                 let agent = &agent;
                 let generation_id = journal.generation_id.as_str();
@@ -255,14 +245,13 @@ impl ClaudeRestartDriver {
                 }))
                 .await;
             }
-            (agent, refusal) => {
-                let refusal = refusal.unwrap_or_default();
+            None => {
                 for item in pending {
                     self.fail_item(
-                        agent.as_deref(),
+                        None,
                         &journal.generation_id,
                         &item,
-                        refusal.clone(),
+                        "Claude is not enabled in the restarted gateway".to_owned(),
                     )
                     .await;
                 }
@@ -502,14 +491,10 @@ impl ClaudeRestartDriver {
                 "error": message,
             }),
         );
-        let event = match item.cause {
-            Cause::Restart => "The gateway restarted",
-            Cause::Migration => "The Claude profiles were consolidated",
-        };
         self.restart_alert(
             &item.thread_id,
             &format!(
-                "{event} and could not resume the interrupted Claude task in {}: {message}",
+                "The gateway restarted and could not resume the interrupted Claude task in {}: {message}",
                 item.cwd
             ),
         )
@@ -521,7 +506,7 @@ fn persist_capture(store: &Store, captured: Vec<Item>) -> Result<restart::Journa
     let previous = store
         .load()
         .context("Claude restart journal cannot be read before capture")?;
-    let journal = restart::Journal::capture(None, captured, previous)?;
+    let journal = restart::Journal::capture(captured, previous)?;
     if !journal.items.is_empty() {
         store.write(&journal)?;
     }
@@ -532,7 +517,6 @@ fn capture_record(journal: &restart::Journal) -> serde_json::Value {
     json!({
         "provider": "claude",
         "generationId": journal.generation_id,
-        "account": journal.account,
         "itemCount": journal.items.len(),
         "items": journal.items.iter().map(|item| json!({
             "threadId": item.thread_id,
@@ -547,13 +531,6 @@ fn capture_record(journal: &restart::Journal) -> serde_json::Value {
     })
 }
 
-fn describe_account(account: Option<&RecoveryAccount>) -> String {
-    match account {
-        Some(account) => format!("account {} (generation {})", account.id, account.generation),
-        None => "the default account".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -564,7 +541,7 @@ mod tests {
     fn journal_with(stub: &StubClaude, item: restart::Item) -> Store {
         let store = Store::beside(&stub.turn_state_path());
         store
-            .write(&restart::Journal::capture(None, vec![item], None).unwrap())
+            .write(&restart::Journal::capture(vec![item], None).unwrap())
             .unwrap();
         store
     }

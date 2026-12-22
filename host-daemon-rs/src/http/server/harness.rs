@@ -256,12 +256,6 @@ async fn claude_accounts_routes_require_authorization_without_codex_availability
         ),
         (
             "PUT",
-            "/conversation/provider",
-            r#"{"threadId":"12345678-1234-1234-1234-123456789abc","route":"openrouter"}"#,
-            "conversation_unavailable",
-        ),
-        (
-            "PUT",
             "/claude/accounts/preference",
             "{\"account\":null}",
             "router_unavailable",

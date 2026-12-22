@@ -121,16 +121,6 @@ impl LiveActivityContent {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LiveActivitySnapshot {
-    pub epoch: String,
-    pub revision: u64,
-    pub content: LiveActivityContent,
-    pub relevance_score: u8,
-    pub updated_at_unix_seconds: f64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FleetContent {
@@ -320,7 +310,6 @@ pub(super) struct Publication {
     cached: Option<CacheDocument>,
     pub(super) delivered: BTreeMap<String, Value>,
     last_timestamp: i64,
-    revision: u64,
 }
 
 pub(super) fn load(path: Option<PathBuf>) -> (Sources, Publication) {
@@ -360,7 +349,6 @@ pub(super) fn load(path: Option<PathBuf>) -> (Sources, Publication) {
         cached,
         delivered: BTreeMap::new(),
         last_timestamp: 0,
-        revision: 0,
     };
     (sources, publication)
 }
@@ -368,10 +356,6 @@ pub(super) fn load(path: Option<PathBuf>) -> (Sources, Publication) {
 impl Sources {
     pub(super) fn is_restoring(&self) -> bool {
         self.local_state == LocalState::Restored
-    }
-
-    pub(super) fn local_content(&self) -> Option<&LiveActivityContent> {
-        self.current_local().map(|local| &local.content)
     }
 
     pub(super) fn local_superseded(&self) -> bool {
@@ -625,11 +609,6 @@ impl Publication {
     pub(super) fn next_timestamp(&mut self, now: i64) -> i64 {
         self.last_timestamp = now.max(self.last_timestamp + 1);
         self.last_timestamp
-    }
-
-    pub(super) fn next_revision(&mut self) -> u64 {
-        self.revision += 1;
-        self.revision
     }
 
     pub(super) async fn persist(&mut self, document: CacheDocument) {

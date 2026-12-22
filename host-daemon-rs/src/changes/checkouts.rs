@@ -15,15 +15,13 @@ pub(crate) enum Evidence {
     WorkingFolder,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Checkout {
     pub root: String,
     pub evidence: BTreeSet<Evidence>,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Discovery {
     pub worked_in: Vec<Checkout>,
     pub in_folder: Vec<String>,
@@ -329,29 +327,6 @@ mod tests {
             inside.worked_in[0].evidence,
             BTreeSet::from([Evidence::WorkingFolder])
         );
-    }
-
-    #[test]
-    fn discovery_serializes_like_the_shared_fixture() {
-        let discovery = Discovery {
-            worked_in: vec![
-                Checkout {
-                    root: "/Users/agent/stretch/care.ai.worktrees/codeact".into(),
-                    evidence: BTreeSet::from([Evidence::Command, Evidence::Edited]),
-                },
-                Checkout {
-                    root: "/Users/agent/stretch/care.ai".into(),
-                    evidence: BTreeSet::from([Evidence::Command]),
-                },
-            ],
-            in_folder: vec!["/Users/agent/stretch/kartan".into()],
-            complete: true,
-        };
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../protocol-fixtures/changes/checkouts.json"
-        ))
-        .unwrap();
-        assert_eq!(serde_json::to_value(discovery).unwrap(), fixture);
     }
 
     #[test]

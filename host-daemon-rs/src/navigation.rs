@@ -1,5 +1,4 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,10 +15,9 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, Notify};
 use x25519_dalek::{PublicKey, StaticSecret};
 
-use crate::devices::{NavigationStartInputs, Token};
 use crate::ids::random_identifier;
 use crate::observability::journal::Journal;
-use crate::push::{PushEnvironment, PushService};
+use crate::push::PushService;
 use crate::time::unix_seconds;
 
 const SCHEMA_VERSION: u8 = 1;
@@ -93,48 +91,6 @@ pub(crate) struct NavigationProfile {
     pub avoid_highways: bool,
     #[serde(default)]
     pub avoid_tolls: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RegisterNavigationDeviceParams {
-    pub location_push_token: String,
-    pub push_environment: PushEnvironment,
-    pub event_base_url: String,
-    pub setup_ready: bool,
-    pub authorization: String,
-    pub full_accuracy: bool,
-    pub google_terms_accepted: bool,
-}
-
-impl RegisterNavigationDeviceParams {
-    fn validate(&self) -> Result<()> {
-        Token::try_from(self.location_push_token.clone())?;
-        self.start_inputs().validate()
-    }
-
-    fn start_inputs(&self) -> NavigationStartInputs {
-        NavigationStartInputs {
-            event_base_url: self.event_base_url.clone(),
-            setup_ready: self.setup_ready,
-            authorization: self.authorization.clone(),
-            full_accuracy: self.full_accuracy,
-            google_terms_accepted: self.google_terms_accepted,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct NavigationDeviceRegistration {
-    location_push_token: String,
-    push_environment: PushEnvironment,
-    event_base_url: String,
-    setup_ready: bool,
-    authorization: String,
-    full_accuracy: bool,
-    google_terms_accepted: bool,
-    registered_at_unix_seconds: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -301,69 +257,18 @@ impl NavigationSessions {
 pub(crate) struct NavigationManager {
     apns: Arc<PushService>,
     journal: Journal,
-    device_path: Option<PathBuf>,
     sessions: Mutex<NavigationSessions>,
     changed: Notify,
 }
 
 impl NavigationManager {
-    pub fn new(apns: Arc<PushService>, journal: Journal, device_path: Option<PathBuf>) -> Self {
+    pub fn new(apns: Arc<PushService>, journal: Journal) -> Self {
         Self {
             apns,
             journal,
-            device_path,
             sessions: Mutex::new(NavigationSessions::default()),
             changed: Notify::new(),
         }
-    }
-
-    pub(crate) async fn register_device(
-        &self,
-        params: RegisterNavigationDeviceParams,
-    ) -> Result<Value> {
-        params.validate()?;
-        let registration = NavigationDeviceRegistration {
-            location_push_token: params.location_push_token.trim().to_ascii_lowercase(),
-            push_environment: params.push_environment,
-            event_base_url: params.start_inputs().normalized_event_base_url()?,
-            setup_ready: params.setup_ready,
-            authorization: params.authorization,
-            full_accuracy: params.full_accuracy,
-            google_terms_accepted: params.google_terms_accepted,
-            registered_at_unix_seconds: unix_seconds(),
-        };
-        self.persist_device(&registration).await?;
-        self.journal.push(
-            "navigation",
-            json!({
-                "event": "deviceRegistered",
-                "environment": registration.push_environment.as_str(),
-                "setupReady": registration.setup_ready,
-                "authorization": registration.authorization,
-                "fullAccuracy": registration.full_accuracy,
-                "googleTermsAccepted": registration.google_terms_accepted,
-            }),
-        );
-        Ok(json!({
-            "registered": true,
-            "setupReady": registration.setup_ready,
-            "registeredAtUnixSeconds": registration.registered_at_unix_seconds,
-        }))
-    }
-
-    async fn persist_device(&self, registration: &NavigationDeviceRegistration) -> Result<()> {
-        let Some(path) = self.device_path.as_ref() else {
-            return Ok(());
-        };
-        let parent = path
-            .parent()
-            .context("navigation device path has no parent")?;
-        tokio::fs::create_dir_all(parent).await?;
-        let bytes = serde_json::to_vec_pretty(registration)?;
-        let temporary = path.with_extension("json.tmp");
-        tokio::fs::write(&temporary, bytes).await?;
-        tokio::fs::rename(&temporary, path).await?;
-        Ok(())
     }
 
     pub(crate) async fn start(

@@ -40,8 +40,6 @@ pub(super) const CONTROL: NotificationOrigin = NotificationOrigin::Control { ope
 
 pub(super) fn test_client(id: u64, tx: mpsc::Sender<ClientCommand>) -> ClientTx {
     ClientTx {
-        antigravity: false,
-        antigravity_routes: false,
         grant: crate::auth::installation_credentials::Grant::Operator,
         content_subscriptions: Arc::default(),
         query_response: None,
@@ -112,8 +110,6 @@ pub(super) async fn serve_clients(gateway: &Arc<Gateway>) -> (String, tokio::tas
                         socket,
                         tokio_util::sync::CancellationToken::new(),
                         crate::auth::installation_credentials::Grant::Operator,
-                        false,
-                        false,
                     )
                 })
             }
@@ -268,7 +264,7 @@ async fn active_turn_inventory_unions_gateway_and_app_server_sources() {
         panic!("missing active-turn response");
     };
     let response: Value = serde_json::from_str(&payload).expect("active-turn JSON");
-    assert_eq!(response["result"]["appServerInventoryAvailable"], true);
+    assert_eq!(response["result"]["coverage"]["codex"], true);
     let active = response["result"]["activeTurns"]
         .as_array()
         .expect("active turns");
@@ -939,51 +935,6 @@ async fn replay_history_pairs_each_origins_copy_and_keeps_repeated_states() {
 }
 
 #[tokio::test]
-async fn full_marks_reads_advertise_retirement_support_but_deltas_do_not() {
-    let directory = tempfile::tempdir().unwrap();
-    let gateway = crate::test_support::TestGateway::with_codex(
-        Arc::new(CodexAppServer::new(
-            PathBuf::from("/bin/true"),
-            HashMap::new(),
-        )),
-        Some(directory.path().join("turn-state.json")),
-    );
-    for (method, params) in [
-        ("conversation/marks/read", json!({})),
-        (
-            "conversation/marks/update",
-            json!({"changes":[{"op":"markUnread","threadId":"thread"}]}),
-        ),
-    ] {
-        let object = request(method, params);
-        let target = match DispatchPlan::parse(&Value::Object(object.clone()).to_string()) {
-            DispatchPlan::Request(request) => request.owned.unwrap().target,
-            _ => panic!("marks request is not gateway-owned"),
-        };
-        let (tx, mut rx) = mpsc::channel(1);
-        gateway
-            .handle_owned_rpc(1, &test_client(1, tx), method, target, &object)
-            .await
-            .unwrap();
-        let Some(ClientCommand::Text(text)) = rx.recv().await else {
-            panic!("expected a marks reply");
-        };
-        let response: Value = serde_json::from_str(&text).unwrap();
-        assert!(response.get("error").is_none(), "{response}");
-        if method == "conversation/marks/read" {
-            assert_eq!(response["result"]["supportsRetiredScopeRead"], true);
-        } else {
-            assert!(response["result"]["delta"].is_object());
-            assert!(
-                response["result"]["delta"]
-                    .get("supportsRetiredScopeRead")
-                    .is_none()
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn native_archive_notifications_keep_marks_and_deletion_clears_them() {
     let directory = tempfile::tempdir().unwrap();
     let gateway = crate::test_support::TestGateway::with_codex(
@@ -1016,70 +967,6 @@ async fn native_archive_notifications_keep_marks_and_deletion_clears_them() {
         .record_agent_notification(&frame("thread/deleted", thread), CONTROL)
         .await;
     assert!(gateway.marks.read(20).await.unwrap().threads.is_empty());
-}
-
-#[tokio::test]
-async fn the_native_unarchive_drain_keeps_only_ids_codex_failed_to_restore() {
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::write(
-        directory.path().join("conversation-marks.json"),
-        json!({
-            "schemaVersion": 1,
-            "revision": 4,
-            "readBaseline": 0,
-            "threads": {
-                "codex-restored": {"revision": 1, "archivedAt": 10},
-                "codex-gone": {"revision": 2, "archivedAt": 20},
-                "codex-failing": {"revision": 3, "archivedAt": 30},
-                "claude_settled": {"revision": 4, "archivedAt": 40}
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let gateway = crate::test_support::TestGateway::with_codex(
-        Arc::new(CodexAppServer::new(
-            PathBuf::from("/bin/true"),
-            HashMap::new(),
-        )),
-        Some(directory.path().join("turn-state.json")),
-    );
-    let mut requests = crate::test_support::FakeControl::attach(&gateway, 4)
-        .await
-        .requests;
-    let codex = async {
-        for _ in 0..3 {
-            let request: Value = serde_json::from_str(&requests.recv().await.unwrap()).unwrap();
-            assert_eq!(request["method"], "thread/unarchive");
-            let reply = match request["params"]["threadId"].as_str().unwrap() {
-                "codex-restored" => json!({
-                    "id": request["id"],
-                    "result": {"thread": {"id": "codex-restored"}}
-                }),
-                "codex-gone" => json!({
-                    "id": request["id"],
-                    "error": {
-                        "code": -32600,
-                        "message": "no archived rollout found for thread id codex-gone"
-                    }
-                }),
-                _ => json!({
-                    "id": request["id"],
-                    "error": {"code": -32603, "message": "failed to unarchive thread: disk full"}
-                }),
-            };
-            gateway
-                .handle_control_text(reply.to_string(), CONTROL)
-                .await;
-        }
-    };
-    tokio::join!(gateway.drain_pending_native_unarchives(), codex);
-
-    assert_eq!(
-        gateway.marks.pending_native_unarchives(50).await.unwrap(),
-        ["codex-failing"]
-    );
-    assert!(requests.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -3637,30 +3524,18 @@ async fn replay_reports_eviction_only_when_the_requested_window_lost_entries() {
             )
             .await;
     }
-    let (epoch, second_timestamp) = {
+    let epoch = {
         let mut core = gateway.core.lock().await;
         core.notification_history.age_for_test(
             0,
             crate::notifications::history::NOTIFICATION_HISTORY_TTL_SECONDS + 1.0,
         );
-        let second = core.notification_history.timestamp_for_test(1);
-        (core.notification_history.epoch().to_owned(), second)
+        core.notification_history.epoch().to_owned()
     };
-    let later_window = replay_result(
-        &gateway,
-        json!({"epoch":epoch,"threadId":"thread","sinceUnixSeconds":second_timestamp}),
-    )
-    .await;
-    assert_eq!(later_window["evictedBefore"], false);
-    assert_eq!(later_window["notifications"][0]["sequence"], 2);
-    let earlier_window = replay_result(
-        &gateway,
-        json!({"epoch":epoch,"threadId":"thread","sinceUnixSeconds":second_timestamp - 1.0}),
-    )
-    .await;
-    assert_eq!(earlier_window["evictedBefore"], true);
+    let lost = replay_result(&gateway, json!({"epoch":epoch,"threadId":"thread"})).await;
+    assert_eq!(lost["evictedBefore"], true);
+    assert_eq!(lost["notifications"][0]["sequence"], 2);
     let contiguous = replay_result(&gateway, json!({"epoch":epoch,"afterSequence":1})).await;
-    assert_eq!(contiguous["oldestSequence"], 2);
     assert_eq!(contiguous["evictedBefore"], false);
     assert_eq!(contiguous["gapBefore"], false);
 
@@ -4184,7 +4059,7 @@ async fn claude_list_cursor_continues_past_new_moved_and_deleted_conversations()
         assert_eq!(ids(&continued), ["00000002"], "{change}");
         assert!(continued["result"]["nextCursor"].is_null(), "{change}");
     }
-    let rejected = list(json!({"cursor":cursor,"searchTerm":"different"})).await;
+    let rejected = list(json!({"cursor":"claude-list-1:%%%"})).await;
     assert_eq!(rejected["error"]["code"], RpcCode::InvalidRequest.value());
     assert_eq!(rejected["error"]["data"]["kind"], "historyCursorInvalid");
 }

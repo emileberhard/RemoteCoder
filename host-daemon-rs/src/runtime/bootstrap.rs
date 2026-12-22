@@ -90,9 +90,6 @@ pub(crate) async fn finish_orphaned_recovery(
     if journal.phase != RecoveryPhase::Recovered || app_server.verify_ready().await.is_err() {
         return Ok(false);
     }
-    if journal.account.is_some() {
-        app_server.verify_package_provenance().await?;
-    }
     RecoveryTransaction::new(app_server, store)
         .complete_recovery(&journal.generation_id)
         .await?;
@@ -160,18 +157,6 @@ impl RecoveryTransaction<'_> {
             }
             RecoveryPhase::DaemonStopped | RecoveryPhase::RuntimeInstalled => {}
             RecoveryPhase::DaemonStarted | RecoveryPhase::Recovering | RecoveryPhase::Recovered => {
-                if journal.account.is_some()
-                    && let Some(identity) = &journal.package_identity
-                {
-                    identity
-                        .verify(self.app_server.executable_path())
-                        .with_context(|| {
-                            format!(
-                                "account recovery generation {} changed its bound target package",
-                                journal.generation_id
-                            )
-                        })?;
-                }
                 let readiness = self.app_server.verify_ready().await;
                 if readiness.is_ok() {
                     return Ok(());
@@ -195,12 +180,7 @@ impl RecoveryTransaction<'_> {
                             task.status = RecoveryTaskStatus::Suspended;
                         }
                     }
-                    journal.phase =
-                        if journal.account.is_some() && journal.package_identity.is_some() {
-                            RecoveryPhase::RuntimeInstalled
-                        } else {
-                            RecoveryPhase::DaemonStopped
-                        };
+                    journal.phase = RecoveryPhase::DaemonStopped;
                     Ok(())
                 })?;
             }
@@ -247,7 +227,7 @@ impl RecoveryTransaction<'_> {
         Ok(())
     }
 
-    pub(super) async fn finish_dead_source_capture(&self, journal: &RecoveryJournal) -> Result<()> {
+    async fn finish_dead_source_capture(&self, journal: &RecoveryJournal) -> Result<()> {
         if journal.tasks.iter().all(|task| {
             matches!(
                 task.status,
