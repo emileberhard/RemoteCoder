@@ -520,8 +520,7 @@ These hold across the app and the gateway. Each is detailed in the area files.
   once, and the replacement resumes each exact Codex turn in the host-default
   runtime, each Claude thread in the host-default profile and each Antigravity
   turn with a proven native session. Claude and Antigravity use a gateway-owned
-  continuation. Retiring a legacy enrollment transfers its exact interrupted work
-  into the default recovery journal before committing adoption. Nothing waits
+  continuation. Nothing waits
   for a turn to finish or substitutes a new thread or session. A turn whose
   identity cannot be proven remains interrupted with a reason.
 - **Provider credentials stay on the hosts.** Never log or commit the gateway bearer or any

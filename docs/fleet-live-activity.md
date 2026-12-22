@@ -38,7 +38,7 @@ Peer identity comes from the authenticated grant; payloads cannot select another
 host. A versioned capability gates the new report protocol.
 
 The existing push aggregation owner is adapted rather than wrapped in a second
-aggregator. Local-only snapshots remain available to older clients. Fleet merges
+aggregator. Fleet merges
 sum counts and select the latest three attention rows across the declared hosts.
 Sort ties use host and thread identity. Peer reports never contain fleet merges,
 so data cannot circulate and double count.
@@ -134,7 +134,7 @@ control characters are omitted from presentation and still counted, so the
 largest supported state stays well under the limit.
 
 Verify exact row links, device-specific host sets, certified-empty End, unavailable
-and restored sources, stale reports from older connections, token rotation, legacy clients and
+and restored sources, stale reports from older connections, token rotation and
 the single app activity. Run targeted native Swift and gateway tests, affected
 app/extension compilation, and an isolated multi-gateway smoke test through real
 RPC and broker boundaries before deploying. Inspect the widget on the test device.

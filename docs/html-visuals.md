@@ -38,7 +38,7 @@ references. On macOS it also downsizes large images and converts HEIC.
 Direct input is 2 MiB, file entry HTML 16 MiB and the entire source up to
 256 MiB and 2,048 files. Budget for the manifest within that byte limit.
 
-Standalone pages up to 2 MiB retain the HTML digest so installed readers keep working.
+Standalone pages up to 2 MiB use the HTML digest as their marker.
 Larger pages and multi-file markers hash the UTF-8 manifest. Its version, entry and sorted files map
 describe each relative path by SHA-256, byte length and MIME type. Blobs are
 shared across publications. The gateway commits a manifest after writing the
@@ -46,7 +46,7 @@ blobs. Under the store lock it retires oldest versions above 4 GiB or 65,536
 versions and sweeps unreferenced blobs. An open file survives unlink.
 
 Authenticated GET/HEAD /visuals/{digest}/manifest returns that document. For
-legacy HTML the gateway synthesizes a version-zero record with just index.html,
+a single page the gateway synthesizes a version-zero record with just index.html,
 whose digest is the original marker. /visuals/{digest}/files/{path} accepts
 only listed files and supports single byte ranges, including suffix requests.
 Full files are verified before caching. Native WebKit and the preview use a

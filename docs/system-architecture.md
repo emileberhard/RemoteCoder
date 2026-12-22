@@ -396,13 +396,12 @@ unavailable required watches block empty publication and End. Question-free
 sidecars do not certify the complete native history inventory. Known running and
 unread state continues independently. Claude restart recovery stays unavailable until its
 journal is readable and settled and resumed starts reach the turn ledger.
-The host-default scope must provide fresh state before host publication;
-startup discards retired scopes. Unreadable durable state or an unfinished
+The host must provide fresh state before publication. Unreadable durable state or an unfinished
 restoration cannot certify an empty host. A local report superseded by a newer
 snapshot keeps its rows but cannot certify empty or End until the newer report
 replaces it.
 The gateway publishes the same epoch- and revision-scoped attention snapshot
-through `daemon/liveActivity` and `daemon/liveActivity/changed` and APNs. Before
+through `daemon/liveActivity/fleet`, `daemon/liveActivity/fleet/changed` and APNs. Before
 inactivity the app retains that snapshot, so an attention-only activity starts
 with its actual rows; the gateway owns later updates and normal End,
 so an idle host may retire only its own activity (and host-less ones from
@@ -667,16 +666,9 @@ second provider owned by the gateway: it keeps Claude's resumable JSONL session
 as canonical state and projects output into the same RemoteCoder UI contract.
 All Claude sessions use the host-default profile. Native mode uses the user's
 unmodified Claude Code login; in explicitly configured router mode, llm-router
-owns subscriptions and failover. Startup consolidates retired
-provider profiles into their host defaults. `accounts::codex_migration` copies
-Codex rollouts, per-thread assets and rows across the pinned state, history,
-queue, goals and memories databases; its schema adapter fails closed on drift.
-Source homes remain cold copies. The registry is read-only migration input.
-`GET /accounts` lists the two defaults and their `retiredCodexAccountIds` and
-`retiredClaudeAccountIds`; either retired UUID redirects to the default gateway
-at any generation. No enrollment runtime or cross-runtime inventory remains.
-[Provider accounts](provider-accounts.md) owns configuration, migration, conflicts,
-rollback and redirect removal.
+owns subscriptions and failover. `GET /accounts` lists the two
+defaults. No enrollment runtime or cross-runtime inventory exists.
+[Provider accounts](provider-accounts.md) owns configuration.
 A Claude process lives while it has a turn, a background task or a pending
 scheduled wake. Once idle, it stays warm for up to ten minutes, and only the
 two most recently idle processes stay warm at once. A retired process resumes
@@ -837,8 +829,7 @@ records an unfinished runtime transition without an error, which covers the
 installer stopping the shared daemon before the cutover. The code lives in the
 private range because URLSession reports 1012 and 1013 as 1005 without a
 reason. The journal's `error` therefore records only failures; recovery retry
-progress goes to the gateway log. A retired-ID WebSocket that arrives while the
-gateway stops is accepted and closed with 4012 too. `GatewayClient` treats the
+progress goes to the gateway log. `GatewayClient` treats the
 first 4012 since its last connection as the start of a 120 s restart window
 (`Timeouts.restartWindow`) that ends at the next connection; later 4012s do not
 extend it, so a transition that never finishes stops reading as an update, and
@@ -2606,17 +2597,6 @@ history mode still rebuild their turn list from the rollout inside the
 app-server, so their resume and summary cost still grows with history; only
 the wire is bounded.
 
-Retiring legacy Codex profiles uses this same transaction to capture each exact
-active task tree, suspend leaves before parents and stop the verified source
-daemon through official commands. Adoption transfers captured work into the
-durable default recovery journal before registry removal commits. A tracked
-default restart provides the generation-bound startup grant when transferred
-work needs one; adoption never independently restarts the default runtime.
-Installer snapshots protect destinations until that commit. Once committed,
-adoption is forward-only: rollback restores the previous binary while keeping
-adopted native and gateway state and the default recovery journal. Old app
-windows addressed to an enrollment may fail against the previous binary.
-
 Every gateway SIGTERM interrupts instead of draining. When no prepared handoff
 exists and Codex work may be active, the gateway runs the same stopped
 transaction in-process. The host gateway persists its active Claude runtimes
@@ -3351,18 +3331,11 @@ every device. `conversation/marks/read` returns the whole document;
 delta, which the gateway also broadcasts as `conversation/marks/changed`. Both
 carry `schemaVersion`; a missing value means 1. The
 document's read baseline is set when it is first created, so existing history
-starts read. Schema 6 adds `muted` and imports v5, v4, v3 or v2 on first load, or v1 through the
-settlement conversion, leaving every older file untouched for rollback. Rows
+starts read. Rows
 offer Mute and Unmute from schema 6, and a muted row shows a bell with a slash;
 pending mute changes are dropped when a gateway reports an older schema. A
 muted conversation gets no turn-completion alerts, while Codex questions,
-`notify_user` and failure alerts still arrive (`host-daemon-rs/AGENTS.md`, *Push notifications*). A legacy
-pin name becomes a pin and a pending rename; the control-owned drain skips a
-name equal to the thread's current name, or for an untitled thread a name found
-in its raw preview or existing prompt summary after trimming whitespace and a trailing ellipsis. It retains
-other failures for retry. Manual rename,
-regeneration and forgetting a thread cancel its pending carry-over. A schema 5
-pin is a flag; the provider thread's name, then preview, supplies its title.
+`notify_user` and failure alerts still arrive (`host-daemon-rs/AGENTS.md`, *Push notifications*). A pin is a flag; the provider thread's name, then preview, supplies its title.
 Clients retain the old named-pin behavior against gateways below schema 5.
 The app offers changes views only from schema 4 and drops
 pending view changes when a gateway reports an older schema. `doneThrough` is gateway-written and is not an update operation.

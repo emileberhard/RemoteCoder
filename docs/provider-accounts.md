@@ -61,9 +61,7 @@ default runtime for both providers. Changing a model keeps the draft, its
 attachments and its host. The automation editor chooses a host and model;
 saved enrollment fields are removed on save or restore. Historical execution
 receipts and old conversation links resolve by their recorded host and thread,
-ignoring retired enrollment IDs and generations. An older gateway may still list
-enrollments during rollout; the app uses its default runtime, and migrated
-enrollment threads become available when that host updates.
+ignoring retired enrollment IDs and generations.
 
 Local retirement discovers account folders and legacy pins from storage, even
 when host settings cannot load. Each host becomes available after its import
@@ -72,7 +70,8 @@ restored windows follow those slots; conversation drafts merge by thread.
 Checkpoint imports record durable receipts before consuming their sources.
 Pending account-wide reads become `markRetiredScopeRead` operations. Cached read
 coverage stays unknown until a full host snapshot advertises
-`supportsRetiredScopeRead`. Old gateways retain pending edits until they catch up. Existing Claude
+`supportsRetiredScopeRead`. Gateways after 4.92.0 neither advertise nor accept
+either, because every device in use has already sent them. Existing Claude
 completion markers remain authoritative. Completed source folders are reclaimed;
 failed imports retain their sources, stop after three attempts per importer
 version and show an issue in the workspace. An importer fix grants incomplete
@@ -205,17 +204,14 @@ Claude preferences remain in the router.
 
 The host owns one Codex home (`CODEX_HOME` or `~/.codex`), one Claude profile
 (`RC_CLAUDE_HOME` or `~/.claude`) and their gateway state in `~/.remote-coder`.
-`account-enrollments.json`, its router-binding companion and `.rca/*` are legacy
-migration input. Ordinary operation has no enrollment registry writes, provisioning,
+There are no enrollment registry writes, provisioning,
 account runtime slots or account-local gateway instances. Native credentials stay
 with llm-router; each host holds one private router key. These homes are private
 state, not security tenants against processes running as the same macOS user.
 
 ## Runtime protocol and lifecycle
 
-The `/ws` endpoint serves every conversation through the host default. Retired
-Codex and Claude enrollment IDs, including any `accountGeneration`, redirect to
-that same context. Unknown IDs are refused. A restarting gateway answers 503;
+The `/ws` endpoint serves every conversation through the host default. A restarting gateway answers 503;
 accepted sockets receive the ordinary ready frame. Native JSON-RPC request IDs,
 capabilities and subscriptions remain connection-local.
 
@@ -291,7 +287,7 @@ host-default generation `1` before submitting (`reset_account_changed` on a
 mismatch). Claude takes `{accountId, resetId, idempotencyKey}`. The key must be a
 UUID naming one attempt; the gateway normalizes it to canonical lowercase for
 the router. Codex resolves the
-host-default router configuration; enrollment IDs cannot redeem resets. Both routes call the router's
+host-default router configuration; other IDs cannot redeem resets. Both routes call the router's
 `POST /accounts/resets/redeem` once with `{provider, account_id, reset_id,
 idempotency_key}`, using the host key's `accounts:redeem` scope and a 35-second
 request deadline around the router's 30-second budget. Responses are
@@ -395,7 +391,7 @@ Do not delete pending markers or stop a daemon outside that transaction to bypas
 the proof. Once the managed replacement is verified, retry the original action;
 the next mutation reconciles proven-dead owners.
 
-## Claude router and profile migration
+## Claude router
 
 Without a router, Claude uses its own login and settings in the configured
 host-default home; readiness uses the unmodified CLI's native auth check.
@@ -442,181 +438,12 @@ Claude subprocesses. Same-user processes can read the private key file and
 inspect process environments; environment-aware process listings can expose it.
 Command arguments, diagnostics and receipts never contain the key.
 
-Before its first ordinary startup, the gateway clones every
-`~/.rca/<id without hyphens>/claude` profile, including disabled, signed-out and
-orphaned profiles, into `RC_CLAUDE_HOME` or `~/.claude`. APFS cloning falls back
-to a copy only when cloning is unsupported. Source profiles, companion `state`
-and `handoff-backups` remain intact for detached agents and recorded resume
-paths. Codex profiles are untouched. The resumable migration carries transcripts,
-sidecars, agent and parent records, metadata, calls, marks, questions and pending
-restart recovery. `memory/MEMORY.md` merges exact lines in order: host first,
-then profiles sorted by ID. Other memory conflicts follow the normal rule.
-Metadata keeps the latest entry and advances its revision beyond every source.
-
-Duplicate session UUIDs keep the longer byte-prefix transcript. Divergent copies
-use the latest recorded handoff or pending recovery owner; absent that evidence,
-native root conversation timestamps select the latest history. Unresolved
-ownership fails startup with the affected paths and preserves all originals.
-Other conflict variants, including divergent pre-merge state documents, are
-cloned into `~/.remote-coder/claude-profile-conflicts/`; selection evidence and retired IDs
-are in `~/.remote-coder/claude-profile-migration.json`. Completion retires Claude
-enrollment and handoff records. Later startups do not rescan `.rca`.
-
-While the migration is unsettled, the installer snapshots the gateway state owners
-before candidate startup and keeps that snapshot through health-gated installation.
-A settled migration (complete, nothing pending) writes nothing, so the installer
-takes no snapshot and a rollback keeps the state the candidate accepted, so a
-changed owner-file format needs its own downgrade path in
-[`compatibility-register.md`](compatibility-register.md). A failed startup stops
-the candidate, restores Codex recovery and gateway state, then starts the previous
-binary. Existing host-profile files addressed by incoming data enter the snapshot,
-including equal copies that a detached source process could append to before
-migration. Unrelated symlinks and other entries stay untouched; project aliases
-do not count as additional session copies. A project alias pointing directly to
-a real directory in the same host `projects` root maps incoming data to that
-canonical directory. Other incoming
-symlink paths fail with their path. Migration writes and rollback restores
-use directory descriptors without following symlinks. Newly cloned host-profile
-additions may stay after rollback. Source profiles remain usable.
-Restoring the pre-upgrade receipt state lets the next upgrade run migration
-again when the first migration was rolled back. Temporary `--recovery-only` gateways preserve legacy Claude handoffs
-without migrating Claude profiles or writing those handoff records.
-
-Retired Claude enrollment IDs persist as temporary redirects. Account-scoped
-requests, including `/ws?accountId=<retired>` with any generation, resolve to the
-host default. `GET /accounts` includes `retiredClaudeAccountIds`, an array of
-these IDs, empty when none. Only served redirects log usage; refusals do not.
-Remove the redirect and directory field together after no served use for 14 days
-and all old app windows, automation receipts, parent callbacks and launcher resume
-paths have been migrated or retired. The operator may then remove source
-profiles; conflict variants remain in gateway state. Claude enrollment and login
-requests return a clear 4xx error. Account update and removal routes are retired.
-
-## Codex enrollment adoption
-
-Before ordinary bootstrap, `runtime::retire_codex_accounts` discovers registered
-and orphaned `.rca/<id>/c` homes, including disabled enrollments. It fences live
-source daemons, records every exact task tree, suspends leaves before parents
-and stops the source through Codex's official daemon commands. Native data and
-gateway state are adopted before ingress opens. Source homes are copied, never
-moved or deleted, and become cold rollback copies.
-
-The adapter is pinned to the exact approved Codex source in
-`docs/codex/compatibility.json`. Filesystem repair cannot preserve SQLite-only
-metadata or paginated projections, so `accounts/codex_migration/native.py` is the
-single private-schema boundary. It checks schema and SQLx migration checksums of
-both sides before writing, and refuses any table it neither copies nor assigns to
-the host and any source database outside the pinned and host-owned sets, naming
-it. It copies thread metadata, selected rollout paths, archive state, titles,
-dynamic tools, spawn edges, projects, attachments, guardian review feedback and
-read receipts from `state_5.sqlite`; the full history projection and observation versions from
-`thread_history_1.sqlite`; and thread queues, goals and memory from `queue_1.sqlite`,
-`goals_1.sqlite`, `memories_1.sqlite` and `memories_v2_1.sqlite`, together with
-the `memories/` and `memories_v2/` files. Global migration cursors and provider
-registrations stay with the default runtime. Each database commits independently;
-file copies and recorded import plans make an interrupted import safe to repeat.
-Divergent histories or incompatible schemas fail startup with originals intact.
-`just codex-runtime-approve` creates a fresh home with the package being approved
-and refuses it until the adapter classifies every database and table and its pins
-match that runtime, so a new migration cannot ship unreviewed. A database a fresh
-home does not create, such as a feature-gated store, is refused at adoption instead.
-Snapshot rollback takes the same native write lock as the importer, so a helper
-surviving a killed gateway finishes before restoration can replace its databases.
-
-Memory adoption keeps the default workspace's generated global files and Git
-baseline. Unique source files copy to their canonical paths; divergent memory
-files become byte-exact resources under
-`<memory-root>/extensions/remotecoder-retired-<id>/resources/original/`. The
-extension instructions make that curated knowledge an input to Codex's existing
-Phase 2 consolidation for both memory versions, including knowledge no longer
-present in stage-1 rows. Source Git metadata and stale workspace-diff artifacts
-are never copied. Codex rebuilds raw memories and rollout summaries from the
-merged stage-1 database normally; its own global consolidation job stays with
-the default runtime. The existing installer snapshot includes imported resources
-and their instructions, and retries reuse the same paths without appending text
-or exceeding the v2 summary's size limit. Source profiles remain unchanged.
-
-The pinned release creates two history layouts: freshly created databases and
-databases upgraded through its earlier migrations order several columns
-differently. The adapter accepts only their two exact schema fingerprints and
-the same exact migration checksums. It selects and inserts columns by name, so
-the layouts can be adopted into each other without swapping values.
-
-The receipt in `~/.remote-coder/codex-profile-migration.json` records source IDs,
-thread IDs, import progress and exact gateway state writes. Before importing,
-its immutable `readScopes` records the original default Codex and Claude IDs
-and explicit mark-only IDs, plus each retired source's complete scope. Native
-rollout filename IDs supplement SQLite, including compressed archives and stable
-thread IDs in reverted filenames, so filesystem read-repair cannot expose a
-conversation outside its original read scope. The
-older Claude receipt has only aggregate sessions; per-source scope comes from
-its intact cold profile. Missing evidence stays unavailable, distinct from a
-known empty scope. These ID sets survive profile deletion and are never rebuilt
-by subtracting current history. A completed older adoption without these sets
-cannot prove the original default scope.
-
-Pending pre-retirement mark-all edits use `conversation/marks/update` with one
-`{op: "markRetiredScopeRead", scopeId, through}` change. `scopeId: "default"`
-selects the original host scope, and a canonical retired UUID selects its source
-scope. The existing marks owner applies per-thread read semantics through at
-most the gateway clock, without raising the shared baseline or including newer
-threads. A missing scope fails the whole update without mutation, so clients
-retain their pending edit. Older gateways reject the unknown operation. A full
-`conversation/marks/read` adds `supportsRetiredScopeRead: true`; deltas omit it.
-Clients wait for that full snapshot before flushing any imported retirement
-edits, including per-thread reads or settlements that an older baseline could
-otherwise acknowledge as a no-op. Missing or false support preserves pending
-edits and unknown coverage.
-
-Replaced native
-databases and pre-merge gateway state remain in `codex-profile-conflicts`. Stopped native database
-and WAL snapshots use the existing APFS clone owner under the adoption lock.
-Adoption merges metadata,
-marks, questions, calls, finished turns and the active-turn ledger, including
-queued submissions. The active-turn owner validates merged documents before
-staging and again before applying persisted writes; excess queues or pending
-native mutations fail without trimming or applying any staged state. The marks
-owner likewise validates the merged schema and its 8 MiB capacity before planning
-or replaying any staged write; a refusal retains the preimages and prevents the
-adoption commit. The existing
-runtime transaction transfers suspended tasks
-into the default recovery journal. Native adoption requires a stopped default
-through that tracked transaction, even when a source has no running tasks.
-Bootstrap then resumes the exact original thread and turn IDs. No cross-runtime
-activity aggregation remains.
-
-Adoption commits forward. The default journal must durably own every adopted
-task before a registry commit removes the enrollments. The existing pending
-registry document is the atomic removal boundary understood by older gateways;
-the migration receipt binds its exact contents. Before that boundary, installer
-snapshots restore native files, gateway state and source recovery journals.
-After it, a binary rollback keeps the adopted native data, gateway state and
-default recovery journal: the previous binary sees no enrollments and resumes
-work through the default. It never restarts the cold source homes. Old app
-windows that name a retired enrollment may fail against that rolled-back binary.
-
-The current gateway redirects retired Codex IDs at any generation through the
-same mechanism as retired Claude IDs and logs each accepted redirect with its ID
-and generation. Remove redirects and both directory fields
-after 14 days with no served use and after old app windows, automation receipts,
-callbacks and launcher resume paths are migrated or retired. Source homes may
-then be removed by an explicit operator action. Archived automation records may
-retain their former IDs while the redirects remain.
-The call worker still forwards legacy receipt query parameters through its
-internal transport config; CLI account selectors are removed.
+`GET /accounts` still includes `retiredClaudeAccountIds`, always empty, because
+both clients require the key. Claude enrollment and login requests return a clear
+4xx error, and there are no account update or removal routes.
 
 ## Verification
 
 `just gateway-check` and focused `just gateway-test` filters cover default usage,
-resets, redirects, state adoption, exact recovery and the installer commit boundary.
-Native adoption fixtures are written by the pinned Codex binary in temporary homes;
-unit tests never use live provider homes. The isolated driver is:
-
-```sh
-bun dev-tools/probes/codex-adoption.mjs /absolute/path/to/candidate-gateway
-```
-
-It uses private homes or APFS clones of real homes, rebases clone-only absolute
-rollout paths, and compares original IDs, titles and full turn/item pagination
-before and after adoption. Repeating startup verifies idempotency. Live deployment
+resets, exact recovery and the installer commit boundary. Live deployment
 belongs to the transactional shared-stack installer and the owning release agent.

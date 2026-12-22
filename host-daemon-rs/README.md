@@ -3,8 +3,8 @@
 Rust implementation of the RemoteCoder host gateway. Each host has one Codex
 runtime, optionally shared with Desktop, and one Claude profile. Native CLI
 logins provide basic chat; an explicitly configured llm-router can own provider
-accounts instead. See [Provider accounts](../docs/provider-accounts.md) for quota ownership,
-retired-profile adoption and verification.
+accounts instead. See [Provider accounts](../docs/provider-accounts.md) for quota ownership
+and verification.
 
 Agent-initiated native/telephone calls use the same voice core; see the
 [calling runbook](../agent-calls/README.md) for installation, ownership and
@@ -754,5 +754,5 @@ router. The existing speech relay remains enabled for web and older apps.
 ## Claude account preference on JSON-RPC
 
 Claude `thread/start` and `turn/start` accept optional `claudeAccount`. See
-[Claude router and profile migration](../docs/provider-accounts.md#claude-router-and-profile-migration)
+[Claude router](../docs/provider-accounts.md#claude-router)
 for the account format, routing and continuation contract.

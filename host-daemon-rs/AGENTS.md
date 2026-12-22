@@ -43,7 +43,7 @@ surface:
 | Disconnect observation of a >32 MiB Codex history in legacy and paginated modes: bounded observer resume, one registry dispatch and result, exact completion (isolated gateway, deterministic Codex model) | `just gateway-e2e-large-history-observer-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Live commands and trying a visual: complete output for a late reader, exit codes, time limit, a stalled reader beside chat reads, Stop of the process group, planned restart; a passing, failing, throwing and refused try (isolated gateway, deterministic Codex model) | `just gateway-e2e-live-visuals-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Delegated jobs: Codex and Claude children spawned from a parent's tool process, results, parent callbacks, Stop, restart recovery and same-ID retry (isolated gateway, deterministic Codex model, host router for Claude) | `just gateway-e2e-delegated-jobs-isolated /absolute/gateway/binary /absolute/runtime/package` |
-| Fleet Live Activity: merged peer reports, exact rows, unavailable versus empty, End only when every declared host is current and empty, member and coordinator restarts, local-only legacy tokens (three isolated gateways, stub broker, deterministic Codex model) | `just gateway-e2e-fleet-live-activity-isolated /absolute/gateway/binary /absolute/runtime/package` |
+| Fleet Live Activity: merged peer reports, exact rows, unavailable versus empty, End only when every declared host is current and empty, member and coordinator restarts (three isolated gateways, stub broker, deterministic Codex model) | `just gateway-e2e-fleet-live-activity-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | First-party-first new conversation admission and last-resort effort clamping (isolated gateway, host router; logged-out Codex xhigh runs on Opus, then unavailable Claude forces Argon high, including a resumed Fast request) | `just gateway-e2e-provider-fallback-isolated /absolute/gateway/binary` |
 | `thread/fork(lastTurnId:)` boundaries, plus `lastItemId` boundaries in a finished and a running turn (creates threads) | `just gateway-e2e-fork-live`, `just gateway-e2e-claude-fork-live` |
 | Claude steering folds into one completion (router-backed Sonnet; one completion plus an empty active-turn snapshot) | `just gateway-e2e-claude-steer-live` |
@@ -234,7 +234,7 @@ blocks startup or provider journal retirement.
   atomically replaces up to 64 distinct Claude thread IDs (at most 512 bytes each).
   Invalid input or typed capacity leaves the previous mode/set intact. A successful
   first set enables filtering, including an empty set; connections that never set
-  retain legacy full Claude fanout until every shipped client opts in
+  retain full Claude fanout until every gateway client opts in
   (`docs/compatibility-register.md`). Lifecycle/activity/name/marks/questions,
   favorites and preferences remain global. Item deltas, plans, diffs, usage, scoped errors and stderr go only to
   subscribed clients. Unknown methods and content without thread identity are
@@ -361,42 +361,14 @@ blocks startup or provider journal retirement.
   responses over 24 MiB return a request-local `-32003`; larger upstream frames
   get a typed capacity error before a bounded close.
 
-## Retired account adoption
+## Accounts
 
-- `accounts::codex_migration` owns idempotent, receipt-backed adoption of every
-  legacy Codex profile into the host-default home. It copies rollout files and
-  per-thread assets and preserves native rows in `state_5.sqlite`,
-  `thread_history_1.sqlite`, `queue_1.sqlite`, `goals_1.sqlite` and
-  `memories_1.sqlite`. Its isolated adapter verifies the exact pinned schemas
-  and migration versions before writing and refuses databases and tables it
-  neither copies nor assigns to the host; incompatible schemas or unresolved
-  conflicts fail closed. Snapshot stopped database/WAL families with the existing
-  APFS clone owner under the native adoption lock. Keep source homes as cold copies: never move or delete
-  their history, attachments or companion gateway state.
-- `runtime::accounts` captures surviving legacy daemons' exact task trees through
-  the existing recovery transaction, suspends leaves before parents, and stops
-  each verified daemon through official lifecycle commands before adoption.
-  It transfers the recorded work into the default recovery journal. Starting
-  transferred work uses the tracked default restart and its generation-bound
-  grant when required; this path never independently restarts the default daemon.
-  The installer leaves stopped handoffs stopped until adoption has transferred
-  every target. A recovery grant is loaded only while starting a stopped daemon;
-  an idempotent start of an existing daemon cannot install authorization.
-- The installer snapshots migration destinations until the adoption commit.
-  The final commit requires the durable default recovery journal before removing
-  the retired registry entries. Adoption is then forward-only: a previous-binary
-  rollback retains adopted history, gateway state and the default recovery
-  journal. Old app enrollment windows may fail against that rolled-back binary.
-  Do not restore pre-adoption state after this boundary.
-- `GET /accounts` contains only `default-codex` and `default-claude`, plus
-  `retiredCodexAccountIds` and `retiredClaudeAccountIds`. The gateway redirects
-  either retired UUID to its host-default context regardless of the supplied
-  generation. Enrollment creation, provisioning, login, toggles, updates and
-  removal are unsupported. The registry is read-only migration input; no loaded
-  account slots or separate account gateways remain. `daemon/activeTurns` covers
-  the single Codex runtime by construction, without cross-runtime aggregation.
-  [Provider accounts](../docs/provider-accounts.md) owns the complete migration
-  and rollback contract; the compatibility register owns redirect removal.
+`GET /accounts` contains only `default-codex` and `default-claude`, plus an
+always empty `retiredClaudeAccountIds` that both clients still require.
+Enrollment creation, provisioning, login, toggles, updates and removal are
+unsupported, and requests carry no account selector. `daemon/activeTurns` covers
+the single Codex runtime by construction, without cross-runtime aggregation.
+[Provider accounts](../docs/provider-accounts.md) owns the contract.
 
 ## Usage refresh
 
@@ -501,7 +473,7 @@ Provider failures must leave any retained reading visibly stale.
 
 - `src/rpc/dispatch.rs` owns request lifetime classification.
   `conversation/subscriptions/set` executes on its connection in socket order,
-  outside read admission. `daemon/activeTurns`, `daemon/liveActivity`,
+  outside read admission. `daemon/activeTurns`,
   `daemon/liveActivity/fleet` and `host/info` use separate host-wide status admission and never wait behind the
   read FIFO or consume the urgent reserve for interrupt, stop and teardown.
 
@@ -607,8 +579,7 @@ Provider failures must leave any retained reading visibly stale.
   without turn history counts as idle only on its live idle status. A thread it
   cannot resolve stays unresolved, keeping `coverage.codex` false, and the pass
   retries from 1 s doubling to 60 s until every thread resolves.
-  `appServerInventoryAvailable` mirrors `coverage.codex` until its
-  removal. It is telemetry and never owns lifecycle or restart decisions.
+  Coverage is telemetry and never owns lifecycle or restart decisions.
 - Clients branch on `error.data.kind`, never on a message: `turnNotRunning`
   (`threadId`, `turnId`), `historyCursorInvalid`, `historyPageTooLarge`
   (`actualBytes`, `limitBytes`), `conversationBusy` (`retryAfterMs`; a
@@ -750,27 +721,17 @@ Provider failures must leave any retained reading visibly stale.
   state, purposes, settlements, done suggestions, changes views and mutes, in
   `conversation-marks.v6.json` beside the turn state (schema version 6, at most 8 MiB, unknown fields rejected). One
   owner serializes every read-modify-write. `conversation/marks/read` returns
-  `{schemaVersion, revision, readBaseline, threads, supportsRetiredScopeRead: true}`, creating the document
+  `{schemaVersion, revision, readBaseline, threads}`, creating the document
   with a read baseline of now; `conversation/marks/update` (`{changes}`, at
-  most 500 of `markRead`, `markUnread`, `markAllRead`, `markRetiredScopeRead`, `pin`, `unpin`,
+  most 500 of `markRead`, `markUnread`, `markAllRead`, `pin`, `unpin`,
   `setPurpose`, `settle`, `unsettle`, `setChangesView`, `mute`, `unmute`) validates every change first
   (`-32602`), then returns `{delta}`, `null` when nothing changed, and
   broadcasts the same delta, which also carries `schemaVersion`, as
-  `conversation/marks/changed`. Only a full read carries the retirement support
-  flag; clients retain imported pending edits until that read proves adoption
-  completed. An older gateway omits it, and a delta never proves coverage.
+  `conversation/marks/changed`.
   `markAllRead` carries `through`, the time the
   user asked, and moves the baseline to it (never past the gateway's clock), so
   a change sent after reconnecting cannot cover turns that finished meanwhile.
-  `markRetiredScopeRead` carries `{scopeId, through}`: `default` names the
-  immutable pre-Codex-adoption host scope; a canonical retired UUID names its
-  source scope. Adoption records complete Codex/Claude and explicit mark-only
-  IDs in its receipt before any native import. This op applies per-thread read
-  semantics through at most now without moving `readBaseline`. Unknown or
-  unavailable evidence fails the whole update without writing or acknowledging
-  other changes. Never reconstruct an old scope from current history, and keep
-  scope evidence after deleting cold profiles while clients can hold old edits.
-  Thread ids are nonempty, trimmed and at most 512 bytes; legacy pin names are at most 256 bytes. A pin is a Boolean independent of the provider name. A legacy named pin atomically records a pending rename, without waiting for the provider. The gateway owns `manualName` and protects user-chosen names from early and automatic titles without suppressing done review. A provider-acknowledged regeneration clears that protection; failure or an unknown outcome retains it. Manual rename, regeneration and deletion cancel older pending names.
+  Thread ids are nonempty, trimmed and at most 512 bytes. A pin is a Boolean independent of the provider name. The gateway owns `manualName` and protects user-chosen names from early and automatic titles without suppressing done review. A provider-acknowledged regeneration clears that protection; failure or an unknown outcome retains it.
   Clients apply a delta entry only when its revision is not older than theirs;
   an empty entry is a tombstone that clears the thread and keeps its revision,
   so a late older delta cannot restore it. A `thread/deleted` notification
@@ -779,7 +740,7 @@ Provider failures must leave any retained reading visibly stale.
   `{kind: "lastTurn"}`, `{kind: "git", source}` including Branch, or `{kind: "since", turnId, boundary}`. `setChangesView`
   (`{threadId, view?}`) stores it; an absent view follows `defaultChangesView` from the
   full marks read. It names Last Turn, strictly the newest turn even when
-  empty. Older gateways omit the field and default to Branch.
+  empty.
   The gateway validates only its shape; `changes/turn` reports a start turn
   that history no longer holds ([Change review](../docs/change-review.md#changes-views)).
 - Settlement: a thread's `settlement` is `{state: "settled" | "active",
@@ -806,35 +767,6 @@ Provider failures must leave any retained reading visibly stale.
 - A thread's `muted` Boolean (`mute`/`unmute`, `{threadId}`) is independent of
   every other mark; settlement and unpinning leave it, and forgetting a deleted
   thread clears it.
-- Marks migration (`src/conversation_marks/migration.rs`): every marks context,
-  the host and each account state directory, imports schema 5, 4, 3 or 2 in newest-first
-  order on the first load without a v6 file, preserving marks and pending native
-  unarchives. Schema 5 differs only by lacking `muted`, so it loads through the
-  current document and keeps its pins, manual names and pending renames. Frozen prior types map each pin name to a pin flag and a durable
-  `pendingRenames` entry. The control-owned drain runs on readiness and new
-  entries through the per-thread rename serial owner. It skips the current
-  name, or an untitled pin whose name without a trailing ellipsis appears in the
-  raw or summarized preview. That may discard a
-  typed name that happens to occur in the preview; compatibility owns the trade-off.
-  A 30-second wait bounds each drain attempt; an owned per-thread task keeps its
-  serial fence until a submitted provider write replies, and the drain continues
-  to other entries. Failures and uncertain replies remain queued and retry with
-  exponential backoff from 5 seconds to 5 minutes while entries remain; wakes
-  coalesce and prompt an earlier retry.
-  Claude's missing conversation may
-  be a first turn that has not started, so it is not proof of deletion.
-  Adoption retains pending renames and manual-name facts. With no prior file it imports schema 1
-  `conversation-marks.json` through the existing settlement conversion. Neither
-  older file is written, so a rollback still reads it. An `archivedAt` without a purpose
-  becomes `settled` through it; one with a purpose is dropped, and so is one on
-  a Codex thread that `conversation-handoffs.json` records as a handoff
-  snapshot or abandoned continuation, which stays natively archived. Purpose-free
-  archived Codex threads (provider by the `claude_` routing) enter the
-  document's `pendingNativeUnarchive`, omitted when empty. Each time the Codex
-  control connection becomes ready, a control-owned task calls
-  `thread/unarchive` for them one at a time. Success or Codex's `no archived
-  rollout found` or `invalid session id` reply removes an id; any other failure
-  keeps it for the next start and is logged. The drain never delays startup.
 - Directory favorites (`src/directory_favorites.rs`) are the host's favorite
   folders, in `directory-favorites.json` beside the turn state (schema version
   1, unknown fields rejected). `storage::private_document` serializes every
@@ -885,8 +817,8 @@ Provider failures must leave any retained reading visibly stale.
   deadline yields per-checkout failed outcomes; known checkouts still count.
   `src/changes/` owns branch start-point resolution from bounded reflog reads.
   The wire shape and comparison rules are in [Change review](../docs/change-review.md).
-- `changes/checkouts` (`{threadId?, directory}`) and `changes/turn`
-  (`{threadId, since?, turnId?}`) read the conversation's and its same-host agents' history
+- `changes/turn` (`{threadId, since?, turnId?}`) and checkout discovery read the
+  conversation's and its same-host agents' history
   through `cluster_history_page` (`src/gateway/conversation_changes.rs`), never
   Git state they could change. Checkouts resolve by the nearest `.git`; the
   last turn's patches come from recorded edits (`src/changes/turn.rs`) and share
@@ -927,11 +859,8 @@ Provider failures must leave any retained reading visibly stale.
 - `claude/thread/list` returns a page of headers (default 30, clamped to
   1–500) and `nextCursor` whenever more matches remain. Its opaque cursor
   continues strictly after the captured `updatedAt` descending / exact id
-  ascending key, even if the anchor moves or is deleted. Optional `searchTerm`
-  is at most 4,096 bytes; whitespace terms match the effective title (custom
-  name or preview) and cwd case-insensitively. It is metadata search, not full
-  transcript search. Cursors are at most 2,048 bytes, tied to the normalized
-  query, and malformed, unsupported or mismatched cursors return typed
+  ascending key, even if the anchor moves or is deleted. Cursors are at most
+  2,048 bytes, and malformed or unsupported cursors return typed
   `historyCursorInvalid`; they never restart at page one silently. Paging
   reads live state rather than freezing a snapshot, so clients merge by exact
   id and refresh newer coverage separately. Responses share the 24 MiB history
@@ -1063,9 +992,7 @@ web and already installed native builds.
   rejects an append at the wrong offset, and a body that ends before its
   declared `Content-Length` keeps what arrived for the next append.
   `GET` returns `{offset}`, plus `file` once stored (an unknown id is offset
-  0), and `DELETE` discards an unfinished upload. Older apps' single-shot
-  `POST /uploads?name=` remains as a thin adapter over the same store (see
-  `docs/compatibility-register.md`).
+  0), and `DELETE` discards an unfinished upload.
 - The partial file is the source of truth. Received chunks are written,
   hashed and counted in batches of blocking work that owns the upload's writer
   lock, as do rehash and publish, so a dropped request never overlaps the next
@@ -1183,27 +1110,15 @@ web and already installed native builds.
   the device that registered it last. The registry holds at most 32 devices
   (`-32001`; nothing is evicted), lives in `~/.remote-coder/devices.json`
   through `private_state::transaction`, and an unreadable or unknown-version
-  file fails visibly and is never overwritten. A store holding a fleet token is
-  written as version 2. `DeviceRegistry::resolve` loads the file lazily, so an
-  older binary stays healthy on a version-2 file while refusing push delivery
-  and registry operations; the store is forward-only like other release state. Tokens never appear in logs or
+  file (anything but version 2) fails visibly and is never overwritten.
+  `DeviceRegistry::resolve` loads the file lazily. Tokens never appear in logs or
   journal lines, only their fingerprints. `devices/register` checks `bundleId`
   against `RC_APNS_BUNDLE_ID` and answers `{hostId}`.
 - Alerts go to every device with an alert token, each stamped with that
-  device's own `appHostId`; Live Activity updates go to every device with an
-  activity token; VoIP and location pushes go to the most recently registered
+  device's own `appHostId`; Live Activity updates go to every device with a
+  `fleetActivity` token; VoIP and location pushes go to the most recently registered
   device holding that token. Sends run at most four at a time with no registry
-  lock held. A user alert succeeds when any device accepted it. Completion
-  journal records include `hostBinding` (`bound` for a registered device)
-  without registration contents or token values.
-- While `devices.json` has never been written, the pre-registry sources still
-  serve: `apns_device_token`, `active_tasks_live_activity_token`,
-  `apns_environment` and `apns_notification_identity.json` beside them,
-  `agent-calls.json`'s `device` and `navigation-device.json`. They are read,
-  never imported or exported, and stop applying with the first registration
-  (even after every device is removed). `calls/device/*` and
-  `navigation/device/register` still write those files until the fallback is
-  removed.
+  lock held. A user alert succeeds when any device accepted it.
 - `PushService` (`src/push/mod.rs`) sends alerts, agent notifications, Live
   Activity, location and VoIP pushes through one `deliver` path over
   `PushBroker` (`src/push/broker.rs`). Its `DeliveryOutcome` separates an
@@ -1252,8 +1167,8 @@ web and already installed native builds.
   delivery and the best-effort cache. A peer report or fleet read never waits
   for a broker send. The cache, `live-activity-fleet.json`, is written outside
   the source lock only when it changes; an unreadable cache starts without
-  last-known content and is replaced. The older `live-activity.json` is left
-  for rollback. Restored content stays last known until a fresh projection or
+  last-known content and is replaced. Restored
+  content stays last known until a fresh projection or
   report.
 - Each member reports only its local projection with
   `cluster/liveActivity/report` (`liveActivity.v1` capability), a
@@ -1271,9 +1186,7 @@ web and already installed native builds.
   socket) wakes its member, so a quietly replaced socket is reported on again. It retries every non-accepted outcome with
   jittered 0.5–30 s backoff, except that a member lacking `liveActivity.v1`
   waits for its next wake.
-- The local projection is published unchanged through `daemon/liveActivity`
-  and `daemon/liveActivity/changed` and to `liveActivity` tokens, the per-host
-  activity of released apps. `daemon/liveActivity/fleet {hosts}` (status
+- `daemon/liveActivity/fleet {hosts}` (status
   lifetime) and `daemon/liveActivity/fleet/changed` serve the fleet view for
   `host/info.fleetLiveActivity`. A fleet view sums counts and keeps the newest
   three attention rows across the declared hosts, each row carrying its host;
@@ -1308,8 +1221,6 @@ web and already installed native builds.
   commit-scoped metadata. After building a matched package, run
   `just codex-runtime-approve <package>` instead of hand-editing the duplicated
   version, source and hash pins; `just gateway-check` fails fast on drift.
-  Approval also refuses the package until `accounts/codex_migration/native.py`
-  handles its new migrations and `schema.json` pins its fresh databases.
 - Never copy a bare `codex` executable. Build the canonical package with the
   fork's `scripts/build_codex_package.py` and install it through
   `host-daemon-rs/scripts/install-codex-runtime.zsh <package-directory>`. The
@@ -1354,9 +1265,7 @@ web and already installed native builds.
   transaction remains until the gateway installer proves the new gateway
   healthy. A failed health gate restores the previous gateway and runtime
   together while ingress stays suppressed, then recovers recorded default
-  work through the candidate recovery owner. Retired-profile adoption has the
-  forward-only commit boundary described above; binary rollback must retain
-  adopted state after that commit.
+  work through the candidate recovery owner.
 - A fenced cutover is recovered through the candidate gateway binary named in
   the deployment receipt with the gateway env file, not the installed gateway's
   `just codex-runtime-rollback` recipe. Ingress stays fenced while default
@@ -1439,9 +1348,8 @@ steers into an already running turn joins that turn's routing.
     gateway plist and the Desktop helper plist under
     `~/localbin/remote-coder-gateway`, boots out the Desktop helper and the
     gateway, and waits for stable authenticated health, the Codex lifecycle
-    and the scheduling and fd policies before it attaches Desktop. Its commit
-    removes the legacy Desktop launcher script
-    `launch-chatgpt-with-shared-codex`; the helper now runs the gateway binary.
+    and the scheduling and fd policies before it attaches Desktop. The helper
+    runs the gateway binary.
   - It verifies authenticated health, commits or rolls back the paired Codex
     runtime, and starts ChatGPT last with its managed `ws+unix` URL.
   - The private `~/.remote-coder/host-profiles.json` owns per-host Desktop settings;
@@ -1483,8 +1391,7 @@ steers into an already running turn joins that turn's routing.
   restarting"), never from 1012 or 1013, which URLSession hides from the app.
   `Gateway::restart_in_progress` (draining, or an unfinished recovery journal
   without an error) picks 4012 for every connection a restart ends. Only
-  draining refuses a new connection, with 4012, including a retired-ID
-  WebSocket arriving while the gateway is stopping; a pending journal admits
+  draining refuses a new connection, with 4012; a pending journal admits
   clients without Codex. The planned close of those connections once Codex is
   ready is also 4012; other ends stay 1013. The journal's `error` means failure only, so recovery
   progress belongs in the log, never in `error`.
@@ -1567,9 +1474,7 @@ steers into an already running turn joins that turn's routing.
   - **Codex:** unless `prepare-handoff` already left a stopped recovery journal,
     run the same stopped transaction in-process whenever Codex work may be
     active, bounded at 35 s. The replacement's bootstrap recovers the exact
-    turns in the host-default runtime before ingress opens. Retired-daemon
-    adoption first transfers exact captured work into that same default journal;
-    no enrollment daemon remains to reattach.
+    turns in the host-default runtime before ingress opens.
   - **Antigravity:** the provider saves the exact accepted turn and native
     session in its conversation store. The replacement continues it after the
     listener opens, as described in *Antigravity provider*.
@@ -1581,8 +1486,7 @@ steers into an already running turn joins that turn's routing.
   - The Claude capture record holds the host-default target, thread,
     session, cwd, model, effort, interrupted turn, paused background tasks,
     cause and recovery id (`src/providers/claude/restart.rs`,
-    `restart_driver.rs`, `supervisor/restart_capture.rs`). Migration rewrites
-    retired Claude account journals to that target; the gateway removes the
+    `restart_driver.rs`, `supervisor/restart_capture.rs`). The gateway removes the
     journal once every item is settled. Resuming waits for the listener, since
     each runtime's MCP config points at `/mcp`.
   - The launchd plist permits an immediate replacement start. Its tracked
@@ -1634,8 +1538,7 @@ steers into an already running turn joins that turn's routing.
   override inherited login-shell values; `RC_CLAUDE_*` settings are also
   gateway-owned and take env-file precedence. Command-line flags beat both. This
   stops stale shell exports from replacing host configuration.
-- `RC_PUSH_BROKER_*`, `RC_APNS_*` and `RC_LIVE_ACTIVITY_TOKEN_FILE` use the
-  same env-file precedence and remain gateway-owned. They are excluded from the
+- `RC_PUSH_BROKER_*` and `RC_APNS_*` use the same env-file precedence and remain gateway-owned. They are excluded from the
   Codex child projection. Isolated acceptance disables push with
   `RC_CODEX_GATEWAY_PUSH_BROKER_ENABLED=false`.
 - Linux runtime installation, pair configuration and rollback CLI operations
@@ -1944,8 +1847,7 @@ Claude. The `RC_CLAUDE_*` settings are in
   - `--session-id` is used only for a session uuid this gateway minted in
     `thread/start`, which first writes a 0600 creation record beside the
     thread's identity index (`remotecoder-history/<key>.minted`). The record
-    survives restarts and is a separate file because older gateways reject
-    unknown index records. `--resume` requires `projects/<slug(cwd)>/<uuid>.jsonl`
+    survives restarts. `--resume` requires `projects/<slug(cwd)>/<uuid>.jsonl`
     in that runtime's own config dir.
   - Otherwise the turn fails with `-32602`, naming the profile and cwd, and no
     process starts. User turns, restart recovery and `rc-gateway` all go
@@ -2148,15 +2050,9 @@ Claude. The `RC_CLAUDE_*` settings are in
   kills violations. `result.total_cost_usd` remains an
   API-rate estimate and is never forwarded as billing.
 - **One host-default profile.** All Claude sessions use `RC_CLAUDE_HOME` or
-  `~/.claude`; `REMOTE_CODER_PARENT_CONTEXT` carries no account. Startup merges
-  every retired or orphaned `.rca/*/claude` profile and its gateway state before
-  ordinary Claude command starts, cloning without moving source profiles or
-  companion state. A completed receipt prevents later rescans. Conflicts remain
-  in gateway state. The installer snapshots rewritten state and restores it on
-  rollback; recovery-only gateways skip Claude migration. Follow
-  `docs/provider-accounts.md` for migration and redirect removal. Claude enroll,
+  `~/.claude`; `REMOTE_CODER_PARENT_CONTEXT` carries no account. Claude enroll,
   login, logout and account moves are unsupported. Codex also uses only its
-  host-default runtime; retired profile adoption is owned above.
+  host-default runtime.
 - **Health is reported, never restart authority.** `/health.claude` and
   `claude/status` report router configuration, key readability and active turns;
   they never run auth or control-only quota processes. Readiness does not prove
@@ -2232,12 +2128,9 @@ request on 2026-11-26, stays outside this integration.
 [Tracker #1473](https://github.com/emileberhard/tracker/issues/1473) holds the
 decision.
 
-- **Client opt-in.** `X-RemoteCoder-Agent-Providers: antigravity` permits
-  Antigravity RPCs, model rows, threads, notifications, replay and active turns.
-  The same WebSocket header with both `antigravity, antigravity-routes` adds
-  dynamic models, optional effort and `rcInferenceRoute` on turns. Clients that send only `antigravity` keep the 4.46 model, effort
-  and status shapes. `daemon/ready` announces `capabilities.antigravity` when
-  installed and `capabilities.conversationRoutes` for current clients.
+- **Capabilities.** Every client can use Antigravity. `daemon/ready` announces
+  `capabilities.antigravity` when it is installed and always announces
+  `capabilities.conversationRoutes`.
 - **Routing.** `antigravity_route` (`rpc/dispatch.rs`) is deny-by-default.
   `thread/start` routes here only with `params.provider = "antigravity"`;
   `thread/resume`, `thread/read`, `thread/items/list`, `thread/turns/list`,
@@ -2245,22 +2138,19 @@ decision.
   `turn/interrupt` route here only for an `antigravity_<uuid>` thread id; `antigravity/status`,
   `antigravity/quota/refresh` and `antigravity/thread/list` take no thread.
   `conversation/agents/classify` accepts Antigravity IDs in `threadIds`
-  and routes to the shared agent classifier under the same opt-in gate. Other
+  and routes to the shared agent classifier. Other
   methods that name an Antigravity thread in a `*ThreadId(s)` parameter are
   refused unless explicitly allowed. Visual state
-  reads and writes use the gateway's shared visual state owner with the same
-  opt-in gate. Codex and Claude never receive an Antigravity thread id. `daemon/replayNotifications` stays neutral.
+  reads and writes use the gateway's shared visual state owner. Codex and Claude never receive an Antigravity thread id. `daemon/replayNotifications` stays neutral.
 - **Model discovery.** The catalog combines native `model` choices starting
   with `gemini-` and the router's `/via/auto/v1beta/models`. Native
   `currentValue` supplies the default. Clients see `antigravity/<model>`;
   storage and ACP use the bare model id. The turn confirms availability and
-  selection on its own route. Only the 4.46 projection singles out Neon.
+  selection on its own route.
 - **Conversation route.** `conversation/settings/update` accepts a supplied
   string or null `route`. Null clears the override, so the conversation uses
-  the host default. The same gateway operation
-  handles the legacy `PUT /conversation/provider` with its existing busy check.
-  `GET /conversation/provider` passes through router options and, when the
-  request opts into `antigravity-routes`, lists Gemini's options as
+  the host default.
+  `GET /conversation/provider` passes through router options and lists Gemini's options as
   `auto` ("Automatic"), `subscription` with its quota, then the router routes,
   with local overrides and the host default as `gemini_route`.
 - **Host default route.** `PUT /antigravity/route` takes `{"route": "<id>"}`:
@@ -2420,14 +2310,7 @@ decision.
   be appended. The operator owns the native profile, rules, skills and
   configured MCP servers; the gateway owns `~/.gemini/remotecoder/`.
   The first turn calls `session/new` and later turns use the exact native
-  `session/resume` id. On upgrade, the gateway copies dedicated-profile
-  conversation stores and their native artifacts into the normal profile
-  before starting discovery and leaves the source for cutover verification.
-  A same-named native file must have identical bytes. A conflict fails
-  migration visibly and leaves the receipt unwritten. The native profile is
-  authoritative after cutover. The receipt ends migration, so later turns
-  written by a rollback build stay in its dedicated profile. The operator can
-  retire that profile after verifying resume and ending the rollback window.
+  `session/resume` id.
   Model and effort are confirmed
   before each prompt. Raw ACP frames and `agy` stderr stay out of the journal.
 - **One native store per thread.** Every `agy acp` worker resumes, at start,
@@ -2441,13 +2324,9 @@ decision.
   `agy` server, at one store. agy accepts the directory only relative to
   `--gemini-dir`. Sign-in, rules, skills, `config/` and MCP servers stay at
   the profile root and remain shared. The quota read's `-p` mode does not
-  auto-resume and keeps the default `antigravity-cli` store. On upgrade the
-  provider copies each thread's `conversations/<session>.db` and WAL,
-  `brain/<session>/` and `annotations/<session>.pbtxt` from that store into its
-  own, the database last, before it starts discovery. A conflicting file fails
-  the copy visibly without writing the `thread-stores-migrated` receipt. Keep
-  the shared copies: native transcripts link to files inside them, and a
-  rollback build resumes from them. After a crash or a cancel that did not
+  auto-resume and keeps the default `antigravity-cli` store. Keep
+  the conversation copies already in that store: older native transcripts link
+  to files inside them. After a crash or a cancel that did not
   finish, the next worker in the thread's store resumes the interrupted
   conversation together with the gateway's prompt; the transcript shows a
   restart notice and the turn runs once.
@@ -3063,10 +2942,3 @@ The normal gateway bootstrap starts and recovers the daemon inside the service
 unit. `runtime commit` follows exact recovery and authenticated health checks.
 All platforms address the package entrypoint as `current/bin/codex`; root-level
 executable aliases are not part of the package contract.
-
-The retired-profile adoption schema inventory names one current schema/checksum
-pair per database and any explicitly supported previous pairs. Admission compares
-complete pairs; native package evaluation accepts only current. Every import
-attempt validates source columns against the target before file writes, even
-when reusing a persisted plan. Never discard a newer source column to fit an
-older host: require a native target upgrade first.

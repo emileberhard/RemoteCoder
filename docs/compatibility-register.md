@@ -8,7 +8,7 @@ must not exist; a new one is added here in the commit that introduces it.
 
 | Path | Owner | Reason | Removal condition |
 |---|---|---|---|
-| Standalone HTML by digest and legacy file POST | Gateway visual store, Apple document store and browser bridge | Older readers only understand HTML and earlier gateways lack manifest routes | Drop the POST fallback and stop writing standalone HTML after every supported reader and rollback target handles bundles. Keep reading retained HTML until it ages out |
+| `POST /files/download` with `visualDigest` | `VisualDownloadRequest` (`files/mod.rs`), `HTMLVisualDocumentStore`, web `server/index.ts` | Both clients send it whenever the manifest route answers 404. That covered gateways before 4.82.0; today it only turns a removed visual into "no longer on its host" | Both clients read a manifest 404 as a removed visual and no older client connects; then drop the request from the gateway |
 | Original document cache | Apple document store | Retained offline pages, test fixtures and old gateway fetches | Retire after the POST fallback is gone and the remaining cached HTML has migrated or expired |
 
 ## Claude family catalog fallback
@@ -63,24 +63,10 @@ one launch on the phone has logged that each condition below holds.
 
 | Path | Owner | Reason | Removal condition |
 |---|---|---|---|
-| Legacy `conversation/subscriptions/set` with only `threadIds` | `ContentSubscriptions` and gateway chat observation | Older clients subscribe to Claude threads without cursors. Capable clients send the cursor form for gateway-observed chats. | All supported clients and rollback builds send cursors on switching-capable hosts. See [model switching](model-switching.md#observe). |
-| `searchTerm` on `claude/thread/list` | Claude thread listing and its filtered cursor | Released apps send this filter when searching conversation headers | Every supported app and rollback uses `sessions/conversations/search` on capable hosts and has retired the header filter |
-| Legacy `name` on `pin` | `conversation_marks.rs`, pending rename drain | Older clients and persisted changes submit a name; schema 5 pins immediately and durably queues its carry-over instead of blocking later marks | No supported client or persisted replica sends named pins and no queued carry-over remains |
-| Discovery-only `changes/checkouts` | `Gateway::changes_rpc` and shared checkout discovery | Apps before multi-checkout summaries still make the two-call discovery/read sequence | Every supported app and rollback uses `changes/summary` |
-| Metadata reads without `knownRevision` always return full `entries`, with an added `revision` | `ConversationMetadataStore::read`, `Gateway::metadata_rpc` | Older apps require a full map and ignore the extra field; only a matching opaque validator opts into explicit `unchanged` | Every supported client and rollback sends conditional validators and handles explicit unchanged snapshots; unconditional reads may remain useful for cold starts |
-| `thread/start.acceptProviderFallback: true` opts into cross-harness admission; absence keeps the selected harness | Gateway new-thread admission; `GatewayClient.startThread`, web `TurnDispatcher`, shared CLI `turns.py` | Older clients cannot dispatch or persist a returned thread from another harness. Opted-in clients adopt its actual identity and settings; existing threads and Voice never opt in | Every supported client and rollback handles cross-harness admission, including actual model/effort readback; then the gateway may remove the compatibility gate and clients remove the field together. Voice remains excluded |
-| Per-host `liveActivity` tokens, `daemon/liveActivity` and `daemon/liveActivity/changed` | `TokenKind::LiveActivity`, `ActivityPayload::local` (`push/mod.rs`), `Gateway::broadcast_live_activity_loop` | Released apps keep one activity per host and read its initial content there; new apps register only `fleetActivity` with their coordinator | The iPhone and iPad run a fleet build and no supported rollback app registers `liveActivity` |
-| `X-RemoteCoder-Agent-Providers: antigravity` opts a client into Antigravity model rows, threads, notifications, replay, `daemon/activeTurns` entries and `capabilities.antigravity` | `ClientTx.antigravity`, `antigravity_route` (`rpc/dispatch.rs`), `ReplayRequest::including_antigravity`; `GatewayClient` sends the header | Released apps and the web client decode only Codex and Claude, so an Antigravity row or thread would break their model list and history | Every supported app, web client and rollback decodes the Antigravity provider; then the gateway serves it to every client and the header is removed from both sides |
-| The default Antigravity opt-in projects one Neon model row and keeps effort present, with conversation route capability and turn route metadata omitted | `ClientTx.antigravity_routes` and the Antigravity response, live notification and replay projections | App 4.46 sends only `antigravity`. Current native clients and the browser bridge also send `antigravity-routes` | Every supported app, browser bridge and rollback uses the route-aware contract |
-| `PUT /conversation/provider` calls the same route writer as `conversation/settings/update` | `http/claude_accounts.rs` and `gateway/conversation_routes.rs` | Released app and browser clients still write Claude and Codex overrides over HTTP | Every supported client and rollback writes routes through the RPC |
-| Agent rows for Antigravity jobs report `openConversation: false` to a client without the Antigravity opt-in | `withhold_antigravity_conversations` (`gateway/rpc_methods.rs`) | Released apps and the web client cannot decode an `antigravity_` conversation, so opening the job's row would break their history | The header row above is removed |
-| Bare `gemini-4-neon` accepted as the model of an Antigravity-routed `thread/start` or `turn/start` | `Antigravity::validate_model` (`providers/antigravity/provider.rs`) | 4.39.0 apps can hold the bare id from before the client id `antigravity/gemini-4-neon`; responses report only the client id | No supported app or rollback is 4.39.0 |
-| `POST /uploads?name=` stores one whole body as a single attempt at a fresh resumable upload, discarded unless stored | `legacy_upload` (`http/server/files.rs`) | Apps and browser bridges before resumable uploads attach files this way, and the gateway deploys before the iPhone, the Mac apps and TestFlight builds update | The iPhone, the iPad and both Mac apps run a build with resumable uploads, the deployed browser bridge proxies `/uploads/<id>`, and no supported rollback build predates either |
-
-Accepted degradation while older native and web clients use a schema 5 gateway:
-the gateway no longer emits `pinName`, so those clients do not see pins after
-acknowledgment, and pinned chats can appear settled after three idle days.
-Their Settle action still unpins the chat for every device.
+| `conversation/subscriptions/set` with only `threadIds` | `ContentSubscriptions` and gateway chat observation | `rc-gateway` and three isolated probes still subscribe to Claude threads without cursors. Apps and the web client send the cursor form | `rc-gateway` and the probes send cursors. See [model switching](model-switching.md#observe). |
+| `thread/start.acceptProviderFallback: true` opts into cross-harness admission; absence keeps the selected harness | Gateway new-thread admission; `GatewayClient.startThread`, web `TurnDispatcher`, shared CLI `turns.py` | Voice and Gemini starts never opt in, and a caller without the field cannot adopt a thread from another harness | Voice and Gemini starts name their restriction another way; then remove the field from the gateway and clients together |
+| `retiredClaudeAccountIds: []` in `GET /accounts` | `accounts/snapshots.rs` | `AccountModels.swift` and the web `execution-context.ts` refuse a directory without the key, although nothing reads the values | Both clients decode a directory without it and no client older than that change connects |
+| Flat thread header `parentThreadId` for a parent tag on this host, null for remote parents and promoted roots | `apply_parent_tags` (`gateway/cluster/parents.rs`) | The web client reads only the flat field; native clients read `parent: {hostId, threadId}` or null | The web client reads `parent` |
 
 ## APNs broker rollout
 
@@ -88,67 +74,31 @@ Their Settle action still unpins the chat for every device.
 |---|---|---|---|
 | Omit `relevance_score` unless `/healthz` confirms support | `PushBroker.supports_live_activity_relevance` | Older AgenTTY brokers reject unknown request fields | Every supported broker and rollback accepts relevance scores |
 
-## Gateway: wire fields and handlers kept for out-of-repository consumers
-
-The app no longer reads any of these. the private operator configuration repository (the automation service and
-`codex-threads`) and esmalib still do until they are checked against the new
-gateway. Removal package X10.5, after the phase 10 deploy and acceptance, on
-both hosts.
+## Gateway: consumers other than the apps
 
 | Path | Owner | Reason | Removal condition |
 |---|---|---|---|
-| Full Claude content fanout until a connection first sends `conversation/subscriptions/set` | `gateway/subscriptions.rs`, connection-owned `ContentSubscriptions` | Gateways deploy before apps; older TestFlight builds, `rc-gateway`, `codex-threads`, automations, agent-calls and launcher callbacks still observe Claude without a subscription set | Every shipped app and gateway client sends the set, including an explicit empty set when observing no thread |
-| `latestSequence`, `oldestSequence`, `gapBefore` in `daemon/replayNotifications` results | `ReplayPage` (`notifications/history.rs`) | Consumers that predate `hasMore`, `throughSequence` and `epoch` page on them | X10.5: the live automation and `esmalib notify send` pass against the new gateway |
-| `sinceUnixSeconds` request parameter | `NotificationHistory` (`notifications/history.rs`) | Previously deployed automation runtimes use it; new recovery uses `turn/inspect` | Both gateways and the automation service have accepted the new recovery path; remove in the next gateway cleanup |
-| `appServerInventoryAvailable` beside `coverage` in `daemon/activeTurns` and its change notification | `ActivityContent` (`gateway/activity.rs`) | It mirrors `coverage.codex` for `codex-threads` and older clients | X10.5, after `rc_gateway.py steer` and `codex-threads` read `coverage` |
-| `calls/device/register` and `calls/device/unregister` | `Gateway` calls handlers (`gateway/calls.rs`), dispatch table (`rpc/dispatch.rs`) | Builds that register a VoIP device per call store | X10.5 |
-| `navigation/device/register` | `gateway/rpc_methods.rs`, `NavigationDestination` (`navigation.rs`) | Builds that register the navigation device outside the registry | X10.5 |
-| `calls/host` | `gateway/calls.rs`, `rpc/dispatch.rs` | `agent-calls/agent_calls/cli.py` still resolves the call host through it | `agent-calls` stops calling it (X10.5 or earlier, whichever removes the CLI use) |
-| Legacy token-file fallback while `devices.json` was never written: `apns_device_token`, `active_tasks_live_activity_token`, `apns_environment`, `apns_notification_identity.json`, `agent-calls.json` `device`, `navigation-device.json` | `devices::legacy::Sources`, `DeviceRegistry`, `Origin::Legacy` (`devices/`) | Push and call delivery before the phone's first `devices/register` | X10.5, together with the two handlers above that still write those files |
-
-## Gateway: native caller capture
-
-| Path | Owner | Reason | Removal condition |
-|---|---|---|---|
-| Darwin `agent/context/capture` accepts `{pid, startedAtUnixMicros}` alongside tagged `birth` | `CaptureParams` (`wire/agent_jobs.rs`) | Terminal Claude native-parent holders started before tagged birth reconnect with their original executable after a gateway upgrade | Keep through the first tagged-birth release; remove in the following release once all retained native-parent holders on both Macs have restarted with the tagged-birth client. Linux never accepts the Darwin shape. Ship the tagged client and gateway together: an older gateway rejects the new tagged client during a swap or after a gateway-only rollback, so rollback must restore the paired client too |
+| Full Claude content fanout until a connection first sends `conversation/subscriptions/set` | `gateway/subscriptions.rs`, connection-owned `ContentSubscriptions` | `rc-gateway`, agent-calls and other command-line watchers observe Claude without a subscription set | Every gateway client sends the set, including an explicit empty set when observing no thread |
+| `gapBefore` in `daemon/replayNotifications` results | `ReplayPage` (`notifications/history.rs`) | The web client (`conversation-session.ts`) decides on it whether replay has a gap | The web client derives the gap from `epoch` and `throughSequence` |
+| `calls/host` | `gateway/calls.rs`, `rpc/dispatch.rs` | `agent-calls/agent_calls/cli.py` still resolves the call host through it | `agent-calls` stops calling it |
 
 ## Gateway: durable state and files from earlier builds
 
-Each removal needs a read-only check on both hosts first; a host restored from
+Each removal needs a read-only check on every gateway host first; a host restored from
 an old backup keeps its item until the check passes.
 
 | Path | Owner | Reason | Removal condition |
 |---|---|---|---|
-| Conversation marks schema 5 import | `conversation_marks/migration.rs`, `PRIOR_FILE_NAMES` in `conversation_marks.rs`, `OWNERS` in `runtime/install/claude_state.rs` | Gateway schema 6 adds `muted` with `mute` and `unmute` in `conversation-marks.v6.json`; previous gateways reject the unknown field and schema, so the v5 file stays untouched for rollback. A rolled-back gateway therefore does not see marks written after the upgrade, including an account adoption's merged marks, and its own edits stay hidden after re-upgrade while the v6 file exists. Clients offer muting only from schema 6 and drop pending mute changes against an older gateway. App builds before muting cannot decode a replica holding a pending mute change; after a downgrade that replica is set aside and the gateway's marks reload | Every host and account marks context holds v6 and no supported rollback gateway or app predates muting |
-| Conversation marks schema 4 import and pending rename drain | `conversation_marks/migration.rs`, marks store and control-owned rename drain, `OWNERS` in `runtime/install/claude_state.rs` | Schema 5 separates a per-host pin flag from the thread name. Import carries legacy names through a durable queue, skipping a name equal to the current name or, for an untitled thread, a name found in its raw preview or existing prompt summary after trimming whitespace and a trailing ellipsis. This can discard a typed name that happens to occur there; an automatic title can then replace it. A pin from app 4.10.1 or later against a pre-v5 gateway can instead keep a preview-like name if its untitled thread begins with an escaped legacy JSON paste whose decoded text matches neither; Regenerate Name replaces it. The v4 and earlier files stay untouched for rollback | Every marks context holds v5, all pending renames have drained, and no supported rollback gateway requires v4 or earlier |
-| `live-activity.json` left beside `live-activity-fleet.json` | `push::live_activity::load` | A rollback gateway restores its per-host rows from the older file; the fleet cache is best effort and never imports it | No supported rollback gateway predates the fleet cache; then delete the old file |
-| `devices.json` version 2 with fleet tokens | `DeviceStore::required_version` (`devices/model.rs`) | A store stays version 1 until a fleet token is registered, so rollback keeps working until then; an older binary refuses push and registry operations on version 2 while staying healthy | Forward-only: no supported rollback gateway predates version 2 |
-| Conversation marks schema 3 import | `conversation_marks/migration.rs`, `PRIOR_FILE_NAMES` in `conversation_marks.rs`, `OWNERS` in `runtime/install/claude_state.rs` | Gateway schema 4 adds `changesView` and `setChangesView` in `conversation-marks.v4.json`; previous gateways reject the unknown field and schema, so the v3 file stays untouched for rollback. App builds before changes views cannot decode a replica holding a pending `setChangesView`; after a downgrade that replica is set aside and the gateway's marks reload | Every host and account marks context holds v4 and no supported rollback gateway or app predates changes views |
-| Conversation marks schema 2 import | `conversation_marks/migration.rs`, `ConversationMarksStore` | Gateway schema 3 adds `doneThrough` in `conversation-marks.v3.json`; previous gateways reject unknown fields and exact schema mismatches, so v2 and v1 files stay untouched for rollback | Every host and account marks context holds v3 and no supported rollback gateway predates done suggestions |
-| Conversation marks schema 1 import, its read of `conversation-handoffs.json`, and the `pendingNativeUnarchive` drain | `conversation_marks/migration.rs`, `ConversationMarksStore::pending_native_unarchives` and `complete_native_unarchives`, `Gateway::drain_pending_native_unarchives` (`gateway/rpc_methods.rs`) | Settlement replaced Archive. Hosts hold `conversation-marks.json` with `archivedAt`, left untouched so a rollback to an older gateway reads valid marks, and purpose-free natively archived Codex threads must reappear in `thread/list` | A release after the one that introduced settlement has run on both hosts, every marks context there has `conversation-marks.v3.json`, and none still lists `pendingNativeUnarchive` |
-| Restart journal `schemaVersion` 1 migration | `migrate` in `providers/claude/restart.rs` | The migration lacks deployed-build provenance, and journals written by earlier gateways may still exist | No journal on either host has `schemaVersion` 1 |
-| Retired Codex and Claude enrollment IDs | Provider adoption receipts and one account redirect | Old app windows, archived automation receipts, reply routes and launcher resume paths still name retired enrollments; `/ws` accepts any generation and serves the default | No served redirect for 14 days and old app windows, receipts, callbacks and launcher paths migrated or retired; remove both `retiredClaudeAccountIds` and `retiredCodexAccountIds` with the redirect, then explicitly retire cold source homes; see [Provider accounts](provider-accounts.md#codex-enrollment-adoption) |
-| Scoped pending pre-retirement mark-all reads | `ConversationMarksStore::update`, immutable `readScopes` in the Codex adoption receipt | Old app state can hold an unsent mark-all edit for the original default or a retired account, including uncached conversations; the merged global baseline cannot express that scope | Every supported device has durably converted and acknowledged all pre-retirement pending marks and no supported rollback app can create them. Keep the scope evidence after cold profiles are removed; missing old evidence must fail visibly, never infer from current history |
-| Forward-only Codex adoption commit | `runtime::retire_codex_accounts`, registry pending commit and installer profile snapshot | A previous gateway must not resume adopted work from both its cold enrollment home and the default | Before the pending registry removal commits, restore snapshots. After commit, binary rollback keeps adopted native/gateway state, empty enrollment registry and default recovery journal. Old app enrollment windows may fail on that binary. Remove the adoption adapter after both hosts are committed and supported rollback versions no longer understand enrollments |
-| Pid record key `linuxProcessIdentity` | `PidRecord` (`providers/codex/daemon.rs`) | The Codex daemon (upstream `app-server-daemon`) still accepts and may have written it | The pinned fork stops accepting the alias and no running daemon was started before that build |
+| `account: null` in the Claude restart journal | `Journal` (`providers/claude/restart.rs`) | Gateways up to 4.92.x write and require the key, so an upgrade or rollback with an interrupted Claude turn keeps its recovery | No host retains a gateway at 4.92.x or earlier; then drop the field |
 | Codex packages under `packages/standalone` for homes that already use them | `providers/codex/package.rs` | An existing home keeps its namespace instead of moving | No enrolled home uses `packages/standalone` |
-| Removal of the old `launch-chatgpt-with-shared-codex` launcher on install and uninstall | `LEGACY_DESKTOP_LAUNCHER` (`runtime/install/transaction.rs`, `runtime/install/uninstall.rs`) | Hosts installed before the current launcher name | No enrolled host has the file |
-| Approved packages before Codex 0.166 without `execServer` and its digest | Package manifest/approval readers and runtime source identity | Exact source capture and a source-approved reverse deployment must still read the previous package; new package approvals require the helper and its digest | No supported source or rollback package predates 0.166 |
-| Official ChatGPT bundled Codex at `Contents/Resources/codex` or `Contents/Resources/codex-cli/bin/codex`, requiring exactly one present path | `read_bundled_codex_version` (`runtime/desktop.rs`), `chatgpt_matches_release` (`scripts/install-shared-codex-stack.zsh`) | The source official app uses the earlier layout and must remain usable during matched-stack rollback | Both hosts and every supported official-app rollback artifact use the newer layout |
-| Claude minted-session record in its own `.minted` file | `providers/claude/conversation_index.rs` | Older gateways reject unknown records in the identity index, so a rollback must still read it | Rollback to a gateway before the record is no longer supported |
 | Synthetic turn id `claude-turn-<n>` for history rows without an index identity | `providers/claude/projection.rs` | Sessions recorded before the identity index | No indexed session lacks row identities, or those sessions are re-indexed |
 | Transcript reader accepts `parent_tool_use_id` as well as `parentToolUseID` | `activity/external/claude.rs` | Claude CLI versions write either spelling | The supported CLI range writes one |
-| Claude native-subagent stores `<claude home>/remotecoder-agents/*.json` and their `.lock` files | None: nothing reads them; the install backup (`runtime/install/claude_state.rs`) and the applied profile migration (`accounts/claude_migration.rs`) still copy them | Gateways before 4.7.0 projected Claude Task subagents from them, so a rollback gateway still reads them | No supported rollback gateway predates 4.7.0; then delete the directory on each host |
-| Gemini dedicated-profile import into `~/.gemini/antigravity-cli` | `migrate` in `providers/antigravity/migration.rs` | Gateways before 4.42.0 kept Gemini sessions under `<state>/antigravity/gemini`; the copy ends with the `native-profile-migrated` receipt | Every host with the provider holds `native-profile-migrated` or has no `<state>/antigravity/gemini` |
-| Gemini shared-store split into per-thread stores | `split_thread_stores` in `providers/antigravity/migration.rs` | Earlier gateways kept every thread's native session in `~/.gemini/antigravity-cli`, where sibling `agy` workers resumed each other's conversations; the copy ends with the `thread-stores-migrated` receipt, and the shared copies stay for rollback and transcript links | Every host with the provider holds `thread-stores-migrated` and no supported rollback gateway predates per-thread stores |
-| Gemini turn kind | `TurnRecord` in `providers/antigravity/store.rs` | User turns omit `kind`; explicit compaction stores `"kind":"compaction"`. Older readers ignore the field, and current readers default older records to user turns | Keep the missing-field default while pre-compaction records remain readable |
 
 ## Tools and other repositories
 
 | Path | Owner | Reason | Removal condition |
 |---|---|---|---|
-| Legacy replay probe of `latestSequence` | `dev-tools/src/remotecoder_tools/performance.py` | Proves the gateway still serves the old cursor | X10.5 removes the fields it checks |
-| esmalib and the private operator configuration repository fallbacks to the legacy token files and old replay fields | esmalib reader, `automation_service`, `codex-threads` (other repositories) | They must work against a gateway on either side of the deploy | X10.5, each in a focused commit in its own repository |
+| Older token files and replay fields in esmalib and the private operator configuration | esmalib reader, `automation_service`, `codex-threads` (other repositories) | They worked with a gateway on either side of the upgrade | No host retains a gateway at 4.92.x or earlier; each in a focused commit in its own repository |
 
 ## Adopted history invalidation
 
@@ -167,39 +117,14 @@ PR must introduce the reader before enabling its writer.
 |---|---|---|---|
 | Planned schema-2 checkpoint reader with a schema-1 writer, followed by schema-2 writes in a later release | `CheckpointDatabase` | Rollback, preview and branch builds must read every canonical checkpoint without stranding unique local records in recovery | Enable schema-2 writes only after every supported rollback/install consumer reads schema 2; remove schema-1 migration only after all retained databases are migrated or explicitly retired and no supported writer creates schema 1 |
 
-## Flat parent thread projection
-
-The gateway projects the current parent tag into the legacy thread header
-`parentThreadId` for app versions that do not read `parent`. The value is the
-parent's thread ID only when the parent belongs to this host; remote parents
-and promoted roots project to null. The authoritative header field is
-`parent: {hostId, threadId} | null`. Remove the flat projection when the minimum
-supported app version reads the nested parent address.
-
-## Codex 0.166 attached-thread metadata
-
-Migration 0062 adds nullable `threads.attached_thread_parent_id` and its partial
-index. The retained 0.163 runtime ignores newer migrations and continues reading
-the same tables. Threads attached while running 0.163 retain a NULL parent when
-upgraded again; their turns and transcript remain readable. Native copied-home
-acceptance owns the source → candidate → source proof.
+## Generated-image history
 
 The managed app-server injects `passthrough_image_store`, whose inline attachment
-store always returns image bytes. Generated-image history therefore retains
-`result`, including when 0.166 adds `generationId` and `inputImages`. The retained
-0.163 runtime and current Swift clients require that inline field. Changing the
-injected store to produce `fileId` requires client support and a new rollback
-boundary before enabling that writer.
+store always returns image bytes, so generated-image history retains `result`.
+Current Swift clients require that inline field. Changing the injected store to
+produce `fileId` requires client support before enabling that writer.
 
-The retired-profile adoption reader admits the exact reviewed state-61 schema
-and migration pair alongside current state-62. Its named-column copy into a
-state-62 host gives older rows a NULL attached parent. Every import attempt,
-including a saved-plan retry, rechecks target columns before copying source
-files. A state-62 source cannot import into a state-61 host: it fails before
-writes and requires the owning native runtime to upgrade the target first.
-Native package approval checks only the named current schema pair.
-
-### Inline HTML visual history
+## Inline HTML visual history
 
 - `remotecoder_visual_reply_v1` reads as ordinary message text in native and
   web history. Remove once retained history and active Codex declarations no
