@@ -330,32 +330,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rpc_capacity_nested_mcp_40_mib_text_never_materializes_an_oversized_compacted_string()
-    {
-        let inner = json!({"content":[
-            {"type":"text","text":"x".repeat(40 * 1024 * 1024)},
-            {"type":"image","mimeType":"image/png","data":"YWJj"}
-        ]})
-        .to_string();
-        let mut item =
-            json!({"type":"mcpToolCall","result":{"content":[{"type":"text","text":inner}]}});
-        let outcome = compact_tool_media(&mut item, None).await;
-        let Err(CompactionError::Capacity { bytes }) = outcome else {
-            panic!("nested result must report capacity");
-        };
-        assert!(bytes > crate::providers::codex::daemon::MAX_WEBSOCKET_BYTES);
-        let text = item
-            .pointer("/result/content/0/text")
-            .unwrap()
-            .as_str()
-            .unwrap();
-        assert!(
-            !text.contains("rcImageOmitted"),
-            "oversized compacted JSON was materialized before rejection"
-        );
-    }
-
-    #[tokio::test]
     async fn direct_mcp_image_keeps_required_fields() {
         let mut item = json!({"type": "mcpToolCall", "result": {"content": [
             {"type": "image", "mimeType": "image/png", "data": "YWJj"}

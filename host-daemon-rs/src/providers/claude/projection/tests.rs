@@ -1828,13 +1828,20 @@ fn an_unanswered_advisor_call_stays_in_progress_and_other_server_tools_have_no_r
 }
 
 #[test]
-fn oversized_advisor_ids_fail_history_admission() {
+fn oversized_provider_ids_fail_history_admission() {
     let id = "x".repeat(MAX_PROVIDER_ID_BYTES + 1);
-    for block in [
-        json!({"type":"server_tool_use","id":id,"name":"advisor","input":{}}),
-        json!({"type":"advisor_tool_result","tool_use_id":id}),
+    for record in [
+        json!({"uuid":id}),
+        json!({"message":{"id":id}}),
+        json!({"attachment":{"source_uuid":id}}),
+        json!({"message":{"content":[{"type":"text","text":"Answer"},{"type":"tool_use","id":id}]}}),
+        json!({"message":{"content":[{"type":"tool_result","tool_use_id":id}]}}),
+        json!({"message":{"content":[{"type":"server_tool_use","id":id}]}}),
+        json!({"message":{"content":[{"type":"advisor_tool_result","tool_use_id":id}]}}),
     ] {
-        let record = json!({"type":"assistant","message":{"id":"m1","content":[block]}});
-        assert!(validate_record_ids(&record).is_err());
+        let error = validate_record_ids(&record).unwrap_err();
+        let exceeded = error.downcast_ref::<CapacityExceeded>().unwrap();
+        assert_eq!(exceeded.resource, "historical provider ID bytes");
+        assert_eq!(exceeded.limit, MAX_PROVIDER_ID_BYTES);
     }
 }
