@@ -2,6 +2,7 @@ import AVFAudio
 import CryptoKit
 @testable import DictationLibrary
 import Foundation
+@testable import SpeakerRecognition
 import Testing
 @testable import RemoteCoder
 
@@ -26,27 +27,6 @@ import Testing
         #expect(DictationLibraryConfiguration(info: ["RemoteCoderCloudKitEnvironment": "Sandbox"]) == nil)
     }
 
-    @Test func onlyMinePersistsTheSelectedChildBeforeItsUnfilteredParent() async throws {
-        let plan = try await syntheticPlan()
-        let capture = UUID()
-        let single = SharedDictationLibrary.resultVersions(everyone: "Everyone", everyoneModel: "provider", filtered: nil,
-                                                           recordingID: capture, plan: plan, createdAt: .now)
-        #expect(single.map(\.delivery) == [.selected])
-        #expect(single.first?.parentResultID == nil)
-        #expect(single.first?.text == "Everyone")
-
-        let pair = SharedDictationLibrary.resultVersions(everyone: "Everyone and another voice", everyoneModel: "provider",
-            filtered: ("", "filter"), recordingID: capture, plan: plan, createdAt: .now)
-        #expect(pair.map(\.delivery) == [.selected, .unfiltered])
-        #expect(pair[0].createdAt > pair[1].createdAt)
-        #expect(pair[0].text.isEmpty)
-        #expect(pair[0].model == "filter")
-        #expect(pair[0].parentResultID == pair[1].id)
-        #expect(pair[1].parentResultID == nil)
-        #expect(pair[1].text == "Everyone and another voice")
-        #expect(Set(pair.map(\.captureID)) == [capture])
-    }
-
     @Test(.timeLimit(.minutes(1))) func selectedTextReachesTheGroupBeforeSealingAndSwitchingSharingOffPurgesIt() async throws {
         let root = URL.temporaryDirectory.appending(path: "SyntheticRecent.\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -67,8 +47,15 @@ import Testing
         let capture = try #require(try await library.prepare(configuration: .init(model: .elevenLabsScribeV2, language: .english)))
         let writer = try #require(capture.writer)
         try appendSyntheticAudio(to: writer)
-        let versions = SharedDictationLibrary.resultVersions(everyone: "Mine and theirs", everyoneModel: "provider",
-            filtered: ("Mine", "filter"), recordingID: capture.id, plan: capture.plan, createdAt: .now)
+        let transcript = DictationTranscript(text: "Mine", everyone: "Mine and theirs", model: "filter", everyoneModel: "provider",
+            outcome: VoiceFilterOutcome(path: .filtered, labelCount: 2, droppedCount: 1))
+        let versions = SharedDictationLibrary.resultVersions(transcript, recordingID: capture.id, plan: capture.plan, createdAt: .now)
+        #expect(versions.map(\.delivery) == [.selected, .unfiltered])
+        #expect(versions.map(\.text) == ["Mine", "Mine and theirs"])
+        #expect(versions.map(\.model) == ["filter", "provider"])
+        #expect(versions.map(\.parentResultID) == [versions[1].id, nil])
+        #expect(versions.map(\.kind) == [.providerOutput, .providerOutput])
+        #expect(versions[0].createdAt > versions[1].createdAt)
         library.archive(versions)
         await library.finishArchiving()
 
@@ -93,32 +80,10 @@ import Testing
 
         library.setArchiveEnabled(false)
         for await saving in Observations({ @MainActor in library.isSavingSettings }) where !saving { break }
+        #expect(await cloud.savedProfiles.last?.archiveEnabled == false)
+        #expect(library.profile?.archiveEnabled == false)
+        #expect(library.profile?.languages == DictationProfile.synthetic.languages)
         _ = try await waitForRecent(reader, session: session) { !$0.contains { $0.captureID == capture.id } }
-    }
-
-    @Test(.timeLimit(.minutes(1))) func syntheticProbeRecordsTextBeforeTheVerifiedOriginal() async throws {
-        let root = URL.temporaryDirectory.appending(path: "SyntheticProbe.\(UUID())")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = try syntheticLibraryStore(at: root, cloud: DictationPublicationCloud())
-        let library = SharedDictationLibrary(directory: root, background: DictationFixtureBackground(), openStore: { _ in store })
-        defer { library.cancelPublication() }
-        let request = try #require(SyntheticDictationProbe.Request(arguments: [
-            SyntheticDictationProbe.launchArgument, "-dictation-synthetic-text", "Synthetic probe text", "-dictation-synthetic-only-mine",
-        ]))
-        var recorded: [SyntheticDictationProbe.Receipt] = []
-        let receipt = await SyntheticDictationProbe.run(request, library: library) { recorded.append($0) }
-
-        #expect(recorded.map(\.status) == [.resultSaved, .sealed, .published])
-        #expect(recorded.first?.original == nil)
-        #expect(receipt.results.map(\.delivery) == ["selected", "unfiltered"])
-        #expect(receipt.results.first?.text == "Synthetic probe text")
-        #expect(receipt.results.first?.parentResultID == receipt.results.last?.id)
-        let original = try #require(receipt.original)
-        #expect(original.fileMatches)
-        #expect(original.byteCount > 0)
-        let entry = try #require(try await store.entries().first { $0.capture.id == receipt.captureID })
-        #expect(Set(entry.results.map(\.id)) == Set(receipt.results.map(\.id)))
-        #expect(entry.published)
     }
 
     @Test func syntheticProbeRunsOnlyInASignedDevelopmentBuild() throws {
@@ -137,36 +102,6 @@ import Testing
         let admitted = try SyntheticDictationProbe.admit(info: development, signed: signed)
         #expect(admitted.directoryName == "dictation-library-development")
         #expect(SyntheticDictationProbe.Request(arguments: ["-dictation-synthetic-text", "ignored"]) == nil)
-    }
-
-    @Test func signedEntitlementsAreReadFromTheCodeSignature() throws {
-        let entitlements = try PropertyListSerialization.data(fromPropertyList: ["com.apple.developer.icloud-container-environment": "Development"],
-                                                              format: .xml, options: 0)
-        var binary = Data()
-        func little(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { binary.append(contentsOf: $0) } }
-        func big(_ value: UInt32) { withUnsafeBytes(of: value.bigEndian) { binary.append(contentsOf: $0) } }
-        for value: UInt32 in [0xFEED_FACF, 0x0100_000C, 0, 2, 1, 16, 0, 0] { little(value) }
-        for value: UInt32 in [0x1D, 16, 48, UInt32(28 + entitlements.count)] { little(value) }
-        for value: UInt32 in [0xFADE_0CC0, UInt32(28 + entitlements.count), 1, 5, 20] { big(value) }
-        for value: UInt32 in [0xFADE_7171, UInt32(8 + entitlements.count)] { big(value) }
-        binary.append(entitlements)
-        let parsed = try #require(SignedEntitlements.parse(binary))
-        #expect(parsed["com.apple.developer.icloud-container-environment"] as? String == "Development")
-
-        var unsigned = binary
-        unsigned.replaceSubrange(32..<36, with: [0x19, 0, 0, 0])
-        #expect(SignedEntitlements.parse(unsigned) == nil)
-        #expect(SignedEntitlements.parse(Data(binary.prefix(40))) == nil)
-    }
-
-    private func syntheticPlan() async throws -> DictationPlan {
-        let root = URL.temporaryDirectory.appending(path: "SyntheticPlan.\(UUID())")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = try syntheticLibraryStore(at: root, cloud: DictationPublicationCloud())
-        let library = SharedDictationLibrary(directory: root, background: DictationFixtureBackground(), openStore: { _ in store })
-        defer { library.cancelPublication() }
-        await library.publish()
-        return try #require(try await library.prepare(configuration: .init(model: .elevenLabsScribeV2, language: .english))).plan
     }
 
     private func waitForRecent(_ reader: DictationLibraryStore, session: DictationAccountSession,

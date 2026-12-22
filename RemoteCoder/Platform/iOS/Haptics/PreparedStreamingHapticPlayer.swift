@@ -78,7 +78,7 @@ final class PreparedStreamingHapticPlayer: HapticStreamingPlaying {
         }
     }
 
-    static func pattern(punch: Float) throws -> CHHapticPattern {
+    private static func pattern(punch: Float) throws -> CHHapticPattern {
         let recipe = StreamingHapticRecipe(punch: punch, variation: .random(in: StreamingHapticRecipe.sharpnessVariation))
         let event = CHHapticEvent(eventType: .hapticTransient, parameters: [
             CHHapticEventParameter(parameterID: .hapticIntensity, value: recipe.intensity),

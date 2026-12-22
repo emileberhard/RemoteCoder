@@ -1941,8 +1941,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         }
     }
 
-    func reportTurnFeedback(threadID: String, turnID: String, outcome: TaskOutcome,
-                            replay: Bool, feedback: (HapticEvent) -> Void) {
+    private func reportTurnFeedback(threadID: String, turnID: String, outcome: TaskOutcome,
+                                    replay: Bool, feedback: (HapticEvent) -> Void) {
         guard outcome != .unknown else { return }
         let occurrence = HapticOccurrence(hostID: hostID, kind: .turn,
                                           id: threadID + "|" + normalizeGatewayTurnID(turnID))

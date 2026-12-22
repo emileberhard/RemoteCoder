@@ -26,13 +26,9 @@ nonisolated final class DictationVoiceSession: Sendable {
     private let state: Mutex<State>
     private let samples = Mutex(0)
     private let uploadTime = Mutex<Duration?>(nil)
-    private let budget: @Sendable (Int) -> Duration
 
-    init(state: State, budget: @escaping @Sendable (Int) -> Duration = {
-        min(.seconds(6), .seconds(4) + .milliseconds($0 * 9 / 16_000))
-    }) {
+    init(state: State) {
         self.state = Mutex(state)
-        self.budget = budget
     }
 
     var isActive: Bool { state.withLock { if case .active = $0 { true } else { false } } }
@@ -69,7 +65,7 @@ nonisolated final class DictationVoiceSession: Sendable {
             do {
                 let result = try await check.resolve(everyone: original.text,
                     linesAreSpeakerTurns: DictationVoicePolicy.breaksLinesAtSpeakerTurns(original.model),
-                    waitingUpTo: budget(samples.withLock { $0 }))
+                    waitingUpTo: Self.budget(sampleCount: samples.withLock { $0 }))
                 try Task.checkCancellation()
                 if case .unavailable(let error) = state.withLock({ $0 }) { return failed(original, error: error) }
                 let transcript = DictationTranscript(text: result.text, everyone: result.everyone,
@@ -82,6 +78,10 @@ nonisolated final class DictationVoiceSession: Sendable {
                 throw error
             }
         }
+    }
+
+    private static func budget(sampleCount: Int) -> Duration {
+        min(.seconds(6), .seconds(4) + .milliseconds(sampleCount * 9 / 16_000))
     }
 
     private func failed(_ original: DictationTranscript, error: any Error) -> Resolution {

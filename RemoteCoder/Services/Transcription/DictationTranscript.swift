@@ -32,6 +32,6 @@ enum DictationVoicePolicy {
     static let labelledModel = TranscriptionModel.azureMAITranscribe2
 
     static func breaksLinesAtSpeakerTurns(_ model: String) -> Bool {
-        [labelledModel.libraryID, labelledModel.batchLibraryID].contains(model)
+        model == labelledModel.batchLibraryID
     }
 }
