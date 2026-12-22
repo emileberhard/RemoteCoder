@@ -356,21 +356,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_mcp_image_keeps_required_fields() {
-        let mut item = json!({"type": "mcpToolCall", "result": {"content": [
-            {"type": "image", "mimeType": "image/png", "data": "YWJj"}
-        ]}});
-        assert!(compact_tool_media(&mut item, None).await.unwrap());
-        assert_eq!(
-            item["result"]["content"][0],
-            json!({
-                "type": "image", "mimeType": "image/png", "data": "",
-                "rcImageOmitted": {"mimeType": "image/png", "omittedBytes": 4}
-            })
-        );
-    }
-
-    #[tokio::test]
     async fn tool_surface_screenshot_only_compacts_its_data_url() {
         let mut item = json!({"type": "mcpToolCall", "result": {
             "_meta": {"codex/toolSurface": {"screenshot": {"url": "data:image/jpeg;base64,YWJj", "width": 100}}},
@@ -497,6 +482,13 @@ mod tests {
         ]}});
         assert!(compact_tool_media(&mut frame, Some(&store)).await.unwrap());
         let items = &frame["result"]["data"];
+        assert_eq!(
+            items[0]["result"]["content"][0],
+            json!({
+                "type": "image", "mimeType": "image/png", "data": "",
+                "rcImageOmitted": {"mimeType": "image/png", "omittedBytes": 4}
+            })
+        );
         assert_eq!(
             items[0]["rcMedia"],
             json!([
