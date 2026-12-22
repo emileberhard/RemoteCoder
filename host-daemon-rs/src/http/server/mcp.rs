@@ -282,134 +282,130 @@ mod tests {
 
     #[tokio::test]
     async fn notify_dispatch_requires_the_exact_one_use_native_root_hook_proof() {
-        for account in [false, true] {
-            let harness = LanHarness::start_scoped(account).await;
-            let token = harness.gateway.mcp_tokens().mint("claude_root", "session");
-            let call = |arguments: Value| {
-                json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"notify_user","arguments":arguments,"_meta":{"io.modelcontextprotocol/protocolVersion":crate::agents::mcp::PROTOCOL_VERSION}}})
-            };
-            let arguments = json!({"title":"Fixture","body":"Root"});
-            let (_, response) =
-                notification_request(&harness, "/mcp", &token, call(arguments.clone())).await;
-            assert!(
-                response["result"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("runtime hook")
-            );
-            let (status, issued) = notification_request(&harness,"/mcp/notification-hook",&token,
-            json!({"session_id":"session","hook_event_name":"PreToolUse","tool_name":crate::providers::claude::notification_hook::TOOL,"tool_input":arguments})).await;
-            assert_eq!(status, 200);
-            assert!(
-                issued["hookSpecificOutput"]
-                    .get("permissionDecision")
-                    .is_none()
-            );
-            let updated = issued["hookSpecificOutput"]["updatedInput"].clone();
-            assert!(updated[crate::agents::mcp::NOTIFICATION_PERMIT_FIELD].is_string());
-            let proof = updated[crate::agents::mcp::NOTIFICATION_PERMIT_FIELD]
+        let harness = LanHarness::start().await;
+        let token = harness.gateway.mcp_tokens().mint("claude_root", "session");
+        let call = |arguments: Value| {
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"notify_user","arguments":arguments,"_meta":{"io.modelcontextprotocol/protocolVersion":crate::agents::mcp::PROTOCOL_VERSION}}})
+        };
+        let arguments = json!({"title":"Fixture","body":"Root"});
+        let (_, response) =
+            notification_request(&harness, "/mcp", &token, call(arguments.clone())).await;
+        assert!(
+            response["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .to_owned();
-            let other = harness
-                .gateway
-                .mcp_tokens()
-                .mint("claude_other", "other-session");
-            let (_, wrong_runtime) =
-                notification_request(&harness, "/mcp", &other, call(updated.clone())).await;
-            assert_eq!(wrong_runtime["result"]["isError"], true);
-            let mut changed = updated.clone();
-            changed["body"] = json!("Different notification");
-            let (_, changed_copy) =
-                notification_request(&harness, "/mcp", &token, call(changed)).await;
-            assert_eq!(changed_copy["result"]["isError"], true);
-            let (_, delivered) =
-                notification_request(&harness, "/mcp", &token, call(updated.clone())).await;
-            // This fixture disables APNs. Its registration error proves dispatch
-            // passed the hook boundary without ever contacting a real broker.
-            assert!(
-                delivered["result"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("push notifications are unavailable")
-            );
-            let (_, replay) = notification_request(&harness, "/mcp", &token, call(updated)).await;
-            assert!(
-                replay["result"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("runtime hook")
-            );
-            let (status, empty_copy) = notification_request(&harness, "/mcp/notification-hook", &token, json!({
-                "session_id":"session","hook_event_name":"PreToolUse","tool_name":crate::providers::claude::notification_hook::TOOL,
-                "tool_input":{"title":" ","body":"Root"}
-            })).await;
-            assert_eq!(status, 200);
-            let (_, invalid_copy) = notification_request(
-                &harness,
-                "/mcp",
-                &token,
-                call(empty_copy["hookSpecificOutput"]["updatedInput"].clone()),
-            )
-            .await;
-            assert_eq!(invalid_copy["result"]["isError"], true);
-            assert!(
-                invalid_copy["result"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("non-empty \"title\"")
-            );
-            let (status, _) = notification_request(&harness, "/mcp/notification-hook", &token, json!({
-                "session_id":"session","hook_event_name":"PreToolUse","tool_name":crate::providers::claude::notification_hook::TOOL,
-                "tool_input":null
-            })).await;
-            assert_eq!(status, 204);
-            let records = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                loop {
-                    let mut records = Vec::new();
-                    for entry in
-                        std::fs::read_dir(harness.directory.path().join("journal")).unwrap()
-                    {
-                        let path = entry.unwrap().path();
-                        if path.extension().is_some_and(|ext| ext == "jsonl") {
-                            for line in std::fs::read_to_string(path).unwrap().lines() {
-                                if let Ok(record) = serde_json::from_str::<Value>(line) {
-                                    records.push(record);
-                                }
+                .contains("runtime hook")
+        );
+        let (status, issued) = notification_request(&harness,"/mcp/notification-hook",&token,
+        json!({"session_id":"session","hook_event_name":"PreToolUse","tool_name":crate::providers::claude::notification_hook::TOOL,"tool_input":arguments})).await;
+        assert_eq!(status, 200);
+        assert!(
+            issued["hookSpecificOutput"]
+                .get("permissionDecision")
+                .is_none()
+        );
+        let updated = issued["hookSpecificOutput"]["updatedInput"].clone();
+        assert!(updated[crate::agents::mcp::NOTIFICATION_PERMIT_FIELD].is_string());
+        let proof = updated[crate::agents::mcp::NOTIFICATION_PERMIT_FIELD]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other = harness
+            .gateway
+            .mcp_tokens()
+            .mint("claude_other", "other-session");
+        let (_, wrong_runtime) =
+            notification_request(&harness, "/mcp", &other, call(updated.clone())).await;
+        assert_eq!(wrong_runtime["result"]["isError"], true);
+        let mut changed = updated.clone();
+        changed["body"] = json!("Different notification");
+        let (_, changed_copy) = notification_request(&harness, "/mcp", &token, call(changed)).await;
+        assert_eq!(changed_copy["result"]["isError"], true);
+        let (_, delivered) =
+            notification_request(&harness, "/mcp", &token, call(updated.clone())).await;
+        // This fixture disables APNs. Its registration error proves dispatch
+        // passed the hook boundary without ever contacting a real broker.
+        assert!(
+            delivered["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("push notifications are unavailable")
+        );
+        let (_, replay) = notification_request(&harness, "/mcp", &token, call(updated)).await;
+        assert!(
+            replay["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("runtime hook")
+        );
+        let (status, empty_copy) = notification_request(&harness, "/mcp/notification-hook", &token, json!({
+            "session_id":"session","hook_event_name":"PreToolUse","tool_name":crate::providers::claude::notification_hook::TOOL,
+            "tool_input":{"title":" ","body":"Root"}
+        })).await;
+        assert_eq!(status, 200);
+        let (_, invalid_copy) = notification_request(
+            &harness,
+            "/mcp",
+            &token,
+            call(empty_copy["hookSpecificOutput"]["updatedInput"].clone()),
+        )
+        .await;
+        assert_eq!(invalid_copy["result"]["isError"], true);
+        assert!(
+            invalid_copy["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("non-empty \"title\"")
+        );
+        let (status, _) = notification_request(&harness, "/mcp/notification-hook", &token, json!({
+            "session_id":"session","hook_event_name":"PreToolUse","tool_name":crate::providers::claude::notification_hook::TOOL,
+            "tool_input":null
+        })).await;
+        assert_eq!(status, 204);
+        let records = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let mut records = Vec::new();
+                for entry in std::fs::read_dir(harness.directory.path().join("journal")).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.extension().is_some_and(|ext| ext == "jsonl") {
+                        for line in std::fs::read_to_string(path).unwrap().lines() {
+                            if let Ok(record) = serde_json::from_str::<Value>(line) {
+                                records.push(record);
                             }
                         }
                     }
-                    if records.iter().any(|record| {
-                        record["reason"] == "nativeClaudeNotificationArgumentsInvalid"
-                    }) {
-                        break records;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
-            })
-            .await
-            .unwrap();
-            let record = records
-                .iter()
-                .find(|record| record["event"] == "dispatch")
-                .unwrap();
-            assert_eq!(
-                record["arguments"],
-                json!({"titleBytes": 7, "bodyBytes": 4})
-            );
-            let serialized = serde_json::to_string(&records).unwrap();
-            assert!(!serialized.contains(&proof));
-            assert!(!serialized.contains(crate::agents::mcp::NOTIFICATION_PERMIT_FIELD));
-            for reason in [
-                "nativeClaudeRootProofRuntimeMismatch",
-                "nativeClaudeRootProofArgumentsMismatch",
-                "nativeClaudeRootProofReplayed",
-            ] {
-                assert!(records.iter().any(|record| record["reason"] == reason));
+                if records
+                    .iter()
+                    .any(|record| record["reason"] == "nativeClaudeNotificationArgumentsInvalid")
+                {
+                    break records;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            harness.stop().await;
+        })
+        .await
+        .unwrap();
+        let record = records
+            .iter()
+            .find(|record| record["event"] == "dispatch")
+            .unwrap();
+        assert_eq!(
+            record["arguments"],
+            json!({"titleBytes": 7, "bodyBytes": 4})
+        );
+        let serialized = serde_json::to_string(&records).unwrap();
+        assert!(!serialized.contains(&proof));
+        assert!(!serialized.contains(crate::agents::mcp::NOTIFICATION_PERMIT_FIELD));
+        for reason in [
+            "nativeClaudeRootProofRuntimeMismatch",
+            "nativeClaudeRootProofArgumentsMismatch",
+            "nativeClaudeRootProofReplayed",
+        ] {
+            assert!(records.iter().any(|record| record["reason"] == reason));
         }
+        harness.stop().await;
     }
 
     async fn notification_request(

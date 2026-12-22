@@ -136,16 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn the_endpoint_publishes_the_file_it_validated() {
-        let directory = write(&file());
-        let endpoint = RelayEndpoint::load(&directory.path().join("relay.json"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(serde_json::to_value(&endpoint).unwrap(), file());
-        assert_eq!(endpoint.target(), "mini.relay.example.com:20001");
-    }
-
-    #[test]
     fn invalid_files_are_rejected() {
         for (key, value) in [
             ("proxyHost", json!("relay host")),

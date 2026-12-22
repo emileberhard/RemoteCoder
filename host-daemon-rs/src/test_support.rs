@@ -717,3 +717,17 @@ pub(crate) fn claude_event(
         }
     }
 }
+
+pub(crate) fn fixture_router(
+    directory: &Path,
+    address: SocketAddr,
+) -> crate::providers::router::Router {
+    use std::os::unix::fs::PermissionsExt;
+    let key = directory.join("router-key");
+    std::fs::write(&key, "fixture-key").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    crate::providers::router::Router::new(Some(
+        crate::providers::router::RouterConfig::local_for_test(address, key),
+    ))
+    .unwrap()
+}
