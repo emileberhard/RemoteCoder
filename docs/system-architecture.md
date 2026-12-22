@@ -1932,7 +1932,8 @@ required content revision; a missing target in that committed revision is
 discarded. Newer commands and user input supersede pending commands/animations.
 Explicit commands take precedence in a commit; following pins the document
 endpoint until user-owned bounds displacement takes over. Motionless tracking
-retains follow intent while content grows and when the gesture ends. The footer reservation is part of document
+retains follow intent while content grows and when the gesture ends. The footer always keeps the status pills' row,
+so pills that arrive after a chat has opened move nothing. It is part of document
 height, not a second content inset. Outer safe-area chrome already defines the
 native viewport. The Mac jump threshold uses the indexed last real row rather
 than reserved footer space.

@@ -72,6 +72,10 @@ struct ConversationStatusPills: View {
     }
 }
 
+enum StatusPillMetrics {
+    static let rowHeight: CGFloat = 48
+}
+
 struct StatusPill<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: Label
