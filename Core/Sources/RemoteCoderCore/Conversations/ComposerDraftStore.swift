@@ -192,6 +192,7 @@ final class ComposerDraftStore {
                 pendingReceipts = pendingReceipts.filter { $0.value.draftID != draft.id }
                 forget(destination.key)
             }
+            if let writing { _ = await writing.value }
             let released = try await backing.delete(destination: destination.key)
             if let dictationStaging { await DictationStaging.shared.release(released, in: dictationStaging) }
             unsentDrafts.removeAll { $0.id == id }

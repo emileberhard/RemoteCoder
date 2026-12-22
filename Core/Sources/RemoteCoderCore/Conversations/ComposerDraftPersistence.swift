@@ -31,10 +31,10 @@ struct ComposerDraftReceipt: Equatable, Sendable {
     let receivedAt: Date
 }
 
-@ModelActor
 actor ComposerDraftPersistence {
     static let batchLimit = 16
-    private var isRetired = false
+    private var openContext: ModelContext?
+
     @concurrent
     static func open(directory: URL) async throws -> ComposerDraftPersistence {
         precondition(!Thread.isMainThread)
@@ -48,19 +48,17 @@ actor ComposerDraftPersistence {
             AppLogger(category: "ComposerDrafts")
                 .error("legacy new-chat drafts were not adopted: \(error.localizedDescription)")
         }
-        modelContainer = context.container
-        modelExecutor = DefaultSerialModelExecutor(modelContext: context)
+        openContext = context
     }
 
     func load(destination: String) throws -> (snapshot: ComposerDraftSnapshot, text: String, needsSave: Bool)? {
-        try requireActive()
         guard let draft = try existing(destination: destination) else { return nil }
         let value = snapshot(draft)
         return (value, value.content.expandedText, draft.documentContent == nil || draft.attachments.contains { $0.text != nil })
     }
 
     func save(_ drafts: [ComposerDraftSnapshot], receipts: [UUID: ComposerDraftReceipt]) throws -> [ComposerDraftSaveReceipt] {
-        try requireActive()
+        let modelContext = try requireActive()
         let started = ContinuousClock.now
         do {
             guard drafts.count <= Self.batchLimit else { throw Failure.batchTooLarge }
@@ -122,14 +120,14 @@ actor ComposerDraftPersistence {
     }
 
     func hasSavedReceipt(_ id: UUID) throws -> Bool {
-        try requireActive()
+        let modelContext = try requireActive()
         var descriptor = receiptDescriptor(id)
         descriptor.includePendingChanges = false
         return try modelContext.fetchCount(descriptor) > 0
     }
 
     func removeReceipts(receivedBefore cutoff: Date) throws {
-        try requireActive()
+        let modelContext = try requireActive()
         let expired = try modelContext.fetch(FetchDescriptor<DictationReceipt>(predicate: #Predicate { $0.receivedAt < cutoff }))
         guard !expired.isEmpty else { return }
         do {
@@ -142,7 +140,7 @@ actor ComposerDraftPersistence {
     }
 
     func unsentDrafts() throws -> [UnsentDraftSummary] {
-        try requireActive()
+        let modelContext = try requireActive()
         let prefix = ComposerDraftStore.Destination.newChatPrefix
         let drafts = try modelContext.fetch(FetchDescriptor<ComposerDraft>(predicate: #Predicate { $0.destination.starts(with: prefix) }))
         return drafts.compactMap { draft in
@@ -154,8 +152,7 @@ actor ComposerDraftPersistence {
     }
 
     func liveDictationClips() throws -> Set<UUID> {
-        try requireActive()
-        return Set(try modelContext.fetch(FetchDescriptor<ComposerDraft>()).flatMap { Self.stagedClips(in: $0) })
+        return Set(try requireActive().fetch(FetchDescriptor<ComposerDraft>()).flatMap { Self.stagedClips(in: $0) })
     }
 
     private static func stagedClips(in draft: ComposerDraft?) -> Set<UUID> {
@@ -166,7 +163,7 @@ actor ComposerDraftPersistence {
 
     @discardableResult
     func delete(destination: String) throws -> Set<UUID> {
-        try requireActive()
+        let modelContext = try requireActive()
         guard let draft = try existing(destination: destination) else { return [] }
         let clips = Self.stagedClips(in: draft)
         do {
@@ -203,13 +200,13 @@ actor ComposerDraftPersistence {
     private func existing(id: UUID) throws -> ComposerDraft? {
         var descriptor = FetchDescriptor<ComposerDraft>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
-        return try modelContext.fetch(descriptor).first
+        return try requireActive().fetch(descriptor).first
     }
 
     private func existing(destination: String) throws -> ComposerDraft? {
         var descriptor = FetchDescriptor<ComposerDraft>(predicate: #Predicate { $0.destination == destination })
         descriptor.fetchLimit = 1
-        return try modelContext.fetch(descriptor).first
+        return try requireActive().fetch(descriptor).first
     }
 
     private func receiptDescriptor(_ id: UUID) -> FetchDescriptor<DictationReceipt> {
@@ -217,11 +214,12 @@ actor ComposerDraftPersistence {
     }
 
     func retire() {
-        isRetired = true
+        openContext = nil
     }
 
-    private func requireActive() throws {
-        guard !isRetired else { throw Failure.retired }
+    private func requireActive() throws -> ModelContext {
+        guard let openContext else { throw Failure.retired }
+        return openContext
     }
 
     enum Failure: LocalizedError {
