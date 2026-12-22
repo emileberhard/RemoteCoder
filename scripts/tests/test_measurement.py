@@ -285,13 +285,15 @@ class MeasurementTests(unittest.TestCase):
     ):
         child = self.root / "child.pid"
         terminated = self.root / "terminated"
+        release = self.root / "release"
         code = "\n".join(
             (
                 "import os,signal,time",
                 "from pathlib import Path",
                 "def terminate(*_):",
                 f" Path({str(terminated)!r}).touch()",
-                " while True: time.sleep(1)",
+                f" while not Path({str(release)!r}).exists(): time.sleep(.01)",
+                " os._exit(0)",
                 "signal.signal(signal.SIGTERM,terminate)",
                 f"p=Path({str(child)!r})",
                 "t=p.with_suffix('.tmp'); t.write_text(str(os.getpid())); t.replace(p)",
@@ -319,6 +321,7 @@ class MeasurementTests(unittest.TestCase):
             self.cache / "local-installs" / support.source_lease_path(self.source).name
         )
         self.assert_locked(source_lock)
+        release.touch()
         worker.communicate(timeout=60)
         state = subprocess.run(
             ["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True
@@ -763,7 +766,7 @@ class MeasurementTests(unittest.TestCase):
         child = self.root / "child.pid"
         group = self.root / "group.pid"
         descendant = (
-            "import os,signal; from pathlib import Path; signal.signal(signal.SIGTERM,signal.SIG_IGN); p=Path("
+            "import os,signal; from pathlib import Path; p=Path("
             + repr(str(child))
             + "); t=p.with_suffix('.tmp'); t.write_text(str(os.getpid())); t.replace(p); Path("
             + repr(str(group))

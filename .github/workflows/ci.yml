@@ -22,11 +22,11 @@ jobs:
       actions: read
     outputs:
       gateway: ${{ steps.scope.outputs.gateway }}
-      gateway-lint: ${{ steps.scope.outputs.gateway-lint }}
       gateway-linux: ${{ steps.scope.outputs.gateway-linux }}
       swift: ${{ steps.scope.outputs.swift }}
       apps-ios: ${{ steps.scope.outputs.apps-ios }}
       apps-mac: ${{ steps.scope.outputs.apps-mac }}
+      apps-mac-harness: ${{ steps.scope.outputs.apps-mac-harness }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,11 +71,11 @@ jobs:
             printf '%s=%s\n' "$lane" "$name" >> "$GITHUB_OUTPUT"
           }
           check_lane gateway "$gateway"
-          check_lane gateway-lint "$gateway"
           check_lane gateway-linux "$gateway"
           check_lane swift "$swift"
           check_lane apps-ios "$ios"
           check_lane apps-mac "$mac"
+          check_lane apps-mac-harness "$mac"
 
   agent-calls:
     needs: reuse
@@ -108,6 +108,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       NEXTEST_TEST_THREADS: '12'
       CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTFLAGS: -D warnings -A linker-messages
     steps:
       - *checkout
       - run: scripts/select-xcode
@@ -145,24 +146,6 @@ jobs:
           path: ${{ runner.temp }}/passed
           retention-days: 14
           overwrite: true
-
-  gateway-lint:
-    needs: reuse
-    if: ${{ needs.reuse.outputs.gateway-lint != 'reused' }}
-    runs-on: xcode-27
-    timeout-minutes: 35
-    env:
-      CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-    steps:
-      - *checkout
-      - run: scripts/select-xcode
-      - run: rustup show
-      - run: cargo fmt --manifest-path host-daemon-rs/Cargo.toml --check
-      - run: cargo clippy --manifest-path host-daemon-rs/Cargo.toml --locked --all-targets --all-features -- -D warnings
-      - *write-pass
-      - *publish-pass
 
   gateway-linux:
     needs: reuse
@@ -267,7 +250,7 @@ jobs:
     needs: reuse
     if: ${{ needs.reuse.outputs.apps-mac != 'reused' }}
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 30
     env: *app-build
     steps:
       - *checkout
@@ -275,6 +258,20 @@ jobs:
       - *setup-just
       - *provenance
       - run: just mac-build-local
+      - *write-pass
+      - *publish-pass
+
+  apps-mac-harness:
+    needs: reuse
+    if: ${{ needs.reuse.outputs.apps-mac-harness != 'reused' }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env: *app-build
+    steps:
+      - *checkout
+      - run: scripts/select-xcode
+      - *setup-just
+      - *provenance
       - run: just mac-harness-build-local
       - *write-pass
       - *publish-pass
@@ -300,7 +297,7 @@ jobs:
         working-directory: web-client
 
   passed:
-    needs: [reuse, agent-calls, gateway, gateway-lint, gateway-linux, relay-debian, swift, apps-ios, apps-mac, web]
+    needs: [reuse, agent-calls, gateway, gateway-linux, relay-debian, swift, apps-ios, apps-mac, apps-mac-harness, web]
     if: ${{ always() && !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
