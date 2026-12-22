@@ -196,21 +196,19 @@ pub(crate) fn apply_claude(snapshot: &mut AccountSnapshot, status: &Value) -> Re
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn pending(provider: &str) -> AccountSnapshot {
+        serde_json::from_value(json!({
+            "id":"e1741c43-3d9a-4448-9f4a-3c7e5906e852","provider":provider,"label":"A",
+            "enabled":true,"generation":1,"isDefault":false,"state":"unavailable",
+            "windows":[],"stale":true,"activeTurns":0
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn claude_readiness_carries_the_router_error_without_usage() {
-        let mut snapshot = AccountSnapshot::pending(&super::super::types::Enrollment {
-            id: "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-                .to_owned()
-                .try_into()
-                .unwrap(),
-            provider: crate::providers::Provider::Claude,
-            label: "Claude".into(),
-            enabled: true,
-            generation: 1,
-            identity: None,
-            voice_account_id: None,
-            router_account_id: None,
-        });
+        let mut snapshot = pending("claude");
         let error = "RC_CODEX_GATEWAY_ROUTER_KEY_FILE must be one llm-router key in a regular file owned by the gateway user with mode 0600";
         apply_claude(
             &mut snapshot,
@@ -232,16 +230,9 @@ mod tests {
 
     #[test]
     fn a_failed_quota_read_keeps_only_the_same_verified_accounts_recent_usage() {
-        let entry = super::super::types::Enrollment::unbound(
-            "e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-                .to_owned()
-                .try_into()
-                .unwrap(),
-            "A",
-        );
         let account =
             json!({"account":{"type":"chatgpt","email":"a@example.test","planType":"pro"}});
-        let mut previous = AccountSnapshot::pending(&entry);
+        let mut previous = pending("codex");
         apply_codex(
             &mut previous,
             &account,
@@ -253,7 +244,7 @@ mod tests {
         assert_eq!(previous.observed_at, Some(1700000000.0));
         let observed = previous.observed_at.unwrap();
         let failed_read = |workspace: &str, generation: u64, now: f64| {
-            let mut sample = AccountSnapshot::pending(&entry);
+            let mut sample = pending("codex");
             sample.generation = generation;
             apply_codex(&mut sample, &account, None).unwrap();
             sample.identity = codex_identity_in_workspace(&account, workspace);
@@ -266,6 +257,8 @@ mod tests {
         assert_eq!(recent.observed_at, Some(observed));
         assert_eq!(recent.windows.len(), 1);
         assert_eq!(recent.windows[0].used_percent, 66.0);
+        assert_eq!(recent.windows[0].label, "Weekly");
+        assert!(recent.windows[0].resets_at.is_none());
 
         for sample in [
             failed_read("workspace-a", 1, observed + LAST_KNOWN_USAGE_SECONDS + 1.0),
@@ -308,19 +301,6 @@ mod tests {
         assert_eq!(alone[0].used_percent, 100.0);
     }
 
-    #[test]
-    fn codex_quota_duration_not_slot_defines_label() {
-        let mut windows = Vec::new();
-        codex_windows(
-            &mut windows,
-            "codex",
-            &json!({"primary":{"usedPercent":78,"windowDurationMins":10080},"secondary":null}),
-        )
-        .unwrap();
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].label, "Weekly");
-        assert!(windows[0].resets_at.is_none());
-    }
     #[test]
     fn codex_identity_needs_email_and_workspace_and_never_api_auth() {
         let a = json!({"account":{"type":"chatgpt","email":"a@example.test"}});

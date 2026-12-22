@@ -153,6 +153,54 @@ struct ConversationDrawerMotionTests {
         withExtendedLifetime(drawer) {}
     }
 
+    @Test func aDragLeavesTheClosedRestAtOnceAndReturnsToItWithoutOpening() {
+        let presentation = DrawerPresentation(isOpen: false)
+        let drawer = DrawerViewController(presentation: presentation, motion: DrawerMotion(isOpen: false), content: UIViewController(), sidebar: UIHostingController(rootView: EmptyView()))
+        let finger = FingerStub()
+        for (state, x) in [(UIGestureRecognizer.State.began, 0.5), (.changed, 0)] {
+            finger.move(to: x, state)
+            drawer.panned(finger)
+            #expect(!presentation.isSettledClosed && !presentation.isOpen)
+        }
+        finger.move(to: 0, .ended)
+        drawer.panned(finger)
+        #expect(presentation.isSettledClosed && !presentation.isOpen)
+    }
+
+    @Test func aDragMovesThePanelsAndTheirViewsLearnWhereTheyRest() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let chat = PlaceRecorder(), history = PlaceRecorder()
+        let motion = DrawerMotion(isOpen: false)
+        let drawer = DrawerViewController(
+            presentation: DrawerPresentation(isOpen: false), motion: motion, content: UIHostingController(rootView: chat.view),
+            sidebar: UIHostingController(rootView: history.view))
+        window.rootViewController = drawer
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let closed = [chat.x, history.x]
+        #expect(closed[0] == 0)
+
+        motion.beginTracking()
+        for step in 1...5 {
+            motion.track(by: CGFloat(step) / 10)
+            window.layoutIfNeeded()
+        }
+        let card = try #require(drawer.children.last?.view)
+        #expect(card.convert(CGPoint.zero, to: window).x > 100)
+        #expect([chat.x, history.x] == closed)
+
+        motion.move(open: true, animated: false)
+        window.layoutIfNeeded()
+        #expect(chat.x == card.convert(CGPoint.zero, to: window).x)
+        #expect(history.x == 0)
+
+        motion.move(open: false, animated: false)
+        window.layoutIfNeeded()
+        #expect([chat.x, history.x] == closed)
+    }
+
     @Test func aRequestedMoveSlidesBeforeTheOpenStateChanges() async {
         let presentation = DrawerPresentation(isOpen: false)
         let container = ContainerStub(presentation: presentation)
@@ -194,6 +242,33 @@ struct ConversationDrawerMotionTests {
         presentation.isOpen = true
         presentation.rest(open: false)
         #expect(!notified.withLock { $0 })
+    }
+}
+
+private final class FingerStub: UIPanGestureRecognizer {
+    private var x: CGFloat = 0
+    private var phase = State.possible
+
+    override var state: State {
+        get { phase }
+        set {}
+    }
+
+    func move(to x: CGFloat, _ phase: State) {
+        self.x = x
+        self.phase = phase
+    }
+
+    override func translation(in view: UIView?) -> CGPoint { CGPoint(x: x, y: 0) }
+    override func velocity(in view: UIView?) -> CGPoint { .zero }
+}
+
+@MainActor
+private final class PlaceRecorder {
+    private(set) var x: CGFloat?
+
+    var view: some View {
+        Color.clear.ignoresSafeArea().onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minX }) { [weak self] in self?.x = $0 }
     }
 }
 

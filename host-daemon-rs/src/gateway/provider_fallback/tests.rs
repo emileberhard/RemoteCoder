@@ -139,24 +139,6 @@ async fn unavailable_claude_uses_latest_native_sol_after_account_read() {
 }
 
 #[tokio::test]
-async fn ready_claude_keeps_its_selection_without_codex_control() {
-    let gateway = host(true, true).await;
-    let original = json!({"provider":"claude", "model":"sonnet", "cwd":"/fixture/project"});
-    let mut params = original.clone();
-    assert!(!gateway.admit_new_conversation(&mut params).await.unwrap());
-    assert_eq!(params, original);
-}
-
-#[tokio::test]
-async fn explicit_external_provider_is_preserved_when_first_party_is_unavailable() {
-    let gateway = host(false, false).await;
-    let original = json!({"modelProvider":"copilot", "model":"copilot/gemini-4-argon"});
-    let mut params = original.clone();
-    assert!(!gateway.admit_new_conversation(&mut params).await.unwrap());
-    assert_eq!(params, original);
-}
-
-#[tokio::test]
 async fn restricted_codex_requests_never_change_to_full_access_claude() {
     let gateway = host(true, true).await;
     let mut control = FakeControl::attach(&gateway, 4).await;
@@ -278,10 +260,24 @@ async fn old_clients_do_not_change_harness_when_codex_is_logged_out() {
 }
 
 #[tokio::test]
-async fn old_claude_clients_retain_their_original_harness() {
-    let gateway = host(false, false).await;
-    let original = json!({"provider":"claude","model":"opus","cwd":"/tmp"});
-    let mut params = original.clone();
-    assert!(!gateway.admit_new_conversation(&mut params).await.unwrap());
-    assert_eq!(params, original);
+async fn unchanged_selections_need_no_codex_control() {
+    for (ready, original) in [
+        (
+            false,
+            json!({"provider":"claude","model":"opus","cwd":"/tmp"}),
+        ),
+        (
+            true,
+            json!({"provider":"claude","model":"sonnet","cwd":"/fixture/project","acceptProviderFallback":true}),
+        ),
+        (
+            false,
+            json!({"modelProvider":"copilot","model":"copilot/gemini-4-argon"}),
+        ),
+    ] {
+        let gateway = host(ready, ready).await;
+        let mut params = original.clone();
+        assert!(!gateway.admit_new_conversation(&mut params).await.unwrap());
+        assert_eq!(params, original);
+    }
 }

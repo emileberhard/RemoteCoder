@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 struct PerfJourney: Decodable {
-    enum Step: String, Decodable { case drawer, open, newChat, type, dictate, watch, watchType, history }
+    enum Step: String, Decodable { case drawer, swipe, open, newChat, type, dictate, watch, watchType, history }
 
     let host: UUID
     let threads: [String]
@@ -27,7 +27,7 @@ struct PerfJourney: Decodable {
 
 @MainActor
 final class PerfJourneyRun {
-    private enum Failure: Error { case notLoaded(String), noComposer, composerHasDraft, noRecording, drewNoFrame(String) }
+    private enum Failure: Error { case notLoaded(String), noComposer, composerHasDraft, noRecording, drewNoFrame(String), noSwipe }
 
     private let journey: PerfJourney
     private let harness: PerfHarness
@@ -85,6 +85,10 @@ final class PerfJourneyRun {
             let startsOpen = harness.isSidebarOpen
             try await moveSidebar(open: !startsOpen)
             try await moveSidebar(open: startsOpen)
+        case .swipe:
+            if harness.isSidebarOpen { _ = try await harness.performSidebarOpen(false) }
+            try await swipeSidebar(open: true)
+            try await swipeSidebar(open: false)
         case .open:
             for thread in journey.threads.dropFirst() + [journey.threads[0]] {
                 if !harness.isSidebarOpen { try await moveSidebar(open: true) }
@@ -182,6 +186,21 @@ final class PerfJourneyRun {
 
     private func moveSidebar(open: Bool) async throws {
         try await measure { try await meter.measure(open ? "drawer-open" : "drawer-close") { _ = try await harness.performSidebarOpen(open) } }
+    }
+
+    private func swipeSidebar(open: Bool) async throws {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { throw Failure.noSwipe }
+        let finger = PerfFinger(window: window)
+        let start = CGPoint(x: window.bounds.width * (open ? 0.15 : 0.9), y: window.bounds.midY)
+        let end = CGPoint(x: window.bounds.width * (open ? 0.55 : 0.5), y: window.bounds.midY)
+        try await measure {
+            let sample = try await meter.measure(open ? "swipe-open" : "swipe-close") {
+                await finger.drag(from: start, to: end, seconds: 0.1)
+                try await harness.sidebarRested(open: open)
+            }
+            guard sample.fingerGapMs != nil else { throw Failure.noSwipe }
+            return sample
+        }
     }
 
     private func address(_ thread: String) -> ConversationAddress {

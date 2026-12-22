@@ -331,26 +331,62 @@ fn incident_process_lines() -> Vec<(i32, String)> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn helpers_of_any_owner_never_restart_or_stop_chatgpt() {
-    let (control, records, result) = reconcile_scenario(FakeDesktopState {
-        process_lines: Some(incident_process_lines()),
-        observations: HashMap::from([(89865, attached())]),
-        ..Default::default()
-    })
-    .await;
+async fn helpers_and_unreadable_processes_never_restart_or_stop_chatgpt() {
+    for (state, failure, decision, process) in [
+        (
+            FakeDesktopState {
+                process_lines: Some(incident_process_lines()),
+                observations: HashMap::from([(89865, attached())]),
+                ..Default::default()
+            },
+            None,
+            ("healthy", "none"),
+            json!({
+                "pid": 89865,
+                "startedMicros": app(89865).started_micros,
+                "observation": "matches",
+            }),
+        ),
+        (
+            FakeDesktopState {
+                apps: vec![app(84038)],
+                observations: HashMap::from([(
+                    84038,
+                    EnvironmentObservation::Unreadable {
+                        detail: "ps exited with exit status: 1".to_string(),
+                    },
+                )]),
+                ..Default::default()
+            },
+            Some("could not be observed"),
+            ("observation-failed", "abort"),
+            json!({
+                "pid": 84038,
+                "startedMicros": app(84038).started_micros,
+                "observation": "unreadable",
+                "detail": "ps exited with exit status: 1",
+            }),
+        ),
+    ] {
+        let (control, records, result) = reconcile_scenario(state).await;
 
-    result.expect("a correctly attached app is healthy whatever else runs");
-
-    assert!(control.requests().is_empty(), "nothing may be stopped");
-    assert_eq!(control.opens(), 0, "nothing may be relaunched");
-    assert_eq!(only_decision(&records), ("healthy".into(), "none".into()));
-    let observed = events(&records, "desktop/observed");
-    assert_eq!(observed[0]["appPids"], json!([89865]));
-    assert_eq!(observed[0]["processes"][0]["observation"], "matches");
-    assert_eq!(
-        observed[0]["processes"][0]["startedMicros"],
-        json!(app(89865).started_micros)
-    );
+        let error = result.err().map(|error| format!("{error:#}"));
+        assert_eq!(error.is_some(), failure.is_some(), "{error:?}");
+        assert!(
+            error
+                .unwrap_or_default()
+                .contains(failure.unwrap_or_default())
+        );
+        assert!(control.requests().is_empty(), "nothing may be stopped");
+        assert_eq!(control.opens(), 0, "nothing may be relaunched");
+        assert_eq!(
+            only_decision(&records),
+            (decision.0.into(), decision.1.into())
+        );
+        let observed = events(&records, "desktop/observed");
+        assert_eq!(observed[0]["appPids"], json!([process["pid"]]));
+        assert_eq!(observed[0]["processes"], json!([process]));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -392,29 +428,6 @@ async fn an_explicit_stop_quits_only_the_app_instance() {
     let waits = events(&records, "desktop/stopWait");
     assert_eq!(waits[0]["method"], "quit");
     assert_eq!(waits[0]["exited"], json!(true));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_absent_app_is_launched() {
-    let (control, records, result) = reconcile_scenario(FakeDesktopState {
-        launch_spawns: Some((app(4242), attached())),
-        ..Default::default()
-    })
-    .await;
-
-    result.expect("an absent app is launched");
-
-    assert!(control.requests().is_empty(), "nothing was running to stop");
-    assert_eq!(control.opens(), 1);
-    assert_eq!(
-        only_decision(&records),
-        ("app-absent".into(), "launch".into())
-    );
-    assert_eq!(
-        events(&records, "desktop/launchResult")[0]["appPids"],
-        json!([4242])
-    );
-    assert_eq!(events(&records, "desktop/stabilized")[0]["ok"], json!(true));
 }
 
 #[tokio::test(start_paused = true)]
@@ -461,79 +474,11 @@ async fn a_confirmed_mismatch_quits_and_relaunches_with_safe_field_evidence() {
     assert_eq!(requested[0]["pid"], json!(89865));
     assert_eq!(requested[0]["method"], "quit");
     assert_eq!(requested[0]["outcome"], "sent");
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_unreadable_process_is_never_treated_as_a_mismatch() {
-    let (control, records, result) = reconcile_scenario(FakeDesktopState {
-        apps: vec![app(84038)],
-        observations: HashMap::from([(
-            84038,
-            EnvironmentObservation::Unreadable {
-                detail: "ps exited with exit status: 1".to_string(),
-            },
-        )]),
-        ..Default::default()
-    })
-    .await;
-
-    let error = result.expect_err("an unobservable host aborts");
-    assert!(
-        format!("{error:#}").contains("could not be observed"),
-        "unexpected error: {error:#}"
-    );
-
-    assert!(
-        control.requests().is_empty(),
-        "an unreadable process must never be stopped"
-    );
     assert_eq!(
-        control.opens(),
-        0,
-        "an unreadable process must never be relaunched"
+        events(&records, "desktop/launchResult")[0]["appPids"],
+        json!([67483])
     );
-    assert_eq!(
-        only_decision(&records),
-        ("observation-failed".into(), "abort".into())
-    );
-    assert_eq!(
-        events(&records, "desktop/observed")[0]["processes"][0]["detail"],
-        "ps exited with exit status: 1"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_quit_that_times_out_escalates_to_kill() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let journal = DesktopJournal::in_dir(dir.path(), "stop", "manual");
-    let control = FakeDesktop::new(FakeDesktopState {
-        apps: vec![app(777)],
-        ignores_quit: HashSet::from([777]),
-        ..Default::default()
-    });
-
-    stop_chatgpt(&control, &journal, DesktopStopAuthority::Requested)
-        .await
-        .expect("escalation stops the app");
-
-    assert_eq!(
-        control.requests(),
-        vec![(777, StopMethod::Quit), (777, StopMethod::Kill)]
-    );
-    let records = journal.records();
-    let waits = events(&records, "desktop/stopWait");
-    assert_eq!(waits[0]["method"], "quit");
-    assert_eq!(waits[0]["exited"], json!(false));
-    assert_eq!(waits[0]["remainingAppPids"], json!([777]));
-    assert!(
-        waits[0]["waitedMs"].as_u64().unwrap_or_default() >= 10_000,
-        "the whole quit window elapses first: {waits:#?}"
-    );
-    assert_eq!(waits[1]["method"], "SIGKILL");
-    assert_eq!(waits[1]["exited"], json!(true));
-    let stops = events(&records, "desktop/stop");
-    assert_eq!(stops[1]["method"], "SIGKILL");
-    assert_eq!(stops[1]["targets"][0]["evidence"], "requested");
+    assert_eq!(events(&records, "desktop/stabilized")[0]["ok"], json!(true));
 }
 
 #[tokio::test(start_paused = true)]
@@ -565,40 +510,6 @@ async fn undeliverable_requests_are_recorded_and_the_stop_fails() {
     let failed = events(&records, "desktop/stopFailed");
     assert_eq!(failed[0]["reason"], "targets-survived");
     assert_eq!(failed[0]["appPids"], json!([888]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_process_reusing_a_target_pid_is_never_killed() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let journal = DesktopJournal::in_dir(dir.path(), "stop", "transition");
-    let replacement = DesktopApp {
-        pid: 777,
-        started_micros: app(777).started_micros + 1,
-    };
-    let control = FakeDesktop::new(FakeDesktopState {
-        apps: vec![app(777)],
-        starts_during_stop: Some(replacement),
-        ..Default::default()
-    });
-
-    let error = stop_chatgpt(&control, &journal, DesktopStopAuthority::Requested)
-        .await
-        .expect_err("an instance that was never selected keeps the stop incomplete");
-    assert!(format!("{error:#}").contains("left running"), "{error:#}");
-
-    assert_eq!(
-        control.requests(),
-        vec![(777, StopMethod::Quit)],
-        "the replacement shares the pid but is another process"
-    );
-    let records = journal.records();
-    assert_eq!(
-        events(&records, "desktop/stopWait")[0]["exited"],
-        json!(true)
-    );
-    let failed = events(&records, "desktop/stopFailed");
-    assert_eq!(failed[0]["reason"], "unselected-instance");
-    assert_eq!(failed[0]["appPids"], json!([777]));
 }
 
 #[tokio::test(start_paused = true)]
@@ -734,7 +645,19 @@ async fn a_mismatch_stops_only_its_own_instance_and_keeps_a_matching_sibling() {
             ("healthy".into(), "none".into()),
         ]
     );
-    for stop in events(&records, "desktop/stop") {
+    let waits = events(&records, "desktop/stopWait");
+    assert_eq!(waits[0]["method"], "quit");
+    assert_eq!(waits[0]["exited"], json!(false));
+    assert_eq!(waits[0]["remainingAppPids"], json!([20]));
+    assert!(
+        waits[0]["waitedMs"].as_u64().unwrap_or_default() >= 10_000,
+        "the whole quit window elapses first: {waits:#?}"
+    );
+    assert_eq!(waits[1]["method"], "SIGKILL");
+    assert_eq!(waits[1]["exited"], json!(true));
+    let stops = events(&records, "desktop/stop");
+    assert_eq!(stops[1]["method"], "SIGKILL");
+    for stop in stops {
         assert_eq!(stop["targets"].as_array().map(Vec::len), Some(1), "{stop}");
         assert_eq!(stop["targets"][0]["pid"], json!(20));
     }
@@ -771,46 +694,63 @@ async fn a_mismatch_never_stops_an_unreadable_sibling_or_relaunches_past_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_target_replaced_before_delivery_is_never_signalled() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let journal = DesktopJournal::in_dir(dir.path(), "stop", "install");
+async fn a_process_reusing_a_target_pid_is_never_signalled() {
     let replacement = DesktopApp {
         pid: 40,
         started_micros: app(40).started_micros + 1,
     };
-    let control = FakeDesktop::new(FakeDesktopState {
-        apps: vec![app(40)],
-        replaces_before_delivery: Some(replacement),
-        ..Default::default()
-    });
+    for (state, requests, outcome) in [
+        (
+            FakeDesktopState {
+                replaces_before_delivery: Some(replacement),
+                ..Default::default()
+            },
+            vec![],
+            "target-gone",
+        ),
+        (
+            FakeDesktopState {
+                starts_during_stop: Some(replacement),
+                ..Default::default()
+            },
+            vec![(40, StopMethod::Quit)],
+            "sent",
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let journal = DesktopJournal::in_dir(dir.path(), "stop", "install");
+        let control = FakeDesktop::new(FakeDesktopState {
+            apps: vec![app(40)],
+            ..state
+        });
 
-    let error = stop_chatgpt(&control, &journal, DesktopStopAuthority::Requested)
-        .await
-        .expect_err("the replacement was never selected");
-    assert!(format!("{error:#}").contains("left running"), "{error:#}");
+        let error = stop_chatgpt(&control, &journal, DesktopStopAuthority::Requested)
+            .await
+            .expect_err("the replacement was never selected");
+        assert!(format!("{error:#}").contains("left running"), "{error:#}");
 
-    assert!(control.requests().is_empty(), "nothing may be sent to 40");
-    assert!(
-        control
-            .state
-            .lock()
-            .expect("fake state")
-            .apps
-            .contains(&replacement)
-    );
-    let records = journal.records();
-    let signals = events(&records, "desktop/signal");
-    assert_eq!(signals.len(), 1);
-    assert_eq!(signals[0]["outcome"], "target-gone");
-    assert_eq!(
-        signals[0]["startedMicros"],
-        json!(app(40).started_micros),
-        "the record names the selected identity, not the replacement"
-    );
-    assert_eq!(
-        events(&records, "desktop/stopFailed")[0]["reason"],
-        "unselected-instance"
-    );
+        assert_eq!(control.requests(), requests);
+        assert_eq!(
+            control.state.lock().expect("fake state").apps,
+            [replacement]
+        );
+        let records = journal.records();
+        let signals = events(&records, "desktop/signal");
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0]["outcome"], outcome);
+        assert_eq!(
+            signals[0]["startedMicros"],
+            json!(app(40).started_micros),
+            "the record names the selected identity, not the replacement"
+        );
+        assert_eq!(
+            events(&records, "desktop/stopWait")[0]["exited"],
+            json!(true)
+        );
+        let failed = events(&records, "desktop/stopFailed");
+        assert_eq!(failed[0]["reason"], "unselected-instance");
+        assert_eq!(failed[0]["appPids"], json!([40]));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1037,70 +977,101 @@ fn desktop_uses_the_managed_unix_websocket_directly() {
 
 #[test]
 fn desktop_process_must_carry_the_exact_managed_connection_with_updates_off() {
+    let managed = "ws+unix:///tmp/codex.sock:/rpc";
     let environment = ChatGptEnvironment {
-        app_server_ws_url: "ws+unix:///tmp/codex.sock:/rpc".to_string(),
+        app_server_ws_url: managed.to_string(),
     };
-    for (command, attached) in [
+    for (url, rest, attached) in [
+        (managed, "CODEX_SPARKLE_ENABLED=false", true),
         (
-            "ChatGPT CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/codex.sock:/rpc \
-             CODEX_SPARKLE_ENABLED=false",
+            managed,
+            "CODEX_SPARKLE_ENABLED=false CODEX_APP_SERVER_USE_LOCAL_DAEMON=1",
             true,
         ),
         (
-            "ChatGPT SSL_CERT_FILE=/etc/ssl/cert.pem \
-             CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/codex.sock:/rpc \
-             CODEX_SPARKLE_ENABLED=false",
+            managed,
+            "CODEX_SPARKLE_ENABLED=false SSL_CERT_FILE=/different/host-policy.pem",
             true,
         ),
         (
-            "ChatGPT SSL_CERT_FILE=/etc/ssl/cert.pem \
-             CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/codex.sock:/rpc \
-             CODEX_SPARKLE_ENABLED=false \
-             CODEX_APP_SERVER_USE_LOCAL_DAEMON=1",
-            true,
-        ),
-        (
-            "ChatGPT SSL_CERT_FILE=/etc/ssl/cert.pem \
-             CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/other.sock:/rpc \
-             CODEX_SPARKLE_ENABLED=false",
+            "ws+unix:///tmp/other.sock:/rpc",
+            "CODEX_SPARKLE_ENABLED=false",
             false,
         ),
         (
-            "ChatGPT SSL_CERT_FILE=/etc/ssl/cert.pem \
-             CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/codex.sock:/rpc \
-             CODEX_SPARKLE_ENABLED=false \
-             CODEX_APP_SERVER_FORCE_CLI=anything",
+            "ws+unix:///tmp/codex.sock:/rpc-v2",
+            "CODEX_SPARKLE_ENABLED=false",
             false,
         ),
         (
-            "ChatGPT SSL_CERT_FILE=/different/host-policy.pem \
-             CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/codex.sock:/rpc \
-             CODEX_SPARKLE_ENABLED=false",
-            true,
-        ),
-        (
-            "ChatGPT SSL_CERT_FILE=/etc/ssl/cert.pem \
-             CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/codex.sock:/rpc-v2 \
-             CODEX_SPARKLE_ENABLED=false",
+            managed,
+            "CODEX_SPARKLE_ENABLED=false CODEX_APP_SERVER_FORCE_CLI=anything",
             false,
         ),
-        (
-            "ChatGPT SSL_CERT_FILE=/etc/ssl/cert.pem \
-             CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/codex.sock:/rpc",
-            false,
-        ),
-        (
-            "ChatGPT SSL_CERT_FILE=/etc/ssl/cert.pem \
-             CODEX_APP_SERVER_WS_URL=ws+unix:///tmp/codex.sock:/rpc \
-             CODEX_SPARKLE_ENABLED=true",
-            false,
-        ),
+        (managed, "", false),
+        (managed, "CODEX_SPARKLE_ENABLED=true", false),
     ] {
+        let command = format!("ChatGPT CODEX_APP_SERVER_WS_URL={url} {rest}");
         assert_eq!(
-            environment.observe(command).matches(),
+            environment.observe(&command).matches(),
             attached,
             "{command}"
         );
+    }
+}
+
+fn recovery_task(thread_id: &str, turn_id: &str, status: RecoveryTaskStatus) -> RecoveryTask {
+    RecoveryTask {
+        thread_id: thread_id.to_owned(),
+        turn_id: turn_id.to_owned(),
+        parent_thread_id: None,
+        depth: 0,
+        recovery_attempts: 0,
+        status,
+        error: None,
+    }
+}
+
+fn recovery_journal(generation_id: &str, tasks: Vec<RecoveryTask>) -> RecoveryJournal {
+    RecoveryJournal::new(
+        generation_id.to_owned(),
+        "0123456789abcdef0123456789abcdef".to_owned(),
+        tasks,
+    )
+    .expect("recovery journal")
+}
+
+async fn connect_rpc(socket: &Path) -> tokio_tungstenite::WebSocketStream<tokio::net::UnixStream> {
+    let stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .expect("connect");
+    tokio_tungstenite::client_async("ws://localhost/", stream)
+        .await
+        .expect("client websocket")
+        .0
+}
+
+async fn answer_rpc(
+    listener: &tokio::net::UnixListener,
+    mut answer: impl FnMut(&Value) -> Option<Value>,
+) {
+    let (stream, _) = listener.accept().await.expect("client");
+    let mut websocket = tokio_tungstenite::accept_async(stream)
+        .await
+        .expect("websocket");
+    while let Some(Ok(Message::Text(raw))) = websocket.next().await {
+        let request: Value = serde_json::from_str(&raw).expect("request");
+        let Some(id) = request.get("id") else {
+            continue;
+        };
+        let Some(mut response) = answer(&request) else {
+            return;
+        };
+        response["id"] = id.clone();
+        websocket
+            .send(Message::Text(response.to_string()))
+            .await
+            .expect("response");
     }
 }
 
@@ -1108,20 +1079,14 @@ fn desktop_process_must_carry_the_exact_managed_connection_with_updates_off() {
 async fn an_in_process_shutdown_handoff_leaves_unfinished_recovery_to_bootstrap() {
     let directory = tempfile::tempdir().expect("recovery directory");
     let store = RecoveryStore::new(directory.path().join("recovery.json"));
-    let journal = RecoveryJournal::new(
-        "generation-1".to_string(),
-        "0123456789abcdef0123456789abcdef".to_string(),
-        vec![RecoveryTask {
-            thread_id: "thread-1".to_string(),
-            turn_id: "turn-1".to_string(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Suspended,
-            error: None,
-        }],
-    )
-    .expect("recovery journal");
+    let journal = recovery_journal(
+        "generation-1",
+        vec![recovery_task(
+            "thread-1",
+            "turn-1",
+            RecoveryTaskStatus::Suspended,
+        )],
+    );
     store.write(&journal).expect("write recovery journal");
     let app_server = CodexAppServer::new(PathBuf::from("/bin/false"), HashMap::new());
 
@@ -1153,20 +1118,14 @@ async fn an_in_process_shutdown_handoff_leaves_unfinished_recovery_to_bootstrap(
 fn safe_reopen_closes_an_untouched_capture_journal() {
     let directory = tempfile::tempdir().expect("recovery directory");
     let store = RecoveryStore::new(directory.path().join("recovery.json"));
-    let journal = RecoveryJournal::new(
-        "generation-1".to_string(),
-        "0123456789abcdef0123456789abcdef".to_string(),
-        vec![RecoveryTask {
-            thread_id: "thread-1".to_string(),
-            turn_id: "turn-1".to_string(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Captured,
-            error: None,
-        }],
-    )
-    .expect("recovery journal");
+    let journal = recovery_journal(
+        "generation-1",
+        vec![recovery_task(
+            "thread-1",
+            "turn-1",
+            RecoveryTaskStatus::Captured,
+        )],
+    );
     store.write(&journal).expect("write recovery journal");
 
     complete_aborted_capture(&store).expect("complete aborted capture");
@@ -1184,20 +1143,14 @@ fn safe_reopen_closes_an_untouched_capture_journal() {
 
 #[test]
 fn failed_replacement_returns_nonterminal_tasks_to_stopped_recovery() {
-    let mut journal = RecoveryJournal::new(
-        "generation-1".to_string(),
-        "0123456789abcdef0123456789abcdef".to_string(),
-        vec![RecoveryTask {
-            thread_id: "thread-1".to_string(),
-            turn_id: "turn-1".to_string(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Running,
-            error: None,
-        }],
-    )
-    .expect("recovery journal");
+    let mut journal = recovery_journal(
+        "generation-1",
+        vec![recovery_task(
+            "thread-1",
+            "turn-1",
+            RecoveryTaskStatus::Running,
+        )],
+    );
     journal.phase = RecoveryPhase::Recovered;
 
     mark_recovery_failed_closed(&mut journal, true, "local completion failed");
@@ -1238,12 +1191,7 @@ async fn runtime_rpc_trickle_does_not_extend_its_operation_deadline() {
             }
         }
     });
-    let stream = tokio::net::UnixStream::connect(&socket)
-        .await
-        .expect("connect");
-    let (websocket, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
-        .await
-        .expect("client websocket");
+    let websocket = connect_rpc(&socket).await;
     let mut client = RpcClient {
         websocket,
         next_id: 0,
@@ -1307,18 +1255,10 @@ async fn restart_capture_requires_fresh_idle_evidence_for_ephemeral_threads() {
         let socket = directory.path().join("app-server.sock");
         let listener = tokio::net::UnixListener::bind(&socket).expect("fake app-server");
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("client");
-            let mut websocket = tokio_tungstenite::accept_async(stream)
-                .await
-                .expect("websocket");
             let mut ephemeral_reads = 0;
-            while let Some(Ok(Message::Text(raw))) = websocket.next().await {
-                let request: Value = serde_json::from_str(&raw).expect("request");
-                let Some(id) = request.get("id") else {
-                    continue;
-                };
+            answer_rpc(&listener, |request| {
                 let thread = request["params"]["threadId"].as_str().unwrap_or_default();
-                let reply = match request["method"].as_str().expect("method") {
+                Some(match request["method"].as_str().expect("method") {
                     "initialize" => json!({"result": {}}),
                     "thread/loaded/list" => json!({"result": {
                         "data": ["parent", "child", "ephemeral"], "nextCursor": null
@@ -1349,21 +1289,11 @@ async fn restart_capture_requires_fresh_idle_evidence_for_ephemeral_threads() {
                         "id": format!("turn-{thread}"), "status": "inProgress"
                     }]}}),
                     other => panic!("unexpected request {other}"),
-                };
-                let mut response = reply;
-                response["id"] = id.clone();
-                websocket
-                    .send(Message::Text(response.to_string()))
-                    .await
-                    .expect("response");
-            }
+                })
+            })
+            .await;
         });
-        let stream = tokio::net::UnixStream::connect(&socket)
-            .await
-            .expect("connect");
-        let (websocket, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
-            .await
-            .expect("client websocket");
+        let websocket = connect_rpc(&socket).await;
         let mut rpc = RpcClient::initialize(websocket).await.expect("runtime RPC");
         let result = super::rpc::snapshot_active_tasks(&mut rpc).await;
         assert_eq!(result.is_ok(), succeeds, "{result:?}");
@@ -1399,16 +1329,8 @@ async fn partial_account_capture_rolls_back_exact_tree_leaf_first() {
     let socket = directory.path().join("app-server.sock");
     let listener = tokio::net::UnixListener::bind(&socket).expect("fake app-server");
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("client");
-        let mut websocket = tokio_tungstenite::accept_async(stream)
-            .await
-            .expect("websocket");
         let mut suspended = Vec::new();
-        while let Some(Ok(Message::Text(raw))) = websocket.next().await {
-            let request: Value = serde_json::from_str(&raw).expect("request");
-            let Some(id) = request.get("id") else {
-                continue;
-            };
+        answer_rpc(&listener, |request| {
             let method = request["method"].as_str().expect("method");
             let thread = request["params"]["threadId"].as_str().unwrap_or_default();
             let result = match method {
@@ -1430,39 +1352,24 @@ async fn partial_account_capture_rolls_back_exact_tree_leaf_first() {
                 }
                 other => panic!("unexpected request {other}"),
             };
-            websocket
-                .send(Message::Text(
-                    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
-                ))
-                .await
-                .expect("response");
-        }
+            Some(json!({"result": result}))
+        })
+        .await;
         suspended
     });
-    let stream = tokio::net::UnixStream::connect(&socket)
-        .await
-        .expect("connect");
-    let (websocket, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
-        .await
-        .expect("client websocket");
+    let websocket = connect_rpc(&socket).await;
     let mut rpc = RpcClient::initialize(websocket).await.expect("runtime RPC");
     let store = RecoveryStore::new(directory.path().join("account-recovery.json"));
     let previous = "b".repeat(64);
     let candidate = "a".repeat(64);
-    let mut journal = RecoveryJournal::new(
-        "generation-1".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
-        vec![RecoveryTask {
-            thread_id: "parent".to_owned(),
-            turn_id: "turn-parent".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Captured,
-            error: None,
-        }],
-    )
-    .expect("partial account journal");
+    let mut journal = recovery_journal(
+        "generation-1",
+        vec![recovery_task(
+            "parent",
+            "turn-parent",
+            RecoveryTaskStatus::Captured,
+        )],
+    );
     journal.account = Some(crate::runtime::recovery::AccountRecovery {
         account_id: "11111111-1111-1111-1111-111111111111".to_owned(),
         enrollment_generation: 7,
@@ -1530,15 +1437,7 @@ async fn lost_first_suspend_reply_keeps_exact_account_turn_for_retry() {
     let server = tokio::spawn(async move {
         let mut suspension_count = 0;
         for connection in 0..2 {
-            let (stream, _) = listener.accept().await.expect("client");
-            let mut websocket = tokio_tungstenite::accept_async(stream)
-                .await
-                .expect("websocket");
-            while let Some(Ok(Message::Text(raw))) = websocket.next().await {
-                let request: Value = serde_json::from_str(&raw).expect("request");
-                let Some(id) = request.get("id") else {
-                    continue;
-                };
+            answer_rpc(&listener, |request| {
                 let result = match request["method"].as_str().expect("method") {
                     "initialize" => json!({}),
                     "thread/loaded/list" => json!({
@@ -1556,49 +1455,31 @@ async fn lost_first_suspend_reply_keeps_exact_account_turn_for_retry() {
                         suspension_count += 1;
                         if connection == 0 {
                             // The native mutation happened, but its reply was lost.
-                            break;
+                            return None;
                         }
                         json!({"outcome": {"status": "suspended", "turnId": "turn-1"}})
                     }
                     other => panic!("unexpected request {other}"),
                 };
-                websocket
-                    .send(Message::Text(
-                        json!({
-                            "jsonrpc": "2.0", "id": id, "result": result
-                        })
-                        .to_string(),
-                    ))
-                    .await
-                    .expect("response");
-            }
+                Some(json!({"result": result}))
+            })
+            .await;
         }
         suspension_count
     });
     let store = RecoveryStore::new(directory.path().join("account-recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "generation-1".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
-        vec![RecoveryTask {
-            thread_id: "thread-1".to_owned(),
-            turn_id: "turn-1".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Captured,
-            error: None,
-        }],
-    )
-    .expect("journal");
+    let mut journal = recovery_journal(
+        "generation-1",
+        vec![recovery_task(
+            "thread-1",
+            "turn-1",
+            RecoveryTaskStatus::Captured,
+        )],
+    );
     journal.phase = RecoveryPhase::Suspending;
     store.write(&journal).expect("durable mutation boundary");
     for attempt in 0..2 {
-        let stream = tokio::net::UnixStream::connect(&socket)
-            .await
-            .expect("connect");
-        let (websocket, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
-            .await
-            .expect("client websocket");
+        let websocket = connect_rpc(&socket).await;
         let mut rpc = RpcClient::initialize(websocket).await.expect("runtime RPC");
         let result = accounts::finish_account_capture(&mut rpc, &store, "generation-1").await;
         if attempt == 0 {
@@ -1631,31 +1512,21 @@ async fn failed_retry_publication_restores_only_an_uncommitted_generation() {
         let server = fake.server(&directory.path().join("native"));
         fake.write_reply(&server);
         let store = RecoveryStore::new(directory.path().join("recovery.json"));
-        let mut original = RecoveryJournal::new(
-            "original-generation".to_owned(),
-            "0123456789abcdef0123456789abcdef".to_owned(),
+        let mut original = recovery_journal(
+            "original-generation",
             vec![
                 RecoveryTask {
-                    thread_id: "thread-1".to_owned(),
-                    turn_id: "turn-1".to_owned(),
-                    parent_thread_id: None,
-                    depth: 0,
                     recovery_attempts: 1,
-                    status: RecoveryTaskStatus::Failed,
                     error: Some("restart recovery is not authorized".to_owned()),
+                    ..recovery_task("thread-1", "turn-1", RecoveryTaskStatus::Failed)
                 },
-                RecoveryTask {
-                    thread_id: "running-thread".to_owned(),
-                    turn_id: "running-turn".to_owned(),
-                    parent_thread_id: None,
-                    depth: 0,
-                    recovery_attempts: 0,
-                    status: RecoveryTaskStatus::Running,
-                    error: None,
-                },
+                recovery_task(
+                    "running-thread",
+                    "running-turn",
+                    RecoveryTaskStatus::Running,
+                ),
             ],
-        )
-        .unwrap();
+        );
         original.phase = RecoveryPhase::Completed;
         store.write(&original).unwrap();
         let mut prepared = original.clone();
@@ -1717,20 +1588,14 @@ async fn recovery_start_does_not_reuse_an_ungranted_live_daemon() {
     )
     .unwrap();
     let store = RecoveryStore::new(directory.path().join("recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "generation-1".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
-        vec![RecoveryTask {
-            thread_id: "transferred-thread".to_owned(),
-            turn_id: "original-turn".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Suspended,
-            error: None,
-        }],
-    )
-    .unwrap();
+    let mut journal = recovery_journal(
+        "generation-1",
+        vec![recovery_task(
+            "transferred-thread",
+            "original-turn",
+            RecoveryTaskStatus::Suspended,
+        )],
+    );
     journal.phase = RecoveryPhase::DaemonStopped;
     store.write(&journal).unwrap();
 
@@ -1774,14 +1639,8 @@ async fn failed_recovery_retry_requires_the_exact_unfinished_native_turn() {
         .map(|(turn, _)| turn.clone())
         .collect::<Vec<_>>();
     let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
         let mut replies = replies.into_iter();
-        while let Some(Ok(Message::Text(raw))) = websocket.next().await {
-            let request: Value = serde_json::from_str(&raw).unwrap();
-            let Some(id) = request.get("id") else {
-                continue;
-            };
+        answer_rpc(&listener, |request| {
             let result = match request["method"].as_str().unwrap() {
                 "initialize" => json!({}),
                 "thread/turns/list" => {
@@ -1790,32 +1649,21 @@ async fn failed_recovery_retry_requires_the_exact_unfinished_native_turn() {
                 }
                 method => panic!("retry preflight unexpectedly mutated native state: {method}"),
             };
-            websocket
-                .send(Message::Text(json!({"id":id,"result":result}).to_string()))
-                .await
-                .unwrap();
-        }
+            Some(json!({"result": result}))
+        })
+        .await;
         assert!(replies.next().is_none());
     });
-    let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
-    let (websocket, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
-        .await
-        .unwrap();
+    let websocket = connect_rpc(&socket).await;
     let mut rpc = RpcClient::initialize(websocket).await.unwrap();
-    let journal = RecoveryJournal::new(
-        "generation-1".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
+    let journal = recovery_journal(
+        "generation-1",
         vec![RecoveryTask {
-            thread_id: "failed-thread".to_owned(),
-            turn_id: "original-turn".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
             recovery_attempts: 1,
-            status: RecoveryTaskStatus::Failed,
             error: Some("restart recovery is not authorized".to_owned()),
+            ..recovery_task("failed-thread", "original-turn", RecoveryTaskStatus::Failed)
         }],
-    )
-    .unwrap();
+    );
     for (turn, expected) in cases {
         assert_eq!(
             super::rpc::verify_failed_recovery_targets(&mut rpc, &journal)
@@ -1878,20 +1726,14 @@ async fn stopped_account_reconcile_reuses_generation_and_exact_grant() {
         let _ = websocket.next().await;
     });
     let store = RecoveryStore::new(directory.path().join("state/codex-restart-recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "original-generation".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
-        vec![RecoveryTask {
-            thread_id: "thread-1".to_owned(),
-            turn_id: "turn-1".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Suspended,
-            error: None,
-        }],
-    )
-    .expect("account journal");
+    let mut journal = recovery_journal(
+        "original-generation",
+        vec![recovery_task(
+            "thread-1",
+            "turn-1",
+            RecoveryTaskStatus::Suspended,
+        )],
+    );
     let target = sha256_file(codex).expect("target package hash");
     journal.account = Some(crate::runtime::recovery::AccountRecovery {
         account_id: "11111111-1111-1111-1111-111111111111".to_owned(),
@@ -1952,24 +1794,18 @@ async fn interrupted_default_handoffs_finish_stopped_without_starting_recovery()
         let server = fake.server(&directory.path().join("codex-home"));
         fake.write_reply(&server);
         let store = RecoveryStore::new(directory.path().join("state/recovery.json"));
-        let mut journal = RecoveryJournal::new(
-            "original-default-generation".to_owned(),
-            "0123456789abcdef0123456789abcdef".to_owned(),
+        let mut journal = recovery_journal(
+            "original-default-generation",
             if phase == RecoveryPhase::Captured {
                 Vec::new()
             } else {
-                vec![RecoveryTask {
-                    thread_id: "thread-1".to_owned(),
-                    turn_id: "turn-1".to_owned(),
-                    parent_thread_id: None,
-                    depth: 0,
-                    recovery_attempts: 0,
-                    status: RecoveryTaskStatus::Suspended,
-                    error: None,
-                }]
+                vec![recovery_task(
+                    "thread-1",
+                    "turn-1",
+                    RecoveryTaskStatus::Suspended,
+                )]
             },
-        )
-        .expect("captured default work");
+        );
         journal.phase = phase;
         store.write(&journal).expect("persist interrupted handoff");
         RecoveryTransaction::new(&server, &store)
@@ -2014,20 +1850,14 @@ async fn dead_source_capture_restarts_fenced_and_keeps_exact_task_on_rpc_failure
     let server = fake.server(&native);
     fake.write_reply(&server);
     let store = RecoveryStore::new(directory.path().join("state/recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "dead-generation".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
-        vec![RecoveryTask {
-            thread_id: "root".to_owned(),
-            turn_id: "turn-1".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Captured,
-            error: None,
-        }],
-    )
-    .expect("exact capture");
+    let mut journal = recovery_journal(
+        "dead-generation",
+        vec![recovery_task(
+            "root",
+            "turn-1",
+            RecoveryTaskStatus::Captured,
+        )],
+    );
     journal.phase = RecoveryPhase::Suspending;
     store.write(&journal).expect("durable mutation intent");
 
@@ -2080,20 +1910,10 @@ async fn retrying_recovering_default_keeps_native_admission_fenced() {
         let _ = websocket.next().await;
     });
     let store = RecoveryStore::new(directory.path().join("state/recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "default-generation".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
-        vec![RecoveryTask {
-            thread_id: "root".to_owned(),
-            turn_id: "turn-1".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
-            recovery_attempts: 0,
-            status: RecoveryTaskStatus::Running,
-            error: None,
-        }],
-    )
-    .expect("journal");
+    let mut journal = recovery_journal(
+        "default-generation",
+        vec![recovery_task("root", "turn-1", RecoveryTaskStatus::Running)],
+    );
     journal.phase = RecoveryPhase::Recovering;
     store.write(&journal).expect("persist recovering default");
     RecoveryTransaction::new(&server, &store)
@@ -2131,20 +1951,13 @@ async fn live_unready_recovery_is_not_relabelled_as_dead() {
     .expect("live recorded PID");
     fake.write_reply(&server);
     let store = RecoveryStore::new(directory.path().join("state/recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "exact-generation".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
+    let mut journal = recovery_journal(
+        "exact-generation",
         vec![RecoveryTask {
-            thread_id: "thread-1".to_owned(),
-            turn_id: "turn-1".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
             recovery_attempts: 1,
-            status: RecoveryTaskStatus::Running,
-            error: None,
+            ..recovery_task("thread-1", "turn-1", RecoveryTaskStatus::Running)
         }],
-    )
-    .expect("exact recovery journal");
+    );
     for phase in [
         RecoveryPhase::DaemonStarted,
         RecoveryPhase::Recovering,
@@ -2206,20 +2019,13 @@ async fn account_failure_does_not_stop_a_partly_running_default_turn() {
         ]),
     );
     let store = RecoveryStore::new(directory.path().join("recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "default-generation".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
+    let mut journal = recovery_journal(
+        "default-generation",
         vec![RecoveryTask {
-            thread_id: "root".to_owned(),
-            turn_id: "turn-1".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
             recovery_attempts: 1,
-            status: RecoveryTaskStatus::Running,
-            error: None,
+            ..recovery_task("root", "turn-1", RecoveryTaskStatus::Running)
         }],
-    )
-    .expect("journal");
+    );
     journal.phase = RecoveryPhase::Recovering;
     for status in [RecoveryTaskStatus::Running, RecoveryTaskStatus::Suspended] {
         journal.tasks[0].status = status;
@@ -2262,20 +2068,13 @@ async fn recovered_turn_remains_live_across_finalization_uncertainty() {
         HashMap::from([("ACTIONS".to_owned(), actions.display().to_string())]),
     );
     let store = RecoveryStore::new(directory.path().join("state/recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "default-generation".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
+    let mut journal = recovery_journal(
+        "default-generation",
         vec![RecoveryTask {
-            thread_id: "thread-1".to_owned(),
-            turn_id: "turn-1".to_owned(),
-            parent_thread_id: None,
-            depth: 0,
             recovery_attempts: 1,
-            status: RecoveryTaskStatus::Running,
-            error: None,
+            ..recovery_task("thread-1", "turn-1", RecoveryTaskStatus::Running)
         }],
-    )
-    .expect("journal");
+    );
     journal.phase = RecoveryPhase::Recovered;
     store.write(&journal).expect("persist recovered generation");
 
@@ -2391,12 +2190,7 @@ fn installed_package_check_accepts_only_a_completed_matching_swap() {
         previous_gateway_env: root.join("previous-gateway.env"),
     };
     let store = RecoveryStore::new(root.join("state/recovery.json"));
-    let mut journal = RecoveryJournal::new(
-        "generation-1".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
-        Vec::new(),
-    )
-    .expect("journal");
+    let mut journal = recovery_journal("generation-1", Vec::new());
     journal.phase = RecoveryPhase::Completed;
     journal.runtime_swap = Some(RuntimeSwap {
         source_identity: None,
@@ -2503,6 +2297,8 @@ fn an_artifact_restores_its_previous_bytes_or_removes_what_it_installed() {
     write("gateway", "previous");
     let mut existing = Artifact::at(directory.path(), "gateway", 7);
     existing.back_up().expect("back up");
+    existing.activate().expect_err("nothing is staged");
+    assert_eq!(read("gateway").expect("untouched"), "previous");
     write("gateway.new.7", "candidate");
     existing.activate().expect("activate");
     assert_eq!(read("gateway").expect("installed"), "candidate");

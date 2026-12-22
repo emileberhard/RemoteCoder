@@ -952,6 +952,7 @@ mod tests {
         let mut ledger = TurnLedger::default();
         ledger.insert_pending("3:1".to_owned(), pending("thread", 1.0, 3));
         ledger.note_started(&TurnKey::new("thread", "turn"), 5.0);
+        ledger.note_started(&TurnKey::new("claude_a", "turn"), 5.0);
 
         let durable = ledger.durable();
         assert_eq!(
@@ -992,7 +993,17 @@ mod tests {
                 ("1:1".to_owned(), pending("claude_a", 1.0, 1)),
                 ("1:2".to_owned(), pending("codex-a", 1.0, 1)),
             ]),
-            active_turns_by_key: HashMap::new(),
+            active_turns_by_key: HashMap::from([(
+                "claude_a|turn".to_owned(),
+                ActiveTurn {
+                    thread_id: "claude_a".to_owned(),
+                    turn_id: "turn".to_owned(),
+                    owner_client_id: 1,
+                    started_at_unix_seconds: 1.0,
+                    last_seen_at_unix_seconds: 1.0,
+                    compact_after_turn: false,
+                },
+            )]),
             turn_ctx_by_key: HashMap::from([
                 ("codex-a|turn".to_owned(), context("kept")),
                 ("claude_a|turn".to_owned(), context("claude")),
@@ -1001,6 +1012,7 @@ mod tests {
             queued_submissions: HashMap::new(),
         });
 
+        assert_eq!(restored.active_count(), 0);
         assert_eq!(restored.pending().count(), 1);
         assert_eq!(restored.context_count(), 1);
         assert!(restored.context(&TurnKey::new("codex-a", "turn")).is_some());

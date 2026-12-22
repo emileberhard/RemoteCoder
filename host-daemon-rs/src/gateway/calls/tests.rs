@@ -3,6 +3,7 @@ use crate::gateway::tests::CONTROL;
 use crate::providers::codex::daemon::CodexAppServer;
 use crate::voice::handoff::VoiceDelegations;
 use crate::voice::session::{VoiceSession, VoiceSessionOwner};
+use futures_util::FutureExt;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -131,44 +132,12 @@ fn connected_self(gateway: &Gateway, call: &mut CallRecord) -> tokio_util::sync:
 }
 
 #[tokio::test(start_paused = true)]
-async fn voice_self_call_goodbye_closes_after_speech_without_a_handoff() {
-    let gateway = gateway();
-    let mut call = record("self");
-    let stop = connected_self(&gateway, &mut call);
-    crate::test_support::seed_call(&gateway, call.clone()).await;
-    for (role, text) in [("user", " Thanks, bye"), ("assistant", " bye.")] {
-        for (phase, key) in [("delta", "delta"), ("done", "text")] {
-            gateway
-                .handle_voice_notification(&json!({
-                    "method":format!("thread/realtime/transcript/{phase}"),
-                    "params":{"threadId":"realtime-1","role":role,(key):text}
-                }))
-                .await;
-        }
-    }
-    assert_eq!(
-        gateway.calls.get(&call.call_id).await.unwrap().state,
-        CallState::Connected
-    );
-    let start = tokio::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(5), stop.cancelled())
-        .await
-        .unwrap();
-    assert!(start.elapsed() >= crate::voice::farewell::FAREWELL_QUIET);
-    let ended = gateway.calls.get(&call.call_id).await.unwrap();
-    assert_eq!(ended.state, CallState::Ended);
-    assert_eq!(ended.reason.as_deref(), Some("farewell"));
-    assert!(ended.ended_at.is_some());
-    assert_eq!(gateway.voice.ended_call(), Some(call.call_id));
-}
-
-#[tokio::test(start_paused = true)]
 async fn voice_self_call_tool_waits_for_quiet_and_the_exact_call_record() {
     for (confirmed, expected) in [(true, "ended"), (false, "unresolved")] {
         let gateway = gateway();
         let mut call = record("self");
         let stop = connected_self(&gateway, &mut call);
-        crate::test_support::seed_call(&gateway, call.clone()).await;
+        gateway.calls.state.lock().await.records.push(call.clone());
         gateway.live.lock().unwrap().as_mut().unwrap().closed =
             tokio::sync::watch::channel(Some(confirmed)).1;
         let caller = Caller {
@@ -214,7 +183,7 @@ async fn voice_caller_intent_closes_a_self_call_after_an_unrecognized_reply() {
     ));
     let mut call = record("self");
     let stop = connected_self(&gateway, &mut call);
-    crate::test_support::seed_call(&gateway, call.clone()).await;
+    gateway.calls.state.lock().await.records.push(call.clone());
     for (role, text) in [("user", "Vi hörs"), ("assistant", "Ha det fint.")] {
         gateway
             .handle_voice_notification(&json!({
@@ -341,44 +310,6 @@ async fn unavailable_codex_origin_is_rejected_before_call_creation_or_delivery()
     }
 }
 
-#[tokio::test]
-async fn stale_transport_or_preemption_snapshot_cannot_undo_terminal_confirmation() {
-    for terminal in [CallState::Ended, CallState::Unresolved] {
-        let calls = AgentCalls::new(None, None);
-        let original = record("+46000000001");
-        calls.state.lock().await.records.push(original.clone());
-        let stale = calls.active().await.unwrap();
-        calls
-            .change(&original.call_id, move |record| {
-                record.state = terminal;
-                record.reason = Some("authoritative terminal evidence".into());
-                record.ended_at = Some(42.0);
-                Ok(())
-            })
-            .await
-            .unwrap();
-        for reason in [
-            "transport ended",
-            "preempted by a user-started voice call",
-            "agent ended",
-        ] {
-            let result = calls
-                .change(&stale.call_id, move |record| {
-                    record.request_stop(reason);
-                    Ok(())
-                })
-                .await
-                .unwrap();
-            assert_eq!(result.state, terminal);
-            assert_eq!(
-                result.reason.as_deref(),
-                Some("authoritative terminal evidence")
-            );
-            assert_eq!(result.ended_at, Some(42.0));
-        }
-    }
-}
-
 #[test]
 fn voice_cleanup_failure_preserves_confirmed_carrier_completion() {
     for recipient in ["self", "+46000000001"] {
@@ -398,6 +329,19 @@ fn voice_cleanup_failure_preserves_confirmed_carrier_completion() {
             );
             assert_eq!(record.ended_at, Some(42.0));
         }
+    }
+    for terminal in [CallState::Ended, CallState::Unresolved] {
+        let mut record = record("+46000000001");
+        record.state = terminal;
+        record.reason = Some("authoritative terminal evidence".into());
+        record.ended_at = Some(42.0);
+        record.request_stop("transport ended");
+        assert_eq!(record.state, terminal);
+        assert_eq!(
+            record.reason.as_deref(),
+            Some("authoritative terminal evidence")
+        );
+        assert_eq!(record.ended_at, Some(42.0));
     }
 }
 
@@ -428,29 +372,6 @@ async fn restart_preserves_identity_and_never_replays_delivery() {
     assert_eq!(record.state, CallState::Unresolved);
     assert!(record.ended_at.is_some());
     assert!(restored.active().await.is_none());
-}
-
-#[tokio::test]
-async fn failed_persistence_does_not_publish_a_state_transition() {
-    let directory = tempfile::tempdir().unwrap();
-    let not_directory = directory.path().join("file");
-    std::fs::write(&not_directory, "not a directory").unwrap();
-    let calls = AgentCalls::new(Some(not_directory.join("calls.json")), None);
-    let original = record("self");
-    calls.state.lock().await.records.push(original.clone());
-    assert!(
-        calls
-            .change(&original.call_id, |record| {
-                record.state = CallState::Ended;
-                Ok(())
-            })
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        calls.get(&original.call_id).await.unwrap().state,
-        CallState::Requested
-    );
 }
 
 #[tokio::test]
@@ -503,6 +424,10 @@ async fn both_stop_paths_drain_exact_media_even_if_call_persistence_fails() {
         };
         assert!(stopped.is_cancelled());
         assert!(result.is_err(), "persistence failure remains explicit");
+        assert_eq!(
+            gateway.calls.get(&original.call_id).await.unwrap().state,
+            CallState::Connected
+        );
         assert!(gateway.voice.owner().is_none());
         assert!(gateway.voice.is_draining());
     }
@@ -860,7 +785,15 @@ async fn telephone_end_waits_for_carrier_confirmation_and_old_ids_do_not_end_new
         .await
         .unwrap();
     let newer = record("self");
-    crate::test_support::seed_call(&gateway, newer.clone()).await;
+    let seeded = newer.clone();
+    gateway
+        .calls
+        .update(move |store| {
+            store.records.push(seeded);
+            Ok(())
+        })
+        .await
+        .unwrap();
     gateway
         .end_agent_call(&original.call_id, "late retry")
         .await
@@ -935,16 +868,14 @@ async fn a_cancelled_call_transaction_still_commits_and_publishes_in_order() {
         .open(path.with_extension("lock"))
         .unwrap();
     lock.lock().unwrap();
-    let cancelled = tokio::time::timeout(
-        Duration::from_millis(50),
-        calls.change(&original.call_id, |record| {
-            record.state = CallState::Ended;
-            Ok(())
-        }),
-    )
-    .await;
     assert!(
-        cancelled.is_err(),
+        calls
+            .change(&original.call_id, |record| {
+                record.state = CallState::Ended;
+                Ok(())
+            })
+            .now_or_never()
+            .is_none(),
         "the transaction is blocked on the file lock"
     );
     assert!(

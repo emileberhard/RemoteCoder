@@ -115,56 +115,24 @@ fn partial_answers_keep_original_indices_and_canonical_order_wins() {
 }
 
 #[test]
-fn visual_context_suffix_preserves_canonical_question_receipts() {
-    let envelope = r#"<send_user_message_question_reply>[{"questionItemId":"[\"request_user_input_async\",\"call_plan\",0]","answer":"Keep it"}]</send_user_message_question_reply>"#;
-    let context = json!({"title":"Plan","version":"a".repeat(64),"open":true,"sent":false,"pins":[],"errors":[]}).to_string();
-    let entries = [
-        (
-            format!(
-                "{envelope}\n\n<remotecoder_visual_v1 bytes=\"{}\">\n{context}\n</remotecoder_visual_v1>",
-                context.len()
-            ),
-            true,
-        ),
-        (
-            format!(
-                "{envelope}\n\n<remotecoder_visual_v1 bytes=\"2\">\n{{}}\n</remotecoder_visual_v1>"
-            ),
-            false,
-        ),
-    ];
-    for (text, valid) in entries {
-        let entry = Entry {
-            turn_id: "turn".into(),
-            item: json!({"type":"userMessage","id":"answer","content":[{"type":"text","text":text}]}),
-            started_at_ordinal: Some(5),
-            started_at_ms: None,
-            completed_at_ms: None,
-            is_complete: Some(true),
-        };
-        match (normalize(&entry).unwrap(), valid) {
-            (Some(Fact::Answered(answers)), true) => {
-                assert_eq!(answers.len(), 1);
-                assert_eq!(
-                    (&*answers[0].0, answers[0].1, &*answers[0].2.text),
-                    ("call_plan", 0, "Keep it")
-                );
-            }
-            (None, false) => {}
-            (actual, _) => panic!("unexpected question receipt: {actual:?}"),
-        }
-    }
-}
-
-#[test]
-fn malformed_foreign_and_synthetic_inputs_never_become_blanket_supersession() {
-    for text in [
-        "<send_user_message_question_reply>broken</send_user_message_question_reply>",
-        "quoted <send_user_message_question_reply>",
-        "<send_user_message_question_reply>[{\"questionItemId\":\"[\\\"other_tool\\\",\\\"a\\\",0]\",\"answer\":\"B\"}]</send_user_message_question_reply>",
-        "<realtime_delegation><source>transcript_tail_flush</source><input>Ended</input></realtime_delegation>",
-        "<system-reminder>Context</system-reminder>",
-        "<task-notification>Finished</task-notification>",
+fn only_a_wellformed_receipt_answers_and_no_other_input_becomes_blanket_supersession() {
+    let receipt = r#"<send_user_message_question_reply>[{"questionItemId":"[\"request_user_input_async\",\"call_plan\",0]","answer":"Keep it"}]</send_user_message_question_reply>"#;
+    let with_visual = |context: String| {
+        format!(
+            "{receipt}\n\n<remotecoder_visual_v1 bytes=\"{}\">\n{context}\n</remotecoder_visual_v1>",
+            context.len()
+        )
+    };
+    let visual = json!({"title":"Plan","version":"a".repeat(64),"open":true,"sent":false,"pins":[],"errors":[]});
+    for (text, expected) in [
+        (with_visual(visual.to_string()), Some(("call_plan", 0, "Keep it"))),
+        (with_visual("{}".into()), None),
+        ("<send_user_message_question_reply>broken</send_user_message_question_reply>".into(), None),
+        ("quoted <send_user_message_question_reply>".into(), None),
+        (receipt.replace("request_user_input_async", "other_tool"), None),
+        ("<realtime_delegation><source>transcript_tail_flush</source><input>Ended</input></realtime_delegation>".into(), None),
+        ("<system-reminder>Context</system-reminder>".into(), None),
+        ("<task-notification>Finished</task-notification>".into(), None),
     ] {
         let entry = Entry {
             turn_id: "turn".into(),
@@ -174,7 +142,18 @@ fn malformed_foreign_and_synthetic_inputs_never_become_blanket_supersession() {
             completed_at_ms: None,
             is_complete: Some(true),
         };
-        assert_eq!(normalize(&entry).unwrap(), None, "{text}");
+        let fact = normalize(&entry).unwrap();
+        let Some(expected) = expected else {
+            assert_eq!(fact, None, "{text}");
+            continue;
+        };
+        let Some(Fact::Answered(answers)) = fact else {
+            panic!("unexpected question receipt: {fact:?}");
+        };
+        let [(call, index, answer)] = &answers[..] else {
+            panic!("expected one answer: {answers:?}");
+        };
+        assert_eq!((&**call, *index, &*answer.text), expected);
     }
 }
 

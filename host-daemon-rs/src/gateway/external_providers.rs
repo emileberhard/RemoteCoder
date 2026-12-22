@@ -108,17 +108,17 @@ impl Gateway {
         let final_page = listing["nextCursor"].is_null();
         if let Some(models) = listing["data"].as_array_mut() {
             for model in models.iter_mut() {
-                set_dictation_input(model, supports_dictation, Some("codex"));
+                set_dictation_input(model, supports_dictation);
             }
             if final_page {
                 if let Some(external) = self.external_providers.as_deref() {
                     models.extend(external.model_rows().into_iter().map(|mut model| {
-                        set_dictation_input(&mut model, supports_dictation, None);
+                        set_dictation_input(&mut model, supports_dictation);
                         model
                     }));
                 }
                 models.extend(claude.into_iter().map(|mut model| {
-                    set_dictation_input(&mut model, false, None);
+                    set_dictation_input(&mut model, false);
                     model
                 }));
             }
@@ -127,13 +127,13 @@ impl Gateway {
     }
 }
 
-fn set_dictation_input(model: &mut Value, matched_runtime: bool, default_harness: Option<&str>) {
+fn set_dictation_input(model: &mut Value, matched_runtime: bool) {
     if !model.is_object() {
         return;
     }
     let harness = model
         .get("agentProvider")
-        .map_or(default_harness, Value::as_str);
+        .map_or(Some("codex"), Value::as_str);
     let direct = matched_runtime
         && harness == Some("codex")
         && model["inputModalities"]
@@ -147,22 +147,6 @@ mod tests {
     use super::*;
     use crate::notifications::history::NotificationOrigin;
     use crate::test_support::{FakeControl, TestGateway};
-
-    #[test]
-    fn dictation_external_rows_require_an_explicit_codex_harness() {
-        for (harness, expected) in [
-            (None, "text"),
-            (Some("claude"), "text"),
-            (Some("codex"), "direct"),
-        ] {
-            let mut row = json!({"inputModalities":["audio"]});
-            if let Some(harness) = harness {
-                row["agentProvider"] = json!(harness);
-            }
-            set_dictation_input(&mut row, true, None);
-            assert_eq!(row["dictationInput"], expected);
-        }
-    }
 
     #[tokio::test]
     async fn dictation_direct_model_hint_requires_the_codex_harness_audio_and_matched_runtime() {

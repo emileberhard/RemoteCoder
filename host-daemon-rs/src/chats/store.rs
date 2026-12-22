@@ -1427,6 +1427,26 @@ mod tests {
         }
     }
 
+    fn member(chat: &str, native: &str, harness: Harness) -> Member {
+        Member {
+            native: native.into(),
+            chat: chat.into(),
+            harness,
+            model_provider: None,
+            state: MemberState::Minted,
+            coverage: 0,
+        }
+    }
+
+    async fn coverage(store: &ChatStore, chat: &str, native: &str) -> u64 {
+        let members = store.members(chat).await.unwrap();
+        members
+            .iter()
+            .find(|member| member.native == native)
+            .unwrap()
+            .coverage
+    }
+
     fn record(chat: &str, input: &str, disposition: Disposition) -> InputRecord {
         InputRecord {
             chat: chat.into(),
@@ -1527,14 +1547,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = ChatStore::new(Some(directory.path()));
         store.save_selection(save("c", "r", 0, true)).await.unwrap();
-        let member = Member {
-            native: "claude_x".into(),
-            chat: "c".into(),
-            harness: Harness::Claude,
-            model_provider: None,
-            state: MemberState::Minted,
-            coverage: 0,
-        };
+        let member = member("c", "claude_x", Harness::Claude);
         store.add_member(member.clone()).await.unwrap();
         store.add_member(member.clone()).await.unwrap();
         store.save_selection(save("d", "r", 0, true)).await.unwrap();
@@ -1633,12 +1646,9 @@ mod tests {
                 .unwrap();
             store
                 .add_member(Member {
-                    native: native.into(),
-                    chat: chat.into(),
-                    harness: Harness::Antigravity,
-                    model_provider: None,
                     state: MemberState::Resumable,
                     coverage: 3,
+                    ..member(chat, native, Harness::Antigravity)
                 })
                 .await
                 .unwrap();
@@ -1708,24 +1718,10 @@ mod tests {
         let store = ChatStore::new(None);
         store.save_selection(save("c", "r", 0, true)).await.unwrap();
         store
-            .add_member(Member {
-                native: "other".into(),
-                chat: "c".into(),
-                harness: Harness::Claude,
-                model_provider: None,
-                state: MemberState::Minted,
-                coverage: 0,
-            })
+            .add_member(member("c", "other", Harness::Claude))
             .await
             .unwrap();
-        let coverage = async || {
-            let members = store.members("c").await.unwrap();
-            members
-                .iter()
-                .find(|member| member.native == "c")
-                .unwrap()
-                .coverage
-        };
+        let coverage = || coverage(&store, "c", "c");
         store.observe_turn("c", "c", "t1").await.unwrap();
         store.observe_turn("c", "c", "wake1").await.unwrap();
         assert_eq!(coverage().await, 2);
@@ -1759,24 +1755,10 @@ mod tests {
         let store = ChatStore::new(None);
         store.save_selection(save("c", "r", 0, true)).await.unwrap();
         store
-            .add_member(Member {
-                native: "other".into(),
-                chat: "c".into(),
-                harness: Harness::Codex,
-                model_provider: None,
-                state: MemberState::Minted,
-                coverage: 0,
-            })
+            .add_member(member("c", "other", Harness::Codex))
             .await
             .unwrap();
-        let coverage = async || {
-            let members = store.members("c").await.unwrap();
-            members
-                .iter()
-                .find(|member| member.native == "other")
-                .unwrap()
-                .coverage
-        };
+        let coverage = || coverage(&store, "c", "other");
         let start = |input: &str, through| {
             let mut start = record("c", input, Disposition::Accepted);
             start.member = Some("other".into());

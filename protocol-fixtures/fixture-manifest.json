@@ -22,13 +22,13 @@
     },
     {
       "path": "attachments/pasted-text-v1-cases.json",
-      "contract": "Swift history projection and Claude header summaries accept the same valid pasted-text envelopes and preserve malformed or ordinary marker-shaped text.",
-      "consumers": ["Core/Tests/RemoteCoderCoreTests/Conversations/MessageAttachmentTests.swift", "host-daemon-rs/src/providers/claude/history.rs"]
+      "contract": "Swift history projection and gateway prompt summaries accept the same valid pasted-text envelopes and preserve malformed or ordinary marker-shaped text.",
+      "consumers": ["Core/Tests/RemoteCoderCoreTests/Conversations/MessageAttachmentTests.swift", "host-daemon-rs/src/prompt_summary.rs"]
     },
     {
       "path": "attachments/pasted-text-v2-cases.json",
-      "contract": "Length-delimited inline pastes, escaped literal text and HTML visual replies preserve UTF-8 payloads and composed order, including nested reserved tags and steers merged after a Stop; malformed markers remain ordinary text. Swift projection, Claude headers, APNs summaries, list previews and the web client agree.",
-      "consumers": ["Core/Tests/RemoteCoderCoreTests/Conversations/InlinePastedTextTests.swift", "host-daemon-rs/src/providers/claude/history.rs", "host-daemon-rs/src/gateway/tests.rs", "host-daemon-rs/src/gateway/list_previews.rs", "Core/Tests/RemoteCoderCoreTests/Conversations/History/ConversationHeaderStoreTests.swift", "web-client/tests/inline-pasted-text.test.ts"]
+      "contract": "Length-delimited inline pastes, escaped literal text and HTML visual replies preserve UTF-8 payloads and composed order, including nested reserved tags and steers merged after a Stop; malformed markers remain ordinary text. Swift projection, Claude headers, the prompt summary behind APNs and list previews, and the web client agree.",
+      "consumers": ["Core/Tests/RemoteCoderCoreTests/Conversations/InlinePastedTextTests.swift", "host-daemon-rs/src/providers/claude/history.rs", "host-daemon-rs/src/prompt_summary.rs", "Core/Tests/RemoteCoderCoreTests/Conversations/History/ConversationHeaderStoreTests.swift", "web-client/tests/inline-pasted-text.test.ts"]
     },
     {
       "path": "attachments/visual-context-v1-cases.json",

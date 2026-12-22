@@ -49,6 +49,11 @@ field data, device identifiers or traces here.
    previous comparable build, naming the metric and its coverage), then the
    table. Keep field evidence, lab evidence and inference apart.
 
+`just app-telemetry slowdowns --device <dir>` answers the narrow question first:
+did a release make one of the logged waits longer? Maintainers have an automation
+that asks it every 15 minutes. A new wait belongs there only after a replay over
+the kept logs shows that it rarely reports a release that was not slower.
+
 ## Records
 
 Each build has one JSON-lines file; each line is a distinct snapshot of its row
@@ -105,6 +110,7 @@ with its `ios-perf` command. This section holds what is specific to RemoteCoder.
    | Step | Measures |
    |---|---|
    | `drawer`, `open`, `newChat` | opening the drawer, switching chat, a new chat |
+   | `swipe` | a finger swiping the drawer open and closed: `fingerGapMs` is the longest pause under it |
    | `type` | raising the keyboard and typing |
    | `dictate` | the composer's change to its recording look and back; it never opens the microphone |
    | `history` | hard flicks up through a long chat: screens passed, time stuck at the top, blank time, rows that moved |

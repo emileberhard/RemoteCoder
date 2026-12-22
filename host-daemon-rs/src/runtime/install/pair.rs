@@ -373,17 +373,8 @@ pub(crate) fn configure(paths: &HostPaths, config: &[u8]) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, Read};
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Child, Command, Stdio};
-
-    struct Owner(Child);
-    impl Drop for Owner {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use std::process::Command;
 
     fn executable(path: &Path, value: &str) {
         std::fs::write(path, format!("#!/bin/sh\ndirectory=\"$(dirname \"$0\")\"\ncase \"$directory\" in */Contents/MacOS) directory=\"$directory/../../..\";; esac\n[ \"$(cat \"$directory/call-delivery.json\")\" = '{value}' ] || exit 42\nprintf '{value}\\n'\n")).unwrap();
@@ -542,35 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn pair_owner_child() {
-        let Ok(home) = std::env::var("RC_PAIR_FIXTURE_HOME") else {
-            return;
-        };
-        let paths = HostPaths::from_home(PathBuf::from(home)).unwrap();
-        let phase = std::env::var("RC_PAIR_FIXTURE_PHASE").unwrap();
-        let pair = Pair::prepare(
-            &paths,
-            &paths.home().join(super::super::bundle::NAME),
-            Some(b"candidate"),
-        )
-        .unwrap();
-        let swap = if phase.starts_with("rollback") {
-            pair.activate().unwrap();
-            select(&pair.directory, "previous", &pair.candidate).unwrap();
-            PointerSwap::prepare(&pair.directory, "current", pair.source.as_ref().unwrap()).unwrap()
-        } else {
-            pair.prepare_activation().unwrap()
-        };
-        if phase.ends_with("after") {
-            swap.commit().unwrap();
-        }
-        println!("PAIR_READY");
-        let mut signal = [0_u8];
-        std::io::stdin().read_exact(&mut signal).unwrap();
-    }
-
-    #[test]
-    fn killed_pair_owner_restart_observes_one_matching_binary_and_config() {
+    fn an_interrupted_pointer_swap_leaves_one_matching_binary_and_config() {
         for (phase, expected) in [
             ("before", "source"),
             ("after", "candidate"),
@@ -585,37 +548,21 @@ mod tests {
                 .unwrap()
                 .activate()
                 .unwrap();
-            bundle(home.path(), "candidate");
-            let mut owner = Owner(
-                Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "runtime::install::pair::tests::pair_owner_child",
-                        "--nocapture",
-                    ])
-                    .env("RC_PAIR_FIXTURE_HOME", home.path())
-                    .env("RC_PAIR_FIXTURE_PHASE", phase)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .unwrap(),
-            );
-            let output = owner.0.stdout.take().unwrap();
-            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-            let reader = std::thread::spawn(move || {
-                for line in std::io::BufReader::new(output).lines() {
-                    if line.unwrap() == "PAIR_READY" {
-                        sender.send(()).unwrap();
-                        return;
-                    }
-                }
-            });
-            receiver
-                .recv_timeout(std::time::Duration::from_secs(60))
-                .unwrap();
-            owner.0.kill().unwrap();
-            assert!(!owner.0.wait().unwrap().success());
-            reader.join().unwrap();
+            let candidate = bundle(home.path(), "candidate");
+            let pair = Pair::prepare(&paths, &candidate, Some(b"candidate")).unwrap();
+            let swap = if phase.starts_with("rollback") {
+                pair.activate().unwrap();
+                select(&pair.directory, "previous", &pair.candidate).unwrap();
+                PointerSwap::prepare(&pair.directory, "current", pair.source.as_ref().unwrap())
+                    .unwrap()
+            } else {
+                pair.prepare_activation().unwrap()
+            };
+            if phase.ends_with("after") {
+                swap.commit().unwrap();
+            } else {
+                std::mem::forget(swap);
+            }
             let resolved = std::fs::canonicalize(directory(&paths).join(BINARY)).unwrap();
             let restarted = Command::new(resolved).output().unwrap();
             assert!(restarted.status.success(), "{phase}: {restarted:?}");

@@ -551,12 +551,20 @@ final class PerfHarness {
         guard let commands = window.performanceSidebar else { throw JourneyFailure.unavailableWindow }
         let previous = commands.isOpen()
         if previous != requested { commands.toggle() }
-        while !sidebarRests(open: requested, in: window) {
+        try await sidebarRested(open: requested)
+        return ["before": previous, "after": requested]
+    }
+
+    func sidebarRested(open: Bool) async throws {
+        guard let window = workspace?.keyWindow else { throw JourneyFailure.unavailableWindow }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !sidebarRests(open: open, in: window) {
             guard ContinuousClock.now < deadline else { throw JourneyFailure.timedOut }
             try await Task.sleep(for: .milliseconds(16))
         }
-        return ["before": previous, "after": requested]
     }
+
+    func drawerFollowedFinger(longestGap: UInt64) { journeyRun?.meter.followedFinger(longestGap: longestGap) }
 
     private func measureOpen(_ address: ConversationAddress?, tail: Double, label: String, commandID: String) {
         guard let workspace, let address else {

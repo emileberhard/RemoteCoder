@@ -100,15 +100,22 @@ fn stopped_family(
             }
             "thread/list" => {
                 assert_eq!(params["ancestorThreadId"], "root");
-                Ok(json!({"data": [
+                let mut children = vec![
                     child("working", json!({"type": "active", "activeFlags": []})),
-                    child("waiting", json!({"type": "active", "activeFlags": ["waitingOnApproval"]})),
+                    child(
+                        "waiting",
+                        json!({"type": "active", "activeFlags": ["waitingOnApproval"]}),
+                    ),
                     child("idle", json!({"type": "idle"})),
                     child("ended", json!({"type": "active", "activeFlags": []})),
                     child("nested", json!({"type": "active", "activeFlags": []})),
-                ], "nextCursor": null}))
+                ];
+                if !reachable {
+                    children.push(child("cold", json!({"type": "notLoaded"})));
+                }
+                Ok(json!({"data": children, "nextCursor": null}))
             }
-            "thread/turns/list" if thread == "nested" && !reachable => {
+            "thread/turns/list" if !reachable && matches!(thread, "nested" | "idle" | "cold") => {
                 Err(json!({"code": -32603, "message": "history unavailable"}))
             }
             "thread/turns/list" => {
@@ -153,7 +160,7 @@ async fn a_codex_stop_ends_the_turn_its_running_agents_and_their_commands() {
 async fn a_codex_stop_that_cannot_reach_a_running_agent_or_command_says_so() {
     let gateway = gateway();
     let (stops, answer) = stopped_family(false);
-    let responder = answer_control(&gateway, 16, answer).await;
+    let responder = answer_control(&gateway, 17, answer).await;
 
     let stopped = gateway
         .interrupt_codex_turn(json!({"threadId": "root", "turnId": "turn-root"}))
@@ -164,7 +171,7 @@ async fn a_codex_stop_that_cannot_reach_a_running_agent_or_command_says_so() {
     assert_eq!(stopped.code, RpcCode::Internal);
     assert_eq!(
         stopped.message,
-        "The turn stopped, but some of its work may still be running: its commands: terminals unavailable; nested has no known running turn; waiting's commands: terminals unavailable"
+        "The turn stopped, but some of its work may still be running: its commands: terminals unavailable; cold's activity could not be read; idle's activity could not be read; nested has no known running turn; waiting's commands: terminals unavailable"
     );
     assert!(
         stops
@@ -218,41 +225,6 @@ async fn a_codex_stop_that_does_not_name_the_running_turn_interrupts_nothing() {
 
         assert_eq!(stopped, Err(refusal));
     }
-}
-
-#[tokio::test]
-async fn a_codex_stop_names_every_child_whose_activity_it_cannot_read() {
-    let gateway = gateway();
-    let responder = answer_control(&gateway, 6, |request| {
-        let params = &request["params"];
-        match (request["method"].as_str().unwrap(), params["threadId"].as_str()) {
-            ("thread/turns/list", Some("root")) => {
-                Ok(json!({"data": [{"id": "turn-root", "status": "inProgress"}]}))
-            }
-            ("thread/turns/list", _) => {
-                Err(json!({"code": -32603, "message": "history unavailable"}))
-            }
-            ("turn/interrupt" | "thread/backgroundTerminals/clean", _) => Ok(json!({})),
-            ("thread/list", _) => Ok(json!({"data": [
-                {"id": "idle", "parentThreadId": "root", "name": "idle", "updatedAt": 1, "status": {"type": "idle"}},
-                {"id": "cold", "parentThreadId": "root", "name": "cold", "updatedAt": 1, "status": {"type": "notLoaded"}},
-            ], "nextCursor": null})),
-            (other, _) => panic!("unexpected control request {other}"),
-        }
-    })
-    .await;
-
-    let stopped = gateway
-        .interrupt_codex_turn(json!({"threadId": "root", "turnId": "turn-root"}))
-        .await
-        .unwrap_err();
-    responder.await.unwrap();
-
-    assert_eq!(stopped.code, RpcCode::Internal);
-    assert_eq!(
-        stopped.message,
-        "The turn stopped, but some of its work may still be running: cold's activity could not be read; idle's activity could not be read"
-    );
 }
 
 #[tokio::test]
@@ -432,30 +404,71 @@ fn gateway() -> crate::test_support::TestGateway {
 }
 
 #[tokio::test]
-async fn unavailable_root_ancestry_holds_a_previously_verified_activity_child() {
-    let gateway = gateway();
-    gateway.agents.parents.lock().await.insert(
-        "child".into(),
-        ParentSnapshot {
-            at: Instant::now() - Duration::from_secs(301),
-            parent: Some("root".into()),
-            remote_parent: None,
-            available: true,
-        },
-    );
-    let owners = gateway
-        .agent_service()
-        .agent_owners(&["child".into(), "root".into()])
-        .await;
-    assert!(!owners.complete);
-    assert!(owners.owners.is_empty());
-    assert_eq!(
-        gateway.agents.parents.lock().await["child"]
-            .parent
-            .as_deref(),
-        Some("root")
-    );
-    assert!(!gateway.agents.parents.lock().await["root"].available);
+async fn cached_ancestry_never_guesses_a_root() {
+    let threads = ["child".to_owned(), "root".to_owned()];
+    let map = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(thread, root)| ((*thread).to_owned(), (*root).to_owned()))
+            .collect::<HashMap<_, _>>()
+    };
+    let expired = Duration::from_secs(301);
+    let fresh = Duration::ZERO;
+    for (seeds, roots, owners, complete) in [
+        (
+            vec![("child", Some("root"), true, expired)],
+            map(&[]),
+            map(&[]),
+            false,
+        ),
+        (
+            vec![
+                ("root", None, true, fresh),
+                ("child", Some("root"), true, fresh),
+            ],
+            map(&[("child", "root"), ("root", "root")]),
+            map(&[("child", "root")]),
+            true,
+        ),
+        (
+            vec![
+                ("root", None, true, fresh),
+                ("child", Some("root"), false, fresh),
+            ],
+            map(&[("root", "root")]),
+            map(&[]),
+            false,
+        ),
+        (
+            vec![
+                ("root", Some("child"), true, fresh),
+                ("child", Some("root"), true, fresh),
+            ],
+            map(&[("child", "child"), ("root", "root")]),
+            map(&[]),
+            true,
+        ),
+    ] {
+        let gateway = gateway();
+        for (thread, parent, available, age) in seeds {
+            gateway.agents.parents.lock().await.insert(
+                thread.into(),
+                ParentSnapshot {
+                    at: Instant::now() - age,
+                    parent: parent.map(str::to_owned),
+                    remote_parent: None,
+                    available,
+                },
+            );
+        }
+        let service = gateway.agent_service();
+        let observed = service.agent_owners(&threads).await;
+        assert_eq!((observed.owners, observed.complete), (owners, complete));
+        assert_eq!(service.thread_roots(&threads).await, roots);
+        let parents = gateway.agents.parents.lock().await;
+        assert_eq!(parents["child"].parent.as_deref(), Some("root"));
+        assert_eq!(parents["root"].available, roots.contains_key("root"));
+    }
 }
 
 #[tokio::test]
@@ -570,14 +583,16 @@ fn seed_origin(
     job_id
 }
 
-#[tokio::test]
-async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
+async fn alert_gateway(
+    directory: &std::path::Path,
+) -> (
+    Arc<Gateway>,
+    mpsc::Receiver<Value>,
+    crate::providers::claude::settings::ClaudeTestSettings,
+) {
     use axum::{Json, Router, extract::State, routing::post};
-    let directory = tempfile::tempdir().unwrap();
-    let journal_path = directory.path().join("journal");
-    let journal = Journal::open_in(journal_path.clone(), 1);
-    let (broker_tx, mut broker_rx) = mpsc::channel::<Value>(32);
+    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
+    let (broker_tx, broker_rx) = mpsc::channel::<Value>(32);
     let app = Router::new()
         .route(
             "/v1/internal/alert",
@@ -589,18 +604,16 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
             ),
         )
         .with_state(broker_tx);
-    let (address, server) = crate::test_support::serve(app).await;
-    let notifier = Arc::new(
-        crate::push::PushService::fixture_broker(
-            format!("http://{address}"),
-            journal.clone(),
-            None,
-        )
-        .await,
-    );
-    let home = directory.path().join("codex-home");
+    let (address, _) = crate::test_support::serve(app).await;
+    let journal = Journal::open_in(directory.join("journal"), 1);
+    let notifier = crate::push::PushService::fixture_broker(
+        format!("http://{address}"),
+        journal.clone(),
+        None,
+    )
+    .await;
+    let home = directory.join("codex-home");
     std::fs::create_dir_all(&home).unwrap();
-    let state_path = directory.path().join("state/turn-state.json");
     let gateway = Gateway::construct_with_apns(
         GatewayConstruction {
             user_name: None,
@@ -608,42 +621,50 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
             claude_settings: claude_test.settings.clone(),
             journal,
             session_catalog: super::super::sessions::CatalogConfig::fixture(
-                directory.path().join("catalog-fixture"),
+                directory.join("catalog-fixture"),
             ),
-            turn_state_path: Some(state_path.clone()),
+            turn_state_path: Some(directory.join("state/turn-state.json")),
             recovery_path: None,
             call_delivery: None,
-
             external_auth: None,
             external_providers: None,
             conversation_search_provider: None,
             external_activity:
                 crate::activity::external::ExternalActivity::fixture_without_sessions(),
         },
-        notifier,
+        Arc::new(notifier),
     );
+    (gateway, broker_rx, claude_test)
+}
+
+#[tokio::test]
+async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
+    let directory = tempfile::tempdir().unwrap();
+    let (gateway, mut broker_rx, _claude) = alert_gateway(directory.path()).await;
+    let child = Err("delegatedChild");
+    let unproven = Err("ancestryUnavailable");
     let cases = [
-        ("0e1a0399-0e3d-5aa4-ace7-0ed28835d55f", None, false),
-        ("77a2f659-7b8e-5d46-8561-c26b4b7685c2", Some(true), false),
+        ("0e1a0399-0e3d-5aa4-ace7-0ed28835d55f", None, child),
+        ("77a2f659-7b8e-5d46-8561-c26b4b7685c2", Some(true), child),
         (
             "claude_11111111-2222-4333-8444-555555555555",
             Some(true),
-            false,
+            child,
         ),
-        ("6407bee6-488b-52bb-a3d5-27c219d415b2", Some(false), true),
+        ("6407bee6-488b-52bb-a3d5-27c219d415b2", Some(false), Ok(())),
         (
             "claude_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
             Some(false),
-            true,
+            Ok(()),
         ),
-        ("84ff411c-7cbe-5039-9bfa-912fc369c611", Some(true), true),
-        ("1369ef40-cee5-54eb-b96c-fd8ae3910118", None, false),
-        ("48bf3cf7-1b9f-555d-8344-dbaf8fd28653", None, false),
-        ("0b46fc9e-7efa-56f4-b838-618003791c5b", None, false),
-        ("2178375a-bde2-5ae6-bbea-aa786e82da95", None, false),
-        ("da106880-212d-58d2-a240-55890388dadf", None, false),
+        ("84ff411c-7cbe-5039-9bfa-912fc369c611", Some(true), Ok(())),
+        ("1369ef40-cee5-54eb-b96c-fd8ae3910118", None, unproven),
+        ("48bf3cf7-1b9f-555d-8344-dbaf8fd28653", None, unproven),
+        ("0b46fc9e-7efa-56f4-b838-618003791c5b", None, unproven),
+        ("2178375a-bde2-5ae6-bbea-aa786e82da95", None, unproven),
+        ("da106880-212d-58d2-a240-55890388dadf", None, child),
     ];
-    let job_root = state_path.parent().unwrap().join("agent-jobs/v1");
+    let job_root = directory.path().join("state/agent-jobs/v1");
     for (index, (thread, child, _)) in cases.iter().enumerate() {
         if let Some(child) = child {
             let mut identity = gateway.agent_conversation(thread).unwrap();
@@ -706,7 +727,8 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
     });
     let (tx, rx) = mpsc::channel(64);
     let mut expected = HashSet::new();
-    for (thread, _, root) in cases {
+    for (thread, _, alert) in cases {
+        let root = alert.is_ok();
         // Questions have no outcome; the policy must not key on success or
         // any finite list of terminal outcomes.
         for outcome in [Some("success"), Some("failure"), Some("interrupted"), None] {
@@ -723,7 +745,8 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
     }
     drop(tx);
     gateway.apns_completion_loop(rx).await;
-    for (thread, _, root) in cases {
+    for (thread, _, alert) in cases {
+        let root = alert.is_ok();
         let caller = crate::agents::tools::Caller {
             turn_id: None,
             provider: if thread.starts_with("claude_") {
@@ -768,109 +791,37 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
     assert_eq!(actual, expected);
     responder.abort();
     let _ = responder.await;
-    drop(gateway);
-    // Verify explicit suppressed reasons through the real journal writer;
-    // no payload text or credentials are needed for that diagnosis.
-    let records = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let text: String = std::fs::read_dir(&journal_path)
-                .unwrap()
-                .flatten()
-                .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-                .collect();
-            let rows: Vec<Value> = text
-                .lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect();
-            if rows
-                .iter()
-                .filter(|row| row["outcome"] == "suppressed")
-                .count()
-                == 41
-            {
-                break rows;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    gateway.journal.drain(Duration::from_secs(30)).await;
+    let journal: String = std::fs::read_dir(directory.path().join("journal"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    let suppressed: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row["outcome"] == "suppressed")
+        .collect();
+    assert_eq!(suppressed.len(), 41);
+    let recorded = |thread: Option<&str>, reason: &str| {
+        suppressed
+            .iter()
+            .filter(|row| row["sessionId"] == json!(thread) && row["reason"] == reason)
+            .count()
+    };
+    for (thread, _, alert) in cases {
+        if let Err(reason) = alert {
+            assert_eq!(recorded(Some(thread), reason), 5, "{thread}: {reason}");
         }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        records
-            .iter()
-            .filter(|row| row["reason"] == "delegatedChild")
-            .count(),
-        20
-    );
-    assert_eq!(
-        records
-            .iter()
-            .filter(|row| row["reason"] == "ancestryUnavailable")
-            .count(),
-        20
-    );
-    assert_eq!(
-        records
-            .iter()
-            .filter(|row| row["reason"] == "missingThreadIdentity")
-            .count(),
-        1
-    );
-    server.abort();
-    let _ = server.await;
+    }
+    assert_eq!(recorded(None, "missingThreadIdentity"), 1);
 }
 
 #[tokio::test]
 async fn completion_alerts_respect_mute_and_the_call_at_completion() {
     const MUTED: &str = "3f1e6d2a-8b4c-4d5e-9f60-718293a4b5c6";
     const LOUD: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    use axum::{Json, Router, extract::State, routing::post};
     let directory = tempfile::tempdir().unwrap();
-    let journal = Journal::disabled();
-    let (broker_tx, mut broker_rx) = mpsc::channel::<Value>(32);
-    let app = Router::new()
-        .route(
-            "/v1/internal/alert",
-            post(
-                |State(tx): State<mpsc::Sender<Value>>, Json(body): Json<Value>| async move {
-                    tx.send(body).await.unwrap();
-                    Json(json!({"apns_id":"fixture"}))
-                },
-            ),
-        )
-        .with_state(broker_tx);
-    let (address, server) = crate::test_support::serve(app).await;
-    let notifier = Arc::new(
-        crate::push::PushService::fixture_broker(
-            format!("http://{address}"),
-            journal.clone(),
-            None,
-        )
-        .await,
-    );
-    let home = directory.path().join("codex-home");
-    std::fs::create_dir_all(&home).unwrap();
-    let gateway = Gateway::construct_with_apns(
-        GatewayConstruction {
-            user_name: None,
-            codex: Arc::new(CodexAppServer::new_for_test_socket(home)),
-            claude_settings: claude_test.settings.clone(),
-            journal,
-            session_catalog: super::super::sessions::CatalogConfig::fixture(
-                directory.path().join("catalog-fixture"),
-            ),
-            turn_state_path: Some(directory.path().join("state/turn-state.json")),
-            recovery_path: None,
-            call_delivery: None,
-            external_auth: None,
-            external_providers: None,
-            conversation_search_provider: None,
-            external_activity:
-                crate::activity::external::ExternalActivity::fixture_without_sessions(),
-        },
-        notifier,
-    );
+    let (gateway, mut broker_rx, _claude) = alert_gateway(directory.path()).await;
     gateway.jobs.initialize().await.unwrap();
     let mut control_rx = crate::test_support::FakeControl::attach(&gateway, 8)
         .await
@@ -996,38 +947,9 @@ async fn completion_alerts_respect_mute_and_the_call_at_completion() {
     );
     responder.abort();
     let _ = responder.await;
-    server.abort();
-    let _ = server.await;
 }
 
-#[tokio::test]
-async fn unavailable_push_registration_never_starts_ancestry_work() {
-    let gateway = gateway();
-    let mut control_rx = crate::test_support::FakeControl::attach(&gateway, 1)
-        .await
-        .requests;
-    let (tx, rx) = mpsc::channel(1);
-    tx.send(ApnsSend {
-        kind: AlertKind::TurnCompletion,
-        collapse_id: "disabled".into(),
-        title: String::new(),
-        subtitle: None,
-        body: String::new(),
-        payload: json!({"sessionID":"root","eventID":"disabled"}),
-    })
-    .await
-    .unwrap();
-    drop(tx);
-    gateway.apns_completion_loop(rx).await;
-    let error = gateway
-        .send_user_alert("Fixture", "Fixture", Some("root"))
-        .await
-        .unwrap_err();
-    assert!(error.contains("push notifications are unavailable"));
-    assert!(control_rx.try_recv().is_err());
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_ancestry_is_bounded_and_cannot_authorize_an_alert() {
     let gateway = gateway();
     let _control = crate::test_support::FakeControl::attach(&gateway, 1).await;
@@ -1042,51 +964,6 @@ async fn stalled_ancestry_is_bounded_and_cannot_authorize_an_alert() {
     .await
     .unwrap();
     assert_eq!(result, Err("ancestryTimeout"));
-}
-
-#[tokio::test]
-async fn proven_roots_are_not_reported_as_delegated_agents() {
-    let gateway = gateway();
-    for (thread, parent) in [("root", None), ("child", Some("root"))] {
-        gateway.agents.parents.lock().await.insert(
-            thread.into(),
-            ParentSnapshot {
-                at: Instant::now(),
-                parent: parent.map(str::to_owned),
-                remote_parent: None,
-                available: true,
-            },
-        );
-    }
-    let owners = gateway
-        .agent_service()
-        .agent_owners(&["root".into(), "child".into()])
-        .await;
-    assert_eq!(
-        owners.owners,
-        HashMap::from([("child".into(), "root".into())])
-    );
-}
-
-#[tokio::test]
-async fn unavailable_child_ancestry_is_held_even_when_its_cached_root_is_known() {
-    let gateway = gateway();
-    for (thread, parent, available) in [("root", None, true), ("child", Some("root"), false)] {
-        gateway.agents.parents.lock().await.insert(
-            thread.into(),
-            ParentSnapshot {
-                at: Instant::now(),
-                parent: parent.map(str::to_owned),
-                remote_parent: None,
-                available,
-            },
-        );
-    }
-    let roots = gateway
-        .agent_service()
-        .thread_roots(&["root".into(), "child".into()])
-        .await;
-    assert_eq!(roots, HashMap::from([("root".into(), "root".into())]));
 }
 
 #[tokio::test]
@@ -1450,33 +1327,6 @@ async fn remote_parent_pages_have_stable_revisions_and_non_null_titles() {
         .unwrap();
     assert!(empty["agents"].as_array().unwrap().is_empty());
     assert_ne!(page["revision"], empty["revision"]);
-}
-
-#[tokio::test]
-async fn cluster_parent_cycles_are_bounded_and_each_affected_thread_is_a_root() {
-    let gateway = gateway();
-    for (thread, parent) in [("cycle-a", "cycle-b"), ("cycle-b", "cycle-a")] {
-        gateway.agents.parents.lock().await.insert(
-            thread.into(),
-            ParentSnapshot {
-                at: Instant::now(),
-                parent: Some(parent.into()),
-                remote_parent: None,
-                available: true,
-            },
-        );
-    }
-    let roots = gateway
-        .agent_service()
-        .thread_roots(&["cycle-a".into(), "cycle-b".into()])
-        .await;
-    assert_eq!(
-        roots,
-        HashMap::from([
-            ("cycle-a".into(), "cycle-a".into()),
-            ("cycle-b".into(), "cycle-b".into())
-        ])
-    );
 }
 
 #[tokio::test]

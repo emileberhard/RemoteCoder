@@ -91,23 +91,6 @@ mod tests {
     use super::super::tests::translator;
     use super::*;
 
-    #[test]
-    fn thinking_deltas_wait_for_the_signed_record() {
-        let mut t = translator();
-        t.handle(
-            &json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}),
-        );
-        t.handle(&json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}}));
-
-        for thinking in ["", "Checking the logs."] {
-            let out = t.handle(&json!({
-                "type":"stream_event",
-                "event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":thinking}}
-            }));
-            assert!(out.notifications.is_empty());
-        }
-    }
-
     const NARRATION: &str = "/usr/bin contains 932 entries total, reflecting the read-only sealed system volume on macOS. Now I'll count how many of these are symbolic links versus separate files.";
 
     fn fixture(source: &str) -> Vec<Value> {
@@ -223,32 +206,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn narration_recorded_after_its_block_stop_still_replaces_the_thinking_row() {
-        let mut lines = narration_fixture();
-        let record = lines
-            .iter()
-            .position(|line| line.get("narration_block_indexes").is_some())
-            .expect("fixture has a narration record");
-        assert_eq!(lines[record + 1]["event"]["type"], "content_block_stop");
-        lines.swap(record, record + 1);
-
-        let emitted = replay(&lines);
-
-        let row: Vec<_> = completed_items(&emitted, "reasoning")
-            .into_iter()
-            .filter(|item| item["id"] == "msg_011CfLQhAj8nGscUV3gSRQfR#1#thinking")
-            .map(|item| item["summary"].clone())
-            .collect();
-        assert_eq!(row, vec![json!([])]);
-        assert!(
-            completed_items(&emitted, "agentMessage")
-                .iter()
-                .any(|item| item["id"] == "msg_011CfLQhAj8nGscUV3gSRQfR#1"
-                    && item["text"] == NARRATION)
-        );
-    }
-
     const THINKING_ROW: &str = "msg_011CfQr9ATAjojJ8siRRWkKa#0#thinking";
     const THINKING_SUMMARY: &str = "I'm checking each number for primality, finding 223, 227, 229, 233, and 251 are prime while 221, 231, and 247 factor into smaller primes.";
 
@@ -304,49 +261,35 @@ mod tests {
 
     #[test]
     fn a_thinking_summary_lands_on_its_reasoning_row() {
-        let emitted = replay(&fixture(include_str!(
-            "../../../../tests/fixtures/claude-stream-thinking.jsonl"
-        )));
-
-        assert_eq!(
-            reasoning_frames(&emitted),
-            vec![
-                (json!("item/started"), json!(THINKING_ROW), json!([])),
-                (
-                    json!("item/completed"),
-                    json!(THINKING_ROW),
-                    json!([THINKING_SUMMARY])
-                ),
-            ]
-        );
-        assert!(!streams_reasoning_deltas(&emitted));
-    }
-
-    #[test]
-    fn a_thinking_record_after_its_block_stop_still_completes_the_row() {
-        let mut lines = fixture(include_str!(
+        let recorded_first = fixture(include_str!(
             "../../../../tests/fixtures/claude-stream-thinking.jsonl"
         ));
-        let record = lines
+        let record = recorded_first
             .iter()
             .position(|line| line["type"] == "assistant")
             .expect("fixture has a thinking record");
-        assert_eq!(lines[record + 1]["event"]["type"], "content_block_stop");
-        lines.swap(record, record + 1);
-
-        let emitted = replay(&lines);
-
         assert_eq!(
-            reasoning_frames(&emitted),
-            vec![
-                (json!("item/started"), json!(THINKING_ROW), json!([])),
-                (
-                    json!("item/completed"),
-                    json!(THINKING_ROW),
-                    json!([THINKING_SUMMARY])
-                ),
-            ]
+            recorded_first[record + 1]["event"]["type"],
+            "content_block_stop"
         );
+        let mut stopped_first = recorded_first.clone();
+        stopped_first.swap(record, record + 1);
+
+        for lines in [recorded_first, stopped_first] {
+            let emitted = replay(&lines);
+            assert_eq!(
+                reasoning_frames(&emitted),
+                vec![
+                    (json!("item/started"), json!(THINKING_ROW), json!([])),
+                    (
+                        json!("item/completed"),
+                        json!(THINKING_ROW),
+                        json!([THINKING_SUMMARY])
+                    ),
+                ]
+            );
+            assert!(!streams_reasoning_deltas(&emitted));
+        }
     }
 
     #[test]

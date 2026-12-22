@@ -390,6 +390,21 @@ mod tests {
         reopened
             .update("claude_a", |queue| {
                 queue.entries.clear();
+                queue.hold = Some(QueueHold {
+                    message: "Paused".to_owned(),
+                });
+                Ok(())
+            })
+            .unwrap();
+        assert!(reopened.has("claude_a"));
+        assert_eq!(
+            reopened.load("claude_a").unwrap().hold.unwrap().message,
+            "Paused"
+        );
+
+        reopened
+            .update("claude_a", |queue| {
+                queue.hold = None;
                 Ok(())
             })
             .unwrap();
@@ -407,66 +422,24 @@ mod tests {
     #[test]
     fn occupancy_reads_never_wait_for_another_threads_queue_transaction() {
         let (_home, store) = store();
-        let store = std::sync::Arc::new(store);
         store
             .update("claude_a", |queue| {
                 queue.entries.push(message("first", "one"));
                 Ok(())
             })
             .unwrap();
-        let (inside, entered) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let writer = {
-            let store = std::sync::Arc::clone(&store);
-            std::thread::spawn(move || {
-                store.update("claude_b", move |queue| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
-                    queue.entries.push(message("second", "two"));
-                    Ok(())
-                })
-            })
-        };
-        entered.recv().unwrap();
-        let (answer, answered) = std::sync::mpsc::channel();
-        {
-            let store = std::sync::Arc::clone(&store);
-            std::thread::spawn(move || {
-                answer
-                    .send((
-                        store.has("claude_a"),
-                        store.has("claude_b"),
-                        store.threads(),
-                    ))
-                    .unwrap();
-            });
-        }
-        let observed = answered.recv_timeout(std::time::Duration::from_secs(5));
-        release.send(()).unwrap();
-        writer.join().unwrap().unwrap();
-        assert_eq!(
-            observed.expect("an occupancy read waited for a queue file transaction"),
-            (true, false, vec!["claude_a".to_owned()])
-        );
-        assert!(store.has("claude_b"));
-    }
-
-    #[test]
-    fn a_hold_alone_keeps_the_queue_file() {
-        let (_home, store) = store();
-        store
-            .update("claude_a", |queue| {
-                queue.hold = Some(QueueHold {
-                    message: "Paused".to_owned(),
-                });
-                Ok(())
+        let observed = store
+            .update("claude_b", |queue| {
+                queue.entries.push(message("second", "two"));
+                Ok((
+                    store.has("claude_a"),
+                    store.has("claude_b"),
+                    store.threads(),
+                ))
             })
             .unwrap();
-        assert_eq!(
-            store.load("claude_a").unwrap().hold.unwrap().message,
-            "Paused"
-        );
-        assert!(store.has("claude_a"));
+        assert_eq!(observed, (true, false, vec!["claude_a".to_owned()]));
+        assert!(store.has("claude_b"));
     }
 
     #[test]
@@ -506,55 +479,32 @@ mod tests {
         assert_eq!(refused(error), "queued message bytes per conversation");
         assert!(!store.has("claude_b"));
 
-        for thread in 0..5 {
-            store
-                .update(&format!("claude_t{thread}"), |queue| {
-                    queue.entries = (0..6)
-                        .map(|index| message(&format!("t{index}"), &large))
-                        .collect();
-                    Ok(())
-                })
-                .unwrap();
-        }
-        let error = store
-            .update("claude_c", |queue| {
-                queue.entries = (0..3)
-                    .map(|index| message(&format!("c{index}"), &large))
-                    .collect();
+        let (_home, store) = self::store();
+        let directory = store.directory.clone();
+        let add = |store: &QueuedMessages, thread: &str, bytes: usize| {
+            store.update(thread, |queue| {
+                queue.entries.push(message("m", &"x".repeat(bytes)));
                 Ok(())
             })
-            .unwrap_err();
+        };
+        add(&store, "claude_0", 1).unwrap();
+        std::fs::File::create(directory.join("large.queue"))
+            .unwrap()
+            .set_len(MAX_TOTAL_BYTES - 4096)
+            .unwrap();
+        let store = QueuedMessages::open(directory.clone());
+        add(&store, "claude_1", 3072).unwrap();
+        let error = add(&store, "claude_c", 2048).unwrap_err();
         assert_eq!(refused(error), "queued message bytes");
         assert!(!store.has("claude_c"));
-    }
 
-    #[test]
-    fn the_thread_cap_counts_conversations_holding_a_queue() {
-        let (_home, store) = store();
-        for thread in 0..MAX_THREADS {
-            store
-                .update(&format!("claude_{thread}"), |queue| {
-                    queue.entries.push(message("m", "x"));
-                    Ok(())
-                })
-                .unwrap();
+        for filler in 3..MAX_THREADS {
+            std::fs::write(directory.join(format!("{filler}.queue")), "").unwrap();
         }
-        let error = store
-            .update("claude_extra", |queue| {
-                queue.entries.push(message("m", "x"));
-                Ok(())
-            })
-            .unwrap_err();
-        assert_eq!(
-            error.downcast::<CapacityExceeded>().unwrap().resource,
-            "conversations with queued messages"
-        );
-        store
-            .update("claude_0", |queue| {
-                queue.entries.push(message("n", "x"));
-                Ok(())
-            })
-            .unwrap();
+        let store = QueuedMessages::open(directory);
+        let error = add(&store, "claude_extra", 1).unwrap_err();
+        assert_eq!(refused(error), "conversations with queued messages");
+        add(&store, "claude_0", 1).unwrap();
     }
 
     #[test]

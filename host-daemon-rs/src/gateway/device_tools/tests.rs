@@ -126,33 +126,6 @@ async fn admitted_input_updates_the_driver_while_internal_delivery_keeps_it_and_
 }
 
 #[tokio::test]
-async fn an_explicit_empty_mac_declaration_clears_the_driver_but_an_old_phone_stays_unsupported() {
-    let gateway = TestGateway::new();
-    let (_phone, _) = connect(&gateway, 1, Some("phone"));
-    let (_mac, _) = connect(&gateway, 2, Some("mac"));
-    gateway.device_tools.record_driver(1, "thread");
-    assert_eq!(
-        gateway
-            .invoke_device_photo(&caller("thread", "turn"), PhotoArguments::default())
-            .await,
-        ToolOutcome::error(UNSUPPORTED)
-    );
-    gateway
-        .device_tools
-        .declare(2, serde_json::from_value(json!({"tools":[]})).unwrap())
-        .unwrap();
-    gateway
-        .device_tools
-        .record_input(2, "turn/steer", &json!({"threadId":"thread"}));
-    assert_eq!(
-        gateway
-            .invoke_device_photo(&caller("thread", "turn"), PhotoArguments::default())
-            .await,
-        ToolOutcome::error(NO_DRIVER)
-    );
-}
-
-#[tokio::test]
 async fn voice_utterance_and_handoff_use_the_voice_session_owner_for_both_providers() {
     for external in [false, true] {
         let gateway = TestGateway::new();
@@ -226,6 +199,21 @@ async fn availability_reports_unknown_driver_offline_unsupported_and_busy_withou
         .result(1, photo_result(&message["params"]["operationId"]))
         .unwrap();
     assert!(!work.await.unwrap().is_error);
+    let (mac, _) = connect(&gateway, 2, Some("mac"));
+    gateway
+        .device_tools
+        .declare(mac.id, serde_json::from_value(json!({"tools":[]})).unwrap())
+        .unwrap();
+    gateway
+        .device_tools
+        .record_input(mac.id, "turn/steer", &json!({"threadId":"thread"}));
+    assert_eq!(
+        gateway
+            .invoke_device_photo(&caller("thread", "turn2"), PhotoArguments::default())
+            .await,
+        ToolOutcome::error(NO_DRIVER)
+    );
+    gateway.device_tools.record_driver(phone.id, "thread");
     gateway.device_tools.disconnected(phone.id);
     assert_eq!(
         gateway
@@ -359,56 +347,6 @@ async fn deadline_disconnect_and_turn_end_reject_late_results_without_recapturin
 }
 
 #[tokio::test]
-async fn successful_photo_keeps_images_when_original_is_invalid_and_names_a_verified_saved_original()
- {
-    let directory = tempfile::tempdir().unwrap();
-    let store = UploadStore::open_in(directory.path().join("uploads")).unwrap();
-    let gateway = TestGateway::new();
-    gateway
-        .configure_device_photos(store.clone(), directory.path().join("Pictures/RemoteCoder"))
-        .unwrap();
-    let (_phone, mut receiver) = connect(&gateway, 1, Some("phone"));
-    declare(&gateway, 1);
-    gateway.device_tools.record_driver(1, "thread");
-    for valid in [false, true] {
-        let digest = crate::ids::sha256_hex(JPEG);
-        let stored = stored_original(&store, &digest).await;
-        let work = invoke(&gateway, "thread", "turn");
-        let message = notification(&mut receiver).await;
-        let mut result = photo_result(&message["params"]["operationId"]);
-        result["originals"] = json!([{
-            "path": stored.path,
-            "sha256": if valid { digest } else { "0".repeat(64) },
-            "bytes": stored.bytes,
-            "camera": "back",
-            "lens": "wide",
-            "width": 320,
-            "height": 240,
-        }]);
-        gateway.device_tools.result(1, result).unwrap();
-        let outcome = work.await.unwrap();
-        assert!(!outcome.is_error);
-        assert!(matches!(outcome.content[0], ToolContent::Image { .. }));
-        let audit = outcome.audit();
-        let text = audit["text"].as_str().unwrap();
-        assert!(text.contains("Back wide camera, 320×240"));
-        if valid {
-            let path = text
-                .split("Full-size original saved at ")
-                .nth(1)
-                .unwrap()
-                .trim_end_matches('.');
-            assert_eq!(std::fs::read(path).unwrap(), JPEG);
-            assert!(!stored.path.exists());
-        } else {
-            assert!(text.contains("Full-size original was not saved"));
-            assert!(text.contains("SHA-256"));
-            assert!(stored.path.exists());
-        }
-    }
-}
-
-#[tokio::test]
 async fn both_camera_results_match_the_phone_shape_with_optional_originals_and_detail() {
     let directory = tempfile::tempdir().unwrap();
     let store = UploadStore::open_in(directory.path().join("uploads")).unwrap();
@@ -419,22 +357,22 @@ async fn both_camera_results_match_the_phone_shape_with_optional_originals_and_d
     let (_phone, mut receiver) = connect(&gateway, 1, Some("phone"));
     declare(&gateway, 1);
     gateway.device_tools.record_driver(1, "thread");
-    for missing_front in [false, true] {
+    for front in ["saved", "missing", "damaged"] {
+        let missing_front = front == "missing";
         let mut originals = Vec::new();
+        let mut uploads = Vec::new();
         for camera in ["back", "front"] {
             if missing_front && camera == "front" {
                 continue;
             }
             let digest = crate::ids::sha256_hex(JPEG);
             let stored = stored_original(&store, &digest).await;
+            let damaged = camera == "front" && front == "damaged";
+            let digest = if damaged { "0".repeat(64) } else { digest };
+            uploads.push((stored.path.clone(), damaged));
             originals.push(json!({"path":stored.path,"bytes":stored.bytes,"sha256":digest,"camera":camera,"lens":"wide","width":320,"height":240}));
         }
-        let turn = if missing_front {
-            "missing-original"
-        } else {
-            "full-originals"
-        };
-        let identity = caller("thread", turn);
+        let identity = caller("thread", front);
         let work = gateway.invoke_device_photo(
             &identity,
             PhotoArguments {
@@ -451,7 +389,7 @@ async fn both_camera_results_match_the_phone_shape_with_optional_originals_and_d
             gateway.device_tools.result(1, result).unwrap(),
             json!({"accepted":true})
         );
-        gateway.device_tools.turn_ended("thread", turn);
+        gateway.device_tools.turn_ended("thread", front);
         let outcome = work.await;
         assert!(!outcome.is_error);
         assert_eq!(outcome.audit()["imageCount"], 2);
@@ -463,7 +401,7 @@ async fn both_camera_results_match_the_phone_shape_with_optional_originals_and_d
         );
         assert_eq!(
             text.matches("Full-size original saved at ").count(),
-            if missing_front { 1 } else { 2 }
+            if front == "saved" { 2 } else { 1 }
         );
         for line in text
             .lines()
@@ -479,6 +417,13 @@ async fn both_camera_results_match_the_phone_shape_with_optional_originals_and_d
         if missing_front {
             assert!(text.contains("the iPhone did not upload it"));
             assert!(text.contains("Front original upload failed: connection closed."));
+        }
+        if front == "damaged" {
+            assert!(text.contains("Full-size original was not saved"));
+            assert!(text.contains("SHA-256"));
+        }
+        for (path, kept) in uploads {
+            assert_eq!(path.exists(), kept);
         }
         assert!(receiver.try_recv().is_err());
     }

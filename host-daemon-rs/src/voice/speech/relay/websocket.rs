@@ -243,16 +243,18 @@ async fn client_liveness(pong: &Notify) {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+
     use super::*;
     use axum::http::StatusCode;
     use serde_json::Value;
 
     use crate::voice::speech::SpeechClients;
 
+    use crate::voice::speech::relay::MAX_CONCURRENT_RELAYS;
     use crate::voice::speech::relay::harness::{
         Harness, OPERATOR, ROUTER_KEY, next_close, next_frame, next_message,
     };
-    use crate::voice::speech::relay::{DRAIN_GRACE, MAX_CONCURRENT_RELAYS};
 
     #[tokio::test]
     async fn websocket_relay_pumps_frames_and_forwards_the_provider_close() {
@@ -330,19 +332,21 @@ mod tests {
         next_message(&mut responsive).await;
         let _unresponsive = harness.socket(realtime, OPERATOR).await.unwrap();
 
-        let listening_until = tokio::time::Instant::now() + CLIENT_PONG_DEADLINE * 2;
+        let mut unresponsive_ended = pin!(harness.wait_for_free_slots(MAX_CONCURRENT_RELAYS - 1));
         let mut pings = 0;
-        while let Ok(frame) =
-            tokio::time::timeout_at(listening_until, next_frame(&mut responsive)).await
-        {
-            assert!(
-                matches!(frame, tungstenite::Message::Ping(_)),
-                "unexpected frame {frame:?}"
-            );
-            pings += 1;
+        loop {
+            tokio::select! {
+                () = &mut unresponsive_ended => break,
+                frame = next_frame(&mut responsive) => {
+                    assert!(
+                        matches!(frame, tungstenite::Message::Ping(_)),
+                        "unexpected frame {frame:?}"
+                    );
+                    pings += 1;
+                }
+            }
         }
         assert!(pings >= 2, "the relay sent only {pings} pings");
-        harness.wait_for_free_slots(MAX_CONCURRENT_RELAYS - 1).await;
 
         responsive
             .send(tungstenite::Message::Text("still here".into()))
@@ -363,9 +367,8 @@ mod tests {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
 
-        let started = tokio::time::Instant::now();
         harness.relay.drain().await;
-        assert!(started.elapsed() < DRAIN_GRACE);
+        assert!(harness.relay.inner.tracker.is_empty());
         harness.wait_for_free_slots(MAX_CONCURRENT_RELAYS).await;
     }
 }

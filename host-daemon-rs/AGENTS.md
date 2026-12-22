@@ -62,12 +62,24 @@ CLIs.
 Unit tests run on the build host as the invoking user, so a test that reaches a
 real home writes into live state. `ClaudeSettings` deliberately has no
 `Default`: build test settings with `ClaudeSettings::isolated_for_test()` and
-keep the returned owner alive for the test's scope. Only the ignored live
-router probes may name the live Claude home, and they do so explicitly.
+keep the returned owner alive for the test's scope. No test names the live
+Claude home.
 Use `test_support::TestGateway` for gateway fixtures; its clones retain that
 owner until the last fixture is dropped. Fixture gateways see a fixed process
 inventory without external sessions; a test of discovery itself opts into the
 host's with `use_host_inventory`.
+
+### Tests
+
+Root `AGENTS.md` owns the test rules. For the gateway they also mean:
+
+- Pause tokio's clock, or poll a future once to show that it is blocked. Make a
+  time limit 30 s or leave it to nextest.
+- A test above two seconds needs a reason. To reach a limit, build one plain
+  payload just over it instead of thousands of files or characters that need
+  escaping.
+- Reap every child a fixture starts. An unreaped child keeps its process group
+  alive and makes each stop wait out both grace periods.
 
 ## Delegated jobs
 
@@ -1753,7 +1765,7 @@ Claude. The `RC_CLAUDE_*` settings are in
   to 4 KiB, message blocks to 4,096, pending tools to 256 and their retained
   inputs to 16 MiB of estimated memory. Completed tool results release their
   input budget. The header LRU retains at
-  most 4,096 entries and 16 MiB of estimated memory; an oversized header is
+  most 8,192 entries and 32 MiB of estimated memory; an oversized header is
   served without caching. Bulk list scans never evict resident headers to
   admit a miss, so repeated listings rebuild only uncached or changed files.
   Header reads and full scans do filesystem work outside the header-owner
@@ -1763,7 +1775,7 @@ Claude. The `RC_CLAUDE_*` settings are in
   pagination workers retain their permits inside blocking work too, so cancelled
   searches cannot accumulate workers holding header snapshots. Scans
   merge under a generation fence and preserve entries changed by concurrent
-  reads. At most 4,096 changed paths are retained; beyond that, the scan result
+  reads. At most 8,192 changed paths are retained; beyond that, the scan result
   is served without merging its cache. A scan journals header rebuild counts
   at debug level.
   These are capacity limits, never turn time limits.

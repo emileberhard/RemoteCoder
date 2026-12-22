@@ -123,33 +123,13 @@ mod tests {
     use crate::agents::tools::NOTIFY_USER;
 
     #[test]
-    fn codex_projection_is_one_namespace_of_tagged_functions() {
-        let spec = codex_dynamic_tools();
-        let namespace = &spec[0];
-        assert_eq!(namespace["type"], "namespace");
-        assert_eq!(namespace["name"], NAMESPACE);
-        let names: Vec<&str> = namespace["tools"]
-            .as_array()
-            .expect("array")
-            .iter()
-            .map(|tool| {
-                assert_eq!(tool["type"], "function", "codex requires a tagged spec");
-                tool["name"].as_str().expect("name")
-            })
-            .collect();
-        assert_eq!(
-            names,
-            definitions()
-                .iter()
-                .map(|tool| tool.name)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
     fn code_mode_image_callers_learn_the_string_result_shape() {
         let spec = codex_dynamic_tools();
+        assert_eq!(spec[0]["type"], "namespace");
+        assert_eq!(spec[0]["name"], NAMESPACE);
         let tools = spec[0]["tools"].as_array().expect("array");
+        assert_eq!(tools.len(), definitions().len());
+        assert!(tools.iter().all(|tool| tool["type"] == "function"));
         let description = |name: &str| {
             tools
                 .iter()
@@ -203,15 +183,10 @@ mod tests {
                 assert!(obj["params"].get("dynamicTools").is_none(), "{method}");
             }
         }
-    }
-
-    #[test]
-    fn a_clients_own_declarations_are_kept() {
         let mut obj = request(
             "thread/start",
             json!({"dynamicTools": [{"type": "namespace", "name": "theirs", "tools": []}]}),
         );
-
         assert!(declare_on_codex_request(&mut obj));
         assert_eq!(declared_namespaces(&obj), vec!["theirs", NAMESPACE]);
     }

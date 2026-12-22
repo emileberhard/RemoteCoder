@@ -221,6 +221,9 @@ private struct DrawerSwipeTiming {
     func finish(at open: Bool?) {
         let outcome = open.map { $0 ? "open" : "closed" } ?? "interrupted"
         Self.logger.info("from=\(fromOpen ? "open" : "closed") end=\(outcome) \(drag.fields)")
+        #if RC_PERF_HARNESS
+        PerfHarness.shared.drawerFollowedFinger(longestGap: drag.maxGap)
+        #endif
     }
 }
 
@@ -230,7 +233,7 @@ struct DrawerDragTiming {
     private var last: Reading
     private var continuous = true
     private var updates = 0
-    private var maxGap: UInt64 = 0
+    private(set) var maxGap: UInt64 = 0
     private var busyInGap: UInt64 = 0
     private var maxBusy: UInt64 = 0
     private var maxBusyStart: UInt64 = 0

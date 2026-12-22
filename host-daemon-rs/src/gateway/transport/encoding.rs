@@ -257,11 +257,33 @@ mod tests {
         );
         assert_eq!(rejection.method.as_deref(), Some("item/completed"));
         assert_eq!(rejection.id, None);
-        let message = serde_json::json!({"id":4,"result":{"text":"Åsa 🚀\n"}});
-        let frame = ClientFrame::encode(&message).unwrap();
-        assert_eq!(
-            frame.text().unwrap(),
-            serde_json::to_string(&message).unwrap()
+    }
+
+    #[tokio::test]
+    async fn rpc_capacity_nested_mcp_40_mib_text_never_materializes_an_oversized_compacted_string()
+    {
+        let inner = serde_json::json!({"content":[
+            {"type":"text","text":"x".repeat(40 * 1024 * 1024)},
+            {"type":"image","mimeType":"image/png","data":"YWJj"}
+        ]})
+        .to_string();
+        let mut item = serde_json::json!({
+            "type":"mcpToolCall","result":{"content":[{"type":"text","text":inner}]}
+        });
+        let frame = ClientFrame::compact(&mut item, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(frame.bytes() > MAX_WEBSOCKET_BYTES);
+        assert_eq!(frame.capacity_resource(), Some("nested tool JSON bytes"));
+        let text = item
+            .pointer("/result/content/0/text")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert!(
+            !text.contains("rcImageOmitted"),
+            "oversized compacted JSON was materialized before rejection"
         );
     }
 }

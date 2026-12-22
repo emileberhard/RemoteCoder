@@ -711,12 +711,12 @@ struct ChatWorkspaceModelTests {
         await mini.target.conversationList.record(completed)
         let window = fixture.workspace.keyWindow
 
-        let closedAt = Date(timeIntervalSince1970: 1_000)
-        let prepared = fixture.workspace.arrangeSidebar(by: .live(at: closedAt), at: closedAt, in: window).snapshot
-        let opening = fixture.workspace.arrangeSidebar(by: nil, at: closedAt.addingTimeInterval(5), in: window)
+        let prepared = await fixture.workspace.preparedSidebarSnapshot(in: window)
+        let openedAt = Date.now.addingTimeInterval(5)
+        let opening = fixture.workspace.arrangeSidebar(by: nil, at: openedAt, in: window)
 
         #expect(opening.snapshot == prepared)
-        #expect(opening.admittedLayout.capturedAt == 1_005)
+        #expect(opening.admittedLayout.capturedAt == Int64(openedAt.timeIntervalSince1970))
     }
 
     @Test func aThreadNameUpdateRetitlesOnlyItsOwnHostsRowAndAPinStillWins() async throws {

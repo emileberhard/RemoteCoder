@@ -528,95 +528,58 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             .is_none()
     );
     assert_eq!(read["result"]["thread"]["reasoningEffort"], "high");
-    let job =
-        crate::providers::antigravity::Antigravity::job_thread_id("agent-antigravity-route-test");
-    assert!(
-        provider
-            .open_job_thread(&job, &root, None, "gemini-router-fixture", None, None)
-            .await
-            .is_ok()
-    );
-    let job_turn = provider
-        .dispatch_job(
-            &job,
-            "job-input",
-            "hello",
-            ("gemini-router-fixture", None),
-            crate::providers::antigravity::SessionContext::default(),
-            root.join("fixture.sock"),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("routeless job failed to start"));
-    let started = next(&mut new_rx, |frame| {
-        frame["method"] == "turn/started" && frame["params"]["turn"]["id"] == job_turn
-    })
-    .await;
-    assert_eq!(started["params"]["turn"]["rcInferenceRoute"]["id"], "auto");
-    next(&mut new_rx, |frame| {
-        frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == job_turn
-    })
-    .await;
-    assert_eq!(
-        calls.lock().unwrap().last().unwrap(),
-        &(
-            "auto".to_owned(),
-            prompt_receipt(&job, &job_turn, Value::Null)
-        )
-    );
     assert!(
         provider
             .validate_job("hello", "gemini-4-neon", None, Some("auto"))
             .await
             .is_ok()
     );
-    let pinned =
-        crate::providers::antigravity::Antigravity::job_thread_id("agent-antigravity-vertex-test");
-    assert!(
-        provider
-            .open_job_thread(
-                &pinned,
-                &root,
-                None,
-                "gemini-router-fixture",
-                None,
-                Some("vertex")
+    let mut job_turns = Vec::new();
+    for (agent, pinned, route) in [
+        ("agent-antigravity-route-test", None, "auto"),
+        ("agent-antigravity-vertex-test", Some("vertex"), "vertex"),
+    ] {
+        let job = crate::providers::antigravity::Antigravity::job_thread_id(agent);
+        assert!(
+            provider
+                .open_job_thread(&job, &root, None, "gemini-router-fixture", None, pinned)
+                .await
+                .is_ok()
+        );
+        if pinned.is_some() {
+            let mut choices = json!({"routes": {}});
+            provider.add_thread_routes(&mut choices);
+            assert_eq!(choices["routes"][&job], route);
+        }
+        let job_turn = provider
+            .dispatch_job(
+                &job,
+                "job-input",
+                "hello",
+                ("gemini-router-fixture", None),
+                crate::providers::antigravity::SessionContext::default(),
+                root.join("fixture.sock"),
             )
             .await
-            .is_ok()
-    );
-    let mut choices = json!({"routes": {}});
-    provider.add_thread_routes(&mut choices);
-    assert_eq!(choices["routes"][&pinned], "vertex");
-    let pinned_turn = provider
-        .dispatch_job(
-            &pinned,
-            "pinned-input",
-            "hello",
-            ("gemini-router-fixture", None),
-            crate::providers::antigravity::SessionContext::default(),
-            root.join("fixture.sock"),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("vertex job failed to start"));
-    let started = next(&mut new_rx, |frame| {
-        frame["method"] == "turn/started" && frame["params"]["turn"]["id"] == pinned_turn
-    })
-    .await;
-    assert_eq!(
-        started["params"]["turn"]["rcInferenceRoute"]["id"],
-        "vertex"
-    );
-    next(&mut new_rx, |frame| {
-        frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == pinned_turn
-    })
-    .await;
-    assert_eq!(
-        calls.lock().unwrap().last().unwrap(),
-        &(
-            "vertex".to_owned(),
-            prompt_receipt(&pinned, &pinned_turn, Value::Null)
-        )
-    );
+            .unwrap_or_else(|_| panic!("{route} job failed to start"));
+        let started = next(&mut new_rx, |frame| {
+            frame["method"] == "turn/started" && frame["params"]["turn"]["id"] == job_turn
+        })
+        .await;
+        assert_eq!(started["params"]["turn"]["rcInferenceRoute"]["id"], route);
+        next(&mut new_rx, |frame| {
+            frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == job_turn
+        })
+        .await;
+        assert_eq!(
+            calls.lock().unwrap().last().unwrap(),
+            &(
+                route.to_owned(),
+                prompt_receipt(&job, &job_turn, Value::Null)
+            )
+        );
+        job_turns.push(json!(job_turn));
+    }
 
     provider.set_default_route("vertex".into()).await.unwrap();
     let mut choices = json!({"routes": {}});
@@ -635,8 +598,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     let defaulted = next(&mut new_rx, |frame| {
         frame["method"] == "turn/completed"
             && frame["params"]["turn"]["id"] != turn["id"]
-            && frame["params"]["turn"]["id"] != job_turn
-            && frame["params"]["turn"]["id"] != pinned_turn
+            && !job_turns.contains(&frame["params"]["turn"]["id"])
     })
     .await;
     assert_eq!(
