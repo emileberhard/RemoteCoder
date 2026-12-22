@@ -32,6 +32,8 @@ def main():
             "--scratch-path",
             scratch,
             "--parallel",
+            "--experimental-maximum-parallelization-width",
+            "10",
             "--xunit-output",
             str(report),
         ]
