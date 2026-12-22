@@ -216,6 +216,22 @@ final class ConversationSwitchDirectory {
     }
 }
 
+extension ConversationSwitchHeader.Selection {
+    init(_ settings: ConversationSettingsUpdate, model: ModelOption, replacing current: Self) {
+        let serviceTier: String? = switch settings.serviceTier {
+        case .set(let tier): tier.rawValue
+        case .clear: nil
+        case nil: current.serviceTier
+        }
+        self.init(provider: model.provider, model: model.id, effort: settings.effort, route: model.modelProvider?.id,
+                  serviceTier: serviceTier, summary: model.provider == current.provider ? current.summary : nil)
+    }
+
+    func answersLike(_ other: Self) -> Bool {
+        provider == other.provider && model == other.model && effort == other.effort && serviceTier == other.serviceTier
+    }
+}
+
 struct ConversationSelectionSave: Encodable, Sendable, Equatable {
     let threadId: String
     let requestId: String

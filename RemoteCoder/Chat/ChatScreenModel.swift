@@ -2660,15 +2660,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let threadID = header.threadId
         let reasoning = visibleReasoning(reasoning, for: model)
         let settings = ConversationSettingsUpdate(threadID: threadID, model: model, reasoning: reasoning, speedState: speedState)
-        let current = header.selection
-        let serviceTier: String? = switch settings.serviceTier {
-        case .set(let tier): tier.rawValue
-        case .clear: nil
-        case nil: current.serviceTier
-        }
-        let selection = ConversationSwitchHeader.Selection(provider: model.provider, model: model.id, effort: settings.effort,
-            route: model.modelProvider?.id, serviceTier: serviceTier,
-            summary: model.provider == current.provider ? current.summary : nil)
+        let selection = ConversationSwitchHeader.Selection(settings, model: model, replacing: header.selection)
         pendingSettings[threadID] = settings
         pendingSelectionModels[threadID] = model
         pendingSelectionSaves[threadID] = ConversationSelectionSave(threadId: threadID, requestId: UUID().uuidString,

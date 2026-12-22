@@ -524,8 +524,7 @@ final class TurnDispatcher {
                 // a new one takes its provider from the selected model.
                 let provider = switch target {
                 case .existing(let threadID): AgentProvider.provider(forThreadID: threadID)
-                case .fork(let point): host.switchedConversation(threadID: point.threadID)?.selection.provider
-                    ?? AgentProvider.provider(forThreadID: point.threadID)
+                case .fork(let point): AgentProvider.provider(forThreadID: point.threadID)
                 case .start: settings.model.provider
                 }
                 let cwd = settings.workingDirectory
@@ -535,12 +534,13 @@ final class TurnDispatcher {
                 if provider == .claude, cwd?.isEmpty != false {
                     throw AgentProviderError.workingDirectoryRequired(provider)
                 }
-                if case .fork = target, settings.model.provider != provider {
+                if case .fork(let point) = target, settings.model.provider != provider,
+                   host.switchedConversation(threadID: point.threadID) == nil {
                     throw AgentProviderError.forkRequiresProvider(provider)
                 }
 
                 guard !isClosed else { return }
-                let thread: CodexAppServerV2.Thread
+                var thread: CodexAppServerV2.Thread
                 if case .fork(let point) = target {
                     thread = try await gateway.forkThread(threadID: point.threadID, through: .turnEnd(point.lastTurnID),
                                                           serviceTier: settings.serviceTier).thread
@@ -566,11 +566,21 @@ final class TurnDispatcher {
                 if sessionID == nil {
                     host.turnsChanged(turns.lockThread(threadID))
                 }
+                let switched = thread.rcConversation.flatMap { $0.switched ? $0 : nil }
+                if let switched { thread.rcConversation = try await choose(settings, in: switched) }
                 await host.threadStarted(thread, session: session, settingsRevision: settings.selectionRevision,
                                          requestedServiceTier: settings.serviceTier, admittedSettings: sessionID == nil ? settings : nil)
                 await sessionIndex.record(sessionID: threadID, conversationID: conversationID)
                 guard !isClosed else { return }
                 dispatchAttempted = true
+                if switched != nil {
+                    let receipt = try await submitToSwitchedChat(threadID: threadID, submission: submission, ifActive: .queue,
+                        expectedRevision: thread.rcConversation?.revision, expectedTurnID: nil,
+                        additionalContext: submission.interactionMode.additionalContext)
+                    await settle(receipt, submission: submission, session: session, registersTurn: true)
+                    host.readHistory(ofCreatedThread: threadID)
+                    return
+                }
                 let turnID = try await gateway.startTurn(
                     threadID: threadID,
                     clientUserMessageID: userMessageID.uuidString,
@@ -617,6 +627,17 @@ final class TurnDispatcher {
                 }
             }
         }
+    }
+
+    private func choose(_ settings: Settings, in header: ConversationSwitchHeader) async throws -> ConversationSwitchHeader {
+        let update = ConversationSettingsUpdate(threadID: header.threadId, model: settings.model, reasoning: settings.reasoning,
+                                                speedState: settings.speedState)
+        let selection = ConversationSwitchHeader.Selection(update, model: settings.model, replacing: header.selection)
+        guard !selection.answersLike(header.selection) else { return header }
+        let result = try await gateway.saveConversationSelection(ConversationSelectionSave(threadId: header.threadId,
+            requestId: UUID().uuidString, expectedRevision: header.revision, selection: selection))
+        guard result.status == .saved else { throw GatewayClient.ClientError.invalidMessage }
+        return result.conversation
     }
 
     private func startSwitchedTurn(_ submission: Submission, threadID: String, revision: UInt64) {
