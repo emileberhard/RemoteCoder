@@ -20,6 +20,7 @@ use crate::providers::ConversationProvider;
 use crate::runtime::rpc::RpcClient;
 use crate::storage::visual_preview::{self, Attempt, Commands, SavedState, Script};
 use crate::storage::visuals::Published;
+use crate::turns::TurnKey;
 
 impl Gateway {
     pub(crate) fn visual_conversation(&self, caller: &Caller) -> Option<String> {
@@ -42,13 +43,13 @@ impl Gateway {
         caller: &Caller,
         published: &Published,
         source: &str,
+        turn_end: impl Future<Output = ()>,
     ) -> Attempt {
         let mut draining = self.draining.subscribe();
-        let turn_ended = self.turn_ended(caller);
         let mut attempt = Attempt::default();
         let outcome = tokio::select! {
             outcome = self.drive_visual(caller, published, source, &mut attempt) => outcome,
-            () = turn_ended => Err("the turn was stopped".into()),
+            () = turn_end => Err("the turn was stopped".into()),
             _ = draining.wait_for(|draining| *draining) => {
                 Err("the gateway is restarting; publish again once it is back".into())
             }
@@ -82,18 +83,32 @@ impl Gateway {
             .map_err(|error| error.to_string())
     }
 
-    async fn turn_ended(&self, caller: &Caller) {
-        let mut ended = self.ended_turns.subscribe();
-        loop {
-            match ended.recv().await {
-                Ok(turn)
-                    if Some(turn.thread_id()) == caller.thread_id.as_deref()
-                        && Some(turn.turn_id()) == caller.turn_id.as_deref() =>
-                {
-                    return;
+    pub(super) fn end_turn_tools(&self, turn: &TurnKey) {
+        self.device_tools
+            .turn_ended(turn.thread_id(), turn.turn_id());
+        let _ = self.ended_turns.send(turn.clone());
+    }
+
+    pub(crate) fn turn_end(&self, caller: &Caller) -> impl Future<Output = ()> + use<> {
+        let mut endings = self.ended_turns.subscribe();
+        let turn = caller
+            .thread_id
+            .as_deref()
+            .zip(caller.turn_id.as_deref())
+            .map(|(thread, turn)| TurnKey::new(thread, turn));
+        let ended = turn
+            .as_ref()
+            .is_some_and(|turn| self.device_tools.has_ended(turn));
+        async move {
+            if ended {
+                return;
+            }
+            loop {
+                match endings.recv().await {
+                    Ok(ended) if Some(&ended) == turn.as_ref() => return,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => std::future::pending().await,
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => std::future::pending().await,
             }
         }
     }
@@ -103,6 +118,9 @@ impl Gateway {
             .thread_id
             .as_deref()
             .ok_or("the calling conversation is unknown")?;
+        if caller.turn_id.is_none() {
+            return Err("the calling turn is unknown".into());
+        }
         let unconfirmed =
             |error: anyhow::Error| format!("this conversation's access is unconfirmed: {error:#}");
         let identity = self.agent_conversation(thread).map_err(unconfirmed)?;
@@ -112,15 +130,13 @@ impl Gateway {
             .await
             .map_err(unconfirmed)?
             .and_then(|agent| agent.tool_scope);
-        let read_only = match scope {
-            Some(scope) => matches!(scope, ToolScope::ReadOnly { .. }),
-            None => self
+        if matches!(scope, Some(ToolScope::ReadOnly { .. }))
+            || self
                 .read_only_turn_root(thread)
                 .await
                 .map_err(unconfirmed)?
-                .is_some(),
-        };
-        if read_only {
+                .is_some()
+        {
             return Err("this conversation is read-only".into());
         }
         if caller.provider == ConversationProvider::Codex
@@ -167,7 +183,7 @@ impl Gateway {
                 if bearer_token(&headers) != Some(expected.as_str()) {
                     return StatusCode::UNAUTHORIZED.into_response();
                 }
-                live_commands::respond(&gateway, &body).await
+                live_commands::respond(&gateway, &body, std::future::pending()).await
             }),
         );
         let server = tokio::spawn(async move {
@@ -181,5 +197,31 @@ impl Gateway {
             },
             AbortOnDropHandle::new(server),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt;
+
+    use super::*;
+    use crate::test_support::TestGateway;
+
+    #[tokio::test]
+    async fn a_try_ends_with_its_own_turn_even_when_that_turn_already_ended() {
+        let gateway = TestGateway::new();
+        let turn_end = |turn: &str| {
+            gateway.turn_end(&Caller {
+                provider: ConversationProvider::Codex,
+                thread_id: Some("thread".into()),
+                turn_id: Some(turn.into()),
+            })
+        };
+        let during = turn_end("turn");
+        let next = turn_end("next");
+        gateway.end_turn_tools(&TurnKey::new("thread", "turn"));
+        assert!(during.now_or_never().is_some());
+        assert!(turn_end("turn").now_or_never().is_some());
+        assert!(next.now_or_never().is_none());
     }
 }

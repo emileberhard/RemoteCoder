@@ -62,7 +62,7 @@ fix it and publish again. Try the control the page exists for, not every button.
 
 run() really runs its commands during a try, with this conversation's access; without full
 access they are refused. Pick values that are safe to apply, and put back what you changed.
-send() is recorded and works without a tap; save() lasts until the try ends. Trying a page
+send() is recorded, not sent, and needs a tap as usual; save() lasts until the try ends. Trying a page
 needs a Mac.
 
 ## Motion and snapshots
@@ -100,8 +100,9 @@ again whenever it comes back on screen.
   time limit unless you set timeoutMs. An AbortController's signal is the Stop button:
   aborting it stops the command and everything it started. The command also stops, and
   run rejects with an AbortError, when the page leaves the screen, so never use a live
-  command for work that must finish. A page still loaded when the user returns gets
-  visibilitychange; start the feed again there. Check remotecoder.live first: an older app
+  command for work that must finish. Until the user returns, a new
+  live command stops the same way. A page still loaded then gets visibilitychange; start
+  the feed again there. With only signal, run collects like a plain run and has its limits. Check remotecoder.live first: an older app
   ignores these options and returns everything at the end.
 
       const stop = new AbortController();

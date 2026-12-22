@@ -317,7 +317,7 @@ impl RpcClient {
         Ok(client)
     }
 
-    pub(crate) async fn send(&mut self, method: &str, params: Value) -> Result<String> {
+    pub(crate) async fn send(&mut self, method: &str, params: &Value) -> Result<String> {
         self.next_id += 1;
         let id = format!("runtime:{}", self.next_id);
         tokio::time::timeout(
@@ -358,7 +358,7 @@ impl RpcClient {
     {
         let params = serde_json::to_value(params)?;
         let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
-        let id = self.send(method, params.clone()).await?;
+        let id = self.send(method, &params).await?;
         loop {
             let message = tokio::time::timeout_at(deadline, self.receive())
                 .await

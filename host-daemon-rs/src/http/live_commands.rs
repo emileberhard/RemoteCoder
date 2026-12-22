@@ -14,11 +14,21 @@ use super::server::auth::Authorized;
 use crate::gateway::Gateway;
 use crate::gateway::live_commands::{CommandEvent, CommandRequest, OutputStream, Unavailable};
 
-pub(super) async fn start(State(state): State<HttpState>, _: Authorized, body: Bytes) -> Response {
-    respond(&state.gateway, &body).await
+pub(super) async fn start(
+    State(state): State<HttpState>,
+    Authorized(grant): Authorized,
+    body: Bytes,
+) -> Response {
+    let credentials = state.installation_credentials;
+    let revoked = async move { credentials.revoked(&grant).await };
+    respond(&state.gateway, &body, revoked).await
 }
 
-pub(crate) async fn respond(gateway: &Arc<Gateway>, body: &[u8]) -> Response {
+pub(crate) async fn respond(
+    gateway: &Arc<Gateway>,
+    body: &[u8],
+    revoked: impl Future<Output = ()> + Send + 'static,
+) -> Response {
     let refused =
         |status, message: String| (status, Json(json!({"error": message}))).into_response();
     let request = match serde_json::from_slice::<CommandRequest>(body)
@@ -55,7 +65,7 @@ pub(crate) async fn respond(gateway: &Arc<Gateway>, body: &[u8]) -> Response {
             (header::CONTENT_TYPE, "application/octet-stream"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        Body::from_stream(frames.map(Ok::<_, Infallible>)),
+        Body::from_stream(frames.map(Ok::<_, Infallible>).take_until(revoked)),
     )
         .into_response()
 }

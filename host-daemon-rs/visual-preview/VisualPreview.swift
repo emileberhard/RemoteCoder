@@ -176,7 +176,7 @@ struct PreviewPage {
                     post({kind: 'resource', message: text(target.localName + ' ' + (target.currentSrc || target.src || target.href || ''))});
                 }
             }, true);
-            addEventListener('unhandledrejection', event => { if (event.reason?.name !== 'AbortError') post({kind: 'rejection', message: text(event.reason)}); });
+            addEventListener('unhandledrejection', event => { if (!event.defaultPrevented) post({kind: 'rejection', message: text(event.reason)}); });
             document.addEventListener('securitypolicyviolation', event => post({kind: 'blocked', message: text(event.effectiveDirective + ' ' + event.blockedURI)}));
             const original = console.error;
             console.error = (...values) => {

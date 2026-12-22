@@ -296,7 +296,7 @@ export class BrowserVisualFrames {
         }
       case "start":
         this.requireCapacity(bridge);
-        bridge.live.set(request.live, page.start(request));
+        if (!document.hidden) bridge.live.set(request.live, page.start(request));
         return;
       case "read":
         return bridge.live.get(request.live)?.next() ?? { stopped: true };

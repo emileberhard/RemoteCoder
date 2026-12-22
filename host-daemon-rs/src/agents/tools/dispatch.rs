@@ -329,6 +329,7 @@ impl ToolCall {
         caller: &Caller,
     ) -> ToolOutcome {
         let script = visual.script().map(str::to_owned);
+        let turn_end = gateway.turn_end(caller);
         let published = match visual.publish().await {
             Ok(published) => published,
             Err(error) => {
@@ -340,7 +341,9 @@ impl ToolCall {
             return Self::previewed(published, gateway, caller).await;
         };
         let started = Instant::now();
-        let attempt = gateway.try_visual(caller, &published, &script).await;
+        let attempt = gateway
+            .try_visual(caller, &published, &script, turn_end)
+            .await;
         let audit = json!({
             "passed": attempt.failure.is_none(),
             "ms": started.elapsed().as_millis() as u64,
@@ -358,7 +361,7 @@ impl ToolCall {
                     detail: Some(json!({})),
                 },
                 format!(
-                    "Not published, because the try failed: {failure}{}\nThe user sees no change. Commands logged as ran took effect. Fix the page or the script and publish again.",
+                    "Not published, because the try failed: {failure}{}\nThe user sees no change. Commands logged as ran may have taken effect. Fix the page or the script and publish again.",
                     attempt.log
                 ),
             ),

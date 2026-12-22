@@ -105,7 +105,7 @@ impl Gateway {
             return Err(Unavailable::Restarting);
         }
         let slot = SLOTS.try_acquire().map_err(|_| Unavailable::Busy)?;
-        let record = Record {
+        let mut record = Record {
             journal: self.journal.clone(),
             program: request.command[0].clone(),
             cwd: request.cwd.clone(),
@@ -115,7 +115,11 @@ impl Gateway {
         };
         let command = LiveCommand::start(&self.codex, request)
             .await
-            .map_err(|error| Unavailable::Codex(format!("{error:#}")))?;
+            .map_err(|error| {
+                let message = format!("{error:#}");
+                record.outcome = json!({"failed": message});
+                Unavailable::Codex(message)
+            })?;
         Ok(CommandRun {
             command,
             draining: self.draining.subscribe(),
@@ -189,7 +193,7 @@ impl LiveCommand {
             None => params["disableTimeout"] = json!(true),
         }
         let mut rpc = RpcClient::connect(codex).await?;
-        let request = rpc.send("command/exec", params).await?;
+        let request = rpc.send("command/exec", &params).await?;
         Ok(Self {
             rpc,
             request,
@@ -215,13 +219,13 @@ impl LiveCommand {
                 return Ok(CommandEvent::Exit(code));
             }
             if self.stdout.ended && self.stderr.ended && !self.released {
+                self.released = true;
                 self.rpc
                     .send(
                         "command/exec/write",
-                        json!({"processId": PROCESS, "closeStdin": true}),
+                        &json!({"processId": PROCESS, "closeStdin": true}),
                     )
                     .await?;
-                self.released = true;
             }
             let mut message = self.rpc.receive().await?;
             if message["id"] == self.request {

@@ -177,6 +177,19 @@ async function liveCommands(lab) {
     assert.equal((await quiet.next()).kind, 0);
     quiet.controller.abort();
     receipt.stop = { stoppedAfterMs: await gone(child) };
+
+    const enrolled = await fetch(`${lab.base}/credentials/enroll`, {
+        method: "POST", headers: { Authorization: `Bearer ${lab.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ installationId: "watcher", label: "Watcher" }),
+    });
+    const watching = new Live(lab, ["sh", "-c", "echo $$; exec sleep 300"], { token: (await enrolled.json()).token });
+    const watched = Number((await watching.next()).payload.toString());
+    const lost = assert.rejects(watching.finish(), /ended without an exit frame/);
+    const revoke = Bun.spawn([binary, "credentials", "revoke", "watcher"],
+        { env: lab.safeEnv, cwd: lab.root, stdout: "ignore", stderr: "pipe" });
+    assert.equal(await revoke.exited, 0, await new Response(revoke.stderr).text());
+    receipt.revoked = { stoppedAfterMs: await gone(watched) };
+    await lost;
 }
 
 const page = (handler) => `<main><h1>Size</h1><input id="size" type="range" min="0" max="100" value="20" style="width:100%">
@@ -231,8 +244,12 @@ async function tries(lab, model) {
     const broken = await publish(threadId, "broken", { html: page("onslide"), try: script });
     assert.match(broken.text, /^Not published, because the try failed: still false after 2000 ms/, broken.text);
     assert(!broken.visual && broken.images === 1, JSON.stringify(broken));
-    const thrown = await publish(threadId, "thrown", { html: "<p>x</p><script>missing()</script>", try: "await until(() => true)" });
-    assert.match(thrown.text, /uncaught error/, thrown.text);
+    const thrown = await publish(threadId, "thrown", {
+        html: "<p>x</p><script>remotecoder.run(['sleep', '30']); Promise.reject(new DOMException('gone', 'AbortError'))</script>",
+        try: "await new Promise(done => setTimeout(done, 1000))",
+    });
+    assert.match(thrown.text, /uncaught rejection: AbortError: gone/, thrown.text);
+    assert.match(thrown.text, /ran sleep 30: still running at the end/, thrown.text);
     assert(!thrown.visual);
 
     const again = await publish(threadId, "again", { html: page("oninput") + "<!-- 2 -->" });

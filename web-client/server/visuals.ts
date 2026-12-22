@@ -35,21 +35,23 @@ addEventListener("message",(event)=>{if(port||event.source!==parent||event.data?
 parent.postMessage({rcVisualReady:true},"*");
 const post=()=>{clearTimeout(saveTimer);const save=nextSave;if(!save)return;nextSave=undefined;lastPost=performance.now();request("save",{json:save.json}).then(()=>save.waiters.forEach((waiter)=>waiter.resolve()),(error)=>save.waiters.forEach((waiter)=>waiter.reject(error)))};
 const save=(value)=>{let json;try{json=JSON.stringify(value)}catch(error){return Promise.reject(error)}if(typeof json!=="string")return Promise.reject(new TypeError("save requires a JSON value."));if(encoder.encode(json).length>262144)return Promise.reject(new Error("Visual state exceeds 256 KiB."));return new Promise((resolve,reject)=>{if(!nextSave)nextSave={json,waiters:[]};nextSave.json=json;nextSave.waiters.push({resolve,reject});clearTimeout(saveTimer);saveTimer=setTimeout(post,Math.max(0,50-(performance.now()-lastPost)))})};
+const expected=new WeakSet();
 const live=async(argv,{cwd,timeoutMs,onText,onBytes,signal})=>{
 for(const callback of[onText,onBytes])if(callback!=null&&typeof callback!=="function")throw new TypeError("onText and onBytes must be functions.");
 if(onText&&onBytes)throw new TypeError("run takes onText or onBytes, not both.");
 signal?.throwIfAborted();
-const id=++commands,collected={stdout:"",stderr:""},decoders={stdout:new TextDecoder(),stderr:new TextDecoder()};
+const id=++commands,collecting=!onText&&!onBytes,collected={stdout:"",stderr:""},room={stdout:1048576,stderr:1048576},decoders={stdout:new TextDecoder(),stderr:new TextDecoder()};
 const deliver=onText??((text,stream)=>{collected[stream]+=text});
-const aborted=Promise.withResolvers();aborted.promise.catch(()=>{});
-const abort=()=>aborted.reject(signal.reason);signal?.addEventListener("abort",abort,{once:true});
-const settled=(work)=>Promise.race([aborted.promise,work]);
-try{await settled(request("start",{live:id,argv,cwd,timeoutMs}));
-for(;;){const event=await settled(request("read",{live:id}));
-if(event.stopped)throw new DOMException("The command stopped because this page left the screen.","AbortError");
-if(event.stream===undefined){if(!onBytes)for(const stream of["stdout","stderr"]){const rest=decoders[stream].decode();if(rest)await settled(deliver(rest,stream))}return{exitCode:event.exitCode,...collected}}
-if(onBytes)await settled(onBytes(event.data,event.stream));else{const text=decoders[event.stream].decode(event.data,{stream:true});if(text)await settled(deliver(text,event.stream))}}
-}finally{signal?.removeEventListener("abort",abort);request("stop",{live:id}).catch(()=>{})}};
+const follow=async()=>{await request("start",{live:id,argv,cwd,timeoutMs:collecting?Math.min(timeoutMs??120000,120000):timeoutMs});
+for(;;){signal?.throwIfAborted();const event=await request("read",{live:id});signal?.throwIfAborted();
+if(event.stopped){const left=new DOMException("The command stopped because this page left the screen.","AbortError");expected.add(left);throw left}
+if(event.stream===undefined){if(!onBytes)for(const stream of["stdout","stderr"]){const rest=decoders[stream].decode();if(rest)await deliver(rest,stream)}return{exitCode:event.exitCode,...collected}}
+let bytes=event.data;if(onBytes){await onBytes(bytes,event.stream);continue}
+if(collecting){bytes=bytes.subarray(0,room[event.stream]);room[event.stream]-=bytes.length}
+const text=decoders[event.stream].decode(bytes,{stream:true});if(text)await deliver(text,event.stream)}};
+const aborted=Promise.withResolvers();
+const abort=()=>{if(signal.reason instanceof Object)expected.add(signal.reason);aborted.reject(signal.reason)};signal?.addEventListener("abort",abort,{once:true});
+try{return await Promise.race([aborted.promise,follow()])}finally{signal?.removeEventListener("abort",abort);request("stop",{live:id}).catch(()=>{})}};
 Object.defineProperty(window,"remotecoder",{value:Object.freeze({
 async send(text){if(typeof text!=="string"||!text.trim()||encoder.encode(text).length>16384)throw new TypeError("send requires non-empty text of at most 16 KiB.");if(performance.now()-gesture>5000)throw new Error("Sending needs a tap.");if(sending)throw new Error("This visual is still sending a message.");gesture=-Infinity;sending=true;try{post();await request("send",{text})}finally{sending=false}},
 load:()=>loading??=request("load").then((json)=>json===null?null:JSON.parse(json)).finally(()=>{loading=undefined}),
@@ -71,7 +73,7 @@ document.addEventListener("focusin",(event)=>type(takesText(event.target)),true)
 document.addEventListener("focusout",()=>queueMicrotask(()=>type(document.hasFocus()&&takesText(document.activeElement))),true);
 addEventListener("blur",()=>type(false));
 addEventListener("error",(event)=>{if(event.message)reportError(event.message)});
-addEventListener("unhandledrejection",(event)=>{if(event.reason?.name!=="AbortError")reportError(event.reason)});
+addEventListener("unhandledrejection",(event)=>{if(expected.has(event.reason))event.preventDefault();else reportError(event.reason)});
 let point=false,pins=[];const layer=document.createElement("div");layer.style.cssText="position:absolute;left:0;top:0;width:0;height:0;z-index:2147483647";
 const draw=()=>{layer.replaceChildren();if(!point||!pins.length){layer.remove();return}if(!layer.isConnected)(document.body??document.documentElement).append(layer);for(const pin of pins){if(!pin||typeof pin.selector!=="string"||!Number.isInteger(pin.n))continue;let target=null;try{target=document.querySelector(pin.selector)}catch{}if(!target||layer.contains(target))continue;const bounds=target.getBoundingClientRect();const marker=document.createElement("button");marker.type="button";marker.dataset.rcPin=pin.selector;marker.textContent=String(pin.n);marker.setAttribute("aria-label","Remove pin "+pin.n);marker.style.cssText="position:absolute;width:24px;height:24px;margin:-12px 0 0 -12px;padding:0;border:2px solid var(--rc-background,#fff);border-radius:12px;background:var(--rc-accent,#0a84ff);color:#fff;font:600 12px/20px system-ui,sans-serif;text-align:center;cursor:pointer;box-shadow:0 1px 4px rgb(0 0 0/.35)";marker.style.left=Math.round(bounds.left+scrollX+Math.min(bounds.width/2,24))+"px";marker.style.top=Math.round(bounds.top+scrollY+Math.min(bounds.height/2,24))+"px";layer.append(marker)}};
 new ResizeObserver(()=>{if(point)draw()}).observe(document.documentElement);

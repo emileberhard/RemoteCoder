@@ -27,6 +27,7 @@ actor LiveCommand {
     typealias Connection = @Sendable () async throws -> (URLSession.AsyncBytes, URLResponse)
 
     static let silenceLimit = Duration.seconds(30)
+    private static let unreadable = LiveCommandFailure(errorDescription: "The host sent an unreadable command stream.")
 
     private let connect: Connection
     private let silenceLimit: Duration
@@ -103,6 +104,7 @@ actor LiveCommand {
         while true {
             let (kind, payload) = try await heard {
                 let header = try await take(5)
+                guard header[0] <= 4 else { throw Self.unreadable }
                 return (header[0], try await take(header[1...].reduce(0) { $0 << 8 | Int($1) }))
             }
             switch kind {
@@ -112,7 +114,7 @@ actor LiveCommand {
             case 3 where payload.count == 4:
                 return .exit(Int(Int32(bitPattern: payload.reduce(0) { $0 << 8 | UInt32($1) })))
             case 4: throw LiveCommandFailure(errorDescription: String(decoding: payload, as: UTF8.self))
-            default: throw LiveCommandFailure(errorDescription: "The host sent an unreadable command stream.")
+            default: throw Self.unreadable
             }
         }
     }

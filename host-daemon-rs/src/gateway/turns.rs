@@ -1017,6 +1017,7 @@ impl Gateway {
             core.recovered_turn_keys.remove(&turn.key());
             complete_tracked_turn(&mut core, turn, status, hold_queue)
         };
+        self.end_turn_tools(&turn.key());
         self.publish_turn_completion(send, live_activity).await;
         if compact {
             self.schedule_requested_compaction(turn.key());
@@ -1071,6 +1072,7 @@ impl Gateway {
                 status,
                 "finished a tracked turn the app-server reported as ended"
             );
+            self.end_turn_tools(&turn.key());
             self.publish_turn_completion(send, live_activity).await;
             if compact {
                 self.schedule_requested_compaction(turn.key());

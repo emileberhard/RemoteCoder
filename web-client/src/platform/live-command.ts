@@ -4,6 +4,8 @@ export type LiveCommandEvent = Readonly<
 >;
 
 const headerBytes = 5;
+const lastKind = 4;
+const unreadable = "The host sent an unreadable command stream.";
 const silenceLimit = 30_000;
 const maximumRunning = 4;
 const running = new Set<LiveCommand>();
@@ -29,16 +31,15 @@ export class LiveCommand {
         const { kind, payload } = await this.frame();
         if (kind === 0) continue;
         if (kind === 1 || kind === 2) return { stream: kind === 1 ? "stdout" : "stderr", data: payload };
-        this.stop();
-        if (kind === 3) return { exitCode: new DataView(payload.buffer).getInt32(0) };
-        throw new Error(
-          kind === 4 ? new TextDecoder().decode(payload) : "The host sent an unreadable command stream.",
-        );
+        if (kind === 3) {
+          this.stop();
+          return { exitCode: new DataView(payload.buffer).getInt32(0) };
+        }
+        throw new Error(new TextDecoder().decode(payload));
       }
     } catch (error) {
       if (this.silent) throw new Error("The connection to the host was lost.");
-      if (this.controller.signal.aborted && error instanceof Error && error.name === "AbortError")
-        return { stopped: true };
+      if (this.controller.signal.aborted) return { stopped: true };
       this.stop();
       throw error;
     }
@@ -57,7 +58,9 @@ export class LiveCommand {
     try {
       this.reader ??= await this.open();
       const header = await this.take(headerBytes);
-      return { kind: header[0], payload: await this.take(new DataView(header.buffer).getUint32(1)) };
+      const kind = header[0];
+      if (kind === undefined || kind > lastKind) throw new Error(unreadable);
+      return { kind, payload: await this.take(new DataView(header.buffer).getUint32(1)) };
     } finally {
       clearTimeout(silence);
     }

@@ -425,6 +425,12 @@ struct HTMLVisualWebKitTests {
         #expect(liveCases == ["No host.", "run takes onText or onBytes, not both.", "left"])
         #expect(live.map(\.argv) == [["tail", "-f", "log"]])
         #expect(live.first?.timeout == nil)
+        channel.commands.isPaused = true
+        let whileHidden = try await page.callJavaScript(
+            "return await remotecoder.run(['tail','-f','log'], {onText() {}}).catch(error => error.name);",
+            contentWorld: .page) as? String
+        #expect(whileHidden == "AbortError")
+        #expect(live.count == 1)
         #expect(channel.commands.count == 0)
         let blocked = try await page.callJavaScript(
             "return await remotecoder.send('blocked').catch(error => error.message);", contentWorld: .page) as? String

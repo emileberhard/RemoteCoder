@@ -21,6 +21,8 @@ final class VisualTry: NSObject, WKScriptMessageHandlerWithReply {
     private var saves = 0
     private var shots = 0
     private var events = 0
+    private var opened = 0
+    private var unfinished: [Int: String] = [:]
     private lazy var commands = VisualLiveCommands { [unowned self] in try open($0) }
 
     init(subject: PreviewSubject, state: PreviewRequest.State, script: PreviewRequest.Script) {
@@ -81,11 +83,17 @@ final class VisualTry: NSObject, WKScriptMessageHandlerWithReply {
             let request = try LiveCommand.request(LiveCommandRequest(command: command.argv,
                 cwd: command.cwd.map { URL(filePath: $0, relativeTo: folder).standardizedFileURL.path } ?? directory,
                 timeoutMs: command.timeout.map { Int($0 / .milliseconds(1)) }), url: url, token: token)
+            opened += 1
+            let id = opened
+            unfinished[id] = name
             return LiveCommand(connect: { try await URLSession.shared.bytes(for: request) }) { [weak self] end in
                 let outcome = end.exitCode.map { "exited \($0)" } ?? "stopped"
                 let errors = end.errorTail.isEmpty ? "" : ", stderr: \(end.errorTail)"
                 let line = "ran \(name): \(outcome) after \(String(format: "%.1f", end.duration / .seconds(1))) s\(errors)"
-                Task { @MainActor in self?.log(line) }
+                Task { @MainActor in
+                    guard let self, self.unfinished.removeValue(forKey: id) != nil else { return }
+                    self.log(line)
+                }
             }
         }
     }
@@ -115,8 +123,8 @@ final class VisualTry: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     private func finish(_ failure: String?) async {
-        let running = commands.count
-        if running > 0 { log("\(running) live command\(running == 1 ? " was" : "s were") still running at the end and stopped.") }
+        for (_, name) in unfinished.sorted(by: { $0.key < $1.key }) { log("ran \(name): still running at the end, then stopped") }
+        unfinished = [:]
         if saves > 0 { log("save() was called \(saves == 1 ? "once" : "\(saves) times"); nothing was stored.") }
         do { try await capture("end") } catch { log("the final screenshot failed: \(error.localizedDescription)") }
         try? VisualPreview.emit(TryMessage.finished(failure: failure ?? pageError))

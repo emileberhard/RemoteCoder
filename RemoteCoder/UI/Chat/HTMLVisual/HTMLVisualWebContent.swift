@@ -54,7 +54,12 @@ final class VisualLiveCommands {
 
     var count: Int { running.count }
 
+    var isPaused = false {
+        didSet { if isPaused { stopAll() } }
+    }
+
     func start(_ id: Int, _ command: VisualCommand) throws {
+        guard !isPaused else { return }
         guard running[id] == nil else { throw CancellationError() }
         running[id] = try open(command)
     }
@@ -365,40 +370,54 @@ final class HTMLVisualWebContent {
                 });
             };
             let running = 0, commands = 0;
+            const expected = new WeakSet();
             const live = async (argv, {cwd, timeoutMs, onText, onBytes, signal}) => {
                 for (const callback of [onText, onBytes])
                     if (callback != null && typeof callback !== 'function') throw new TypeError('onText and onBytes must be functions.');
                 if (onText && onBytes) throw new TypeError('run takes onText or onBytes, not both.');
                 signal?.throwIfAborted();
                 const id = ++commands;
+                const collecting = !onText && !onBytes;
                 const collected = {stdout:'',stderr:''};
+                const room = {stdout:1048576,stderr:1048576};
                 const decoders = {stdout:new TextDecoder(),stderr:new TextDecoder()};
                 const deliver = onText ?? ((text,stream) => { collected[stream] += text; });
-                const aborted = Promise.withResolvers();
-                aborted.promise.catch(() => {});
-                const abort = () => aborted.reject(signal.reason);
-                signal?.addEventListener('abort',abort,{once:true});
-                const settled = work => Promise.race([aborted.promise,work]);
-                try {
-                    await settled(request('start',{live:id,argv,cwd,timeoutMs}));
+                const follow = async () => {
+                    await request('start',{live:id,argv,cwd,timeoutMs:collecting ? Math.min(timeoutMs ?? 120000,120000) : timeoutMs});
                     for (;;) {
-                        const event = await settled(request('read',{live:id}));
-                        if (event.stopped) throw new DOMException('The command stopped because this page left the screen.','AbortError');
+                        signal?.throwIfAborted();
+                        const event = await request('read',{live:id});
+                        signal?.throwIfAborted();
+                        if (event.stopped) {
+                            const left = new DOMException('The command stopped because this page left the screen.','AbortError');
+                            expected.add(left);
+                            throw left;
+                        }
                         if (event.stream === undefined) {
                             if (!onBytes) for (const stream of ['stdout','stderr']) {
                                 const rest = decoders[stream].decode();
-                                if (rest) await settled(deliver(rest,stream));
+                                if (rest) await deliver(rest,stream);
                             }
                             return {exitCode:event.exitCode,...collected};
                         }
-                        const bytes = Uint8Array.fromBase64(event.data);
-                        if (onBytes) await settled(onBytes(bytes,event.stream));
-                        else {
-                            const text = decoders[event.stream].decode(bytes,{stream:true});
-                            if (text) await settled(deliver(text,event.stream));
+                        let bytes = Uint8Array.fromBase64(event.data);
+                        if (onBytes) { await onBytes(bytes,event.stream); continue; }
+                        if (collecting) {
+                            bytes = bytes.subarray(0,room[event.stream]);
+                            room[event.stream] -= bytes.length;
                         }
+                        const text = decoders[event.stream].decode(bytes,{stream:true});
+                        if (text) await deliver(text,event.stream);
                     }
-                } finally {
+                };
+                const aborted = Promise.withResolvers();
+                const abort = () => {
+                    if (signal.reason instanceof Object) expected.add(signal.reason);
+                    aborted.reject(signal.reason);
+                };
+                signal?.addEventListener('abort',abort,{once:true});
+                try { return await Promise.race([aborted.promise,follow()]); }
+                finally {
                     signal?.removeEventListener('abort',abort);
                     request('stop',{live:id}).catch(() => {});
                 }
@@ -447,7 +466,10 @@ final class HTMLVisualWebContent {
                 report('error',{message});
             };
             addEventListener('error', event => { if (event.message) reportError(event.message); });
-            addEventListener('unhandledrejection', event => { if (event.reason?.name !== 'AbortError') reportError(event.reason); });
+            addEventListener('unhandledrejection', event => {
+                if (expected.has(event.reason)) event.preventDefault();
+                else reportError(event.reason);
+            }, true);
 
             const selector = element => {
                 const parts = [];
@@ -746,7 +768,7 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
                 do {
                     switch try await commands.next(id) {
                     case .output(let stream, let data):
-                        replyHandler(["stream": stream.rawValue, "data": data.base64EncodedString()], nil)
+                        replyHandler(["stream": stream.rawValue, "data": await Self.base64(data)], nil)
                     case .exit(let code): replyHandler(["exitCode": code], nil)
                     }
                 } catch is CancellationError { replyHandler(["stopped": true], nil) }
@@ -757,6 +779,8 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
             replyHandler(nil, nil)
         }
     }
+
+    @concurrent private static func base64(_ data: Data) async -> String { data.base64EncodedString() }
 
     private static func command(_ value: [String: Any]) throws -> VisualCommand {
         guard let argv = value["argv"] as? [String], let program = argv.first, !program.isEmpty else {
