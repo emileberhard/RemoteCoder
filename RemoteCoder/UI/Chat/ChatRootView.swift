@@ -36,7 +36,9 @@ struct ChatRootView: View {
                 } else if let failure, failure.target == window?.selectedTarget {
                     draftFailureNotice(failure)
                 } else if workspace.selectedHost != nil {
-                    ProgressView("Loading workspace…")
+                    LateContent { ProgressView("Loading workspace…") }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background { ThemedAppBackground() }
                 } else {
                     GatewayHostsSettings(settings: workspace.settings, workspace: workspace) { hosts in
                         NavigationStack {
@@ -352,7 +354,8 @@ private struct ChatScreen: View {
         #endif
         #if RC_PERF_HARNESS
         .background {
-            PerformanceReplaySidebarPublisher(window: window, isOpen: { window.drawer.isOpen }, toggle: toggleHistory, select: { selectConversation($0) })
+            PerformanceReplaySidebarPublisher(window: window, isPersistent: usesPersistentSidebar, isOpen: { window.drawer.isOpen },
+                                              toggle: toggleHistory, select: { selectConversation($0) }, startNewChat: startNewChat(onHostID:))
         }
         #endif
         return surface
@@ -549,6 +552,7 @@ private struct ChatScreen: View {
                     onReturnToParent: returnToAgentParent,
                     onOpenConversations: usesPersistentSidebar ? nil : { window.drawer.move(open: true) },
                     onChooseFolder: openDirectoryPickerFromHeader,
+                    onNewChat: { workspace.startNewConversation(on: screen, in: window) },
                     onNewChatInHome: startNewChatInHome,
                     onNewChatOnHost: startNewChat(onHostID:),
                     isInspectorOpen: isInspectorPresented,
@@ -578,7 +582,9 @@ private struct ChatScreen: View {
                 }
             }
         }
+        .modifier(ConversationSwitchMotion(screen: screen))
         #if os(iOS)
+        .environment(\.transcriptCrossfade, window.crossfade)
         .onChange(of: screen.viewer.presented?.id) { _, visual in
             guard visual != nil else { return }
             dismissComposerFocus()
@@ -1077,5 +1083,21 @@ private struct ConversationAgentsProbe: View {
                 agents.observeChildren(screen.currentConversationChildren)
                 await agents.refreshIfNeeded()
             }
+    }
+}
+
+private struct ConversationSwitchMotion: ViewModifier {
+    private struct Visit: Equatable {
+        let conversation: ObjectIdentifier
+        let isLoading: Bool
+    }
+
+    let screen: ChatScreenModel
+
+    func body(content: Content) -> some View {
+        let visit = Visit(conversation: ObjectIdentifier(screen.transcriptReadingPosition), isLoading: screen.loadingTranscriptID != nil)
+        content
+            .transaction(value: visit) { $0.disablesAnimations = true }
+            .transaction { if visit.isLoading { $0.disablesAnimations = true } }
     }
 }

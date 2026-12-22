@@ -240,8 +240,9 @@ render server draws, so it keeps moving while the main thread builds the next
 chat. The app computes the drawn position from the spring and the animation's
 committed start time instead of sampling it per frame. A slide reaches the
 render server with the app's next commit. `handOffMotion()` commits a slide
-that has not left yet, and work that would hold that commit, such as
-presenting another chat, calls it first. Neither a finger nor a slide runs a
+that has not left yet. Presenting another chat would hold that commit, so
+`TranscriptCrossfade.leave()` commits the slide together with the fade first.
+Neither a finger nor a slide runs a
 SwiftUI update.
 Rest and drag offsets are rounded to whole device pixels. The sidebar's width is
 fractional (76 % of the screen, clamped), and a sub-pixel offset changes how
@@ -971,7 +972,12 @@ hides the draft at once and deletes it after the drawer's undo window, so a
 draft survives if the app dies first; it is refused while that target
 dictates, and edits that arrive after the deletion are dropped rather than
 saved again. `LaunchRestore` records the shown draft
-like a conversation, and the primary window reopens it on launch. Once its
+like a conversation, and the primary window reopens it on launch. A conversation's
+header is saved with the record each time the scene leaves the foreground, so the
+first frame of a launch shows that chat without reading the saved list. That needs
+the workspace's models at construction: they exist at once when every configured
+host is listed in `accounts.retirement.settled-hosts.v1`, which a retirement
+migration without issues writes, and after the migration otherwise. Once its
 message is durably submitted, the draft follows the local conversation and
 then its server thread and drops its setup. A fork point stays until the
 thread exists, so the next send after a failed fork forks again rather than
@@ -1351,7 +1357,8 @@ turn still running.
 Restarting the notification pump revokes prefix authority for incomplete items
 on retained owners too, because the missed deltas are not replayable.
 Claude openings explicitly request active-turn replay for lifecycle and completed
-snapshots; a live-prefix checkpoint requires the separate gateway contract.
+snapshots, after the saved copy is on screen: nothing that waits for the gateway
+runs before it. A live-prefix checkpoint requires the separate gateway contract.
 
 One ordered notification pump (`GatewayEventPump`) routes live and replay events into that owner.
 Live turn events go from the off-main pump straight to an existing session, and only
@@ -1530,8 +1537,11 @@ keeps it; layout changes do not change follow mode. No single automatic update
 mounts the whole transcript. An explicit row request prioritizes its own target
 and waits for its current measurement before positioning.
 The transcript owns viewport and bottom-bar heights. A new transcript identity
-replaces the content instantly on both platforms: on iOS a crossfade kept both
-transcripts animating on the main thread while the drawer closed over them.
+replaces the content instantly on the Mac. On iOS `TranscriptCrossfade` fades the
+old messages out before the switch commits and the new ones in once their view is
+in the window, each as one Core Animation opacity animation on the message
+container. The two never overlap, so only one transcript exists at a time, and
+the scroll view, header and composer around them, which hold glass, never fade.
 Send requests animate; find and reveal are instant.
 
 An ordinary iOS switch starts a new visit at the bottom, including a return to
@@ -1937,7 +1947,8 @@ required content revision; a missing target in that committed revision is
 discarded. Newer commands and user input supersede pending commands/animations.
 Explicit commands take precedence in a commit; following pins the document
 endpoint until user-owned bounds displacement takes over. Motionless tracking
-retains follow intent while content grows and when the gesture ends. The footer reservation is part of document
+retains follow intent while content grows and when the gesture ends. The footer always keeps the status pills' row,
+so pills that arrive after a chat has opened move nothing. It is part of document
 height, not a second content inset. Outer safe-area chrome already defines the
 native viewport. The Mac jump threshold uses the indexed last real row rather
 than reserved footer space.
@@ -2765,7 +2776,12 @@ second-touch selection, close/outside dismissal, reopening, hold/release,
 vertical cancellation, and keyboard preservation in the actual app.
 Applying and failed settings are scoped to the conversation they
 belong to, including when another chat or voice call is visible. Both pickers
-restore the same remembered reasoning choice when changing models.
+restore the same remembered reasoning choice when changing models. Opening a
+conversation shows the settings its switch header or saved header names at once,
+as `confirming`. The picker, queue and submission wait until the host confirms
+them, so a saved choice never overwrites a newer one. A loading
+line, here or in place of the workspace, transcript or history list, goes through
+`LateContent`, which stays empty for the first half second.
 
 Manual picker operations are the only writers of new-chat preferences, shared
 by Codex and Claude and by the composer and voice header. Settings offers

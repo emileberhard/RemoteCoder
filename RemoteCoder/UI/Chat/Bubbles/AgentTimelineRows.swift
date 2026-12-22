@@ -26,7 +26,7 @@ struct AgentTimelineHeader: View {
             }
         }
         .accessibilityLabel(accessibilityLabel)
-        .animation(reduceMotion ? nil : .smooth, value: timeline.isExpanded)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: timeline.isExpanded)
     }
 
     private var canExpand: Bool {

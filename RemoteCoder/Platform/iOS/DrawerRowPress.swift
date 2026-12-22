@@ -32,6 +32,8 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
         weak var row: ScrollItemMenuAnchor<ConversationAddress>.AnchorView?
         var address: ConversationAddress?
         private weak var motion: DrawerMotion?
+        private var isLit = false
+        private var lifted = false
 
         override func canBePrevented(by other: UIGestureRecognizer) -> Bool {
             other is UIPanGestureRecognizer
@@ -48,6 +50,8 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
             press.menu.directPress = self
             super.touchesBegan(touches, with: event)
             guard let motion = press.motion, motion.acceptsRowPress else { return }
+            isLit = true
+            anchor.layer.removeAnimation(forKey: "backgroundColor")
             anchor.layer.cornerRadius = anchor.content.cornerRadius
             anchor.backgroundColor = UIColor.label.withAlphaComponent(0.13)
             if !press.reduceMotion {
@@ -56,8 +60,14 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
             }
         }
 
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            lifted = true
+            super.touchesEnded(touches, with: event)
+        }
+
         override func reset() {
             releaseRow()
+            lifted = false
             if press?.menu.directPress === self { press?.menu.directPress = nil }
             row = nil
             address = nil
@@ -65,9 +75,12 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
         }
 
         func releaseRow() {
-            row?.backgroundColor = .clear
             motion?.releaseRow()
             motion = nil
+            guard isLit, let row else { return }
+            isLit = false
+            UIView.animate(withDuration: 0.12, delay: lifted ? DrawerMotion.closingDuration : 0,
+                           options: [.curveEaseOut, .allowUserInteraction]) { row.backgroundColor = .clear }
         }
     }
 }

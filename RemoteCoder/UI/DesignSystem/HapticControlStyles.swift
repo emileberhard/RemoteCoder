@@ -9,6 +9,8 @@ enum AppControlHaptics {
 }
 
 enum AppControlMotion {
+    static let move = Animation.smooth(duration: 0.25)
+
     static func press(_ isPressed: Bool) -> Animation {
         isPressed ? .easeOut(duration: 0.075) : .spring(duration: 0.26, bounce: 0.2)
     }

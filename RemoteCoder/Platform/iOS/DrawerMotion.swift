@@ -53,7 +53,8 @@ final class DrawerMotion {
     }
 
     private static let openSpring = Spring(duration: 0.2, bounce: 0)
-    private static let closeSpring = Spring(duration: 0.145, bounce: 0)
+    static let closingDuration: TimeInterval = 0.145
+    private static let closeSpring = Spring(duration: closingDuration, bounce: 0)
     private static let pressSpring = Spring(duration: 0.095, bounce: 0)
     private static let pressedProgress: CGFloat = 0.965
     private static let firstPressedProgress: CGFloat = 0.985

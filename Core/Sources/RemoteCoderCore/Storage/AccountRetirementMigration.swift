@@ -31,8 +31,19 @@ enum AccountRetirementMigration {
         private var defaults: UserDefaults { preferences.value }
         private static let attemptLimit = 3
         private static let importVersion = 3
+        private static let settledKey = "accounts.retirement.settled-hosts.v1"
 
         @MainActor init(defaults: UserDefaults) { preferences = ThreadSafeDefaults(value: defaults) }
+
+        @MainActor static func isSettled(hosts: [UUID], defaults: UserDefaults) -> Bool {
+            Set(hosts.map(\.uuidString)).isSubset(of: defaults.stringArray(forKey: settledKey) ?? [])
+        }
+
+        private func recordSettled(_ hosts: some Sequence<UUID>) {
+            let known = Set(defaults.stringArray(forKey: Self.settledKey) ?? [])
+            let settled = known.union(hosts.map(\.uuidString))
+            if settled != known { defaults.set(settled.sorted(), forKey: Self.settledKey) }
+        }
 
         func plan(hosts: [UUID], storage: HostStorage) throws -> Plan {
             defaults.removeObject(forKey: "accounts.selected-by-host.v1")
@@ -177,6 +188,7 @@ enum AccountRetirementMigration {
                 }
                 await finishedHost(host)
             }
+            if outcome.issues.isEmpty { recordSettled(plan.candidates.keys) }
             return outcome
         }
 

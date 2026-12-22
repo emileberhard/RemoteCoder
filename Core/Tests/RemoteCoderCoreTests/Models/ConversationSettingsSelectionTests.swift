@@ -107,11 +107,11 @@ struct ConversationSettingsSelectionTests {
 
     @Test func loadingFailsOnlyWhileLoading() {
         var selection = fresh()
-        selection.failIfLoading("offline")
+        selection.failUnlessConfirmed("offline")
         #expect(selection.unavailableMessage == nil)
         selection.beginLoading()
         #expect(selection.fastMode == .readback(nil, remembered: nil))
-        selection.failIfLoading("offline")
+        selection.failUnlessConfirmed("offline")
         #expect(selection.unavailableMessage == "offline")
         #expect(!selection.isReady)
         selection.markReady()

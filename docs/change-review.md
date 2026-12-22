@@ -123,7 +123,8 @@ checkout and file has known counts. The pill shows known, nonzero line totals
 alone; otherwise it shows a document symbol and the file count. An unavailable or failed checkout remains
 unknown, and other checkouts still contribute. The primary is the first
 worked-in checkout with known changed files and carries its snapshot's source.
-A New Chat without a conversation has no pill.
+A New Chat without a conversation has no pill, and neither does a switched chat
+whose header omits `changes`; the pill appears or goes when the header changes.
 
 `ChangeSummaryModel` owns one summary for the screen's conversation and folder.
 It reads the stored view from the conversation list; Git views make one

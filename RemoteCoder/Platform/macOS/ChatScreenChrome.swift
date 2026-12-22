@@ -7,6 +7,7 @@ struct ChatScreenChrome: ViewModifier {
     let onReturnToParent: () -> Void
     let onOpenConversations: (() -> Void)?
     let onChooseFolder: () -> Void
+    let onNewChat: () -> Void
     let onNewChatInHome: () -> Void
     let onNewChatOnHost: (UUID) -> Void
     let isInspectorOpen: Bool
@@ -113,7 +114,7 @@ struct ChatScreenChrome: ViewModifier {
         } label: {
             Label("New Chat", systemImage: "square.and.pencil")
         } primaryAction: {
-            screen.startNewConversation()
+            onNewChat()
         }
         .help("Start a new chat in this folder")
         .accessibilityIdentifier("new-chat")
