@@ -836,19 +836,19 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func handleScenePhaseBackground() async {
-        await visualStates.flushAll()
+        let effects = lifecycle.handle(.appPhase(.background))
         fileOpener.cancelDownload()
         drafts.requestFlush()
-        let effects = lifecycle.handle(.appPhase(.background))
         ownedTasks.cancel(.routeMove)
         for screen in screens { screen.changeSummary?.stop() }
-        if !lifecycle.browserDictationHostActive { await gateway.suspendLivenessChecks() }
         reconcileObservation()
         for screen in screens {
             screen.historyEdges.cancelReads()
             screen.historyOpenSignpost.abandon(.cancelled)
         }
         logger.notice("scenePhase background before branch: \(self.liveActivityDebugSummary())")
+        if !lifecycle.browserDictationHostActive { await gateway.suspendLivenessChecks() }
+        await visualStates.flushAll()
         await perform(effects)
         logger.notice("scenePhase background completed: \(self.liveActivityDebugSummary())")
     }

@@ -673,7 +673,7 @@ verify-simulator-build-local:
 
 [private]
 verify-simulator-local:
-    just ios-simulator-run-local RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatHistoryReadTests RemoteCoderTests/GatewayBusyStateTests RemoteCoderTests/ShimmerTests 'RemoteCoderTests/ActiveTasksLiveActivityScopeTests/mainActivityCreationControl()'
+    just ios-simulator-run-local RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatHistoryReadTests RemoteCoderTests/ChatSettingsTests RemoteCoderTests/ChatWorkspaceLifecycleTests RemoteCoderTests/GatewayBusyStateTests RemoteCoderTests/ShimmerTests 'RemoteCoderTests/ActiveTasksLiveActivityScopeTests/mainActivityCreationControl()'
 
 ui-previews file="RemoteCoder/UI/Chat/ChatScreenPreview.swift" *args:
     preview-shots render RemoteCoder.xcodeproj {{ file }} {{ args }}
