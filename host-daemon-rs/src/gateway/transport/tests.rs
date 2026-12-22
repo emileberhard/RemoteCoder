@@ -378,30 +378,8 @@ type TestSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect_client(gateway: &Arc<Gateway>) -> (TestSocket, tokio::task::JoinHandle<()>) {
-    use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
-
-    let owner = Arc::clone(gateway);
-    let app = Router::new().route(
-        "/ws",
-        get(move |ws: WebSocketUpgrade| {
-            let owner = Arc::clone(&owner);
-            async move {
-                ws.on_upgrade(move |socket| {
-                    owner.handle_ws(
-                        socket,
-                        CancellationToken::new(),
-                        crate::auth::installation_credentials::Grant::Operator,
-                        false,
-                        false,
-                    )
-                })
-            }
-        }),
-    );
-    let (address, server) = crate::test_support::serve(app).await;
-    let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
-        .await
-        .unwrap();
+    let (address, server) = crate::gateway::tests::serve_clients(gateway).await;
+    let (socket, _) = tokio_tungstenite::connect_async(address).await.unwrap();
     (socket, server)
 }
 

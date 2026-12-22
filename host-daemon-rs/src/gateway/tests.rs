@@ -100,7 +100,7 @@ async fn send_json<S: AsyncRead + AsyncWrite + Unpin>(
         .expect("WebSocket send");
 }
 
-async fn serve_clients(gateway: &Arc<Gateway>) -> (String, tokio::task::JoinHandle<()>) {
+pub(super) async fn serve_clients(gateway: &Arc<Gateway>) -> (String, tokio::task::JoinHandle<()>) {
     let gateway = Arc::clone(gateway);
     let app = Router::new().route(
         "/ws",
