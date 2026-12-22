@@ -15,15 +15,8 @@ struct ConversationActivity: Equatable {
         }
 
         func coveredExternal(for sessionID: String) -> External? {
-            let covered = (harnesses[sessionID] ?? [AgentProvider.provider(forThreadID: sessionID)]).allSatisfy { harness in
-                switch harness {
-                case .codex: external.codexAvailable
-                case .claude: external.claudeAvailable
-                case .antigravity: external.antigravityAvailable
-                }
-            }
-            guard covered else { return nil }
-            return external
+            let covered = harnesses[sessionID]?.allSatisfy(external.covers) ?? external.covers(AgentProvider.provider(forThreadID: sessionID))
+            return covered ? external : nil
         }
     }
 
@@ -34,6 +27,14 @@ struct ConversationActivity: Equatable {
         let claudeAvailable: Bool
         let codexAvailable: Bool
         let antigravityAvailable: Bool
+
+        func covers(_ harness: AgentProvider) -> Bool {
+            switch harness {
+            case .codex: codexAvailable
+            case .claude: claudeAvailable
+            case .antigravity: antigravityAvailable
+            }
+        }
     }
 
     private let coverage: Coverage?

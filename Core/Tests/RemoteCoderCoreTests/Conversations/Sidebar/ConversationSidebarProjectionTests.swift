@@ -785,8 +785,8 @@ struct ConversationSidebarProjectionTests {
                             captured layout: ConversationDrawerLayout? = nil) throws -> ConversationSidebarRow.Settlement {
         let thread = try #require(host.threads.first { $0.id == id })
         return ConversationSidebarProjection.settlement(
-            of: thread, marks: host.marks, activity: host.activityByThreadID[id],
-            questionAskTimes: host.questionAskTimesByThreadID[id] ?? [], waitingSince: host.waitingSinceByThreadID[id],
+            of: thread, marks: host.marks, activity: host.activity(id),
+            questionAskTimes: host.questionAskTimesByThreadID[id] ?? [], waitingSince: host.waitingSince(id),
             settlementEdit: host.settlementEdits[id] ?? 0,
             captured: layout?.ranks(on: host.target)[id], at: layout?.capturedAt ?? Int64(openedAt.timeIntervalSince1970))
     }
@@ -839,13 +839,13 @@ struct ConversationSidebarProjectionTests {
             threads: threads,
             marks: marks ?? self.marks(),
             remoteHomePath: remoteHomePath,
-            activityByThreadID: activityByThreadID,
+            activity: { activityByThreadID[$0] },
             activeThreadID: activeThreadID,
             loadingThreadID: loadingThreadID,
             isLoading: isLoading,
             presentation: presentation,
             questionAskTimesByThreadID: questions,
-            waitingSinceByThreadID: waitingSince,
+            waitingSince: { waitingSince[$0] },
             projects: projects,
             settlementEdits: settlementEdits
         )

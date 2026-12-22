@@ -88,6 +88,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
     private let scrim = UIControl()
     private let hapticOwner = UUID()
     private var width: CGFloat = 0
+    private var reportedPose: Pose?
     private var dragBeganOpen = false
     #if RC_PERF_HARNESS
     private lazy var replay = PerformanceReplayDrawerView(
@@ -225,7 +226,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         CATransaction.flush()
     }
 
-    private struct Pose {
+    private struct Pose: Equatable {
         let card: CGFloat
         let sidebar: CGFloat
         let dimming: CGFloat
@@ -249,7 +250,9 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
 
     func place(at progress: CGFloat) {
         for layer in slidingLayers { layer.removeAnimation(forKey: Self.slideKey) }
-        apply(pose(at: progress), isRounded: progress > 0)
+        let pose = pose(at: progress)
+        apply(pose, isRounded: progress > 0)
+        report(motion.restingOpen == nil ? nil : pose)
     }
 
     func slide(_ slide: DrawerSlide, completion: @escaping @MainActor () -> Void) {
@@ -265,6 +268,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
             (card.layer, "transform.translation.x", start.card, end.card),
         ]
         apply(end, isRounded: true)
+        report(nil)
         for (layer, keyPath, from, to) in movements {
             let animation = CASpringAnimation(keyPath: keyPath)
             animation.mass = slide.spring.mass
@@ -281,8 +285,8 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
     }
 
     private func apply(_ pose: Pose, isRounded: Bool) {
-        card.transform = CGAffineTransform(translationX: pixelAligned(pose.card), y: 0)
-        sidebar.view.transform = CGAffineTransform(translationX: pixelAligned(pose.sidebar), y: 0)
+        card.layer.setAffineTransform(translation(pose.card))
+        sidebar.view.layer.setAffineTransform(translation(pose.sidebar))
         scrim.alpha = pose.dimming
         let radius = isRounded ? Self.cornerRadius : 0
         guard card.layer.cornerRadius != radius else { return }
@@ -296,8 +300,20 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         card.layer.cornerRadius = radius
     }
 
-    private func pixelAligned(_ distance: CGFloat) -> CGFloat {
-        (distance * traitCollection.displayScale).rounded() / traitCollection.displayScale
+    private func report(_ resting: Pose?) {
+        guard reportedPose != resting else { return }
+        reportedPose = resting
+        guard resting != nil else { return }
+        for panel in [card, sidebar.view as UIView] {
+            let place = panel.transform
+            panel.layer.setAffineTransform(place.translatedBy(x: 1, y: 0))
+            panel.transform = place
+        }
+    }
+
+    private func translation(_ distance: CGFloat) -> CGAffineTransform {
+        let scale = traitCollection.displayScale
+        return CGAffineTransform(translationX: (distance * scale).rounded() / scale, y: 0)
     }
 
     private func hitDuringSlide(at point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -309,7 +325,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         return sidebar.view.hitTest(view.convert(point, to: sidebar.view), with: event)
     }
 
-    @objc private func panned(_ pan: UIPanGestureRecognizer) {
+    @objc func panned(_ pan: UIPanGestureRecognizer) {
         if pan.state == .began, motion.restingOpen == nil { pan.setTranslation(.zero, in: view) }
         let translation = pan.translation(in: view).x / max(width, 1)
         switch pan.state {
@@ -332,7 +348,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         HapticService.shared.beginSelectionInteraction(owner: hapticOwner, in: view)
         dragBeganOpen = motion.headsOpen
         motion.beginTracking()
-        presentation.isOpen = true
+        if !dragBeganOpen { presentation.leaveClosed() }
     }
 
     private func endDragging(velocity: CGFloat) {
@@ -345,7 +361,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
             HapticService.shared.playInteraction(event, owner: hapticOwner)
         }
         HapticService.shared.finishInteraction(owner: hapticOwner)
-        presentation.isOpen = open
+        presentation.move(open: open)
     }
 
     private func cancelDragging() {

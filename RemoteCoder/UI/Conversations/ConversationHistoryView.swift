@@ -45,12 +45,7 @@ struct ConversationHistoryView: View {
                 if isVisible { await workspace.accountDirectory.router.refreshConversationProviders() }
             }
             .safeAreaInset(edge: .top) {
-                if isUncovered, !cover.drawer.isSettledClosed {
-                    VStack(spacing: 2) {
-                        ForEach(workspace.models, id: \.hostID) { HostAvailabilityLines(target: $0, lines: \.strip) }
-                    }
-                    .padding(.horizontal)
-                }
+                DrawerHostLines(workspace: workspace, drawer: cover.drawer, isUncovered: isUncovered)
             }
             .chatRenamePrompt($renamingChat, workspace: workspace)
             .modifier(WindowActivations(count: $windowActivations))
@@ -90,8 +85,8 @@ struct ConversationHistoryView: View {
             }
             .task {
                 for await restsClosed in Observations({ @MainActor [drawer = cover.drawer] in drawer.isSettledClosed })
-                where restsClosed {
-                    prepareForOpening()
+                where restsClosed || !cover.drawer.isOpen {
+                    await prepareForOpening()
                 }
             }
             .onChange(of: isVisible, initial: true) { _, visible in visibility.isVisible = visible }
@@ -105,11 +100,13 @@ struct ConversationHistoryView: View {
         isVisible && scenePhase != .background
     }
 
-    private func prepareForOpening() {
+    private func prepareForOpening() async {
         window.collapseDrawerReveals()
         pending = nil
         isInteracting = false
-        apply(workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window), animated: false)
+        let prepared = await workspace.preparedSidebarSnapshot(in: window)
+        guard !cover.drawer.isOpen else { return }
+        apply(prepared, animated: false)
     }
 
     private var historyList: some View {
@@ -335,5 +332,20 @@ struct DrawerUndo: Equatable {
     init(discardedDraft address: UnsentDraftAddress, reopens: Bool) {
         message = "Draft discarded"
         action = .discardedDraft(address, reopens: reopens)
+    }
+}
+
+private struct DrawerHostLines: View {
+    let workspace: ChatWorkspaceModel
+    let drawer: DrawerPresentation
+    let isUncovered: Bool
+
+    var body: some View {
+        VStack(spacing: 2) {
+            if isUncovered, !drawer.isSettledClosed {
+                ForEach(workspace.models, id: \.hostID) { HostAvailabilityLines(target: $0, lines: \.strip) }
+            }
+        }
+        .padding(.horizontal)
     }
 }

@@ -37,11 +37,11 @@ struct AttentionSummary: Equatable, Sendable {
             var openQuestions: [String: Int] = [:]
             var hasUnknownStatus = false
             for thread in host.threads where !thread.isDelegatedAgent {
-                let activity = host.activityByThreadID[thread.id]
+                let activity = host.activity(thread.id)
                 if activity == nil || activity == .unknown { hasUnknownStatus = true }
                 let askTimes = host.questionAskTimesByThreadID[thread.id] ?? []
                 guard !askTimes.isEmpty || activity == .waiting || activity == .working else { continue }
-                let waitingSince = host.waitingSinceByThreadID[thread.id]
+                let waitingSince = host.waitingSince(thread.id)
                 let openQuestionTimes = askTimes.filter { !host.marks.coversRequest(madeAt: $0, in: thread, at: now) }
                 openQuestions[thread.id] = openQuestionTimes.count
                 var openRequestTimes = openQuestionTimes

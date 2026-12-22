@@ -123,12 +123,12 @@ struct AttentionSummaryTests {
             threads: threads,
             marks: marks,
             remoteHomePath: nil,
-            activityByThreadID: activity,
+            activity: { activity[$0] },
             activeThreadID: nil,
             loadingThreadID: nil,
             isLoading: false,
             questionAskTimesByThreadID: questions,
-            waitingSinceByThreadID: waitingSince
+            waitingSince: { waitingSince[$0] }
         )
     }
 

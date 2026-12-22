@@ -132,11 +132,21 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     var historyActivityStates: [String: CodexGatewayDaemon.ActivityState] {
         let managed = historyBusySessionIDs
-        let ids = Set(conversationList.threads.map(\.id)).union(managed)
-        let states = Dictionary(uniqueKeysWithValues: ids.map {
-            ($0, conversationActivity.state(for: $0, hasManagedTurn: managed.contains($0)))
-        })
+        let threads = conversationList.threads
+        var states = [String: CodexGatewayDaemon.ActivityState](minimumCapacity: threads.count + managed.count)
+        for thread in threads {
+            states[thread.id] = conversationActivity.state(for: thread.id, hasManagedTurn: managed.contains(thread.id))
+        }
+        for id in managed where states[id] == nil {
+            states[id] = conversationActivity.state(for: id, hasManagedTurn: true)
+        }
         return states
+    }
+
+    var activityLookup: @Sendable (String) -> CodexGatewayDaemon.ActivityState? {
+        let activity = conversationActivity
+        let managed = historyBusySessionIDs
+        return { activity.state(for: $0, hasManagedTurn: managed.contains($0)) }
     }
 
     func historyActivityState(of threadID: String) -> CodexGatewayDaemon.ActivityState {
