@@ -81,6 +81,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         set {
             if newValue.differsOnlyInStreamingText(from: currentStreamItems) {
                 currentStreamItems = newValue
+            } else if currentStreamItems.isEmpty || newValue.isEmpty {
+                withMutation(keyPath: \.streamItems) { currentStreamItems = newValue }
             } else {
                 var arrival = Transaction()
                 arrival.disablesAnimations = loadingTranscriptID != nil || !newValue.continues(currentStreamItems)

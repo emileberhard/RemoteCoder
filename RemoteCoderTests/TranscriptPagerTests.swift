@@ -7,8 +7,8 @@ import UIKit
 @MainActor
 struct TranscriptPagerTests {
     @Test func returningToARecentChatShowsTheSamePage() async throws {
-        let pager = try HostedPager()
-        defer { pager.close() }
+        let pager = try await HostedPager()
+        defer { await pager.close() }
         let first = try await pager.open("first")
         try await pager.open("second")
         #expect(try await pager.open("first") === first)
@@ -16,17 +16,17 @@ struct TranscriptPagerTests {
     }
 
     @Test func aLeftPageKeepsItsOwnMessages() async throws {
-        let pager = try HostedPager()
-        defer { pager.close() }
+        let pager = try await HostedPager()
+        defer { await pager.close() }
         let first = try await pager.open("first")
         try await pager.open("second")
         try await Task.sleep(for: .milliseconds(100))
-        #expect(first.shownThread == "first")
+        #expect(first.shownMessages == ["first"])
     }
 
     @Test func aPageOfARemovedHostIsNotKept() async throws {
-        let pager = try HostedPager()
-        defer { pager.close() }
+        let pager = try await HostedPager()
+        defer { await pager.close() }
         weak let removed = try await pager.open("first")
         pager.replaceStore()
         try await pager.open("second")
@@ -36,20 +36,32 @@ struct TranscriptPagerTests {
 
 @MainActor
 private final class HostedPager {
+    private let fixture: WorkspaceFixture
+    private let screen: ChatScreenModel
     private let hosted: HostedWindow
-    private let hostID = UUID()
     private let crossfade = TranscriptCrossfade()
-    private let chat = SharedChat()
-    private let themeStore = AppThemeStore()
-    private let controller = UIHostingController(rootView: AnyView(EmptyView()))
     private var store = RenderedMessageStore()
     private(set) var pagesBuilt = 0
     private weak var shown: PageProbe?
 
-    init() throws {
+    init() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        fixture = await WorkspaceFixture()
+        screen = try #require(fixture.workspace.selectedScreen)
         hosted = HostedWindow(scene: scene)
-        hosted.show(controller)
+        for thread in ["first", "second"] {
+            let message = ChatMessage(role: .user, text: thread)
+            screen.target.renderedMessages.renderNow([message])
+            screen.target.recentConversations.recordWarmed(
+                ConversationSnapshot(conversationID: UUID(), ownerID: UUID(), threadID: thread, revision: 1, messages: [message],
+                                     timelines: [], items: [.message(message)], lastTurnCompletedAt: nil), session: nil)
+        }
+        let content = TranscriptPageContent { [unowned self] in
+            PageProbeView(screen: screen, makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
+        }
+        hosted.show(UIHostingController(rootView: PagerScreen(screen: screen, store: { [unowned self] in store }, content: content)
+            .environment(AppThemeStore())
+            .environment(\.transcriptCrossfade, crossfade)))
     }
 
     func replaceStore() {
@@ -60,55 +72,60 @@ private final class HostedPager {
     @discardableResult
     func open(_ thread: String) async throws -> PageProbe {
         shown = nil
-        chat.thread = thread
-        controller.rootView = AnyView(
-            TranscriptPager(conversation: ConversationAddress(hostID: hostID, threadID: thread), visit: TranscriptReadingPosition(),
-                            items: [.message(ChatMessage(role: .user, text: thread))], renderedMessages: store,
-                            content: TranscriptPageContent { [unowned self] in
-                                PageProbeView(chat: chat, renderedMessages: store, makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
-                            })
-                .environment(themeStore)
-                .environment(\.transcriptCrossfade, crossfade)
-        )
-        try #require(await waitUntil { self.shown != nil })
+        screen.showTranscript(identity: thread, threadID: thread)
+        try #require(await waitUntil { self.shown?.shownMessages == [thread] })
         return try #require(shown)
     }
 
-    func close() { hosted.close() }
+    func close() async {
+        hosted.close()
+        await fixture.cleanUp()
+    }
 }
 
 @MainActor
-@Observable
-private final class SharedChat { var thread = "" }
+private final class PageProbe { var shownMessages: [String] = [] }
 
-@MainActor
-private final class PageProbe { var shownThread = "" }
+private struct PagerScreen: View {
+    let screen: ChatScreenModel
+    let store: () -> RenderedMessageStore
+    let content: TranscriptPageContent<PageProbeView>
+
+    var body: some View {
+        TranscriptPager(conversation: ConversationAddress(hostID: screen.hostID, threadID: screen.transcriptIdentity),
+                        visit: screen.transcriptReadingPosition, items: screen.presentedTranscriptItems,
+                        renderedMessages: store(), content: content)
+    }
+}
 
 private struct PageProbeView: View {
-    let chat: SharedChat
-    let renderedMessages: RenderedMessageStore
+    let screen: ChatScreenModel
     let makeProbe: () -> PageProbe
     let appeared: (PageProbe) -> Void
     @Environment(\.transcriptScroll) private var transcript
     @State private var presentations = TranscriptRowPresentations()
     @State private var probe: PageProbe?
 
+    private var messages: [String] {
+        screen.presentedTranscriptItems.compactMap { if case .message(let message) = $0 { message.text } else { nil } }
+    }
+
     var body: some View {
-        ZStack {
-            Text(chat.thread)
-            if let transcript, let probe {
-                TranscriptScrollSurface(container: transcript, rows: TranscriptRow.make([.message(ChatMessage(role: .user, text: chat.thread))]).map(inputs),
-                                        items: [], presentations: presentations, renderedMessages: renderedMessages, reservedBottom: 0,
-                                        hasHistoryRoom: false, events: TranscriptScrollEvents()) { _ in AnyView(Text(probe.shownThread)) }
+        Text(messages.joined())
+            .onAppear {
+                let probe = probe ?? makeProbe()
+                self.probe = probe
+                probe.shownMessages = messages
+                appeared(probe)
             }
-        }
-        .onAppear {
-            let probe = probe ?? makeProbe()
-            self.probe = probe
-            probe.shownThread = chat.thread
-            appeared(probe)
-        }
-        .onChange(of: chat.thread) { probe?.shownThread = chat.thread }
+            .onChange(of: messages) { probe?.shownMessages = messages }
+            .background {
+                if let transcript, let probe {
+                    TranscriptScrollSurface(container: transcript, rows: TranscriptRow.make(screen.presentedTranscriptItems).map(inputs), items: [],
+                                            presentations: presentations, renderedMessages: screen.target.renderedMessages, reservedBottom: 0,
+                                            hasHistoryRoom: false, events: TranscriptScrollEvents()) { _ in AnyView(Text(probe.shownMessages.joined())) }
+                }
+            }
     }
 
     private func inputs(_ row: TranscriptRow) -> TranscriptRowInputs {
