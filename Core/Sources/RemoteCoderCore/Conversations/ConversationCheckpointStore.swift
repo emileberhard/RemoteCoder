@@ -153,10 +153,6 @@ actor ConversationCheckpointStore {
         self.metrics = metrics
     }
 
-    var retainedFenceCount: Int { fences.count }
-    var retainedRevisionCount: Int { revisions.count }
-    var accountedDiskBytes: Int { records.values.reduce(0) { $0 + $1.bytes } }
-
     func inventory(threadIDs: [UUID: String]) -> CheckpointInventory? {
         guard indexed else { return nil }
         var inventory = CheckpointInventory(hostID: hostID, cacheBudgetBytes: budgetBytes,

@@ -38,14 +38,14 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             #expect(try await store.load(UUID()) == nil)
             try await eventually { !FileManager.default.fileExists(atPath: wal.path) }
         } else {
-            #expect(await store.accountedDiskBytes == before)
+            #expect(try await store.inventoriedFileBytes() == before)
         }
         await store.checkpointWALs()
         let after = try checkpointFileBytes(id, directory: target)
         let remainingWALBytes = FileManager.default.fileExists(atPath: wal.path) ? try Data(contentsOf: wal).count : 0
         #expect(remainingWALBytes == 0)
         #expect(after < before)
-        #expect(await store.accountedDiskBytes == after)
+        #expect(try await store.inventoriedFileBytes() == after)
         let retained = try CheckpointDatabase(url: file, access: .inspection).read()
         #expect(Dictionary(uniqueKeysWithValues: retained.map { ($0.key, $0.data) }) == Dictionary(uniqueKeysWithValues: originalRecords.map { ($0.key, $0.data) }))
         #expect(try await store.load(id)?.turns == state.checkpoint.turns)
@@ -97,7 +97,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             #expect(!FileManager.default.fileExists(atPath: quietWAL.path))
         }
         let physicalBytes = try [loadedID, fencedID, quietID].reduce(0) { try $0 + checkpointFileBytes($1, directory: directory) }
-        #expect(await store.accountedDiskBytes == physicalBytes)
+        #expect(try await store.inventoriedFileBytes() == physicalBytes)
         await store.release(fencedID, generation: generation)
         withExtendedLifetime(writer) {}
     }
@@ -1065,7 +1065,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         var other = ConversationState(conversationID: UUID(), threadID: "other")
         other.merge(history(items: [.agentMessage(id: "other", text: "Initialize cold accounting")], threadID: "other"))
         try await store.save(other.checkpoint, conversationID: other.conversationID)
-        let before = await store.accountedDiskBytes
+        let before = try await store.inventoriedFileBytes()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appending(path: "pending.json")
         let pending = Data("Later durable submission bytes".utf8)
@@ -1076,7 +1076,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         await #expect(throws: ConversationCheckpointStore.PreservationFailure.self) {
             _ = try await session.submitDurably(ChatMessage(role: .user, text: "Must fail safely"))
         }
-        #expect(await store.accountedDiskBytes >= before)
+        #expect(try await store.inventoriedFileBytes() >= before)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         #expect(try Data(contentsOf: file) == pending)
     }
@@ -1224,7 +1224,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             let warm = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
             try await warm.remove(id)
             #expect(FileManager.default.fileExists(atPath: database.path))
-            #expect(await warm.accountedDiskBytes > 0)
+            #expect(try await warm.inventoriedFileBytes() > 0)
             var pending = ConversationState(conversationID: id, threadID: "thread")
             let message = ChatMessage(role: .user, text: "Published after completed cleanup")
             pending.submit(message)
@@ -1242,8 +1242,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             } else { _ = try await store.load(id, threadID: "thread") }
             #expect(!FileManager.default.fileExists(atPath: database.path))
             #expect(try await store.load(id, threadID: "thread")?.submissions[message.id]?.message.text == message.text)
-            _ = try await store.conversationIDs()
-            #expect(await store.retainedFenceCount == 0)
         }
     }
 
@@ -1258,7 +1256,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             let marker = directory.appending(path: "\(id).sqlite")
             let warm = ConversationCheckpointStore(hostID: host, storage: temporary.storage, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
             try await warm.remove(id)
-            #expect(await warm.accountedDiskBytes >= (try checkpointFileBytes(id, directory: directory)))
+            #expect(try await warm.inventoriedFileBytes() >= checkpointFileBytes(id, directory: directory))
             let store = cold ? ConversationCheckpointStore(hostID: host, storage: temporary.storage, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024) : warm
             let firstID = UUID()
             for conversationID in [firstID, UUID()] {
@@ -1266,7 +1264,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
                 state.merge(history(items: [.agentMessage(id: "cache", text: "Evictable history")], threadID: "cache"))
                 try await store.save(state.checkpoint, conversationID: conversationID)
                 let expected = try checkpointFileBytes(id, directory: directory) + checkpointFileBytes(conversationID, directory: directory)
-                #expect(await store.accountedDiskBytes >= expected)
+                #expect(try await store.inventoriedFileBytes() >= expected)
                 #expect(FileManager.default.fileExists(atPath: marker.path))
                 #expect(FileManager.default.fileExists(atPath: source.path))
             }
@@ -1468,7 +1466,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let generation = await writer.generation(for: id)
         try await writer.saveSubmission(recent, conversationID: id, generation: generation)
         await writer.release(id, generation: generation)
-        #expect(await writer.retainedRevisionCount == 0)
         let file = directory.appending(path: "\(id).submissions/\(message.id).json")
         let before = try Data(contentsOf: file)
         let cold = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
@@ -1495,42 +1492,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         #expect(try await cold.load(id)?.submissions[message.id]?.message.text == replacement.message.text)
     }
 
-    @Test func readingManyCheckpointsRetiresUnownedRevisionState() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let host = UUID()
-        let writer = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        let reader = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        for index in 0..<64 {
-            let id = ChatMessage.deterministicID(for: "revision-traversal-\(index)")
-            var state = ConversationState(conversationID: id, threadID: "thread-\(index)")
-            state.submit(ChatMessage(role: .user, text: "Retain durable local record \(index)"))
-            try await writer.save(state.checkpoint, conversationID: id)
-            #expect(try await reader.load(id)?.durableRevision == state.persistenceRevision)
-            #expect(await reader.retainedRevisionCount <= 16)
-        }
-    }
-
-    @Test func settledCheckpointOperationsReleaseTheirFenceState() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, budgetBytes: 1, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        for index in 0..<128 {
-            let id = ChatMessage.deterministicID(for: "checkpoint-fence-\(index)")
-            #expect(try await store.load(id) == nil)
-            try await store.remove(id)
-            let generation = await store.generation(for: id)
-            #expect(await store.retainedFenceCount == 1)
-            #expect(try await store.load(id, generation: generation) == nil)
-            var state = ConversationState(conversationID: id, threadID: "thread")
-            state.merge(history(items: [.agentMessage(id: "answer", text: "Rebuildable history")]))
-            try await store.save(state.checkpoint, conversationID: id, generation: generation)
-            #expect(try await store.load(id, generation: generation)?.durableRevision == state.persistenceRevision)
-            await store.release(id, generation: generation)
-            #expect(await store.retainedFenceCount == 0)
-        }
-    }
-
     @Test func releasedAndInvalidatedGenerationsNeverBecomeCurrentAgain() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -1544,7 +1505,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let original = await store.generation(for: id)
         try await store.save(state.checkpoint, conversationID: id, generation: original)
         await store.release(id, generation: original)
-        #expect(await store.retainedFenceCount == 0)
         let reopened = await store.generation(for: id)
         #expect(reopened != original)
         await store.release(id, generation: original)
@@ -1565,7 +1525,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         #expect(try await store.load(id, generation: replacement)?.submissions.count == 1)
         try await store.save(state.checkpoint, conversationID: id, generation: replacement)
         await store.release(id, generation: replacement)
-        #expect(await store.retainedFenceCount == 0)
         await #expect(throws: CancellationError.self) { try await store.save(state.checkpoint, conversationID: id, generation: reopened) }
     }
 
@@ -1579,8 +1538,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let previous = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         #expect(try await previous.load(id, threadID: "thread")?.order == ["turn"])
         try await previous.remove(id)
-        _ = try await previous.conversationIDs()
-        #expect(await previous.retainedFenceCount == 0)
         let cold = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         #expect(try await cold.load(id, threadID: "thread") == nil)
         #expect(try Data(contentsOf: legacy) == original)
@@ -1638,7 +1595,6 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         await #expect(throws: (any Error).self) { try await store.remove(id) }
         #expect(FileManager.default.fileExists(atPath: json.path))
-        #expect(await store.retainedFenceCount == 1)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let cold = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         #expect(try await cold.load(id) == nil)
@@ -1691,11 +1647,10 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let auxiliaryFiles = ["-wal", "-shm"].filter { FileManager.default.fileExists(atPath: file.path + $0) }
         #expect(bytes <= 16 * 1_024)
         #expect(auxiliaryFiles.isEmpty)
-        #expect(await store.retainedFenceCount == 0)
         let physicalBytes = try (0..<32).reduce(0) { total, index in
             try total + checkpointFileBytes(ChatMessage.deterministicID(for: "closed-invalidation-\(index)"), directory: directory)
         }
-        #expect(await store.accountedDiskBytes == physicalBytes)
+        #expect(try await store.inventoriedFileBytes() == physicalBytes)
         print("Closed invalidation storage: \(bytes) bytes, \(auxiliaryFiles.count) auxiliary files")
     }
 

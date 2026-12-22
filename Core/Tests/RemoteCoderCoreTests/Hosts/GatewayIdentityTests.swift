@@ -320,7 +320,7 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
         _ = try await reopened.conversationIDs()
         let inventory = try #require(await reopened.inventory(threadIDs: [:]))
         #expect(inventory.totals.primaryPayloadBytes >= bytes.count + orphanBytes.count)
-        #expect(await reopened.accountedDiskBytes >= bytes.count + orphanBytes.count)
+        #expect(inventory.totals.physicalFileBytes >= bytes.count + orphanBytes.count)
         try await reopened.save(restored, conversationID: targetID)
         let stillInvalidated = ConversationCheckpointStore(hostID: gateway, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         #expect(try await stillInvalidated.restore(targetID, threadID: "thread", generation: nil).requiresAuthoritativeHistory)

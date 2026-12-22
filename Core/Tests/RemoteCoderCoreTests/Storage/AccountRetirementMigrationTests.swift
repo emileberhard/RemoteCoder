@@ -489,7 +489,7 @@ struct AccountRetirementMigrationTests {
         #expect(files.filter { (try? Data(contentsOf: $0)) == bytes }.count == 1)
         let reopened = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         #expect(try await reopened.restore(conversation, threadID: nil, generation: nil).requiresAuthoritativeHistory)
-        #expect(await reopened.accountedDiskBytes >= bytes.count)
+        #expect(try await reopened.inventoriedFileBytes() >= bytes.count)
         let repeated = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
         #expect(repeated.issues.isEmpty)
     }

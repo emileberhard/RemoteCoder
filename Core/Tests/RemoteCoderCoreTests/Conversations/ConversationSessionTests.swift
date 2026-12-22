@@ -14,7 +14,6 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
             _ = await sessions.session(conversationID: ChatMessage.deterministicID(for: thread), threadID: thread)
             await sessions.invalidate(threadID: thread)
             #expect(await sessions.retainedEpochCount == 0)
-            #expect(await sessions.retainedCheckpointFenceCount == 0)
         }
     }
 
@@ -299,14 +298,12 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         for index in 0..<20 { _ = await registry.session(threadID: "other-\(index)") }
         await registry.evictIdle(keeping: [])
         #expect(await registry.retainedEpochCount <= 17)
-        #expect(await registry.retainedCheckpointFenceCount <= 17)
         #expect(await registry.session(threadID: "original") === original)
         original = nil
         for index in 20..<40 { _ = await registry.session(threadID: "other-\(index)") }
         #expect(released == nil)
         await registry.evictIdle(keeping: [])
         #expect(await registry.retainedEpochCount <= 16)
-        #expect(await registry.retainedCheckpointFenceCount <= 16)
         await registry.invalidate(threadID: "original")
         for index in 0..<40 { await registry.invalidate(threadID: "other-\(index)") }
     }

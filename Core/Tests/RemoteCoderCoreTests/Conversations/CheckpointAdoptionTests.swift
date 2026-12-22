@@ -23,7 +23,7 @@ struct CheckpointAdoptionTests: ConversationHistoryFixtures {
             includingPropertiesForKeys: nil)?.allObjects as? [URL])
         let recovered = try #require(files.first { $0.pathExtension == "sqlite" })
         #expect(try CheckpointDatabase(url: recovered, access: .inspection).readHeader() == damaged)
-        #expect(await cold.accountedDiskBytes >= damaged.count)
+        #expect(try await cold.inventoriedFileBytes() >= damaged.count)
     }
 
     @Test(arguments: [false, true], [false, true])

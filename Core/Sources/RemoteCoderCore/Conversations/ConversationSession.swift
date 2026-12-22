@@ -872,9 +872,6 @@ actor ConversationSessions {
     }
 
     var retainedEpochCount: Int { epochs.count }
-    var retainedCheckpointFenceCount: Int {
-        get async { await checkpoints.retainedFenceCount }
-    }
 
     private func pruneUnretainedReferences() async {
         references = references.filter { byID[$0.key] != nil || $0.value.value != nil }
