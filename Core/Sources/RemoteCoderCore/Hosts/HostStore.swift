@@ -15,7 +15,6 @@ final class HostStore {
     @ObservationIgnored private var completingIdentityMigration = false
     private(set) var localConfiguration = LocalConfiguration()
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let defaultsDomain: String
     @ObservationIgnored private let credentials: any GatewayCredentialStorage
     @ObservationIgnored private let sharedDirectory: SharedHostDirectory?
     @ObservationIgnored private var configurations: [GatewayHostConfiguration] = []
@@ -58,11 +57,9 @@ final class HostStore {
     }
 
     init(defaults: UserDefaults, credentials: any GatewayCredentialStorage, sharedDirectory: any GatewayCredentialStorage,
-         configuration: Result<LocalConfiguration, any Error>, defaultsDomain: String = AppStorageScope.current.defaultsDomainName,
-         storage: HostStorage = .live) {
+         configuration: Result<LocalConfiguration, any Error>, storage: HostStorage = .live) {
         self.dictationStagingRoot = DictationStaging.root(in: storage)
         self.defaults = defaults
-        self.defaultsDomain = defaultsDomain
         self.credentials = credentials
         self.sharedDirectory = SharedHostDirectory(storage: sharedDirectory)
         switch configuration {
@@ -76,11 +73,9 @@ final class HostStore {
     }
 
     init(hosts: [GatewayHostConfiguration], activeHostID: UUID?, defaults: UserDefaults,
-         credentials: any GatewayCredentialStorage, defaultsDomain: String = AppStorageScope.current.defaultsDomainName,
-         storage: HostStorage = .live) {
+         credentials: any GatewayCredentialStorage, storage: HostStorage = .live) {
         self.dictationStagingRoot = DictationStaging.root(in: storage)
         self.defaults = defaults
-        self.defaultsDomain = defaultsDomain
         self.credentials = credentials
         sharedDirectory = nil
         var directory = HostDirectory()
@@ -337,7 +332,7 @@ final class HostStore {
             try persist(configurations.filter { !journal.replacedIDs.contains($0.id) && $0.id != journal.host.id } + [journal.host],
                         activeHostID: active, directory: directory)
             for source in journal.host.legacyIDs {
-                GatewayIdentityPreferences.migrate(from: source, to: journal.host.id, in: defaults, domainName: defaultsDomain)
+                GatewayIdentityPreferences.migrate(from: source, to: journal.host.id, in: defaults, domainName: AppStorageScope.current.defaultsDomainName)
             }
             try Task.checkCancellation()
             try await migration.finish(journal)

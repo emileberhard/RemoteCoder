@@ -12,11 +12,10 @@ struct ForegroundNotificationPresentationTests {
         #expect(delivery.decodingFailure == nil)
     }
 
-    @Test(arguments: ["codex", "claude"])
-    func retiredEnrollmentSuppressionUsesOnlyHostAndThread(provider: String) throws {
+    @Test func retiredEnrollmentSuppressionUsesOnlyHostAndThread() throws {
         let host = UUID()
         let event = try JSONDecoder().decode(TaskCompletionNotificationPayload.self, from: Data("""
-            {"eventID":"event","source":"\(provider)","outcome":"success","sessionID":"thread","hostID":"\(host)",
+            {"eventID":"event","source":"codex","outcome":"success","sessionID":"thread","hostID":"\(host)",
              "promptPreview":"Prompt","messagePreview":"Done","createdAtUnixSeconds":1790000000,
              "accountID":"AAAAAAAA-0000-0000-0000-000000000001","accountGeneration":2}
             """.utf8))
@@ -36,6 +35,11 @@ struct ForegroundNotificationPresentationTests {
         let duplicate = ledger.consume(event)
         #expect(first)
         #expect(!duplicate)
+        for _ in 0..<2 {
+            let unnamed = ledger.consume(payload(eventID: ""))
+            #expect(unnamed)
+        }
+        #expect(ledger.eventIDs.count == 1)
         var restored = ForegroundNotificationPresentation.Ledger(eventIDs: ledger.eventIDs)
         let old = restored.consume(event)
         let otherHost = restored.consume(payload(hostID: UUID()))
@@ -48,18 +52,6 @@ struct ForegroundNotificationPresentationTests {
         #expect(restored.eventIDs.count == 256)
         let newest = restored.consume(payload(eventID: "event-299", hostID: host))
         #expect(!newest)
-    }
-
-    @Test func emptyEventsDoNotDeduplicateButNamedEventsDo() {
-        var ledger = ForegroundNotificationPresentation.Ledger()
-        let first = ledger.consume(payload(eventID: ""))
-        let second = ledger.consume(payload(eventID: ""))
-        let host = UUID()
-        let named = payload(hostID: host)
-        let third = ledger.consume(named)
-        let fourth = ledger.consume(named)
-        #expect(first && second && third && !fourth)
-        #expect(ledger.eventIDs.count == 1)
     }
 
     private func payload(eventID: String = "event",

@@ -138,28 +138,6 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         #expect(state.compaction?.phase != .completed)
     }
 
-    @Test func compactionSeparatesWorkOnEitherSideWithoutBecomingAnActivity() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(history(items: [
-            .reasoning(id: "work-before", summary: ["Work before compaction"], content: []),
-            .contextCompaction(id: "compact"),
-            .reasoning(id: "work-after", summary: ["Work after compaction"], content: []),
-        ], status: .completed))
-        let snapshot = ConversationProjection.project(state)
-        #expect(snapshot.items.count == 3)
-        guard snapshot.items.count == 3 else { return }
-        guard case .timeline(let before) = snapshot.items[0],
-              case .compaction = snapshot.items[1],
-              case .timeline(let after) = snapshot.items[2] else {
-            Issue.record("The divider must split surrounding work into separate groups")
-            return
-        }
-        #expect(before.events.count == 1)
-        #expect(after.events.count == 1)
-        #expect(before.events.first?.subtitle == "Work before compaction")
-        #expect(after.events.first?.subtitle == "Work after compaction")
-    }
-
     @Test func retrySupersedesAnUnfinishedAttemptWithoutSplittingItsSurroundingWork() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.activity(turnID: "turn", active: true)
@@ -206,26 +184,19 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         #expect(state.compaction?.turnID == "turn")
     }
 
-    @Test func nativeTransportUncertaintyIsTypedAndNeverAutomaticallyRetried() throws {
-        let failure = try #require(GatewayRPCFailure(code: -32003, message: "Compaction outcome is unknown",
-            data: .object(["kind": .string("compactionDeliveryUncertain"), "retryable": .bool(false), "threadId": .string("thread")])))
-        #expect(failure.kind == .compactionDeliveryUncertain)
-        #expect(!failure.retryable)
-    }
-
-    @Test func historyAndCheckpointsKeepEachDividerBetweenItsSurroundingReplies() throws {
+    @Test func historyAndCheckpointsKeepEachDividerBetweenItsSurroundingWork() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         let items: [CodexAppServerV2.ThreadItem] = [
-            .agentMessage(id: "before", text: "Before", phase: nil),
+            .reasoning(id: "before", summary: ["Before"], content: []),
             .contextCompaction(id: "first"),
-            .agentMessage(id: "between", text: "Between", phase: nil),
+            .reasoning(id: "between", summary: ["Between"], content: []),
             .contextCompaction(id: "second"),
             .agentMessage(id: "after", text: "After", phase: nil),
         ]
         state.merge(history(items: items, status: .completed))
         let snapshot = ConversationProjection.project(state)
-        #expect(snapshot.items.count == 5)
-        #expect(snapshot.timelines.isEmpty)
+        try #require(snapshot.items.count == 5)
+        #expect(snapshot.timelines.map { $0.events.map(\.subtitle) } == [["Before"], ["Between"]])
         for (index, itemID) in [(1, "first"), (3, "second")] {
             guard case .compaction(let marker) = snapshot.items[index] else { Issue.record("Missing history divider at \(index)"); continue }
             #expect(marker.compaction.itemID == itemID)
@@ -237,16 +208,6 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         reopened.restore(state.checkpoint)
         #expect(reopened.compaction == nil)
         #expect(ConversationProjection.project(reopened).items == snapshot.items)
-    }
-
-    @Test func staleInProgressHistoryDoesNotAnimateAnUnconfirmedCompaction() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        let wire = CodexAppServerV2.ThreadItemsListResponse.Entry(turnId: "turn",
-            item: .contextCompaction(id: "unfinished"), startedAtOrdinal: 0, startedAtMs: 1000, isComplete: false)
-        state.merge(.fixture(threadID: "thread", wire: [wire], turns: [summary("turn")]))
-        let row = try #require(ConversationProjection.project(state).items.first)
-        guard case .compaction(let marker) = row else { Issue.record("Missing history divider"); return }
-        #expect(marker.compaction.phase == .unconfirmed)
     }
 
     @Test func olderPageKeepsUnresolvedAttemptsForTheirOwnTurnsWithoutAnimatingThem() throws {

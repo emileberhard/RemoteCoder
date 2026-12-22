@@ -32,21 +32,30 @@ struct RealtimeVoiceProtocolTests {
     }
 
     @Test func closedNotificationPreservesReasonsAndOnlyRecoversLegacyTransportLoss() throws {
-        let cases: [(String?, RealtimeVoiceLifecycle.State)] = [
-            ("requested", .idle),
-            ("close_requested", .idle),
-            ("remote_hangup", .idle),
-            ("expired", .failed("The voice session expired.")),
-            ("content", .failed("The voice session was closed by the provider.")),
-            ("connection_lost", .failed("The voice connection was lost.")),
-            ("transport_closed", .reconnecting),
-            ("error", .failed("The voice session closed unexpectedly.")),
-            ("future_reason", .failed("The voice session closed unexpectedly.")),
-            (nil, .failed("The voice session closed unexpectedly.")),
+        let unexpected = RealtimeVoiceLifecycle.State.failed("The voice session closed unexpectedly.")
+        let cases: [(String?, Bool?, RealtimeVoiceLifecycle.State)] = [
+            ("requested", nil, .idle),
+            ("requested", false, .idle),
+            ("requested", true, unexpected),
+            ("close_requested", nil, .idle),
+            ("close_requested", true, .idle),
+            ("remote_hangup", nil, .idle),
+            ("remote_hangup", true, .idle),
+            ("expired", nil, .failed("The voice session expired.")),
+            ("content", nil, .failed("The voice session was closed by the provider.")),
+            ("connection_lost", nil, .failed("The voice connection was lost.")),
+            ("transport_closed", nil, .reconnecting),
+            ("transport_closed", false, .reconnecting),
+            ("transport_closed", true, unexpected),
+            ("error", nil, unexpected),
+            ("error", true, unexpected),
+            ("future_reason", nil, unexpected),
+            (nil, nil, unexpected),
         ]
-        for (reason, nextState) in cases {
+        for (reason, providerClosed, nextState) in cases {
             var params: [String: JSONValue] = ["threadId": .string("thread-1")]
             params["reason"] = reason.map(JSONValue.string)
+            params["providerClosed"] = providerClosed.map(JSONValue.bool)
             let notification = GatewayEventFixture.notification(
                 method: "thread/realtime/closed", params: .object(params)
             )
@@ -56,44 +65,8 @@ struct RealtimeVoiceProtocolTests {
                 return
             }
             #expect(event.reason == reason)
+            #expect(event.providerClosed == providerClosed)
             #expect(RealtimeVoiceLifecycle.stateAfterClosure(reason: event.reason, providerClosed: event.providerClosed == true) == nextState)
-        }
-        let nullReason = try JSONDecoder().decode(
-            RealtimeVoiceClosedNotification.self,
-            from: Data(#"{"threadId":"thread-1","reason":null}"#.utf8)
-        )
-        #expect(nullReason.reason == nil)
-        #expect(RealtimeVoiceLifecycle.stateAfterClosure(reason: nullReason.reason, providerClosed: nullReason.providerClosed == true) == .failed("The voice session closed unexpectedly."))
-    }
-
-    @Test func providerClosureProvenanceOverridesReservedLegacyReasons() throws {
-        let cases: [(String, RealtimeVoiceLifecycle.State, RealtimeVoiceLifecycle.State)] = [
-            ("requested", .idle, .failed("The voice session closed unexpectedly.")),
-            ("transport_closed", .reconnecting, .failed("The voice session closed unexpectedly.")),
-            ("error", .failed("The voice session closed unexpectedly."), .failed("The voice session closed unexpectedly.")),
-            ("close_requested", .idle, .idle),
-            ("remote_hangup", .idle, .idle),
-        ]
-        for (reason, legacyState, providerState) in cases {
-            for providerClosed in [nil, false, true] as [Bool?] {
-                var params: [String: JSONValue] = [
-                    "threadId": .string("thread-1"), "reason": .string(reason),
-                ]
-                params["providerClosed"] = providerClosed.map(JSONValue.bool)
-                let notification = GatewayEventFixture.notification(
-                    method: "thread/realtime/closed", params: .object(params)
-                )
-                let decoded = try #require(try RealtimeVoiceNotification(notification))
-                guard case .closed(let event) = decoded else {
-                    Issue.record("Expected a realtime closure")
-                    return
-                }
-                #expect(event.reason == reason)
-                #expect(event.providerClosed == providerClosed)
-                #expect(RealtimeVoiceLifecycle.stateAfterClosure(
-                    reason: event.reason, providerClosed: event.providerClosed == true
-                ) == (providerClosed == true ? providerState : legacyState))
-            }
         }
     }
 
@@ -125,19 +98,12 @@ struct RealtimeVoiceProtocolTests {
         let object = try #require(
             JSONSerialization.jsonObject(with: data) as? [String: Any]
         )
-        #expect(object["conversationThreadId"] as? String == "thread-1")
-        #expect(object["realtimeSessionId"] as? String == "session-1")
-        #expect(object["replaceExistingSession"] as? Bool == true)
-        #expect(object["cwd"] as? String == "/tmp/project")
-        #expect(object["model"] as? String == "gpt-5.6-luna")
-        #expect(object["effort"] as? String == "medium")
-        #expect(object["sdp"] as? String == "v=0\r\n")
-        #expect(object["voice"] as? String == "cove")
-        let items = try #require(object["initialItems"] as? [[String: Any]])
-        #expect(items.count == 1)
-        #expect(items[0]["role"] as? String == "user")
-        #expect(items[0]["text"] as? String == "Hello")
-        #expect(object["conversationThreadID"] == nil)
+        let expected: [String: Any] = [
+            "conversationThreadId": "thread-1", "realtimeSessionId": "session-1", "replaceExistingSession": true,
+            "cwd": "/tmp/project", "model": "gpt-5.6-luna", "effort": "medium", "sdp": "v=0\r\n", "voice": "cove",
+            "initialItems": [["role": "user", "text": "Hello"]],
+        ]
+        #expect(object as NSDictionary == expected as NSDictionary)
     }
 
     @Test func startResponseDecodesTheWireThreadID() throws {
@@ -170,24 +136,6 @@ struct RealtimeVoiceProtocolTests {
         #expect(event.threadID == "thread-3")
         #expect(event.role == .assistant)
         #expect(event.text == "Hello")
-    }
-
-    @Test func transcriptNotificationRejectsAnUnknownRole() throws {
-        let notification = GatewayEventFixture.notification(
-            method: "thread/realtime/transcript/done",
-            params: .object([
-                "threadId": .string("thread-4"),
-                "role": .string("system"),
-                "text": .string("Hello"),
-            ])
-        )
-
-        do {
-            _ = try RealtimeVoiceNotification(notification)
-            Issue.record("Expected the unknown role to fail decoding")
-        } catch is DecodingError {
-            // Expected: protocol roles are closed and strongly typed.
-        }
     }
 
     @Test func preemptedNotificationCarriesTheLogicalSessionID() throws {

@@ -19,14 +19,6 @@ struct GatewayRoutePolicyTests {
                                          targetHost: "mini.relay.example.com", targetPort: 20001, username: "relay", password: "secret")
     }
 
-    @Test func routingPathIdentityUsesAvailabilityAndInterfaceTypes() {
-        let cellular = GatewayRoutingPath(status: .satisfied, interfaceTypes: [.cellular], localNetworkAvailable: false, gateways: [])
-        #expect(cellular == GatewayRoutingPath(status: .satisfied, interfaceTypes: [.cellular, .cellular], localNetworkAvailable: false, gateways: []))
-        #expect(cellular != GatewayRoutingPath(status: .unsatisfied, interfaceTypes: [.cellular], localNetworkAvailable: false, gateways: []))
-        #expect(cellular != GatewayRoutingPath(status: .satisfied, interfaceTypes: [.wifi], localNetworkAvailable: false, gateways: []))
-        #expect(cellular != GatewayRoutingPath(status: .satisfied, interfaceTypes: [.cellular], localNetworkAvailable: true, gateways: []))
-    }
-
     @Test func localNetworkGatewaysDistinguishWiFiHandoffsButNotCellularChurn() {
         let home: [NWEndpoint] = [.hostPort(host: "192.0.2.1", port: 0)]
         let office: [NWEndpoint] = [.hostPort(host: "198.51.100.1", port: 0)]
@@ -53,15 +45,6 @@ struct GatewayRoutePolicyTests {
         #expect(policy.lanCandidate(at: now) == endpoint)
         policy.networkPathChanged(unavailablePath)
         #expect(policy.lanCandidate(at: now) == nil)
-    }
-
-    @Test func aLANFailureFallsBackUntilTheRetryDelayPasses() {
-        let failedAt = ContinuousClock.now
-        var policy = GatewayRoutePolicy(endpoint: endpoint, usesLearnedRoutes: true)
-        policy.networkPathChanged(firstPath)
-        policy.failed(.lan(endpoint), at: failedAt)
-        #expect(policy.lanCandidate(at: failedAt + .seconds(299)) == nil)
-        #expect(policy.lanCandidate(at: failedAt + .seconds(300)) == endpoint)
     }
 
     @Test func aNetworkChangeOrANewEndpointRetriesLANImmediately() {

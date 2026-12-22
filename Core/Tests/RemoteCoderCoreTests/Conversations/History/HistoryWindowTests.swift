@@ -124,24 +124,6 @@ struct HistoryWindowTests {
         #expect(!window.hasRoomToPrefetch)
     }
 
-    @Test func evictingARefreshedTailAlsoDropsTheFragmentOnlyItsTailCouldReach() {
-        func page(_ index: Int) -> [HistoryWindow.Entry] {
-            (0..<100).reversed().map { entry("p\(index)-\($0)", turn: "t\(index)") }
-        }
-        var window = HistoryWindow()
-        window.apply(update(page(0), next: "older-0", placement: .tail))
-        let refreshed = (50..<150).reversed().map { entry("p0-\($0)", turn: "t0") }
-        window.apply(update(refreshed, next: "older-refresh", placement: .tail))
-        #expect(window.items.count == 150)
-        for index in 1...19 {
-            let applied = window.apply(update(page(index), next: "older-\(index)", backwards: "newer-\(index)",
-                placement: .older("older-\(index - 1)")))
-            #expect(applied)
-        }
-        #expect(window.newerEdge == HistoryEdge(kind: .newer, cursor: "newer-1"))
-        #expect(!window.turns.contains { $0.id == "t0" })
-    }
-
     @Test func pagingNewerAfterEvictingARefreshedTailSkipsNoEntryTheSpliceTrimmed() throws {
         let base = 2_000
         func desc(_ range: ClosedRange<Int>) -> [HistoryWindow.Entry] { range.reversed().map { entry("e\($0)", turn: "t\($0 / 10)") } }
@@ -207,14 +189,5 @@ struct HistoryWindowTests {
             placement: .older("c1"), fetchedAt: Date(timeIntervalSince1970: 2)))
         #expect(ids(window) == ["e0", "e1", "e2"])
         #expect(window.turn("a")?.entries[1].item == .agentMessage(id: "e1", text: "final"))
-    }
-
-    @Test func aRoundTripRebuildsTurnsAndEdges() throws {
-        var window = HistoryWindow()
-        window.apply(update([entry("b1", turn: "b"), entry("a1", turn: "a")], next: "c1", placement: .tail, turns: [turn("b"), turn("a")]))
-        let decoded = try JSONDecoder().decode(HistoryWindow.self, from: JSONEncoder().encode(window))
-        #expect(ids(decoded) == ["a1", "b1"])
-        #expect(decoded.turn("a")?.metadata?.id == "a")
-        #expect(decoded.olderEdge == window.olderEdge)
     }
 }

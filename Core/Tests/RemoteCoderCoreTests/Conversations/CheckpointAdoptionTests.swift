@@ -3,29 +3,6 @@ import Testing
 @testable import RemoteCoderCore
 
 struct CheckpointAdoptionTests: ConversationHistoryFixtures {
-    @Test func damagedAdoptedCheckpointUsesTheExistingRecoveryPath() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let host = UUID(), id = UUID()
-        var source = ConversationState(conversationID: id, threadID: "thread")
-        source.submit(ChatMessage(role: .user, text: "Preserve damaged adopted input"))
-        let store = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        try await store.adopt(.invalidated(source.checkpoint), conversationID: id, threadID: "thread", importID: UUID())
-        let directory = temporary.storage.root.appending(path: "conversations-v1/\(host)")
-        let database = try CheckpointDatabase(url: directory.appending(path: "\(id).sqlite"), access: .persistence)
-        let records = try database.read()
-        let damaged = Data("Unreadable adopted header".utf8)
-        _ = try database.replace(records.map { $0.key == "header" ? .init(key: $0.key, data: damaged) : $0 },
-            retaining: Set(records.map(\.key)))
-        let cold = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        #expect(try await cold.restore(id, threadID: "thread", generation: nil).requiresAuthoritativeHistory)
-        let files = try #require(FileManager.default.enumerator(at: directory.appending(path: "recovery/\(id)"),
-            includingPropertiesForKeys: nil)?.allObjects as? [URL])
-        let recovered = try #require(files.first { $0.pathExtension == "sqlite" })
-        #expect(try CheckpointDatabase(url: recovered, access: .inspection).readHeader() == damaged)
-        #expect(try await cold.inventoriedFileBytes() >= damaged.count)
-    }
-
     @Test(arguments: [false, true], [false, true])
     func canonicalEchoRetainsImportedPresentationWithoutDuplicatingThePrompt(settled: Bool, sameItemID: Bool) async throws {
         let temporary = TemporaryHostStorage()

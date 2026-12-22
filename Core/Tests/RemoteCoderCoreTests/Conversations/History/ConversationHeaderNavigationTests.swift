@@ -23,52 +23,6 @@ struct ConversationHeaderNavigationTests {
         #expect(failures == 0)
     }
 
-    @Test func leavingTheConversationRejectsALateHeader() async {
-        let navigation = ConversationHeaderNavigation()
-        let reads = HeaderReads()
-        var presented = false
-        var failed = false
-        let task = navigation.open(threadID: "old", read: reads.read,
-            present: { _ in presented = true }, failed: { _ in failed = true })
-        await reads.waitFor("old")
-        navigation.cancel()
-        reads.resolve("old")
-        await task.value
-        #expect(!presented)
-        #expect(!failed)
-    }
-
-    @Test func uncachedHeaderCarriesTheDraftOnlyAfterTheDestinationCommits() async {
-        let headers = ConversationHeaderNavigation()
-        let navigation = ConversationDraftNavigation()
-        let reads = HeaderReads()
-        var selected = "previous"
-        var source = "draft"
-        var drafts = ["previous": "previous draft", "destination": ""]
-        let transfer = navigation.retarget {
-            let opening = headers.open(threadID: "destination", read: reads.read,
-                present: { selected = $0.id }, failed: { _ in })
-            await withTaskCancellationHandler {
-                await opening.value
-            } onCancel: { opening.cancel() }
-            return selected == "destination"
-        } carry: {
-            drafts[selected] = source
-            source = ""
-            return .moved
-        }
-        await reads.waitFor("destination")
-        #expect(selected == "previous")
-        #expect(drafts["previous"] == "previous draft")
-        #expect(source == "draft")
-        source = "draft edited while loading"
-        reads.resolve("destination")
-        await transfer.value
-        #expect(drafts["previous"] == "previous draft")
-        #expect(drafts["destination"] == "draft edited while loading")
-        #expect(source.isEmpty)
-    }
-
     @Test func supersededNavigationCarriesTheOriginalDraftOnlyToTheLatestDestination() async throws {
         let navigation = ConversationDraftNavigation()
         let started = AsyncStream<Void>.makeStream()

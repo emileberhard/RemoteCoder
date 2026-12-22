@@ -21,19 +21,4 @@ struct DispatchPolicyTests {
 
         #expect(try bytes(reply) == expected)
     }
-
-    @Test func onlyTheFourKnownRequestsAreDeclined() {
-        #expect(Set(DispatchPolicy.declineReplies.keys) == [
-            "item/commandExecution/requestApproval",
-            "item/fileChange/requestApproval",
-            "item/permissions/requestApproval",
-            "item/tool/call",
-        ])
-    }
-
-    @Test func policyConstantsKeepTheirWireBytes() throws {
-        #expect(try bytes(DispatchPolicy.approvalPolicy) == #""never""#)
-        #expect(try bytes(DispatchPolicy.threadSandbox) == #""danger-full-access""#)
-        #expect(try bytes(DispatchPolicy.turnSandbox) == #"{"type":"dangerFullAccess"}"#)
-    }
 }

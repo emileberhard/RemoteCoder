@@ -10,9 +10,7 @@ struct GatewayCredentialTests {
     }
 
     @Test func migrationRemovesPlaintextOnlyAfterProtectedReadback() throws {
-        let suite = "GatewayCredentialTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let original = host()
         let legacy = try JSONEncoder().encode([original])
         defaults.set(legacy, forKey: "gateway.hosts")
@@ -31,9 +29,7 @@ struct GatewayCredentialTests {
     }
 
     @Test func failedSaveDoesNotPublishAnEndpointWithAnUnpersistedCredential() throws {
-        let suite = "GatewayCredentialTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let original = host()
         let credentials = MemoryGatewayCredentials()
         let store = HostStore(hosts: [original], activeHostID: original.id, defaults: defaults, credentials: credentials)
@@ -51,9 +47,7 @@ struct GatewayCredentialTests {
     }
 
     @Test func unreadableProtectedStateIsNotReplacedByLegacyOrDefaults() throws {
-        let suite = "GatewayCredentialTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let credentials = MemoryGatewayCredentials()
         let corrupt = Data("not valid configuration".utf8)
         try credentials.write(corrupt)
@@ -62,14 +56,14 @@ struct GatewayCredentialTests {
     }
 
     @Test func loadingWithoutASavedConfigurationWritesNothing() throws {
-        let suite = "GatewayCredentialTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let credentials = MemoryGatewayCredentials()
         let seed = host()
         #expect(try HostStore.load(defaults: defaults, credentials: credentials).hosts.isEmpty)
         #expect(try HostStore.load(defaults: defaults, credentials: credentials, seedHosts: [seed]).hosts.map(\.configuration) == [seed])
         #expect(try credentials.read() == nil)
+        try HostStore.save(hosts: [], activeHostID: nil, directory: HostDirectory(), defaults: defaults, credentials: credentials)
+        #expect(try HostStore.load(defaults: defaults, credentials: credentials, seedHosts: [seed]).configurations.isEmpty)
     }
 
     @Test func transportIsExplicitAndInvalidEndpointsAreRejected() throws {
@@ -95,9 +89,7 @@ struct GatewayCredentialTests {
 struct GatewayEnrollmentOwnershipTests {
     @Test(arguments: [true, false])
     func aLateEnrollmentCannotReplaceAnEditedOrCurrentlyOwnedHost(changeEndpoint: Bool) async throws {
-        let suite = "GatewayEnrollmentTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let host = GatewayHostConfiguration(id: UUID(), name: "Test", hostname: "test.example", port: 443, authToken: "synthetic-operator")
         let store = HostStore(hosts: [host], activeHostID: host.id, defaults: defaults, credentials: MemoryGatewayCredentials())
         let client = EnrollmentGate()

@@ -340,7 +340,7 @@ final class TurnRegistry {
 /// counts. Only the first used to be reconciled against the daemon, so a
 /// processing row that lost its turn pinned the history row on "Working" until
 /// relaunch.
-struct GatewayBusySession: Equatable, Sendable {
+private struct GatewayBusySession {
     let sessionID: String
     /// Exact job id of the tracked active turn, when the app has one.
     let activeJobID: String?
@@ -350,18 +350,6 @@ struct GatewayBusySession: Equatable, Sendable {
     /// published it. The inflight lock is released as soon as the turn is
     /// accepted, so a running turn stays retirable.
     let hasPendingDispatch: Bool
-
-    init(
-        sessionID: String,
-        activeJobID: String? = nil,
-        processingJobIDs: Set<String> = [],
-        hasPendingDispatch: Bool = false
-    ) {
-        self.sessionID = sessionID
-        self.activeJobID = activeJobID
-        self.processingJobIDs = processingJobIDs
-        self.hasPendingDispatch = hasPendingDispatch
-    }
 }
 
 /// What the daemon's active-turn snapshot says to do with one busy session.
@@ -376,21 +364,10 @@ enum GatewayBusyDecision: Equatable, Sendable {
     case retire(jobIDs: Set<String>, clearsActiveTurn: Bool)
 }
 
-enum MissingTurnObservation: Equatable, Sendable {
-    case pending(since: Date)
-    case confirmed
-}
-
 extension TurnRegistry {
     nonisolated static let confirmationWindow: TimeInterval = 1
 
-    nonisolated static func missingObservation(since: Date?, at now: Date) -> MissingTurnObservation {
-        guard let since else { return .pending(since: now) }
-        return now.timeIntervalSince(since) >= confirmationWindow ? .confirmed : .pending(since: since)
-    }
-
-    /// Pure so the rules stay testable without a live gateway.
-    nonisolated static func decide(
+    private static func decide(
         _ session: GatewayBusySession,
         snapshot: CodexGatewayDaemon.ActiveTurnsResponse,
         missingSince: Date?,
@@ -405,7 +382,8 @@ extension TurnRegistry {
         // Protects the window where `turn/start` has not returned.
         guard session.hasPendingDispatch == false else { return .unknown }
 
-        if case .pending(let since) = missingObservation(since: missingSince, at: now) { return .pending(since: since) }
+        guard let missingSince else { return .pending(since: now) }
+        guard now.timeIntervalSince(missingSince) >= confirmationWindow else { return .pending(since: missingSince) }
 
         var jobIDs = session.processingJobIDs
         if let activeJobID = session.activeJobID { jobIDs.insert(activeJobID) }
@@ -421,17 +399,13 @@ extension TurnRegistry {
 /// `GatewayNotificationRouting.normalizeTurnID`).
 struct CompletedTurnTombstones: Equatable, Sendable {
     private var idsByThreadID: [String: [String]] = [:]
-    private let limitPerThread: Int
-
-    init(limitPerThread: Int = 64) {
-        self.limitPerThread = limitPerThread
-    }
+    private static let limitPerThread = 64
 
     mutating func record(threadID: String, normalizedTurnID: String) {
         var ids = idsByThreadID[threadID, default: []]
         ids.removeAll { $0 == normalizedTurnID }
         ids.append(normalizedTurnID)
-        if ids.count > limitPerThread { ids.removeFirst(ids.count - limitPerThread) }
+        if ids.count > Self.limitPerThread { ids.removeFirst(ids.count - Self.limitPerThread) }
         idsByThreadID[threadID] = ids
     }
 

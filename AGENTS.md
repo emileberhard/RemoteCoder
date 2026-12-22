@@ -476,6 +476,24 @@ measurably beat SwiftUI.
   its scan, so every read enumerates the whole process lifetime. App logs reach
   the host through `AppLogger` at the call instead; never read them back.
 
+## Tests
+
+A red check means RemoteCoder is broken. Keep it that way in every suite:
+
+- One contract has one test, at the strongest boundary that proves it cheaply.
+  Look for that test first and add a row or an assertion to it. A second test
+  needs a failure the first cannot catch.
+- A test fails only when behavior breaks. Do not repeat constants, method tables
+  or log text, or prove what a dependency or the type system already guarantees.
+- Never wait for real time. Pause or inject the clock, or await an observed
+  event. A time limit only stops a hang.
+- Every test runs somewhere without being asked for. Nothing is ignored or gated
+  on the environment unless a recipe or another test runs it.
+- No production code that only tests use when the public path can prove the same
+  thing.
+- When you move an assertion, break the production line once and see the keeper
+  fail.
+
 ## System invariants
 
 These hold across the app and the gateway. Each is detailed in the area files.

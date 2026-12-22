@@ -219,12 +219,6 @@
               "path": "checkpoints",
               "children": [
                 {
-                  "path": "inline-literal-text-v2.json",
-                  "target-membership": [
-                    "RemoteCoderTests/resources"
-                  ]
-                },
-                {
                   "path": "inline-pasted-text-v2.json",
                   "target-membership": [
                     "RemoteCoderTests/resources"

@@ -6,54 +6,24 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct DeviceToolHostTests {
     @MainActor
-    @Test func browserHostDeclaresOnlyWhenEnabledAndWithdrawsOnDisable() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let port = try await fixture.start()
+    @Test func disablingDuringHandshakeWithdrawsAfterTheInFlightDeclaration() async throws {
+        let fixture = try DeviceToolSocketFixture()
+        await fixture.holdRequests("dictation/host/declare")
         let role = BrowserHostRoleFixture()
-        let binding = BrowserDictationConnection(host: BrowserDictationHost(), enabled: { role.enabled }, execute: { _ in
-            BrowserDictationOutput(text: "unused", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
+        role.enabled = true
+        let gateway = try await browserGateway(fixture, enabled: { role.enabled })
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
-        #expect(await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.isEmpty)
-        role.enabled = true
-        await gateway.browserDictationRoleChanged()
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
-        role.enabled = false
-        await gateway.browserDictationRoleChanged()
-        #expect(await waitUntil { await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.count >= 2 })
-        let declarations = await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }
-        #expect(declarations.map(\.params) == [.object(["serving": .bool(true)]), .object(["serving": .bool(false)])])
-    }
-
-    @MainActor
-    @Test func disablingDuringHandshakeWithdrawsAfterTheInFlightDeclaration() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.holdRequests("dictation/host/declare")
-        let port = try await fixture.start()
-        let role = BrowserHostRoleFixture()
-        role.enabled = true
-        let binding = BrowserDictationConnection(host: BrowserDictationHost(), enabled: { role.enabled }, execute: { _ in
-            BrowserDictationOutput(text: "unused", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
-        defer { await gateway.retire(); await fixture.stop() }
-        let connecting = Task { try await gateway.connectIfNeeded() }
-        defer { connecting.cancel() }
-        try await connecting.value
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
+        let serving = JSONValue.object(["serving": .bool(true)])
+        let withdrawal = JSONValue.object(["serving": .bool(false)])
+        _ = await fixture.requests.first { @Sendable in $0.method == "dictation/host/declare" && $0.params == serving }
         role.enabled = false
         await gateway.browserDictationRoleChanged()
         try await fixture.releaseRequests(result: .object([:]))
-        let withdrawal = JSONValue.object(["serving": .bool(false)])
-        #expect(await waitUntil(timeout: .seconds(30)) {
-            await fixture.recordedRequests.last { $0.method == "dictation/host/declare" }?.params == withdrawal
-        })
+        _ = await fixture.requests.first { @Sendable in $0.method == "dictation/host/declare" && $0.params == withdrawal }
         let declarations = await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.map(\.params)
-        #expect(declarations.first == .object(["serving": .bool(true)]))
+        #expect(declarations.first == serving)
+        #expect(declarations.last == withdrawal)
         #expect(declarations.drop { $0 != withdrawal }.allSatisfy { $0 == withdrawal })
     }
 
@@ -62,11 +32,12 @@ struct DeviceToolHostTests {
         let gate = ToolGate()
         let generation = UUID()
         let request = BrowserDictationRequest(operationId: "one", path: "/file", deadlineUnixMs: Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000)
+        let delivered = AsyncStream<BrowserDictationResult>.makeStream()
         let response = await host.invoke(request, generation: generation, execute: { _ in
             await gate.startAndWait()
             try Task.checkCancellation()
             return BrowserDictationOutput(text: "text", model: "model")
-        }, deliver: { _ in })
+        }, deliver: { delivered.continuation.yield($0) })
         #expect(response?.operationId == nil)
         await gate.waitUntilStarted()
         let other = BrowserDictationRequest(operationId: "two", path: "/file", deadlineUnixMs: request.deadlineUnixMs)
@@ -78,46 +49,25 @@ struct DeviceToolHostTests {
         let draining = Task { await host.waitUntilIdle() }
         await gate.finish()
         await draining.value
-    }
-
-    @Test func olderGatewayRejectsBrowserDeclarationWithoutBreakingHandshake() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.fail("dictation/host/declare", with: .init(code: -32601, data: nil, message: "Unknown method"))
-        let port = try await fixture.start()
-        let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { true }, execute: { _ in
-            BrowserDictationOutput(text: "unused", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
-        defer { await gateway.retire(); await fixture.stop() }
-        try await gateway.connectIfNeeded()
-        #expect(await gateway.isConnected)
-        #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
-        let declared = await fixture.requests.first { $0.method == "dictation/host/declare" }
-        #expect(declared?.params == .object(["serving": .bool(true)]))
+        let result = await delivered.stream.first { @Sendable _ in true }
+        #expect(result?.outcome == .succeeded)
+        #expect(result?.text == "text")
     }
 
     @Test func browserHostFramesBypassTheNotificationStreamAndReturnAResult() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         await fixture.setResult(.object(["accepted": .bool(true)]), method: "dictation/host/result")
-        let port = try await fixture.start()
-        let binding = BrowserDictationConnection(host: BrowserDictationHost(), enabled: { true }, execute: { request in
+        let gateway = try await browserGateway(fixture, execute: { request in
             #expect(request.path == "/upload/recording.wav")
             return BrowserDictationOutput(text: "Filtered text", model: "batch")
         })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
         let notifications = await gateway.notifications()
         let next = Task { await notifications.first { $0.method == "test/afterHost" || $0.method.hasPrefix("dictation/host/") } }
         defer { next.cancel() }
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
         #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
-        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-            "operationId": .string("one"), "path": .string("/upload/recording.wav"),
-            "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
-        ]))))
+        try await sendRecording("one", path: "/upload/recording.wav", over: fixture)
         try await fixture.send(.notification(.init(method: "dictation/host/future", params: .object([:]))))
         try await fixture.send(.notification(.init(method: "test/afterHost", params: .object([:]))))
         #expect(await next.value?.method == "test/afterHost")
@@ -126,25 +76,19 @@ struct DeviceToolHostTests {
     }
     @MainActor
     @Test func browserAdmissionRequiresEnabledRoleAndSentDeclaration() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         await fixture.setResult(.object(["accepted": .bool(true)]), method: "dictation/host/result")
-        let port = try await fixture.start()
         let role = BrowserHostRoleFixture()
         let counter = BrowserExecutionCounter()
         let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { await role.check() }, execute: { _ in
+        let gateway = try await browserGateway(fixture, host: host, enabled: { await role.check() }) { _ in
             await counter.increment()
             return BrowserDictationOutput(text: "accepted", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
+        }
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
         func send(_ id: String) async throws -> [String: JSONValue] {
-            try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-                "operationId": .string(id), "path": .string("/upload"),
-                "deadlineUnixMs": .number(Double(futureDeadline))
-            ]))))
+            try await sendRecording(id, over: fixture)
             let result = await fixture.requests.first { @Sendable frame in
                 frame.method == "dictation/host/result" && frame.params?.objectValue?["operationId"] == .string(id)
             }
@@ -159,6 +103,7 @@ struct DeviceToolHostTests {
         let disabled = try await send("disabled")
         #expect(disabled["reason"] == .string("notServing"))
         #expect(disabled["outcome"] == .string("failed"))
+        #expect(await fixture.recordedRequests.allSatisfy { $0.method != "dictation/host/declare" })
         await fixture.holdRequests("dictation/host/declare")
         role.enabled = true
         await gateway.browserDictationRoleChanged()
@@ -187,84 +132,42 @@ struct DeviceToolHostTests {
     }
 
     @MainActor
-    @Test func failedWithdrawalIsBoundedAndRejectsNewOperations() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.setResult(.object(["accepted": .bool(true)]), method: "dictation/host/result")
-        let port = try await fixture.start()
+    @Test func aFailedWithdrawalIsRetried() async throws {
+        let fixture = try DeviceToolSocketFixture()
         let role = BrowserHostRoleFixture()
         role.enabled = true
-        let counter = BrowserExecutionCounter()
-        let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { role.enabled }, execute: { _ in
-            await counter.increment()
-            return BrowserDictationOutput(text: "unexpected", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
+        let gateway = try await browserGateway(fixture, enabled: { role.enabled })
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
+        let declared = await fixture.requests.first { @Sendable in $0.method == "dictation/host/declare" }
+        #expect(declared?.params == .object(["serving": .bool(true)]))
         await fixture.fail("dictation/host/declare", with: .init(code: -32000, data: nil, message: "temporary"))
         role.enabled = false
         await gateway.browserDictationRoleChanged()
-        await host.waitUntilIdle()
-        #expect(await waitUntil { await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.count >= 4 })
-        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-            "operationId": .string("after-disable"), "path": .string("/upload"),
-            "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
-        ]))))
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/result" && $0.params?.objectValue?["outcome"] == .string("failed") } })
-        #expect(await counter.value == 0)
-        try await Task.sleep(for: .seconds(1))
-        #expect(await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.count == 4)
-    }
-
-    @MainActor
-    @Test func enablingWhileSubscriptionsArePendingDeclaresAfterChatConnects() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.holdContentSubscriptionReplies()
-        let port = try await fixture.start()
-        let role = BrowserHostRoleFixture()
-        let binding = BrowserDictationConnection(host: BrowserDictationHost(), enabled: { role.enabled }, execute: { _ in
-            BrowserDictationOutput(text: "unused", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
-        defer { await gateway.retire(); await fixture.stop() }
-        let connecting = Task { try await gateway.connectIfNeeded() }
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "conversation/subscriptions/set" } })
-        role.enabled = true
-        await gateway.browserDictationRoleChanged()
-        #expect(await fixture.recordedRequests.allSatisfy { $0.method != "dictation/host/declare" })
-        try await fixture.releaseContentSubscriptionReply()
-        try await connecting.value
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" && $0.params == .object(["serving": .bool(true)]) } })
+        for _ in 0..<3 {
+            let withdrawal = await fixture.requests.first { @Sendable in $0.method == "dictation/host/declare" }
+            #expect(withdrawal?.params == .object(["serving": .bool(false)]))
+        }
     }
 
     @MainActor
     @Test func withdrawalWaitsForInFlightAdmissionBeforeHostDrain() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         await fixture.setResult(.object(["accepted": .bool(true)]), method: "dictation/host/result")
-        let port = try await fixture.start()
         let role = BrowserHostRoleFixture()
         role.enabled = true
         let finished = BrowserExecutionCounter()
         let executions = BrowserExecutionCounter()
         let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { await role.check() }, execute: { _ in
+        let gateway = try await browserGateway(fixture, host: host, enabled: { await role.check() }) { _ in
             await executions.increment()
             return BrowserDictationOutput(text: "unexpected", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
+        }
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
         #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
         role.blockNextCheck = true
-        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-            "operationId": .string("racing"), "path": .string("/upload"),
-            "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
-        ]))))
+        try await sendRecording("racing", over: fixture)
         await role.gate.waitUntilStarted()
         role.enabled = false
         let withdrawal = Task {
@@ -281,99 +184,56 @@ struct DeviceToolHostTests {
     }
 
     @Test func browserHostRemainsBusyUntilResultAcknowledgement() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         await fixture.holdRequests("dictation/host/result")
-        let port = try await fixture.start()
         let host = BrowserDictationHost()
         let gate = ToolGate()
-        let binding = BrowserDictationConnection(host: host, enabled: { true }, execute: { _ in
+        let gateway = try await browserGateway(fixture, host: host, execute: { _ in
             await gate.startAndWait()
             return BrowserDictationOutput(text: "", model: "batch")
         })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
         #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
-        let deadline = Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000
-        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-            "operationId": .string("one"), "path": .string("/upload"), "deadlineUnixMs": .number(Double(deadline))
-        ]))))
+        try await sendRecording("one", over: fixture)
         await gate.waitUntilStarted()
         #expect(await !gateway.isIdleForRouteHandover)
         await gate.finish()
         #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/result" } })
         #expect(await !gateway.isIdleForRouteHandover)
-        let busy = await host.invoke(BrowserDictationRequest(operationId: "two", path: "/upload", deadlineUnixMs: deadline),
+        let busy = await host.invoke(BrowserDictationRequest(operationId: "two", path: "/upload", deadlineUnixMs: futureDeadline),
             generation: UUID(), execute: { _ in BrowserDictationOutput(text: "unexpected", model: "batch") }, deliver: { _ in })
         #expect(busy?.reason == "busy")
         try await fixture.releaseRequests(result: .object(["accepted": .bool(true)]))
         await host.waitUntilIdle()
     }
 
-    @Test func browserResultRetriesCapacityWithTheSameOperationID() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.failCapacity("dictation/host/result", count: 2, retryable: true)
-        await fixture.setResult(.object(["accepted": .bool(true)]), method: "dictation/host/result")
-        let port = try await fixture.start()
+    @Test(arguments: [(2, true, 3), (0, false, 1)])
+    func browserResultRetriesCapacityWithTheSameOperationIDButNotARejection(capacityFailures: Int, accepted: Bool, sends: Int) async throws {
+        let fixture = try DeviceToolSocketFixture()
+        await fixture.failCapacity("dictation/host/result", count: capacityFailures, retryable: true)
+        await fixture.setResult(.object(["accepted": .bool(accepted)]), method: "dictation/host/result")
         let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { true }, execute: { _ in
-            BrowserDictationOutput(text: "filtered", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
+        let gateway = try await browserGateway(fixture, host: host)
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
-        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-            "operationId": .string("stable"), "path": .string("/upload"),
-            "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
-        ]))))
-        #expect(await waitUntil { await fixture.recordedRequests.filter { $0.method == "dictation/host/result" }.count == 3 })
+        _ = await fixture.requests.first { $0.method == "dictation/host/declare" }
+        try await sendRecording("stable", over: fixture)
+        _ = await fixture.requests.first { $0.method == "dictation/host/result" }
         await host.waitUntilIdle()
         let results = await fixture.recordedRequests.filter { $0.method == "dictation/host/result" }
-        #expect(results.allSatisfy { $0.params?.objectValue?["operationId"] == .string("stable") })
-    }
-
-    @Test func browserResultStopsOnDefiniteRejection() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.setResult(.object(["accepted": .bool(false)]), method: "dictation/host/result")
-        let port = try await fixture.start()
-        let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { true }, execute: { _ in
-            BrowserDictationOutput(text: "filtered", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
-        defer { await gateway.retire(); await fixture.stop() }
-        try await gateway.connectIfNeeded()
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
-        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-            "operationId": .string("expired"), "path": .string("/upload"),
-            "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
-        ]))))
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/result" } })
-        await host.waitUntilIdle()
-        #expect(await fixture.recordedRequests.filter { $0.method == "dictation/host/result" }.count == 1)
+        #expect(results.map { $0.params?.objectValue?["operationId"] } == Array(repeating: .string("stable"), count: sends))
     }
 
     @Test func browserResultRetriesAfterAnAcknowledgementTimeout() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         await fixture.holdRequests("dictation/host/result")
-        let port = try await fixture.start()
         let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { true }, execute: { _ in
-            BrowserDictationOutput(text: "filtered", model: "batch")
-        })
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
+        let gateway = try await browserGateway(fixture, host: host)
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
         #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
-        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-            "operationId": .string("timeout"), "path": .string("/upload"),
-            "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
-        ]))))
+        try await sendRecording("timeout", over: fixture)
         #expect(await waitUntil { await fixture.recordedRequests.filter { $0.method == "dictation/host/result" }.count >= 2 })
         try await fixture.releaseRequests(result: .object(["accepted": .bool(true)]))
         await host.waitUntilIdle()
@@ -383,7 +243,7 @@ struct DeviceToolHostTests {
 
     @Test(arguments: [false, true])
     func contentSubscriptionsPrecedeReadsTrackLatestIntentAndRestoreOnReconnect(selected: Bool) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         let port = try await fixture.start()
         await fixture.holdContentSubscriptionReplies()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
@@ -426,22 +286,6 @@ struct DeviceToolHostTests {
         #expect(empty.params == .object(["threadIds": .array([])]))
         try await fixture.releaseContentSubscriptionReply()
         try assertRecoveredHistory(try await emptyRead.value)
-        await gateway.replaceContentSubscriptions(threadIDs: Set((0..<65).map { "claude_\($0)" }), revision: 4)
-        try assertRecoveredHistory(try await gateway.historyPageData(method: "thread/items/list",
-            params: .object(["threadId": .string("claude_b"), "limit": .number(10)])))
-        guard case .failed(.subscriptionCapacity(let actual, let limit)) = await gateway.contentSubscriptionState else {
-            Issue.record("Overflow must retain an explicit failed subscription state")
-            return
-        }
-        #expect(actual == 65 && limit == 64)
-        #expect(await fixture.recordedRequests.filter { $0.method == "thread/items/list" }.count == 4)
-        #expect(await fixture.recordedRequests.filter { $0.method == "conversation/subscriptions/set" }.count == 4)
-        await gateway.replaceContentSubscriptions(threadIDs: ["claude_c"], revision: 5)
-        let recoveredRead = Task { try await gateway.historyPageData(method: "thread/items/list", params: .object(["threadId": .string("claude_b"), "limit": .number(10)])) }
-        let recovered = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
-        #expect(recovered.params == .object(["threadIds": .array([.string("claude_c")])]))
-        try await fixture.releaseContentSubscriptionReply()
-        try assertRecoveredHistory(try await recoveredRead.value)
     }
 
     private func assertRecoveredHistory(_ data: Data) throws {
@@ -453,31 +297,6 @@ struct DeviceToolHostTests {
         #expect(entry.item == .agentMessage(id: "answer-b", text: "Recovered answer"))
         #expect(entry.isComplete == true)
         #expect(page.nextCursor == nil)
-    }
-
-    @Test func delayedWakeBetweenProbesResetsGraceForADelayedPongAndASilentPeer() {
-        let start = ContinuousClock.now
-        var healthy = GatewayReceiveDeadline(now: start)
-        healthy.recordWake(at: start.advanced(by: .seconds(2)))
-        healthy.recordReceive(at: start.advanced(by: .milliseconds(2100)))
-        healthy.recordWake(at: start.advanced(by: .seconds(3)))
-        healthy.recordWake(at: start.advanced(by: .seconds(33)))
-        healthy.recordWake(at: start.advanced(by: .seconds(34)))
-        #expect(!healthy.hasExpired(at: start.advanced(by: .seconds(34))))
-        var silent = healthy
-        healthy.recordReceive(at: start.advanced(by: .milliseconds(34200)))
-        for second in 35...40 {
-            let now = start.advanced(by: .seconds(second))
-            healthy.recordWake(at: now)
-            silent.recordWake(at: now)
-            #expect(!healthy.hasExpired(at: now))
-            #expect(!silent.hasExpired(at: now))
-        }
-        let expiry = start.advanced(by: .seconds(41))
-        healthy.recordWake(at: expiry)
-        silent.recordWake(at: expiry)
-        #expect(!healthy.hasExpired(at: expiry))
-        #expect(silent.hasExpired(at: expiry))
     }
 
     @Test func largeFrameDeadlineUsesThePayloadFloorAndOnlyACompleteMessageEndsIt() throws {
@@ -501,9 +320,8 @@ struct DeviceToolHostTests {
         }
     }
 
-    @Test(arguments: [DeviceToolSocketFixture.LargeTransfer.completes, .stalls, .stallsWithPongs])
-    fileprivate func largeFrameTransferSurvivesTheNormalGraceAndAStallStillExpires(transfer: DeviceToolSocketFixture.LargeTransfer) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: transfer == .stallsWithPongs)
+    @Test func aSlowLargeFrameSurvivesTheNormalGrace() async throws {
+        let fixture = try DeviceToolSocketFixture(repliesToPings: false)
         let port = try await fixture.start()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
                                                   authToken: "fixture", hostLabel: "Fixture"), routes: nil)
@@ -511,27 +329,17 @@ struct DeviceToolHostTests {
         try await gateway.connectIfNeeded()
         let connection = try #require(await gateway.connectionIdentity)
         let disconnections = await gateway.disconnections
-        let response = Task {
-            try await gateway.call(method: transfer == .completes ? "probe/largeFrameComplete" : "probe/largeFrameStall",
-                params: nil, timeout: .seconds(20))
-        }
-        try await Task.sleep(for: .seconds(5))
+        let response = try await gateway.call(method: "probe/largeFrame", params: nil, timeout: .seconds(20))
+        #expect(response == .object(["padding": .string(String(repeating: "x", count: DeviceToolSocketFixture.largeFramePadding))]))
         #expect(await gateway.isConnected)
-        if transfer == .completes {
-            #expect(try await response.value == .object(["padding": .string(String(repeating: "x", count: 131_072))]))
-            #expect(await gateway.isConnected)
-            #expect(await gateway.connectionIdentity == connection)
-            #expect(await gateway.disconnections == disconnections)
-            #expect(await fixture.acceptedConnections == 1)
-        } else {
-            #expect(await waitUntil(timeout: .seconds(10)) { await !gateway.isConnected })
-            await #expect(throws: (any Error).self) { try await response.value }
-        }
+        #expect(await gateway.connectionIdentity == connection)
+        #expect(await gateway.disconnections == disconnections)
+        #expect(await fixture.acceptedConnections == 1)
     }
 
     @Test(arguments: [true, false])
     func receiveLoopProcessesFramesWhileDeviceToolIsRunning(cancel: Bool) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         let port = try await fixture.start()
         let gate = ToolGate()
         let host = DeviceToolHost(tools: [ControlledTool(gate: gate)])
@@ -558,19 +366,17 @@ struct DeviceToolHostTests {
         }
         await gate.finish()
         let resultRequest = try #require(await fixture.requests.first { $0.method == "device/tool/result" })
-        let resultParams = try #require(resultRequest.params)
-        let result = try JSONDecoder().decode(DeviceToolResult.self, from: JSONEncoder().encode(resultParams))
-        #expect(result.operationId == "first")
-        #expect(result.outcome == (cancel ? .cancelled : .succeeded))
+        let result = try #require(resultRequest.params?.objectValue)
+        #expect(result["operationId"] == .string("first"))
+        #expect(result["outcome"] == .string(cancel ? "cancelled" : "succeeded"))
     }
 
-    @Test(arguments: [DeviceToolSocketFixture.DeclarationReply.rejected(-32601), .rejected(-32600), .rejected(-32000), .ignored])
-    private func declarationErrorsAreNonFatalAndMacRedeclaresEmptyToolsOnReconnect(reply: DeviceToolSocketFixture.DeclarationReply) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: reply)
+    @Test func declarationErrorsAreNonFatalAndMacRedeclaresEmptyToolsOnReconnect() async throws {
+        let fixture = try DeviceToolSocketFixture()
+        await fixture.fail("device/tools/declare", with: .init(code: -32601, data: nil, message: "Unknown method"))
         let port = try await fixture.start()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-                                                  authToken: "fixture", hostLabel: "Fixture"), routes: nil,
-                                    timeouts: .init(request: .seconds(2)))
+                                                  authToken: "fixture", hostLabel: "Fixture"), routes: nil)
         defer { await gateway.retire(); await fixture.stop() }
         for _ in 0..<2 {
             try await gateway.connectIfNeeded()
@@ -583,7 +389,7 @@ struct DeviceToolHostTests {
     }
 
     @Test func unexpectedAuthRefreshIsIgnoredWithoutReplyOrNotification() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         let port = try await fixture.start()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
                                                   authToken: "fixture", hostLabel: "Fixture"), routes: nil)
@@ -663,13 +469,6 @@ struct DeviceToolHostTests {
         #expect(await gate.starts == 0)
     }
 
-    @Test func emptyMacHostDoesNotExecuteTools() async {
-        let host = DeviceToolHost(tools: [])
-        let invoke = invocation("first")
-        #expect(host.declarations.tools.isEmpty)
-        #expect(await host.invoke(invoke, generation: UUID(), context: context(invoke)) { _ in }?.reason == .invalidArguments)
-    }
-
     @Test(arguments: [DeviceToolOutcome.refused, .failed])
     func platformFailuresPreserveTypedOutcome(outcome: DeviceToolOutcome) async {
         let host = DeviceToolHost(tools: [FailingTool(outcome: outcome)])
@@ -683,6 +482,22 @@ struct DeviceToolHostTests {
     }
 
     private var futureDeadline: Int64 { Int64(Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1_000) }
+
+    private func browserGateway(
+        _ fixture: DeviceToolSocketFixture, host: BrowserDictationHost = BrowserDictationHost(),
+        enabled: @escaping @Sendable @MainActor () async -> Bool = { true },
+        execute: @escaping @Sendable (BrowserDictationRequest) async throws -> BrowserDictationOutput = { _ in .init(text: "filtered", model: "batch") }
+    ) async throws -> GatewayClient {
+        let port = try await fixture.start()
+        return GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")), authToken: "fixture", hostLabel: "Fixture"),
+                             routes: nil, browserDictation: .init(host: host, enabled: enabled, execute: execute))
+    }
+
+    private func sendRecording(_ id: String, path: String = "/upload", over fixture: DeviceToolSocketFixture) async throws {
+        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
+            "operationId": .string(id), "path": .string(path), "deadlineUnixMs": .number(Double(futureDeadline))
+        ]))))
+    }
 
     private func invocation(_ id: String) -> DeviceToolInvoke {
         .init(operationId: id, tool: "take_photo", version: 1, arguments: .object([:]), deadlineUnixMs: futureDeadline)
@@ -794,12 +609,7 @@ private struct UnusedUploader: GatewayFileUploading {
 }
 
 actor DeviceToolSocketFixture {
-    enum LargeTransfer: Sendable { case completes, stalls, stallsWithPongs }
-
-    enum DeclarationReply: Sendable {
-        case accepted, rejected(Int64), ignored
-    }
-
+    static let largeFramePadding = 110_000
     static let completedMessage = JSONValue.object(["method": .string("item/completed"),
         "params": .object(["threadId": .string("claude_b"), "turnId": .string("turn-b"),
             "item": .object(["id": .string("answer-b"), "type": .string("agentMessage"), "text": .string("Recovered answer")])])])
@@ -809,8 +619,6 @@ actor DeviceToolSocketFixture {
 
     private let listener: NWListener
     private let queue = DispatchQueue(label: "DeviceToolSocketFixture")
-    private let declarationReply: DeclarationReply
-    private let pongDelay: Duration?
     private let answersPings: Bool
     private var withholdsReady = false
     private var closeBeforeReadyCode: NWProtocolWebSocket.CloseCode?
@@ -831,7 +639,6 @@ actor DeviceToolSocketFixture {
     private var stalledConnections: [NWConnection] = []
     private(set) var replyIDs: [CodexAppServerV2.JSONRPC.RequestId] = []
     private(set) var recordedRequests: [CodexAppServerV2.JSONRPC.Request] = []
-    private var currentHistoryResult = DeviceToolSocketFixture.historyResult
     private var contentSubscriptionRejection: Int64?
     private(set) var acceptedConnections = 0
     private(set) var acknowledgedContentSubscriptions: Set<String>?
@@ -843,10 +650,8 @@ actor DeviceToolSocketFixture {
     private let notificationStream = AsyncStream<CodexAppServerV2.JSONRPC.Notification>.makeStream(bufferingPolicy: .bufferingNewest(16))
     nonisolated var notifications: AsyncStream<CodexAppServerV2.JSONRPC.Notification> { notificationStream.stream }
 
-    init(declarationReply: DeclarationReply, repliesToPings: Bool = true, pongDelay: Duration? = nil) throws {
-        self.declarationReply = declarationReply
-        self.pongDelay = pongDelay
-        answersPings = repliesToPings || pongDelay != nil
+    init(repliesToPings: Bool = true) throws {
+        answersPings = repliesToPings
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let websocket = NWProtocolWebSocket.Options()
@@ -922,21 +727,9 @@ actor DeviceToolSocketFixture {
         pingCount += 1
         pingStream.continuation.yield(pingCount)
         receive(connection)
-        Task { await replyToPing(data, on: connection) }
-    }
-
-    private func replyToPing(_ data: Data, on connection: NWConnection) async {
-        guard answersPings, answers(connection) else { return }
-        if let pongDelay {
-            do { try await Task.sleep(for: pongDelay) } catch { return }
-        }
-        guard answers(connection) else { return }
+        guard answersPings, !stopped, !stalledConnections.contains(where: { $0 === connection }) else { return }
         let context = NWConnection.ContentContext(identifier: "pong", metadata: [NWProtocolWebSocket.Metadata(opcode: .pong)])
         connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
-    }
-
-    private func answers(_ connection: NWConnection) -> Bool {
-        !stopped && !stalledConnections.contains { $0 === connection }
     }
 
     func stallExistingConnections() {
@@ -998,13 +791,12 @@ actor DeviceToolSocketFixture {
                     receive(connection)
                     return
                 }
-                if request.method.hasPrefix("probe/largeFrame") {
-                    try await sendLargeFrame(request, on: connection,
-                        transfer: request.method == "probe/largeFrameComplete" ? .completes : .stalls)
+                if request.method == "probe/largeFrame" {
+                    try await sendLargeFrame(request, on: connection)
                     receive(connection)
                     return
                 }
-                let response: CodexAppServerV2.JSONRPC.Message?
+                let response: CodexAppServerV2.JSONRPC.Message
                 if let failure = capacityFailures[request.method], failure.remaining > 0 {
                     capacityFailures[request.method]?.remaining -= 1
                     response = .error(.init(error: .init(code: -32001, data: .object([
@@ -1020,12 +812,6 @@ actor DeviceToolSocketFixture {
                         message: code == -32600 ? "unknown variant `conversation/subscriptions/set`" : "Subscription rejected"), id: request.id))
                 } else if request.method == "initialize", initializeRejected {
                     response = .error(.init(error: .init(code: -32603, data: nil, message: "Initialize rejected"), id: request.id))
-                } else if request.method == "device/tools/declare" {
-                    switch declarationReply {
-                    case .accepted: response = .response(.init(id: request.id, result: .object([:])))
-                    case .rejected(let code): response = .error(.init(error: .init(code: code, data: nil, message: "Declaration rejected"), id: request.id))
-                    case .ignored: response = nil
-                    }
                 } else {
                     let value: JSONValue
                     switch request.method {
@@ -1033,7 +819,7 @@ actor DeviceToolSocketFixture {
                         value = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(CodexAppServerV2.ThreadReadResponse(thread: .init(
                             id: request.params?.objectValue?["threadId"]?.stringValue ?? "claude_b", preview: "Recovered answer",
                             createdAt: 1, updatedAt: 2, path: nil, cwd: "/tmp", source: .string("cli"), status: .idle))))
-                    case "thread/items/list": value = currentHistoryResult
+                    case "thread/items/list": value = Self.historyResult
                     case "daemon/replayNotifications":
                         value = .object(["generatedAtUnixSeconds": .number(1), "epoch": .string("fixture"),
                             "throughSequence": .number(1), "hasMore": .bool(false), "evictedBefore": .bool(false),
@@ -1047,7 +833,7 @@ actor DeviceToolSocketFixture {
                     }
                     response = .response(.init(id: request.id, result: value))
                 }
-                if let response { try await send(response, on: connection) }
+                try await send(response, on: connection)
             }
             receive(connection)
         } catch {
@@ -1105,10 +891,6 @@ actor DeviceToolSocketFixture {
         }
     }
 
-    func setHistoryResult(_ value: JSONValue) {
-        currentHistoryResult = value
-    }
-
     func rejectContentSubscriptions(code: Int64) {
         contentSubscriptionRejection = code
     }
@@ -1141,16 +923,14 @@ actor DeviceToolSocketFixture {
         }
     }
 
-    private func sendLargeFrame(_ request: CodexAppServerV2.JSONRPC.Request, on connection: NWConnection,
-                                transfer: LargeTransfer) async throws {
+    private func sendLargeFrame(_ request: CodexAppServerV2.JSONRPC.Request, on connection: NWConnection) async throws {
         let response = CodexAppServerV2.JSONRPC.Message.response(.init(id: request.id,
-            result: .object(["padding": .string(String(repeating: "x", count: transfer == .completes ? 131_072 : 65_536))])))
+            result: .object(["padding": .string(String(repeating: "x", count: Self.largeFramePadding))])))
         let data = try JSONEncoder().encode(response)
         try await send(.notification(.init(method: "connection/largeFrame",
             params: .object(["bytes": .number(Double(data.count))]))), on: connection)
         let context = NWConnection.ContentContext(identifier: "dripped", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
-        let offsets = transfer == .completes ? Array(stride(from: 0, to: data.count, by: 8192)) : [0]
-        for offset in offsets {
+        for offset in stride(from: 0, to: data.count, by: 8192) {
             let end = min(offset + 8192, data.count)
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 connection.send(content: data.subdata(in: offset..<end), contentContext: context, isComplete: end == data.count,
@@ -1159,7 +939,7 @@ actor DeviceToolSocketFixture {
                         else { continuation.resume() }
                     })
             }
-            if transfer == .completes { try await Task.sleep(for: .milliseconds(500)) }
+            try await Task.sleep(for: .milliseconds(500))
         }
     }
 

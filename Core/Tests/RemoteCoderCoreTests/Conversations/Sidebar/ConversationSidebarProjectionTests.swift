@@ -17,9 +17,12 @@ struct ConversationSidebarProjectionTests {
         [{"id":"77777777-2222-3333-4444-555555555555","text":"Readable sidebar title\\nMore pasted text"}]
         </remotecoder_pasted_text_v1>
         """
-        let rows = sidebarRows(hosts: [host(mini, name: "Mini", threads: [try thread("t", updatedAt: 1, preview: prompt)])])
+        let rows = sidebarRows(hosts: [host(mini, name: "Mini", threads: [
+            try thread("t", updatedAt: 1, preview: prompt), try thread("blank", updatedAt: 0, preview: ""),
+        ])])
         #expect(rows.first?.title == "Readable sidebar title")
         #expect(rows.first?.preview == "Readable sidebar title")
+        #expect(rows.last?.title == "(untitled)")
     }
 
     @Test func confirmedAgentsAreHiddenOnlyOnTheirOwningHost() throws {
@@ -34,7 +37,8 @@ struct ConversationSidebarProjectionTests {
     @Test func sameThreadIDOnTwoHostsStaysTwoIndependentRows() throws {
         let shared = try thread("0199", updatedAt: 500, preview: "Shared id")
         let rows = sidebarRows(hosts: [
-            host(mini, name: "Mac Mini", threads: [shared], marks: marks(pins: ["0199": "Mini pin"]), activeThreadID: "0199"),
+            host(mini, name: "Mac Mini", threads: [shared], marks: marks(pins: ["0199": "Mini pin"]),
+                 activityByThreadID: ["0199": .working], activeThreadID: "0199", loadingThreadID: "0199"),
             host(book, name: "MacBook", threads: [shared], activeThreadID: "0199"),
         ])
 
@@ -53,6 +57,8 @@ struct ConversationSidebarProjectionTests {
         #expect(bookRow.title == "Shared id")
         #expect(miniRow.isSelected)
         #expect(bookRow.isSelected == false)
+        #expect(miniRow.activity == .working && miniRow.isLoading)
+        #expect(bookRow.activity == nil && !bookRow.isLoading)
         #expect(miniRow.id != bookRow.id)
     }
 
@@ -147,37 +153,6 @@ struct ConversationSidebarProjectionTests {
         #expect(states.map(\.rowCount) == [1, 1])
     }
 
-    @Test func aRestartingHostReportsUpdatingInsteadOfItsConnectionError() throws {
-        let hosts = [
-            host(mini, name: "Mac Mini", threads: [try thread("mini-a", updatedAt: 10)],
-                 presentation: presentation(.restarting, name: "Mac Mini", historyFailure: .failed)),
-            host(book, name: "MacBook", threads: [try thread("book-a", updatedAt: 5)], presentation: presentation(.restarting, name: "MacBook")),
-        ]
-
-        let states = ConversationSidebarProjection.hostStates(hosts: hosts)
-        #expect(states.map(\.status) == [.updating("Updating Mac Mini…"), .updating("Updating MacBook…")])
-        #expect(sidebarRows(hosts: hosts).count == 2)
-    }
-
-    @Test func rowStateComesFromTheOwningHostOnly() throws {
-        let rows = sidebarRows(hosts: [
-            host(mini, name: "Mac Mini", threads: [try thread("busy", updatedAt: 9, preview: "")],
-                 remoteHomePath: "/Users/developer", activityByThreadID: ["busy": .working],
-                 activeThreadID: "busy", loadingThreadID: "busy"),
-            host(book, name: "MacBook", threads: [try thread("busy", updatedAt: 8)]),
-        ], selectedHostID: book)
-
-        let miniRow = try #require(rows.first { $0.address.hostID == mini })
-        let bookRow = try #require(rows.first { $0.address.hostID == book })
-        #expect(miniRow.activity == .working)
-        #expect(miniRow.isLoading)
-        #expect(miniRow.title == "(untitled)")
-        #expect(bookRow.activity == nil)
-        #expect(bookRow.isLoading == false)
-        // The hidden host's open conversation is not the current one.
-        #expect(miniRow.isSelected == false)
-    }
-
     @Test func priorityPutsQuestionsThenRunningThenUnreadAboveRecentWork() throws {
         let hosts = [host(mini, name: "Mini", threads: [
             try thread("recent", updatedAt: 900), try thread("unread", updatedAt: 500),
@@ -196,51 +171,21 @@ struct ConversationSidebarProjectionTests {
         for id in ["question", "waiting", "working", "unread", "done"] {
             suggested.threads[id] = ThreadMarks(doneThrough: 900_006)
         }
+        suggested.threads["settled"] = ThreadMarks(settlement: .settled(through: 900_005), doneThrough: 900_006)
         let hosts = [host(mini, name: "Mini", threads: [
             try thread("question", updatedAt: 900_001), try thread("waiting", updatedAt: 900_002),
             try thread("working", updatedAt: 900_003), try thread("unread", updatedAt: 900_006),
             try thread("recent", updatedAt: 800_000), try thread("done", updatedAt: 900_004),
+            try thread("settled", updatedAt: 900_005),
         ], marks: suggested, activityByThreadID: ["waiting": .waiting, "working": .working],
            questions: ["question": [asked]])]
 
-        #expect(outline(hosts) == ["waiting", "question", "working", "unread", "done", "recent"])
-        #expect(sidebarRows(hosts: hosts).filter(\.isProbablyDone).map(\.address.threadID) == ["unread", "done"])
-    }
-
-    @Test func doneBadgeUpdatesInPlaceAndClearsOnNewActivity() throws {
-        let threads = [try thread("a", updatedAt: 900_000), try thread("b", updatedAt: 800_000)]
-        let opened = [host(mini, name: "Mini", threads: threads, marks: marks(schemaVersion: 3))]
-        let layout = ConversationSidebarProjection.layout(hosts: opened, at: openedAt)
-        var suggested = opened[0].marks
-        suggested.threads["a"] = ThreadMarks(doneThrough: 900_000)
-        let updated = [host(mini, name: "Mini", threads: threads, marks: suggested)]
-        let admitted = ConversationSidebarProjection.admittingLayout(hosts: updated, layout: layout)
-
-        #expect(outline(updated, layout: admitted) == ["a", "b"])
-        #expect(sidebarRows(hosts: updated, layout: admitted).first?.isProbablyDone == true)
-        let reopened = ConversationSidebarProjection.layout(hosts: updated, at: openedAt)
-        #expect(outline(updated, layout: reopened) == ["a", "b"])
-        let newer = [host(mini, name: "Mini", threads: [try thread("a", updatedAt: 900_001), threads[1]], marks: suggested)]
-        #expect(sidebarRows(hosts: newer, layout: reopened).first?.isProbablyDone == false)
-    }
-
-    @Test func doneBadgeStaysOffPinnedPurposeAndSettledRows() throws {
-        var suggested = marks(schemaVersion: 3, pins: ["pinned": "Keep"], purposes: ["automation": .automation],
-                              settlements: ["settled": .settled(through: 900_000)])
-        for id in ["pinned", "automation", "settled", "old", "done"] {
-            suggested.threads[id, default: ThreadMarks()].doneThrough = 900_000
-        }
-        let hosts = [host(mini, name: "Mini", threads: [
-            try thread("pinned", updatedAt: 900_000), try thread("automation", updatedAt: 900_000),
-            try thread("settled", updatedAt: 900_000), try thread("old", updatedAt: 100),
-            try thread("done", updatedAt: 900_000),
-        ], marks: suggested)]
+        #expect(outline(hosts) == ["waiting", "question", "working", "unread", "done", "recent", "[settled]"])
         var expanded = ConversationDrawerArrangement()
         expanded.isSettledFolded = false
         let rows = sidebarRows(hosts: hosts, arrangement: expanded)
-        #expect(rows.count == 5)
-        #expect(rows.filter(\.isProbablyDone).map(\.address.threadID) == ["done"])
-        #expect(rows.filter(\.isSettled).map(\.address.threadID) == ["settled", "old"])
+        #expect(rows.last?.isSettled == true)
+        #expect(rows.filter(\.isProbablyDone).map(\.address.threadID) == ["unread", "done"])
     }
 
     @Test func capturedRanksHoldUntilTheDrawerReopens() throws {
@@ -645,39 +590,27 @@ struct ConversationSidebarProjectionTests {
             fold: .folded, rowCount: 7, unreadCount: 1, liveActivity: .working)))])
     }
 
-    @Test func foldedPinnedChatsKeepASummary() throws {
-        let threads = [try thread("a", updatedAt: 100), try thread("b", updatedAt: 200), try thread("c", updatedAt: 300)]
-        let hosts = [host(mini, name: "Mini", threads: threads, marks: marks(pins: ["a": "Alpha", "b": "Beta"], readBaseline: 150),
-                          activityByThreadID: ["a": .working])]
-        var folded = ConversationDrawerArrangement()
-        folded.isPinnedFolded = true
-
-        #expect(items(hosts, arrangement: folded).first == .pinnedHeader(ConversationSectionSummary(
-            fold: .folded, rowCount: 2, unreadCount: 1, liveActivity: .working)))
-        #expect(outline(hosts, arrangement: folded) == ["[pinned]", "[chats]", "c"])
-    }
-
     @Test func foldedSummariesShowNeedsInputBeforeWorking() throws {
         let threads = [try thread("working", updatedAt: 100), try thread("asking", updatedAt: 200),
                        try thread("waiting", updatedAt: 300)]
-        func pinnedHeader(_ activity: [String: CodexGatewayDaemon.ActivityState],
-                          questions: [String: [Int64]] = [:]) -> ConversationSidebarItem? {
+        func foldedItems(_ activity: [String: CodexGatewayDaemon.ActivityState],
+                          questions: [String: [Int64]] = [:]) -> [ConversationSidebarItem] {
             let hosts = [host(mini, name: "Mini", threads: threads,
                               marks: marks(pins: ["working": "A", "asking": "B", "waiting": "C"]),
                               activityByThreadID: activity, questions: questions)]
             var folded = ConversationDrawerArrangement()
             folded.isPinnedFolded = true
-            return items(hosts, arrangement: folded).first
+            return items(hosts, arrangement: folded)
         }
-        func folded(_ liveActivity: CodexGatewayDaemon.ActivityState?) -> ConversationSidebarItem {
-            .pinnedHeader(ConversationSectionSummary(fold: .folded, rowCount: 3, unreadCount: 0, liveActivity: liveActivity))
+        func folded(_ liveActivity: CodexGatewayDaemon.ActivityState?) -> [ConversationSidebarItem] {
+            [.pinnedHeader(ConversationSectionSummary(fold: .folded, rowCount: 3, unreadCount: 0, liveActivity: liveActivity))]
         }
 
-        #expect(pinnedHeader(["working": .working, "waiting": .waiting]) == folded(.waiting))
-        #expect(pinnedHeader(["working": .working], questions: ["asking": [asked]]) == folded(.waiting))
-        #expect(pinnedHeader(["working": .working]) == folded(.working))
-        #expect(pinnedHeader(["working": .unknown]) == folded(.unknown))
-        #expect(pinnedHeader(["working": .idle]) == folded(nil))
+        #expect(foldedItems(["working": .working, "waiting": .waiting]) == folded(.waiting))
+        #expect(foldedItems(["working": .working], questions: ["asking": [asked]]) == folded(.waiting))
+        #expect(foldedItems(["working": .working]) == folded(.working))
+        #expect(foldedItems(["working": .unknown]) == folded(.unknown))
+        #expect(foldedItems(["working": .idle]) == folded(nil))
     }
 
     @Test func aHeldSnapshotKeepsTheDisplayedOrderAndFoldsWithFreshContent() throws {
@@ -699,12 +632,6 @@ struct ConversationSidebarProjectionTests {
             fold: .expanded, rowCount: 2, unreadCount: 1, liveActivity: nil)))
         let unread = held.items.compactMap { item in if case let .row(row) = item, row.isUnread { row.address.threadID } else { nil } }
         #expect(unread == ["c"])
-    }
-
-    @Test func pinnedRowsStayAboveProjects() throws {
-        let hosts = [host(mini, name: "Mini", threads: [try thread("a", updatedAt: 100), try thread("b", updatedAt: 200)],
-                          marks: marks(pins: ["a": "Keep"]), remoteHomePath: "/Users/developer")]
-        #expect(outline(hosts, arrangement: ConversationDrawerArrangement(mode: .projects)) == ["[pinned]", "a", "{~/repo}", "b"])
     }
 
     @Test func aFirstTurnUsesCreationTimeRegardlessOfToolActivity() throws {
@@ -741,23 +668,21 @@ struct ConversationSidebarProjectionTests {
 
     private func items(
         _ hosts: [ConversationSidebarHostInput],
-        selectedHostID: UUID? = nil,
         layout: ConversationDrawerLayout? = nil,
         arrangement: ConversationDrawerArrangement = .init(),
         condensedPaths: CondensedPathCache = CondensedPathCache()
     ) -> [ConversationSidebarItem] {
-        ConversationSidebarProjection.items(hosts: hosts, selectedHostID: selectedHostID ?? mini, layout: layout ?? live,
+        ConversationSidebarProjection.items(hosts: hosts, selectedHostID: mini, layout: layout ?? live,
                                             arrangement: arrangement, condensedPaths: condensedPaths)
     }
 
     private func sidebarRows(
         hosts: [ConversationSidebarHostInput],
-        selectedHostID: UUID? = nil,
         layout: ConversationDrawerLayout? = nil,
         arrangement: ConversationDrawerArrangement = .init(),
         condensedPaths: CondensedPathCache = CondensedPathCache()
     ) -> [ConversationSidebarRow] {
-        items(hosts, selectedHostID: selectedHostID, layout: layout, arrangement: arrangement, condensedPaths: condensedPaths)
+        items(hosts, layout: layout, arrangement: arrangement, condensedPaths: condensedPaths)
             .compactMap { item in if case let .row(row) = item { row } else { nil } }
     }
 

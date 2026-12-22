@@ -10,9 +10,8 @@ struct ConversationListProjectTests {
     func heldProjectReadCannotReplaceMoreRecentCacheState(_ change: AdmissionChange) async throws {
         let temporary = TemporaryHostStorage()
         let gateway = ProjectReadGateway()
-        let suiteName = "RemoteCoderCoreTests.Projects.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { await gateway.release(); temporary.cleanUp(); defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
+        defer { await gateway.release(); temporary.cleanUp() }
         let target = ExecutionTarget(hostID: UUID())
         let directory = temporary.storage.directory(for: .target(hostID: target.hostID))
         let store = ConversationHeaderStore.scoped(to: target, storage: temporary.storage)

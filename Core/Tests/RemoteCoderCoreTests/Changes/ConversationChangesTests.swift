@@ -38,15 +38,11 @@ struct ConversationChangesTests {
             return
         }
         #expect(!complete)
-    }
-
-    @Test func noRecentEditsKeepsItsCoverage() throws {
-        let read = try JSONDecoder().decode(TurnChangesRead.self, from: Data(#"{"status":"noRecentEdits","complete":false}"#.utf8))
-        guard case .noRecentEdits(let complete) = read else {
-            Issue.record("Expected no recent edits")
+        let quiet = try JSONDecoder().decode(TurnChangesRead.self, from: Data(#"{"status":"noRecentEdits","complete":false}"#.utf8))
+        guard case .noRecentEdits(complete: false) = quiet else {
+            Issue.record("Expected no recent edits with partial coverage")
             return
         }
-        #expect(!complete)
     }
 
     @Test func summaryKeepsCountsEvidenceFailuresAndPrimaryComparison() throws {

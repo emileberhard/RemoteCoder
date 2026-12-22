@@ -35,14 +35,6 @@ struct ComposerPasteTests {
         #expect(promoted.hasAttachments)
     }
 
-    @Test func indentationAndDictationSpacesRemainExact() {
-        for raw in ["    return x\n", " dictation with spaces ", "\tfirst\r\n\tsecond\n"] {
-            #expect(ComposerPastedText(raw) == .inline(raw))
-        }
-        let raw = "\n    " + String(repeating: "indented code\n    ", count: 100) + "\n"
-        #expect(ComposerPastedText(raw) == .attachment(raw))
-    }
-
     @Test func imagesKeepShortTextInline() {
         let paste = ComposerPaste(fileURLs: [], images: [7, 8], string: "Look at these")
 

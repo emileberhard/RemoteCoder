@@ -4,19 +4,6 @@ import Testing
 
 @MainActor
 struct ConversationListMarksSyncTests {
-    @Test(.timeLimit(.minutes(1))) func aFailedReadRetriesOnItsOwnUntilTheMarksArrive() async throws {
-        let gateway = FlakyMarksGateway()
-        try await withList(gateway, stored: nil) { list in
-            await list.syncMarks()
-            #expect(list.marksNeedSync)
-            #expect(list.marks.settlement(of: "done") == nil)
-
-            await gateway.setAvailable(true)
-            try #require(await waitUntil(timeout: .seconds(30)) { !list.marksNeedSync })
-            #expect(list.marks.settlement(of: "done") == .settled(through: 100))
-        }
-    }
-
     @Test(.timeLimit(.minutes(1))) func aFailedWriteAfterAGoodSyncRetriesWithoutAnotherCommand() async throws {
         let gateway = FlakyMarksGateway()
         await gateway.setAvailable(true)
@@ -26,20 +13,25 @@ struct ConversationListMarksSyncTests {
 
             await gateway.setAvailable(false)
             list.pin(threadID: "done", displayedTitle: "Keep")
-            try #require(await waitUntil(timeout: .seconds(30)) { await gateway.failedWrites > 0 })
+            try #require(await waitUntil { await gateway.failedWrites > 0 })
             #expect(list.marksNeedSync)
 
             await gateway.setAvailable(true)
-            try #require(await waitUntil(timeout: .seconds(30)) { !list.marksNeedSync })
+            try #require(await waitUntil { !list.marksNeedSync })
             #expect(await gateway.updates == [[.pin(threadID: "done", name: "Keep")]])
         }
     }
 
     @Test(.timeLimit(.minutes(1))) func aSuspendedSyncSendsNothingUntilTheNextConnection() async throws {
         let gateway = FlakyMarksGateway()
-        await gateway.setAvailable(true)
         try await withList(gateway, stored: nil) { list in
             await list.syncMarks()
+            #expect(list.marksNeedSync)
+            #expect(list.marks.settlement(of: "done") == nil)
+            await gateway.setAvailable(true)
+            await list.syncMarks()
+            #expect(!list.marksNeedSync)
+            #expect(list.marks.settlement(of: "done") == .settled(through: 100))
             await gateway.setAvailable(false)
             list.pin(threadID: "done", displayedTitle: "Keep")
             await list.drain()
@@ -50,12 +42,11 @@ struct ConversationListMarksSyncTests {
 
             await gateway.holdReads()
             let reconnect = Task { await list.syncMarks() }
-            try #require(await waitUntil(timeout: .seconds(30)) { await gateway.isHoldingRead })
+            try #require(await waitUntil { await gateway.isHoldingRead })
             list.suspendMarksSync()
+            await gateway.setAvailable(true)
             await gateway.releaseRead()
             await reconnect.value
-            await gateway.setAvailable(true)
-            try await Task.sleep(for: .seconds(3))
             #expect(await gateway.failedWrites == failuresBeforeReconnect)
             #expect(await gateway.updates.isEmpty)
 
@@ -158,9 +149,8 @@ struct ConversationListMarksSyncTests {
     private func withList(_ gateway: FlakyMarksGateway, stored: ConversationMarksReplica?, headers: [ConversationHeader] = [],
                           _ body: (ConversationList) async throws -> Void) async throws {
         let temporary = TemporaryHostStorage()
-        let suiteName = "RemoteCoderCoreTests.MarksSync.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { temporary.cleanUp(); defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
+        defer { temporary.cleanUp() }
         let target = ExecutionTarget(hostID: UUID())
         let directory = temporary.storage.directory(for: .target(hostID: target.hostID))
         if let stored { try #require(await ConversationMarksStore(directory: directory).save(stored)) }

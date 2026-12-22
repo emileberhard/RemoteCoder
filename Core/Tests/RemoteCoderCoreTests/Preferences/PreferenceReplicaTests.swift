@@ -36,9 +36,7 @@ struct PreferenceReplicaTests {
     }
 
     @Test func userDefaultsValuesRoundTripThroughJSON() throws {
-        let suite = "PreferenceReplicaTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         defaults.set(true, forKey: "flag")
         defaults.set(["group": "Work"], forKey: "names")
 

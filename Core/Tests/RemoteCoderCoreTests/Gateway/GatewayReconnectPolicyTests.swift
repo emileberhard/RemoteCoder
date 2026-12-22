@@ -12,12 +12,9 @@ struct GatewayReconnectPolicyTests {
         #expect(policy.notBefore == start + .seconds(60))
         #expect(!policy.permits(at: start + .seconds(59)))
         #expect(policy.permits(at: start + .seconds(60)))
-    }
 
-    @Test func jitterSpreadsEachDelayAcrossTheUpperHalfOfItsCeiling() {
-        var policy = GatewayReconnectPolicy(jitter: { 0.5 })
-        let delays = (0..<2).map { _ in policy.failed(at: start, restartingSince: nil) }
-        #expect(delays == [.milliseconds(500), .seconds(1)])
+        var jittered = GatewayReconnectPolicy(jitter: { 0.5 })
+        #expect((0..<2).map { _ in jittered.failed(at: start, restartingSince: nil) } == [.milliseconds(500), .seconds(1)])
     }
 
     @Test func aPlannedRestartRetriesFastForItsPhaseThenContinuesTheLadder() {

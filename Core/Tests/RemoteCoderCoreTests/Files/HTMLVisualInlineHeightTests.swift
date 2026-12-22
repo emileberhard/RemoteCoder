@@ -2,11 +2,6 @@ import Testing
 @testable import RemoteCoderCore
 
 struct HTMLVisualInlineHeightTests {
-    @Test func includesExactlyThreeTranscriptHeights() {
-        #expect(HTMLVisualInlineHeight.fits(1800, transcriptHeight: 600))
-        #expect(!HTMLVisualInlineHeight.fits(1801, transcriptHeight: 600))
-    }
-
     @Test func keyboardShrinkKeepsTheLargestHeightUntilTheWidthChanges() {
         var height = HTMLVisualTranscriptHeight()
         height.observe(height: 0, width: 390)

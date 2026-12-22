@@ -37,15 +37,14 @@ struct ConversationSettingsSelectionTests {
         selection.chooseForConversation(model: Self.codex, reasoning: .automatic, fastMode: .selection(.standard))
         #expect(selection.revision == 2)
         #expect(selection.isReady)
-    }
-
-    @Test func adoptingAndRestoringNeverBumpTheRevision() {
-        var selection = fresh()
         selection.adopt(model: Self.otherCodex, reasoning: .effort(.low), fastMode: .selection(.standard))
         selection.adoptModel(Self.codex)
         selection.restore(model: Self.otherCodex, reasoning: .automatic, fastMode: .selection(nil))
-        #expect(selection.revision == 0)
+        #expect(selection.revision == 2)
         #expect(selection.model == Self.otherCodex)
+        selection.remember(.effort(.high), for: Self.codex)
+        #expect(selection.rememberedReasoning(for: Self.codex) == .effort(.high))
+        #expect(selection.rememberedReasoning(for: Self.otherCodex) == nil)
     }
 
     @Test func observingBumpsTheRevisionOnlyWhenTheChoiceChanged() {
@@ -94,9 +93,7 @@ struct ConversationSettingsSelectionTests {
     }
 
     @Test func anOlderClientsSpeedChoiceOverridesTheUltrafastDefault() throws {
-        let suite = "remotecoder-test-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         NewChatDefaults.recordSpeed(.ultrafast, defaults: defaults)
         #expect(NewChatDefaults.speed(defaults: defaults) == .ultrafast)
         defaults.set(false, forKey: "codex.fastModeEnabled")
@@ -135,13 +132,6 @@ struct ConversationSettingsSelectionTests {
         #expect(selection.serviceTierOverride == .clear)
     }
 
-    @Test func reasoningIsRememberedPerModel() {
-        var selection = fresh()
-        selection.remember(.effort(.high), for: Self.codex)
-        #expect(selection.rememberedReasoning(for: Self.codex) == .effort(.high))
-        #expect(selection.rememberedReasoning(for: Self.otherCodex) == nil)
-    }
-
     @Test func aLoadedThreadRestoresWhatTheServerReports() throws {
         var selection = fresh()
         let thread = try ThreadFixture.basic("thread-1", updatedAt: 1000, fields: ["model": "gpt-b", "reasoningEffort": "high"])
@@ -167,7 +157,7 @@ struct ConversationSettingsSelectionTests {
         var selection = fresh()
         let thread = try ThreadFixture.basic("claude_1", updatedAt: 1000, fields: ["model": "opus", "reasoningEffort": "low"])
         let saved = ConversationMetadata(sessionID: "claude_1", modelID: "sonnet", reasoningSelectionID: "effort-high",
-                                         fastModeEnabled: false, source: .selection, updatedAt: Date(timeIntervalSince1970: 2000))
+                                         fastModeEnabled: false, source: .selection, updatedAt: Date(timeIntervalSince1970: 1000.75))
         #expect(selection.restore(from: thread, saved: saved, resolveOption: resolve) == .savedSelection)
         #expect(selection.model == (try claude(ClaudeModelCatalog.sonnetModelID)))
         #expect(selection.reasoning == .effort(.high))

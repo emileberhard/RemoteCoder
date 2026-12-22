@@ -31,12 +31,13 @@ struct CodexModelCatalogTests {
 
     @Test func unknownInputModalitiesDoNotRejectTheModelList() throws {
         let wire = [
-            Fixtures.wireModel("gpt-video", name: "Video", efforts: ["low"], inputModalities: ["text", "video"]),
+            Fixtures.wireModel("gpt-video", name: "Video", efforts: ["low", "future"], inputModalities: ["text", "video"]),
             Fixtures.wireModel("gpt-hologram", name: "Hologram", efforts: ["low"], inputModalities: ["hologram", "image", "text"]),
         ]
         let catalog = CodexModelCatalog(models: try Fixtures.models(wire), fetchedAt: .now)
         #expect(catalog.entries.map(\.id) == ["gpt-video", "gpt-hologram"])
         #expect(catalog.entry(for: "gpt-video")?.option.acceptsImages == false)
+        #expect(catalog.entry(for: "gpt-video")?.option.reasoningEfforts == [.low])
         #expect(catalog.entry(for: "gpt-hologram")?.option.acceptsImages == true)
     }
 
@@ -96,21 +97,6 @@ struct CodexModelCatalogTests {
         ), fetchedAt: .now)
         #expect(resolve(nil, codex: withPreviousSol) == Fixtures.solID)
         #expect(resolve(previousSolID, codex: withPreviousSol) == previousSolID)
-    }
-
-    @Test func cachedConstructionDefersDiskLoading() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "codex-models-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let snapshot: [String: Any] = ["models": Fixtures.wireModels(), "fetchedAt": 0]
-        try JSONSerialization.data(withJSONObject: snapshot).write(to: directory.appending(path: "codex-models.json"))
-        let service = CodexModelCatalogService(directory: directory) { _ in throw URLError(.notConnectedToInternet) }
-
-        #expect(service.catalog == nil, "Construction must leave an unread disk catalog unknown")
-        await service.refresh()
-        #expect(service.catalog?.entries.map(\.id) == [Fixtures.astraID, Fixtures.solID, Fixtures.lunaID, Fixtures.sparkID, Fixtures.reserveID])
-        #expect(!service.hasFetched)
-        #expect(service.refreshError != nil)
     }
 
     @Test func refreshFollowsCursorsPersistsAndReloadsTheList() async throws {

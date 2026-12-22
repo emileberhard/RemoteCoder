@@ -3,7 +3,7 @@ import Testing
 @testable import RemoteCoderCore
 
 struct DirectoryListingTests {
-    @Test func responseInitFiltersHiddenEntriesAndNonDirectoriesThenSortsByName() {
+    @Test func childItemsAreTheVisibleDirectoriesSortedByNameWithAbsolutePaths() {
         let response = CodexAppServerV2.FsReadDirectoryResponse(entries: [
             .init(fileName: "zebra", isDirectory: true),
             .init(fileName: ".git", isDirectory: true),
@@ -12,12 +12,6 @@ struct DirectoryListingTests {
         ])
 
         let listing = DirectoryListing(path: "/home/project", response: response)
-
-        #expect(listing.childNames == ["apple", "zebra"])
-    }
-
-    @Test func childItemsAreAbsolutePathsUnderTheListedDirectory() {
-        let listing = DirectoryListing(path: "/home/project", childNames: ["apple", "zebra"])
 
         #expect(listing.childItems.map(\.path) == ["/home/project/apple", "/home/project/zebra"])
     }

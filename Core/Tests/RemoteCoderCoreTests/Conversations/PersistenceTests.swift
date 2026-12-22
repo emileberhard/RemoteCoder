@@ -24,25 +24,6 @@ struct PersistenceTests {
         #expect(await cold.snapshot().messages.first?.text == "Durable before dispatch")
     }
 
-    @Test func checkpointFailureDoesNotMarkContentClean() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.submit(ChatMessage(role: .user, text: "Only on this device"))
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-        await #expect(throws: (any Error).self) { try await store.save(state.checkpoint, conversationID: state.conversationID) }
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-        try await store.save(state.checkpoint, conversationID: state.conversationID)
-        let saved = try #require(try await store.load(state.conversationID))
-        #expect(saved.durableRevision == state.persistenceRevision)
-        #expect(saved.containsLocalRecords)
-    }
-
     @Test func emptyInitialCheckpointAndConcurrentRevisionsRemainValid() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

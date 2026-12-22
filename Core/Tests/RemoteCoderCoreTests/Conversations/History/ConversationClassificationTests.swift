@@ -54,12 +54,20 @@ struct ConversationClassificationTests {
         let retained = ConversationHeader(try JSONDecoder().decode(CodexAppServerV2.Thread.self,
             from: JSONSerialization.data(withJSONObject: fields)))
         let gateway = ClassificationGateway()
-        await gateway.setHeaders([.historyFixture(id: retained.id)])
+        await gateway.setHeaders([.historyFixture(id: retained.id), .historyFixture(id: "root"), .historyFixture(id: "child")])
+        var root = ConversationHeader.historyFixture(id: "root")
+        root.agentClassification = .root
+        var child = ConversationHeader.historyFixture(id: "child")
+        child.agentRelation = .init(parentThreadId: "parent", parentAccountId: nil, agentId: "launcher:child")
+        let known = try JSONDecoder().decode([ConversationHeader].self, from: JSONEncoder().encode([retained, root, child]))
         let service = GatewayHistoryService(gateway: gateway)
-        let fresh = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [retained], read: .full)
-        #expect(fresh.threads.first?.isNativeAgent == true)
-        #expect(fresh.threads.first?.nativeParentThreadID == retained.nativeParentThreadID)
-        #expect(fresh.threads.first?.spawnedAsSubAgent == retained.spawnedAsSubAgent)
+        let fresh = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: known, read: .full)
+        let native = fresh.threads.first { $0.id == retained.id }
+        #expect(native?.isNativeAgent == true)
+        #expect(native?.nativeParentThreadID == retained.nativeParentThreadID)
+        #expect(native?.spawnedAsSubAgent == retained.spawnedAsSubAgent)
+        #expect(fresh.threads.first { $0.id == "root" }?.agentClassification == .root)
+        #expect(fresh.threads.first { $0.id == "child" }?.agentClassification == child.agentClassification)
         #expect(await gateway.classified.isEmpty)
     }
 
@@ -97,37 +105,6 @@ struct ConversationClassificationTests {
         let done = try await service.fetchOlderPage(provider: .codex, position: positions.codex, knownHeaders: retained)
         #expect(done.threads.isEmpty)
         #expect(await gateway.listRequests.count == 10)
-    }
-
-    @Test func persistedDefinitiveHeadersSurviveCacheEvictionAndOnlyUnknownRowsRotate() async throws {
-        let gateway = ClassificationGateway()
-        await gateway.setChild("child")
-        await gateway.setUnknown("pending")
-        let service = GatewayHistoryService(gateway: gateway)
-        let initial = await service.classifyAgents([.historyFixture(id: "root"), .historyFixture(id: "child"), .historyFixture(id: "pending")])
-        #expect(initial.threads.map(\.agentClassification) == [.root, .child(.init(parentThreadId: "parent",
-            parentAccountId: nil, agentId: "launcher:child")), .unresolved])
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let store = ConversationHeaderStore(hostID: nil, storage: temporary.storage)
-        await store.save(snapshot: .init(threads: initial.threads, lastSuccessfulRefreshAt: nil, revision: 1))
-        let restored = await ConversationHeaderStore(hostID: nil, storage: temporary.storage).load().threads
-        _ = await service.classifyAgents((0..<4_200).map { .historyFixture(id: "churn-\($0)") })
-        let before = await gateway.classified.count
-        let retried = await service.classifyRetainedAgents(restored)
-        #expect(await gateway.classified.count == before + 1)
-        #expect(await gateway.classified.last == ["pending"])
-        #expect(retried.threads.map(\.agentClassification) == [.unresolved])
-        let merged = ConversationHeaderStore.merging(current: restored, fetched: [.historyFixture(id: "root", updatedAt: 10)])
-        #expect(merged.first { $0.id == "root" }?.agentClassification == .root)
-        #expect(await service.classifyRetainedAgents(merged.filter { $0.id != "pending" }).threads.isEmpty)
-        #expect(await gateway.classified.count == before + 1)
-        #expect(!retried.warnings.isEmpty)
-        await gateway.setHeaders([.historyFixture(id: "root"), .historyFixture(id: "child")])
-        let fresh = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: restored, read: .full)
-        #expect(fresh.threads.first { $0.id == "root" }?.agentClassification == .root)
-        #expect(fresh.threads.first { $0.id == "child" }?.agentParentThreadID == "parent")
-        #expect(await gateway.classified.count == before + 1)
     }
 
     @Test func unchangedHeadersReuseAncestryAndNewHeadersAloneAreClassified() async throws {
@@ -169,32 +146,6 @@ struct ConversationClassificationTests {
         #expect(await gateway.classified.count == 2)
     }
 
-    @Test func unknownAncestryRetriesAfterItsDeadlineAndImmediatelyAfterHeaderChange() async throws {
-        let time = ClassificationTime()
-        let gateway = ClassificationGateway()
-        await gateway.setUnknown("pending")
-        let service = GatewayHistoryService(gateway: gateway, now: { time.now })
-        let pending = ConversationHeader.historyFixture(id: "pending")
-        let first = await service.classifyAgents([pending])
-        #expect(!first.threads[0].isDelegatedAgent)
-        #expect(!first.warnings.isEmpty)
-        await gateway.setChild("pending")
-        let unchanged = await service.classifyAgents([pending])
-        #expect(!unchanged.threads[0].isDelegatedAgent)
-        #expect(await gateway.classified.count == 1)
-        time.advance(31)
-        let resolved = await service.classifyAgents([pending])
-        #expect(resolved.threads[0].agentParentThreadID == "parent")
-        #expect(await gateway.classified.count == 2)
-        await gateway.setUnknown("changed")
-        let changed = ConversationHeader.historyFixture(id: "changed")
-        _ = await service.classifyAgents([changed])
-        await gateway.setChild("changed")
-        let updated = await service.classifyAgents([.historyFixture(id: "changed", updatedAt: 3)])
-        #expect(updated.threads[0].agentParentThreadID == "parent")
-        #expect(await gateway.classified.count == 4)
-    }
-
     @Test func classificationDoesNotSilentlyStopAfterTwoThousandRowsAndEvictsOldEvidence() async {
         let gateway = ClassificationGateway()
         let service = GatewayHistoryService(gateway: gateway)
@@ -232,6 +183,7 @@ struct ConversationClassificationTests {
         #expect(!first.threads[0].isDelegatedAgent)
         #expect(!first.warnings.isEmpty)
         for _ in 0..<5 { _ = await service.classifyRetainedAgents([header]) }
+        #expect(await service.classifyAgents([header]).threads.map(\.agentClassification) == [.unresolved])
         #expect(await gateway.classified.count == 1)
         time.advance(31)
         _ = await service.classifyRetainedAgents([header])
@@ -259,24 +211,15 @@ struct ConversationClassificationTests {
         #expect(await gateway.classified.count == 11)
     }
 
-    @Test func retainedHeaderUsesAlreadyKnownChildEvidenceWithoutAnotherRPC() async {
+    @Test func retainedUnknownHeadersImportCachedEvidenceWithoutAnotherRPC() async {
         let gateway = ClassificationGateway()
         await gateway.setChild("child")
         let service = GatewayHistoryService(gateway: gateway)
-        let header = ConversationHeader.historyFixture(id: "child")
-        _ = await service.classifyAgents([header])
-        let retained = await service.classifyRetainedAgents([header])
-        #expect(retained.threads.first?.agentParentThreadID == "parent")
-        #expect(await gateway.classified.count == 1)
-    }
-
-    @Test func retainedUnknownHeaderImportsCachedRootEvidenceWithoutAnotherRPC() async {
-        let gateway = ClassificationGateway()
-        let service = GatewayHistoryService(gateway: gateway)
-        let header = ConversationHeader.historyFixture(id: "root")
-        _ = await service.classifyAgents([header])
-        let retained = await service.classifyRetainedAgents([header])
-        #expect(retained.threads.first?.agentClassification == .root)
+        let headers = [ConversationHeader.historyFixture(id: "root"), .historyFixture(id: "child")]
+        _ = await service.classifyAgents(headers)
+        let retained = await service.classifyRetainedAgents(headers)
+        #expect(retained.threads.first { $0.id == "root" }?.agentClassification == .root)
+        #expect(retained.threads.first { $0.id == "child" }?.agentParentThreadID == "parent")
         #expect(await gateway.classified.count == 1)
         #expect(await service.classifyRetainedAgents(retained.threads).threads.isEmpty)
     }

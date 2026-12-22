@@ -23,40 +23,24 @@ struct ResponsivenessMetricsTests {
         #expect(periods.completed.busyPeriodsAtLeast == [4, 3, 3, 3, 2, 1, 1, 1])
     }
 
-    @Test func aSampleInsideABusyPeriodSettlesItsTimeCountAndBinsIntoThatInterval() {
-        let periods = MainRunLoopBusyPeriods()
-        periods.wake(at: 0)
-
-        let during = periods.settle(at: 800 * Self.millisecond)
-        periods.sleep(at: 1_200 * Self.millisecond)
-        let after = periods.settle(at: 1_300 * Self.millisecond)
-
-        #expect(during.busyNanoseconds == 800 * Self.millisecond)
-        #expect(during.hangNanoseconds == 800 * Self.millisecond)
-        #expect(during.busyPeriods == 1)
-        #expect(during.busyPeriodsAtLeast == [1, 1, 1, 1, 1, 1, 0, 0])
-        #expect(after.busyNanoseconds == 1_200 * Self.millisecond)
-        #expect(after.hangNanoseconds == 1_200 * Self.millisecond)
-        #expect(after.busyPeriods == 1)
-        #expect(after.busyPeriodsAtLeast == [1, 1, 1, 1, 1, 1, 1, 0])
-    }
-
     @Test func aRunningPeriodSettlesOnlyOnceItIsAHangSoSamplingNeverChangesTheTotals() {
         let sampled = MainRunLoopBusyPeriods()
         sampled.wake(at: 0)
         let early = sampled.settle(at: 200 * Self.millisecond)
         let crossed = sampled.settle(at: 300 * Self.millisecond)
-        sampled.sleep(at: 400 * Self.millisecond)
+        sampled.sleep(at: 1_200 * Self.millisecond)
         let unsampled = MainRunLoopBusyPeriods()
         unsampled.wake(at: 0)
-        unsampled.sleep(at: 400 * Self.millisecond)
+        unsampled.sleep(at: 1_200 * Self.millisecond)
 
         #expect(early == MainRunLoopBusyPeriods.Counters())
         #expect(crossed.busyNanoseconds == 300 * Self.millisecond)
         #expect(crossed.hangNanoseconds == 300 * Self.millisecond)
         #expect(crossed.busyPeriods == 1)
+        #expect(crossed.busyPeriodsAtLeast == [1, 1, 1, 1, 1, 0, 0, 0])
         #expect(sampled.completed == unsampled.completed)
-        #expect(sampled.completed.hangNanoseconds == 400 * Self.millisecond)
+        #expect(sampled.completed.busyPeriodsAtLeast == [1, 1, 1, 1, 1, 1, 1, 0])
+        #expect(sampled.completed.hangNanoseconds == 1_200 * Self.millisecond)
     }
 
     @Test func motionReadsIncludeOnlyUnaccountedBusyTimeWithoutSettlingTheSampler() {
@@ -105,28 +89,15 @@ struct ResponsivenessMetricsTests {
         background.scene = .background
         let start = ContinuousClock.now
         metrics.contextChanged(active)
-        let open = metrics.historyOpenStarted(at: start)
+        let spanning = metrics.historyOpenStarted(at: start)
         metrics.contextChanged(background)
+        let hidden = metrics.historyOpenStarted(at: start)
         metrics.contextChanged(active)
-        metrics.historyOpenReachedContent(open, at: start + .seconds(90))
+        metrics.historyOpenReachedContent(spanning, at: start + .seconds(90))
+        metrics.historyOpenReachedContent(hidden, at: start + .seconds(30))
 
         #expect(metrics.historyOpens.completed == 0)
-        #expect(metrics.historyOpens.abandoned == 1)
-    }
-
-    @Test func anOpenThatStartsInTheBackgroundIsAbandoned() {
-        let metrics = ResponsivenessMetrics()
-        var background = UsageContext(scene: .background, surface: .chat, turnRunningVisible: false, voiceCall: false,
-                                      thermal: .nominal, lowPower: false)
-        let start = ContinuousClock.now
-        metrics.contextChanged(background)
-        let open = metrics.historyOpenStarted(at: start)
-        background.scene = .active
-        metrics.contextChanged(background)
-        metrics.historyOpenReachedContent(open, at: start + .seconds(30))
-
-        #expect(metrics.historyOpens.completed == 0)
-        #expect(metrics.historyOpens.abandoned == 1)
+        #expect(metrics.historyOpens.abandoned == 2)
     }
 
     @Test func runningTurnsIntegrateOverTheTimeEachCountHeld() {

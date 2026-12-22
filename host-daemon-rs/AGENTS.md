@@ -71,26 +71,15 @@ host's with `use_host_inventory`.
 
 ### Tests
 
-A red gateway check means the gateway is broken. Keep it that way:
+Root `AGENTS.md` owns the test rules. For the gateway they also mean:
 
-- One contract has one test, at the strongest boundary that proves it cheaply.
-  Look for that test first and add a row or an assertion to it. A second test
-  needs a failure the first cannot catch.
-- A test fails only when behavior breaks. Do not repeat constants, method tables
-  or log text, or prove what a dependency or the type system already guarantees.
-- Never wait for real time. Pause tokio's clock, await an observed event, or poll
-  a future once to show that it is blocked. A time limit only stops a hang, so
-  make it 30 s or leave it to nextest.
+- Pause tokio's clock, or poll a future once to show that it is blocked. Make a
+  time limit 30 s or leave it to nextest.
 - A test above two seconds needs a reason. To reach a limit, build one plain
   payload just over it instead of thousands of files or characters that need
   escaping.
 - Reap every child a fixture starts. An unreaped child keeps its process group
   alive and makes each stop wait out both grace periods.
-- No `#[ignore]` or environment-gated test unless a recipe or another test runs
-  it, and no production code that only tests use when the public path can prove
-  the same thing.
-- When you move an assertion, break the production line once and see the keeper
-  fail.
 
 ## Delegated jobs
 

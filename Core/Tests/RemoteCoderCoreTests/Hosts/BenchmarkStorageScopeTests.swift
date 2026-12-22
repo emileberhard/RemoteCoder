@@ -3,22 +3,14 @@ import Testing
 @testable import RemoteCoderCore
 
 struct BenchmarkStorageScopeTests {
-    @Test func benchmarkNetworkingHasNoContentPersistence() async throws {
-        let bench = AppStorageScope.benchmark()
-        #expect(bench.isBenchmark)
-        #expect(!AppStorageScope.current.isBenchmark)
-        let configuration = bench.networkConfiguration(.default)
-        #expect(configuration.urlCache == nil)
-        #expect(configuration.httpCookieStorage == nil)
-        #expect(configuration.urlCredentialStorage == nil)
-        let production = URLSessionConfiguration.default
-        #expect(AppStorageScope.current.networkConfiguration(production) === production)
-        try await bench.discardBenchmark()
-    }
-
     @Test func runsHaveIndependentDefaultsAndFileRoots() async throws {
         let original = AppStorageScope.benchmark()
         let bench = AppStorageScope.benchmark()
+        #expect(bench.isBenchmark && !AppStorageScope.current.isBenchmark)
+        let network = bench.networkConfiguration(.default)
+        #expect(network.urlCache == nil && network.httpCookieStorage == nil && network.urlCredentialStorage == nil)
+        let production = URLSessionConfiguration.default
+        #expect(AppStorageScope.current.networkConfiguration(production) === production)
         let key = "workspace.open-conversation.v1"
         let saved = ["host": "original-host", "thread": "original-thread", "account": "original-account"]
         original.defaults.set(saved, forKey: key)

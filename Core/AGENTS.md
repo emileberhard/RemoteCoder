@@ -11,6 +11,14 @@ belong here, in the same domain folders as their sources; affected iOS
 integration tests use the explicit simulator recipes and the root's selective
 testing policy.
 
+The root's *Tests* rules apply. In this package:
+
+- Preferences are an `InMemoryDefaults`, never `UserDefaults(suiteName:)`: macOS
+  keeps a property list for every suite name, even after the domain is removed.
+- Time is a `ManualClock` or the clock the production type accepts.
+- Await every task a test starts before its next step. A task left running lands
+  in the middle of a later assertion.
+
 ## Domain owners
 
 Sources are grouped by domain under `Sources/RemoteCoderCore/`. Add a type to

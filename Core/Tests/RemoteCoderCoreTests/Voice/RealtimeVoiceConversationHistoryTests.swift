@@ -17,23 +17,12 @@ struct RealtimeVoiceConversationHistoryTests {
         #expect(items[0].text.contains(RealtimeVoiceInitialItemsLimits.truncationMarker))
     }
 
-    @Test func historyDropsBlankItemsWithoutLosingRoles() {
-        let items = RealtimeVoiceConversationHistory.initialItems(from: [
-            RealtimeVoiceHistoryMessage(role: .user, text: "  "),
-            RealtimeVoiceHistoryMessage(role: .user, text: "Remember wombat"),
-            RealtimeVoiceHistoryMessage(role: .assistant, text: "Understood"),
-        ])
-
-        #expect(items.map(\.role) == [.user, .assistant])
-        #expect(items.map(\.text) == ["Remember wombat", "Understood"])
-    }
-
     @Test func historyKeepsTheNewest128ItemsInOrderWithTheirRoles() {
         let messages = (0..<140).map { index in
             RealtimeVoiceHistoryMessage(role: index.isMultiple(of: 2) ? .user : .assistant, text: "message \(index)")
         }
 
-        let items = RealtimeVoiceConversationHistory.initialItems(from: messages)
+        let items = RealtimeVoiceConversationHistory.initialItems(from: messages + [.init(role: .user, text: "  ")])
 
         #expect(items.count == 128)
         #expect(items.map(\.text) == (12..<140).map { "message \($0)" })
