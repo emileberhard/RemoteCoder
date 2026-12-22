@@ -13,6 +13,7 @@ use crate::chats::{Chat, Harness, Member, Selection};
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
+mod fork;
 mod handoff;
 mod history;
 mod observe;
@@ -110,7 +111,13 @@ impl Gateway {
         match method {
             "conversation/resolve" => {
                 let chat = self.resolve_chat(thread_param(&params)?).await?;
-                self.chat_header(&chat).await
+                let mut header = self.chat_header(&chat).await?;
+                if let Some(turn) = params["turnId"].as_str()
+                    && let Some(selection) = self.answering_selection(&chat, turn).await?
+                {
+                    header["turnSelection"] = json!(selection);
+                }
+                Ok(header)
             }
             "conversation/input/submit" => self.submit_chat_input(client, params).await,
             "conversation/input/read" => self.read_chat_input(client, params).await,
@@ -890,10 +897,20 @@ impl Gateway {
                 if let Some(selection) = &chat.selection {
                     row["model"] = json!(selection.model);
                 }
+                self.name_public_source(row);
                 changed = true;
             }
         }
         changed
+    }
+
+    fn name_public_source(&self, thread: &mut Value) {
+        if let Some(source) = thread["forkedFromId"]
+            .as_str()
+            .and_then(|source| self.switched_chat(source))
+        {
+            thread["forkedFromId"] = json!(source);
+        }
     }
 
     pub(super) fn project_active_turns(&self, turns: &mut Value) {
@@ -927,9 +944,10 @@ fn chat_actions(native_operations: bool) -> Vec<&'static str> {
         "queue",
         "voice",
         "rename",
+        "fork",
     ];
     if native_operations {
-        actions.extend(["changes", "fork", "compact"]);
+        actions.extend(["changes", "compact"]);
     }
     actions
 }

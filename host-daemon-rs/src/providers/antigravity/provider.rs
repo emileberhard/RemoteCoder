@@ -756,6 +756,25 @@ impl Antigravity {
         ))
     }
 
+    pub(crate) async fn turn_selection(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, RpcError> {
+        let record = self.snapshot(thread_id).await?;
+        Ok(record
+            .turns
+            .into_iter()
+            .find(|turn| turn.id == turn_id)
+            .and_then(|turn| turn.selection)
+            .map(|selection| {
+                (
+                    wire::model_id(&selection.model),
+                    (!selection.effort.is_empty()).then_some(selection.effort),
+                )
+            }))
+    }
+
     pub(crate) async fn turn_evidence(
         &self,
         thread_id: &str,

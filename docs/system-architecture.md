@@ -785,11 +785,16 @@ inside the note are escaped. Live translation, plain and `queued_command` replay
 headers/previews and exact-delivery evidence remove this envelope; conversation
 review, title generation and voice context consume those cleaned user items.
 
-A Gemini whole-conversation fork snapshots the closed ACP fork database through
+A Gemini fork from the latest turn snapshots the closed ACP fork database through
 SQLite into a new per-thread store, so changes still in its write-ahead log come
 along, and then publishes the display history. The reply has the
 same envelope as `thread/resume`, with `forkedFromId` in the thread header.
-Gemini adds no fork context note.
+That fork adds no context note. `agy` cannot cut a session at an earlier turn, so
+a fork from any other point becomes a switched chat whose Gemini copy holds only
+the stored history up to there. Its next turn starts a session that receives the
+history and the note through the ordinary hand-off. A switched chat forks the same
+way in every harness it used; [Model switching](model-switching.md#fork) owns that
+contract, and its note arrives with each member's first new input.
 
 The reviewed boundary keeps screen capture in the app and provider persistence
 in the gateway. Reusing additional context, native injection and the existing
@@ -2148,7 +2153,8 @@ remain enabled.
 
 Forking a bubble uses its canonical turn identity, or its canonical item
 identity inside that turn on a host that advertises item forks for the
-conversation's provider, and never reads the full thread or falls back to a
+conversation's provider (for a switched chat, Gemini's flag, the last one
+gateways gained), and never reads the full thread or falls back to a
 different fork boundary. Edit as Fork forks through
 the canonical id of the turn before the edited message, taken from the loaded
 history window's order or, for a live turn after a window that reaches the tail,

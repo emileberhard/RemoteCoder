@@ -40,6 +40,11 @@ impl ForkError {
     }
 }
 
+pub(crate) struct ThreadCopy {
+    pub(crate) thread_id: String,
+    pub(crate) resumable: bool,
+}
+
 pub(super) struct ForkTarget<'a> {
     pub(super) thread_id: &'a str,
     pub(super) session_id: &'a str,
@@ -195,28 +200,74 @@ impl Antigravity {
             .map_err(|_| RpcError::new(RpcCode::Internal, "Gemini fork publication stopped"))?
     }
 
-    pub(crate) async fn cut_thread(
-        &self,
+    pub(crate) async fn fork_through(
+        self: &Arc<Self>,
         thread_id: &str,
         turn_id: &str,
         item_id: Option<&str>,
-    ) -> Result<Value, RpcError> {
-        let mut record = self.snapshot(thread_id).await?;
+    ) -> Result<ThreadCopy, RpcError> {
+        let record = self.snapshot(thread_id).await?;
+        let whole = item_id.is_none()
+            && record.session_id.is_some()
+            && record
+                .turns
+                .last()
+                .is_some_and(|turn| turn.id == turn_id && turn.status != TurnStatus::InProgress);
+        if !whole {
+            return self.cut_thread(record, turn_id, item_id).await;
+        }
+        let response = self.fork_thread(thread_id).await?;
+        let copy = response["thread"]["id"]
+            .as_str()
+            .ok_or_else(|| RpcError::new(RpcCode::Internal, "Gemini returned no fork"))?
+            .to_owned();
+        let last = self.load(&copy).await?.turns.pop();
+        if last.is_none_or(|turn| turn.id != turn_id) {
+            self.discard_copy(&copy).await?;
+            return Err(ForkError::Superseded.into_rpc());
+        }
+        Ok(ThreadCopy {
+            thread_id: copy,
+            resumable: true,
+        })
+    }
+
+    async fn cut_thread(
+        &self,
+        mut record: ThreadRecord,
+        turn_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<ThreadCopy, RpcError> {
         record
             .cut(turn_id, item_id)
             .map_err(|error| invalid(error.to_string()))?;
-        record.thread_id = new_thread_id();
+        let copy = new_thread_id();
+        let source = std::mem::replace(&mut record.thread_id, copy.clone());
         self.store
-            .set_fork_origin(&record.thread_id, thread_id)
+            .set_fork_origin(&copy, &source)
             .map_err(save_error)?;
-        let id = record.thread_id.clone();
-        match self.persist(record).await {
-            Ok(record) => self.resumed_thread_response(&record),
-            Err(error) => {
-                let _ = self.store.delete_fork_state(&id);
-                Err(error)
-            }
+        if let Err(error) = self.persist(record).await {
+            let _ = self.store.delete_fork_state(&copy);
+            return Err(error);
         }
+        Ok(ThreadCopy {
+            thread_id: copy,
+            resumable: false,
+        })
+    }
+
+    pub(crate) async fn discard_copy(&self, thread_id: &str) -> Result<(), RpcError> {
+        let root = self
+            .settings
+            .profile_dir
+            .join(AntigravitySettings::thread_store(thread_id));
+        match tokio::fs::remove_dir_all(&root).await {
+            Err(error) if error.kind() != IoErrorKind::NotFound => {
+                return Err(save_error(error.into()));
+            }
+            _ => {}
+        }
+        self.store.remove(thread_id).map_err(save_error)
     }
 
     pub(crate) async fn side_question(

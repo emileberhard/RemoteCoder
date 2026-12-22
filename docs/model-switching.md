@@ -24,7 +24,7 @@ Coverage is `complete` when every message was carried, even if tool results were
 
 ## Resolve and save
 
-`conversation/resolve` accepts `{threadId}` (public ID or verified native alias) and returns the header directly. An unknown or ambiguous ID fails. Also expose the header as `thread.rcConversation` on switched rows and reads. Send `conversation/changed` with that header as params on each committed change. Ignore stale revisions.
+`conversation/resolve` accepts `{threadId}` (public ID or verified native alias) and returns the header directly. An unknown or ambiguous ID fails. With an optional `turnId` the result also carries `turnSelection`, the model and settings that wrote that turn, when they are known. Also expose the header as `thread.rcConversation` on switched rows and reads. Send `conversation/changed` with that header as params on each committed change. Ignore stale revisions.
 
 ```json
 {
@@ -44,6 +44,14 @@ Provider is the harness (`codex`, `claude`, `antigravity`). Use the host model c
 `conversation/settings/update` takes `{threadId,requestId,expectedRevision,selection}` and returns `{status:"saved"|"conflict",conversation:Header}`. Reuse the same request ID for transport retries. Validate the complete choice before commit. The first change to the effective selection sets `switched` immediately, including a change within one harness. It remains set when returning to the original model. It selects the gateway admission and observation paths. Only incompatible changes require a new native member. A replay after a later save returns conflict with the current header. Saving starts no turn and changes neither an active route nor a rule. Do not silently downgrade an incompatible choice.
 
 Use native preferences until a real change. An unchanged pick retains its revision and replay identity without copying settings. Serializing older settings writes with saves lets them invalidate stale revisions. Gateway admission stays in force after a real change because an older start cannot enforce a revision or a saved inference route. Only chats with secondary members count toward the 8,192 mixed-chat limit. An empty or unreadable working directory must be resolved from native state before a new claim or save. If it cannot be resolved, return `conversationUnresolved` and leave the input unclaimed.
+
+## Fork
+
+`thread/fork` on a switched chat takes the same `{threadId,lastTurnId?,lastItemId?}` as any fork, cuts at any turn or completed assistant message of any harness and returns a new switched chat. The gateway copies every member through its last turn at or before that point, inside each harness: Codex through its own `thread/fork`, Claude through a transcript copy, Gemini through a native session fork at the latest turn and a history copy elsewhere. A member without a turn by then is left out. The timeline rows and switch markers up to the point come along. Inputs, queued work and text carried into a Gemini session do not.
+
+The copy of the original member names the new chat, or the first copy when the original had no turn by then. A fork from the latest reply keeps the chat's saved choice. A fork from an older reply continues with the model that wrote it, also when a later choice was saved. The next input hands over only what its target missed, and a Gemini history copy starts a new session with the whole chat. That input also tells each model once that the chat is a fork, by the wording ordinary forks use.
+
+The copies become a chat in one transaction after all of them exist. When one fails, the gateway deletes the Codex and Gemini copies already made and reports the failure. A Claude copy is made last and is the only kind that can stay behind, as a transcript no chat uses.
 
 ## Submit and reconcile
 

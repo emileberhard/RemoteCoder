@@ -145,6 +145,14 @@ pub(crate) fn is_family_alias(model: &str) -> bool {
     !family.is_empty() && family.bytes().all(|byte| byte.is_ascii_lowercase())
 }
 
+pub(crate) fn catalog_model(model: &str) -> &str {
+    model
+        .strip_prefix("claude-")
+        .and_then(|name| name.split('-').next())
+        .filter(|family| is_family_alias(family))
+        .unwrap_or(model)
+}
+
 pub(crate) fn is_native_model(model: &str) -> bool {
     is_family_alias(model) || model.to_ascii_lowercase().starts_with("claude-")
 }

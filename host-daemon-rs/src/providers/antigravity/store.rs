@@ -849,6 +849,23 @@ impl Store {
         }
     }
 
+    pub(super) fn remove(&self, thread_id: &str) -> Result<()> {
+        let _publication = self
+            .publication
+            .lock()
+            .expect("Antigravity publication poisoned");
+        match fs::remove_file(self.path(thread_id)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        self.index
+            .lock()
+            .expect("Antigravity index poisoned")
+            .headers
+            .remove(thread_id);
+        self.delete_fork_state(thread_id)
+    }
+
     pub(super) fn discards(&self, thread_id: &str) -> Result<Vec<String>> {
         Ok(Self::read_forks(&self.fork_path(thread_id)?)?.discard)
     }

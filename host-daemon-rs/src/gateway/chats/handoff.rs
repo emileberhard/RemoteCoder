@@ -12,6 +12,7 @@ use crate::chats::handoff::{
 };
 use crate::chats::{Chat, Coverage, Harness, Member, TimelineTurn};
 use crate::gateway::Gateway;
+use crate::gateway::fork_note::developer_message;
 use crate::storage::tool_media::MediaBatch;
 
 const PAGE: u32 = 100;
@@ -78,7 +79,7 @@ impl Gateway {
         let native = target.member.as_ref().map(|member| member.native.as_str());
         let covered = match &target.member {
             Some(member) if member.harness == Harness::Claude => {
-                self.proven_claude_coverage(member).await?
+                self.proven_claude_coverage(member, None).await?
             }
             Some(member) => member.coverage,
             None => 0,
@@ -88,12 +89,23 @@ impl Gateway {
             .store
             .timeline(&chat.id, None, None, i64::MAX as usize, false)
             .await?;
+        let fork = self.starting_fork_note(&chat.id, native, &rows).await?;
         let is_origin = native == Some(chat.id.as_str());
         let origin_missed = covered == 0 && !is_origin;
         let missed =
             |row: &&TimelineTurn| row.position > covered && Some(row.member.as_str()) != native;
+        let nothing_missed = |fork: Option<String>| {
+            fork.map(|note| Handoff {
+                coverage: Coverage::Native,
+                through: covered,
+                delivery: match target.harness {
+                    Harness::Codex => Delivery::Items(vec![developer_message(&note)]),
+                    Harness::Claude | Harness::Antigravity => Delivery::Note(note),
+                },
+            })
+        };
         if !origin_missed && !rows.iter().any(|row| missed(&row)) {
-            return Ok(None);
+            return Ok(nothing_missed(fork));
         }
         let whole = target.harness == Harness::Antigravity;
         let mut wanted: Vec<&str> = Vec::new();
@@ -125,7 +137,7 @@ impl Gateway {
                 .iter()
                 .map(|row| ((row.member.as_str(), row.turn.as_str()), row.position))
                 .collect(),
-            authors: authors(&rows, &origin),
+            authors: authors(&rows, &chat.id, &origin),
             origin,
             covered: if whole { 0 } else { covered },
             origin_history: whole || origin_missed,
@@ -145,7 +157,7 @@ impl Gateway {
             .collect();
         reads.sort_by_key(|read| std::cmp::Reverse(read.position));
         if reads.is_empty() && !unreadable {
-            return Ok(None);
+            return Ok(nothing_missed(fork));
         }
         let budget = range.budget;
         let (carried, branch) = tokio::task::spawn_blocking(move || {
@@ -190,7 +202,7 @@ impl Gateway {
         Ok(Some(Handoff {
             coverage: carried.coverage(unreadable),
             through,
-            delivery: deliver(&carried, &takeover, branch.as_deref()),
+            delivery: deliver(&carried, &takeover, branch.as_deref(), fork),
         }))
     }
 
@@ -223,14 +235,20 @@ impl Gateway {
         Author { model, harness }
     }
 
-    async fn proven_claude_coverage(&self, member: &Member) -> Result<u64> {
-        let carried = self
+    pub(super) async fn proven_claude_coverage(
+        &self,
+        member: &Member,
+        through: Option<u64>,
+    ) -> Result<u64> {
+        let seen = self
             .chats
             .store
-            .newest_carrying_turns(&member.chat, &member.native)
+            .seen(&member.chat, &member.native, through)
             .await?;
+        let coverage = through.map_or(member.coverage, |_| seen.through.min(member.coverage));
+        let carried = seen.carrying;
         if carried.is_empty() {
-            return Ok(member.coverage);
+            return Ok(coverage);
         }
         let ids = carried.iter().map(|turn| turn.client_id.clone()).collect();
         let recorded = match self
@@ -241,14 +259,14 @@ impl Gateway {
             Ok(recorded) => recorded,
             Err(error) => {
                 tracing::warn!(%error, native = %member.native, "a Claude transcript could not prove what was carried into it");
-                return Ok(member.coverage);
+                return Ok(coverage);
             }
         };
         Ok(carried
             .iter()
             .take_while(|turn| !recorded.contains(&turn.client_id))
             .last()
-            .map_or(member.coverage, |turn| turn.previous_position))
+            .map_or(coverage, |turn| turn.previous_position))
     }
 
     async fn member_history(&self, native: &str, range: &Range<'_>) -> MemberHistory {
@@ -455,7 +473,12 @@ impl Gateway {
     }
 }
 
-fn deliver(carried: &Carried, takeover: &Takeover<'_>, branch: Option<&str>) -> Delivery {
+fn deliver(
+    carried: &Carried,
+    takeover: &Takeover<'_>,
+    branch: Option<&str>,
+    fork: Option<String>,
+) -> Delivery {
     let harness = takeover.model.harness;
     let note = if carried.is_empty() {
         takeover.without_history()
@@ -466,6 +489,10 @@ fn deliver(carried: &Carried, takeover: &Takeover<'_>, branch: Option<&str>) -> 
             Harness::Antigravity => Place::SessionContext,
         };
         carried.note(takeover, place, branch)
+    };
+    let note = match fork {
+        Some(fork) => format!("{fork}\n\n{note}"),
+        None => note,
     };
     match harness {
         Harness::Codex => {
@@ -480,13 +507,18 @@ fn deliver(carried: &Carried, takeover: &Takeover<'_>, branch: Option<&str>) -> 
     }
 }
 
-fn authors<'a>(rows: &'a [TimelineTurn], origin: &Author) -> HashMap<(&'a str, &'a str), Author> {
-    let mut model = origin.model.clone();
+fn authors<'a>(
+    rows: &'a [TimelineTurn],
+    chat: &'a str,
+    origin: &Author,
+) -> HashMap<(&'a str, &'a str), Author> {
+    let mut models = HashMap::from([(chat, origin.model.clone())]);
     rows.iter()
         .map(|row| {
             let harness = Harness::for_thread(&row.member);
+            let model = models.entry(&row.member).or_default();
             if let Some(switch) = &row.switch {
-                model = switch["model"]
+                *model = switch["model"]
                     .as_str()
                     .map(|model| harness.native_model(model).to_owned());
             }

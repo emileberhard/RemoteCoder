@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 
 use crate::providers::claude::claude_thread_id;
 use crate::providers::claude::projection::{
-    CacheOutcome, HistoryError, Projection, ProjectionCache,
+    CacheOutcome, ForkBoundary, HistoryError, Projection, ProjectionCache,
 };
 use crate::providers::claude::records::{
     LineKind, MAX_SESSION_RECORD_BYTES, SYNTHETIC_MODEL, read_bounded_line,
@@ -140,6 +140,23 @@ impl ClaudeHistory {
 
     pub(crate) async fn read_thread_header(&self, session_uuid: String) -> Result<Value> {
         self.index.read(self.home.clone(), session_uuid).await
+    }
+
+    pub(crate) async fn turn_selection(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, HistoryError> {
+        let turn = ForkBoundary::Turn(turn_id.to_owned());
+        let (header, _) = self
+            .read_projection(thread_id, None, move |projection, file, _| {
+                let through = projection.fork_point(&turn)?.length;
+                Ok(read_header(file, through)?)
+            })
+            .await?;
+        Ok(header
+            .model
+            .map(|model| (super::exec::catalog_model(&model).to_owned(), header.effort)))
     }
 
     pub(crate) async fn compaction_summary(

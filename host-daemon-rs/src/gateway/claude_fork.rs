@@ -1,5 +1,4 @@
 use super::Gateway;
-use crate::providers::claude::ClaudeSupervisor;
 use crate::providers::claude::projection::{ForkBoundary, ForkPoint, HistoryError};
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
@@ -15,6 +14,18 @@ struct ForkRequest {
     thread_id: String,
     last_turn_id: Option<String>,
     last_item_id: Option<String>,
+}
+
+pub(super) struct ClaudeForkSource {
+    point: ForkPoint,
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+impl ClaudeForkSource {
+    pub(super) fn ends_inside_turn(&self) -> bool {
+        self.point.history.cut.is_some()
+    }
 }
 
 impl ForkRequest {
@@ -49,37 +60,58 @@ impl Gateway {
                 format!("{source_thread:?} is not a Claude thread id"),
             ));
         }
-        let Some(agent) = self.claude_agent() else {
-            return Err(RpcError::new(
-                RpcCode::Internal,
-                "Claude agent is not running",
-            ));
-        };
-        let (point, source, source_path) = self
-            .claude_fork_source(&agent, source_thread, boundary)
+        let source = self.claude_fork_source(source_thread, boundary).await?;
+        let header = self
+            .claude_thread_response(&json!({"threadId": source_thread}))
             .await?;
+        let end = if source.ends_inside_turn() {
+            super::fork_note::ForkEnd::InsideTurn
+        } else {
+            super::fork_note::ForkEnd::AfterTurn
+        };
+        let note = super::fork_note::fork_note(&header["thread"], end)
+            .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))?;
+        let history = &source.point.history;
+        let turns = history.turns.len() + usize::from(history.cut.is_some());
+        let thread_id = self
+            .copy_claude_thread(source_thread, source, Some(note))
+            .await?;
+        self.copy_visual_state(source_thread, &thread_id).await;
+        self.journal.runtime(
+            "thread_forked",
+            json!({
+                "threadId": thread_id,
+                "sourceThreadId": source_thread,
+                "throughTurnId": request.last_turn_id,
+                "throughItemId": request.last_item_id,
+                "turns": turns,
+            }),
+        );
+        self.claude_thread_response(&json!({ "threadId": thread_id }))
+            .await
+    }
+
+    pub(super) async fn copy_claude_thread(
+        &self,
+        source_thread: &str,
+        source: ClaudeForkSource,
+        note: Option<String>,
+    ) -> Result<String, RpcError> {
         let failed = |error: anyhow::Error| {
             RpcError::new(
                 RpcCode::Internal,
                 format!("Could not fork Claude thread {source_thread}: {error:#}"),
             )
         };
-        let source_header = self
-            .claude_thread_response(&json!({"threadId": source_thread}))
-            .await?;
+        let agent = self.job_claude()?;
+        let ClaudeForkSource { point, file, path } = source;
         let ForkPoint { length, history } = point;
-        let end = match history.cut {
-            Some(_) => super::fork_note::ForkEnd::InsideTurn,
-            None => super::fork_note::ForkEnd::AfterTurn,
-        };
-        let note = super::fork_note::fork_note(&source_header["thread"], end).map_err(failed)?;
         let session_uuid = agent.mint_session().await.map_err(failed)?;
         let thread_id = crate::providers::claude::claude_thread_id(&session_uuid);
         agent
             .copy_parent_selection(source_thread, &thread_id)
             .await
             .map_err(failed)?;
-        let kept_turns = history.turns.len() + usize::from(history.cut.is_some());
         agent
             .fork_thread_records(source_thread, &thread_id, history)
             .await
@@ -90,44 +122,33 @@ impl Gateway {
                 .await
                 .map_err(failed)?;
         }
-        agent
-            .record_fork_note(&thread_id, note)
-            .await
-            .map_err(failed)?;
+        if let Some(note) = note {
+            agent
+                .record_fork_note(&thread_id, note)
+                .await
+                .map_err(failed)?;
+        }
         agent
             .record_fork_origin(&thread_id, source_thread)
             .await
             .map_err(failed)?;
-        let target = source_path.with_file_name(format!("{session_uuid}.jsonl"));
-        let copy_session = session_uuid.clone();
+        let target = path.with_file_name(format!("{session_uuid}.jsonl"));
         tokio::task::spawn_blocking(move || {
-            crate::providers::claude::fork::copy_transcript(source, length, &target, &copy_session)
+            crate::providers::claude::fork::copy_transcript(file, length, &target, &session_uuid)
         })
         .await
         .map_err(anyhow::Error::from)
         .and_then(|copied| copied)
         .map_err(failed)?;
-        self.copy_visual_state(source_thread, &thread_id).await;
-        self.journal.runtime(
-            "thread_forked",
-            json!({
-                "threadId": thread_id,
-                "sourceThreadId": source_thread,
-                "throughTurnId": request.last_turn_id,
-                "throughItemId": request.last_item_id,
-                "turns": kept_turns,
-            }),
-        );
-        self.claude_thread_response(&json!({ "threadId": thread_id }))
-            .await
+        Ok(thread_id)
     }
 
-    async fn claude_fork_source(
+    pub(super) async fn claude_fork_source(
         &self,
-        agent: &ClaudeSupervisor,
         source_thread: &str,
         boundary: ForkBoundary,
-    ) -> Result<(ForkPoint, std::fs::File, PathBuf), RpcError> {
+    ) -> Result<ClaudeForkSource, RpcError> {
+        let agent = self.job_claude()?;
         let turn_starts = agent.lock_lifecycle(source_thread).await;
         let active_turn = agent.active_turn_id(source_thread).await;
         let ((point, source, path), _) = self
@@ -161,7 +182,7 @@ impl Gateway {
         }
         drop(turn_starts);
         let length = point.length;
-        let (source, crons) = tokio::task::spawn_blocking(move || {
+        let (file, crons) = tokio::task::spawn_blocking(move || {
             let crons = crate::providers::claude::fork::restored_crons(&source, length);
             (source, crons)
         })
@@ -178,18 +199,19 @@ impl Gateway {
                 ),
             ));
         }
-        Ok((point, source, path))
+        Ok(ClaudeForkSource { point, file, path })
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::agents::mcp::McpTokens;
     use crate::conversations::{Selection, Source as SelectionSource, Update};
     use crate::gateway::ClientCommand;
     use crate::gateway::tests::test_client;
     use crate::observability::journal::Journal;
+    use crate::providers::claude::ClaudeSupervisor;
     use crate::providers::claude::restart::test_support::StubClaude;
     use crate::providers::claude::settings::ClaudeSettings;
     use crate::providers::codex::daemon::CodexAppServer;
@@ -198,17 +220,18 @@ mod tests {
     use tokio::sync::mpsc;
 
     const SOURCE: &str = "aaaaaaaa-2222-4333-8444-555555555555";
-    const SOURCE_THREAD: &str = "claude_aaaaaaaa-2222-4333-8444-555555555555";
+    pub(in crate::gateway) const SOURCE_THREAD: &str =
+        "claude_aaaaaaaa-2222-4333-8444-555555555555";
 
-    struct Fixture {
+    pub(in crate::gateway) struct Fixture {
         stub: StubClaude,
-        gateway: Arc<Gateway>,
+        pub(in crate::gateway) gateway: Arc<Gateway>,
         agent: Arc<ClaudeSupervisor>,
         _events: mpsc::Receiver<crate::providers::claude::ClaudeNotification>,
     }
 
     impl Fixture {
-        async fn new() -> Self {
+        pub(in crate::gateway) async fn new() -> Self {
             let stub = StubClaude::new();
             let settings = ClaudeSettings {
                 enabled: true,

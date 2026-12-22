@@ -2138,6 +2138,7 @@ async fn host_info(gateway: &Gateway) -> RpcResult {
         claude_item_fork: true,
         visual_state: gateway.visual_state.is_some(),
         codex_item_fork: true,
+        antigravity_item_fork: true,
         internal_battery: crate::platform::battery::internal_battery(),
     }))
 }
