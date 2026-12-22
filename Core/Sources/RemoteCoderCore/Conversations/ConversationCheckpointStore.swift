@@ -162,6 +162,7 @@ actor ConversationCheckpointStore {
     private struct EncodingStamp: Sendable {
         let turns: [String: UInt64]
         let history: UInt64?
+        let window: HistoryWindow?
     }
     private var encodingStamps: [UUID: EncodingStamp] = [:]
     private struct EncodedRecords: Sendable {
@@ -822,7 +823,8 @@ actor ConversationCheckpointStore {
         }
         timing.advance(to: .finalize)
         revisions[conversationID] = checkpoint.durableRevision
-        encodingStamps[conversationID] = EncodingStamp(turns: checkpoint.turnStamps, history: checkpoint.historyStamp)
+        encodingStamps[conversationID] = EncodingStamp(turns: checkpoint.turnStamps, history: checkpoint.historyStamp,
+            window: checkpoint.historyWindow)
         metrics.wrote(.checkpoints, bytes: writtenBytes, elapsed: started.duration(to: .now))
         fences[conversationID]?.invalidated = false
         fences[conversationID]?.invalidationCommitted = false
@@ -1702,9 +1704,14 @@ actor ConversationCheckpointStore {
 
     private static func submissionKey(_ id: UUID) -> String { "submission:" + id.uuidString }
 
+    private static func historyKey(entryID: String) -> String { "history:" + entryID }
+
     private static func recordKeys(_ checkpoint: ConversationState.Checkpoint) -> Set<String> {
         var keys: Set<String> = ["header"]
-        if checkpoint.historyWindow != nil { keys.insert("history") }
+        if let history = checkpoint.historyWindow {
+            keys.insert("history")
+            for page in history.items.pages { keys.formUnion(page.elements.map { historyKey(entryID: $0.id) }) }
+        }
         for (id, turn) in checkpoint.turns {
             keys.insert(turnKey(id))
             for itemID in turn.items.keys { keys.insert(itemKey(turnID: id, itemID: itemID)) }
@@ -1733,7 +1740,11 @@ actor ConversationCheckpointStore {
                 turnIDs: checkpoint.turns.keys.sorted(), hasHistoryWindow: checkpoint.historyWindow != nil)))]
         if let history = checkpoint.historyWindow,
            checkpoint.historyStamp == nil || previous?.history != checkpoint.historyStamp {
-            records.append(.init(key: "history", data: try encoder.encode(history)))
+            records.append(.init(key: "history", data: try encoder.encode(HistoryWindow.Outline(history))))
+            let saved = Dictionary((previous?.window?.items.pages ?? []).flatMap(\.elements).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            for entry in history.items.pages.flatMap(\.elements) where saved[entry.id] != entry {
+                records.append(.init(key: historyKey(entryID: entry.id), data: try encoder.encode(entry)))
+            }
         }
         for (id, turn) in checkpoint.turns where checkpoint.turnStamps[id] == nil || previous?.turns[id] != checkpoint.turnStamps[id] {
             var metadata = turn
@@ -1773,7 +1784,12 @@ actor ConversationCheckpointStore {
         var submissions: [UUID: ConversationState.Submission] = [:]
         let historyBytes = indexed.removeValue(forKey: "history")
         guard (historyBytes != nil) == envelope.hasHistoryWindow else { throw CocoaError(.fileReadCorruptFile) }
-        let history = try historyBytes.map { try decoder.decode(HistoryWindow.self, from: $0) }
+        let outline = try historyBytes.map { try decoder.decode(HistoryWindow.Outline.self, from: $0) }
+        let history = try outline?.window { id in
+            guard let data = indexed[historyKey(entryID: id)] else { throw CocoaError(.fileReadCorruptFile) }
+            return try decoder.decode(HistoryWindow.Entry.self, from: data)
+        }
+        for id in (outline?.entryIDs ?? []).joined() { indexed.removeValue(forKey: historyKey(entryID: id)) }
         for id in envelope.turnIDs {
             guard let data = indexed.removeValue(forKey: turnKey(id)) else { throw CocoaError(.fileReadCorruptFile) }
             let metadata = try decoder.decode(TurnMetadata.self, from: data)
