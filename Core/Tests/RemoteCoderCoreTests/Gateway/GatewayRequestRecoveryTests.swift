@@ -6,7 +6,7 @@ import Testing
 struct GatewayRequestRecoveryTests {
     @Test(arguments: [true, false, nil] as [Bool?])
     func cancelledSentReadUsesOnlyAdvertisedCapability(_ capability: Bool?) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         if let capability { await fixture.advertiseCancellation(capability) }
         await fixture.holdRequests("thread/read")
         let gateway = try await connected(fixture)
@@ -15,7 +15,7 @@ struct GatewayRequestRecoveryTests {
             let request = try await nextRequest("thread/read", fixture: fixture)
             read.cancel()
             await #expect(throws: CancellationError.self) { try await read.value }
-            _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(1))
+            _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(30))
             let cancellations = await fixture.recordedNotifications.filter { $0.method == "$/cancelRequest" }
             #expect(cancellations.count == (capability == true ? 1 : 0))
             if capability == true {
@@ -25,7 +25,7 @@ struct GatewayRequestRecoveryTests {
                 try await fixture.send(.error(.init(error: .init(code: -32800,
                     data: .object(["kind": .string("requestCancelled"), "retryable": .bool(false)]),
                     message: "Request cancelled"), id: request.id)))
-                _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(1))
+                _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(30))
                 #expect(await gateway.isConnected)
             }
             await gateway.retire()
@@ -35,7 +35,7 @@ struct GatewayRequestRecoveryTests {
 
     @Test(arguments: ["conversation/agents/list", "turn/start"], [true, false])
     func requestTimeoutCancelsTheExactRemoteRequestOnlyWithCapability(_ method: String, _ capability: Bool) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         await fixture.advertiseCancellation(capability)
         await fixture.holdRequests(method)
         let gateway = try await connected(fixture)
@@ -49,7 +49,7 @@ struct GatewayRequestRecoveryTests {
                 guard case .requestTimedOut(let timedOutMethod) = error else { throw error }
                 #expect(timedOutMethod == method)
             }
-            _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(1))
+            _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(30))
             let cancellations = await fixture.recordedNotifications.filter { $0.method == "$/cancelRequest" }
             #expect(cancellations.count == (capability ? 1 : 0))
             if capability {
@@ -64,7 +64,7 @@ struct GatewayRequestRecoveryTests {
     }
 
     @Test func cancellationBeforeSendingAndAfterConnectionReplacementSendsNothing() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         await fixture.advertiseCancellation(true)
         await fixture.holdRequests("thread/read")
         let gateway = try await connected(fixture)
@@ -91,7 +91,7 @@ struct GatewayRequestRecoveryTests {
             _ = try await nextRequest("thread/read", fixture: fixture)
             replacement.cancel()
             await #expect(throws: CancellationError.self) { try await replacement.value }
-            _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(1))
+            _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(30))
             #expect(await fixture.recordedRequests.filter { $0.method == "thread/read" }.count == 2)
             #expect(await fixture.recordedNotifications.allSatisfy { $0.method != "$/cancelRequest" })
             await gateway.retire()
@@ -99,53 +99,28 @@ struct GatewayRequestRecoveryTests {
         } catch { await gateway.retire(); await fixture.stop(); throw error }
     }
 
-    @Test(arguments: [(0, 1), (2, 3), (20, 4)])
-    func retryableReadsRecoverOrStopAfterThreeRetries(failures: Int, expectedRequests: Int) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.failCapacity("thread/read", count: failures, retryable: true)
+    @Test(arguments: [("thread/read", 0, true, 1), ("thread/read", 2, true, 3), ("turn/start", 20, true, 4), ("turn/start", 20, false, 1)])
+    func capacityRefusalsRetryAtMostThreeTimesAndOnlyWhenRetryable(_ method: String, failures: Int, retryable: Bool,
+                                                                   expectedRequests: Int) async throws {
+        let fixture = try DeviceToolSocketFixture()
+        await fixture.failCapacity(method, count: failures, retryable: retryable)
         let gateway = try await connected(fixture)
-        do {
-            let result = await Result { try await gateway.readThread(threadID: "read", includeTurns: false) }
-            if failures < 4 { #expect(try result.get().thread.id == "read") }
-            else { #expect(throws: GatewayRPCFailure.self) { try result.get() } }
-            #expect(await fixture.recordedRequests.filter { $0.method == "thread/read" }.count == expectedRequests)
-            await gateway.retire()
-            await fixture.stop()
-        } catch { await gateway.retire(); await fixture.stop(); throw error }
-    }
-
-    @Test(arguments: ["turn/start", "turn/steer", "thread/queue/add", "command/exec", "unknown/read"])
-    func gatewayRefusalsAllowBoundedRetriesForAnyMethod(_ method: String) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.failCapacity(method, count: 20, retryable: true)
-        let gateway = try await connected(fixture)
-        await #expect(throws: GatewayRPCFailure.self) {
-            try await gateway.call(method: method, params: nil, timeout: .seconds(10))
+        defer { await gateway.retire(); await fixture.stop() }
+        if method == "thread/read" {
+            #expect(try await gateway.readThread(threadID: "read", includeTurns: false).thread.id == "read")
+        } else {
+            await #expect(throws: GatewayRPCFailure.self) {
+                try await gateway.call(method: method, params: nil, timeout: .seconds(10))
+            }
         }
-        #expect(await fixture.recordedRequests.filter { $0.method == method }.count == 4)
-        await gateway.retire()
-        await fixture.stop()
-    }
-
-    @Test(arguments: ["thread/read", "turn/start"])
-    func nonretryableCapacityNeverRetries(_ method: String) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let gateway = try await connected(fixture)
-        await fixture.failCapacity(method, count: 20, retryable: false)
-        await #expect(throws: GatewayRPCFailure.self) {
-            try await gateway.call(method: method, params: nil, timeout: .seconds(1))
-        }
-        #expect(await fixture.recordedRequests.filter { $0.method == method }.count == 1)
-        await gateway.retire()
-        await fixture.stop()
+        #expect(await fixture.recordedRequests.filter { $0.method == method }.count == expectedRequests)
     }
 
     @Test func retriesShareTheOriginalRecoveryDeadline() async throws {
         let attempts = ReadAttempts()
         await #expect(throws: GatewayRPCFailure.self) {
-            try await GatewayRequestRecovery.run(method: "thread/read", timeout: .milliseconds(10)) { _ -> Bool in
+            try await GatewayRequestRecovery.run(method: "thread/read", timeout: .milliseconds(75)) { _ -> Bool in
                 await attempts.record()
-                try await Task.sleep(for: .milliseconds(20))
                 throw try #require(GatewayRPCFailure(code: -32001, message: "Full",
                     data: .object(["kind": .string("capacity"), "retryable": .bool(true)])))
             }

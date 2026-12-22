@@ -28,7 +28,7 @@ struct GatewayFailureClassificationTests {
 
 struct GatewayConnectNowTests {
     @Test(.timeLimit(.minutes(1))) func aSilentHostIsGivenUpOnAtTheLimit() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let peer = try DeviceToolSocketFixture()
         await peer.withholdReady()
         let port = try await peer.start()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")), authToken: "test",

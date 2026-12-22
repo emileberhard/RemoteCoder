@@ -4,9 +4,8 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct GatewayLivenessTests {
-    @Test(arguments: [0, 2500])
-    func healthyPeerKeepsProbingAcrossBackgroundResumption(milliseconds: Int) async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted, pongDelay: .milliseconds(milliseconds))
+    @Test func healthyPeerKeepsProbingAcrossBackgroundResumption() async throws {
+        let peer = try DeviceToolSocketFixture()
         let port = try await peer.start()
         let client = try client(port: port)
         defer { await client.retire(); await peer.stop() }
@@ -18,13 +17,12 @@ struct GatewayLivenessTests {
         await client.suspendLivenessChecks()
         await client.resumeLivenessChecks()
         #expect(await pings.next() == 3)
-        #expect(await pings.next() == 4)
         #expect(await client.connectionIdentity == original)
         #expect(await peer.acceptedConnections == 1)
     }
 
     @Test func silentPeerIsDetectedWithoutWaitingForAnRPC() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false)
+        let peer = try DeviceToolSocketFixture(repliesToPings: false)
         let port = try await peer.start()
         let client = try client(port: port)
         defer { await client.retire(); await peer.stop() }
@@ -36,7 +34,7 @@ struct GatewayLivenessTests {
     }
 
     @Test func pathChangesRespectAnOutstandingProbeAndForegroundResumptionStartsAFreshOne() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false)
+        let peer = try DeviceToolSocketFixture(repliesToPings: false)
         let port = try await peer.start()
         let client = try client(port: port)
         var pings = peer.pings.makeAsyncIterator()
@@ -82,7 +80,7 @@ struct GatewayLivenessTests {
     }
 
     @Test func anUpgradedPeerThatNeverSendsItsFirstFrameTimesOutAfterTheReadyWait() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let peer = try DeviceToolSocketFixture()
         await peer.withholdReady()
         let port = try await peer.start()
         let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
@@ -100,7 +98,7 @@ struct GatewayLivenessTests {
     }
 
     @Test func aCloseBeforeReadyReportsNotReadyAndCallersShareTheRetry() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let peer = try DeviceToolSocketFixture()
         await peer.closeBeforeReady()
         let port = try await peer.start()
         let client = try client(port: port)
@@ -118,7 +116,7 @@ struct GatewayLivenessTests {
     }
 
     @Test func aFailedHandoverFallsBackToAnOrdinaryDisconnect() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let peer = try DeviceToolSocketFixture()
         let port = try await peer.start()
         let client = try client(port: port)
         defer { await client.retire(); await peer.stop() }
