@@ -41,13 +41,10 @@ struct PreferenceSyncTests {
     @Test(.timeLimit(.minutes(1))) func aLocalChoiceAsksForASync() async {
         let phone = Device()
         let store = SyncedPreferenceStore(defaults: phone.defaults, keys: Self.keys)
-        await withCheckedContinuation { changed in
-            store.onReplicaChange = {
-                store.onReplicaChange = nil
-                changed.resume()
-            }
-            phone.defaults.set("dawn", forKey: "theme")
-        }
+        var asked = false
+        store.onReplicaChange = { asked = true }
+        phone.defaults.set("dawn", forKey: "theme")
+        #expect(await waitUntil { asked })
         #expect(store.pending(forHost: PreferenceDocument(entries: [:]))["theme"]?.value == .string("dawn"))
     }
 
