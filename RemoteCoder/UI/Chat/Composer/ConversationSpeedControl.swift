@@ -106,7 +106,7 @@ struct ConversationSpeedControl: View {
             .animation(animation, value: ultrafast)
             .overlay(alignment: .topTrailing) {
                 if available, speed == nil {
-                    Text("?").scaledFont(.caption2.bold()).offset(x: 8, y: -3)
+                    LateContent { Text("?").scaledFont(.caption2.bold()) }.offset(x: 8, y: -3)
                 }
             }
             .scaleEffect(isPressed && useMotion ? 0.945 : 1)

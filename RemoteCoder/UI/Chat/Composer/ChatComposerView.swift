@@ -376,9 +376,11 @@ struct ChatComposerView: View {
         return ZStack {
             switch state {
             case .attaching, .catchingUp:
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Catching up with live updates")
+                LateContent {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Catching up with live updates")
+                }
             case .failed(let message):
                 Button {
                     dismissSoftwareKeyboard()
