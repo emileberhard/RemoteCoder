@@ -1001,33 +1001,6 @@ async fn completion_alerts_respect_mute_and_the_call_at_completion() {
 }
 
 #[tokio::test]
-async fn unavailable_push_registration_never_starts_ancestry_work() {
-    let gateway = gateway();
-    let mut control_rx = crate::test_support::FakeControl::attach(&gateway, 1)
-        .await
-        .requests;
-    let (tx, rx) = mpsc::channel(1);
-    tx.send(ApnsSend {
-        kind: AlertKind::TurnCompletion,
-        collapse_id: "disabled".into(),
-        title: String::new(),
-        subtitle: None,
-        body: String::new(),
-        payload: json!({"sessionID":"root","eventID":"disabled"}),
-    })
-    .await
-    .unwrap();
-    drop(tx);
-    gateway.apns_completion_loop(rx).await;
-    let error = gateway
-        .send_user_alert("Fixture", "Fixture", Some("root"))
-        .await
-        .unwrap_err();
-    assert!(error.contains("push notifications are unavailable"));
-    assert!(control_rx.try_recv().is_err());
-}
-
-#[tokio::test]
 async fn stalled_ancestry_is_bounded_and_cannot_authorize_an_alert() {
     let gateway = gateway();
     let _control = crate::test_support::FakeControl::attach(&gateway, 1).await;

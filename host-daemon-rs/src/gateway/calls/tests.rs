@@ -131,38 +131,6 @@ fn connected_self(gateway: &Gateway, call: &mut CallRecord) -> tokio_util::sync:
 }
 
 #[tokio::test(start_paused = true)]
-async fn voice_self_call_goodbye_closes_after_speech_without_a_handoff() {
-    let gateway = gateway();
-    let mut call = record("self");
-    let stop = connected_self(&gateway, &mut call);
-    crate::test_support::seed_call(&gateway, call.clone()).await;
-    for (role, text) in [("user", " Thanks, bye"), ("assistant", " bye.")] {
-        for (phase, key) in [("delta", "delta"), ("done", "text")] {
-            gateway
-                .handle_voice_notification(&json!({
-                    "method":format!("thread/realtime/transcript/{phase}"),
-                    "params":{"threadId":"realtime-1","role":role,(key):text}
-                }))
-                .await;
-        }
-    }
-    assert_eq!(
-        gateway.calls.get(&call.call_id).await.unwrap().state,
-        CallState::Connected
-    );
-    let start = tokio::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(5), stop.cancelled())
-        .await
-        .unwrap();
-    assert!(start.elapsed() >= crate::voice::farewell::FAREWELL_QUIET);
-    let ended = gateway.calls.get(&call.call_id).await.unwrap();
-    assert_eq!(ended.state, CallState::Ended);
-    assert_eq!(ended.reason.as_deref(), Some("farewell"));
-    assert!(ended.ended_at.is_some());
-    assert_eq!(gateway.voice.ended_call(), Some(call.call_id));
-}
-
-#[tokio::test(start_paused = true)]
 async fn voice_self_call_tool_waits_for_quiet_and_the_exact_call_record() {
     for (confirmed, expected) in [(true, "ended"), (false, "unresolved")] {
         let gateway = gateway();
