@@ -346,14 +346,16 @@ struct HistoryServiceTests {
             Issue.record("Expected failed read")
         } catch HistoryGatewayFixture.Failure.offline { }
         let pagedIDs = paged.window.items.pages.flatMap { $0.elements.map(\.id) }
-        #expect(await waitUntil {
-            let restored = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory), now: { date.addingTimeInterval(600) })
-            guard let cached = await restored.cachedConversation(header: gateway.header) else { return false }
-            #expect(cached.fetchedAt == date)
-            #expect(cached.source == .storedTail)
-            #expect(cached.update == nil)
-            return cached.window.items.pages.flatMap { $0.elements.map(\.id) } == pagedIDs
-        })
+        let saved = await waitUntil {
+            let service = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory), now: { date })
+            return await service.cachedConversation(header: gateway.header)?.window.items.pages.flatMap { $0.elements.map(\.id) } == pagedIDs
+        }
+        #expect(saved)
+        let restored = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory), now: { date.addingTimeInterval(600) })
+        let cached = try #require(await restored.cachedConversation(header: gateway.header))
+        #expect(cached.fetchedAt == date)
+        #expect(cached.source == .storedTail)
+        #expect(cached.update == nil)
     }
 
     @Test func anUnchangedReconciliationReusesFreshPages() async throws {
