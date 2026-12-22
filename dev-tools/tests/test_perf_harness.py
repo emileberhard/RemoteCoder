@@ -200,6 +200,12 @@ class DeviceResolutionTests(unittest.TestCase):
                     perf_harness.Device.resolve(selector)
             run.assert_not_called()
 
+    def test_a_build_needs_no_attached_device(self) -> None:
+        args = SimpleNamespace(command="build", device="phone-udid", disable=None, compilation="singlefile")
+        with patch("maintainer_config.load", return_value={"testDeviceUDIDs": ["phone-udid"]}), patch.object(perf_harness, "run") as run:
+            self.assertEqual(perf_harness.target(args).udid, "phone-udid")
+            run.assert_not_called()
+
     def test_missing_or_invalid_test_device_configuration_fails_before_device_work(self) -> None:
         for value in [None, [], "phone-udid", [None], [""]]:
             config = {} if value is None else {"testDeviceUDIDs": value}
@@ -321,7 +327,7 @@ class BuildTests(unittest.TestCase):
         self.assertIn("-showBuildSettings", query.args[0])
         self.assertEqual(
             self.events,
-            ["source", ("capacity", True), "space", ("python3", (11, 12)), ("xcodebuild", (11, 12))],
+            ["source", ("capacity", False), "space", ("python3", (11, 12)), ("xcodebuild", (11, 12))],
         )
 
     def test_failed_generation_stops_before_xcodebuild_and_propagates_its_status(self) -> None:
@@ -334,7 +340,7 @@ class BuildTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             self.run_build([0, 0], space_error=ValueError("Build volume has 3.0 GiB free"))
         self.assertIn("3.0 GiB", str(raised.exception))
-        self.assertEqual(self.events, ["source", ("capacity", True), "space"])
+        self.assertEqual(self.events, ["source", ("capacity", False), "space"])
 
 
 class ArgumentTests(unittest.TestCase):

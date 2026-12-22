@@ -9,11 +9,15 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
     #if os(macOS)
     private let isEmpty: Bool
     #else
-    private let visit: ObjectIdentifier
+    private let conversation: ConversationAddress?
+    private let visit: TranscriptReadingPosition
+    private let items: [ChatStreamItem]
+    private let renderedMessages: RenderedMessageStore
     #endif
-    private let content: () -> TranscriptContentView<QuestionContent, BottomBar>
+    @State private var sheets = TranscriptSheets()
+    private let content: (TranscriptSheets) -> TranscriptContentView<QuestionContent, BottomBar>
 
-    init(items: [ChatStreamItem], readingPosition: TranscriptReadingPosition, rowPresentations: TranscriptRowPresentations, readingScope: UUID, retainedSurfaces: TranscriptSurfaceRetention.Scope?, renderedMessages: RenderedMessageStore,
+    init(conversation: ConversationAddress?, items: [ChatStreamItem], readingPosition: TranscriptReadingPosition, rowPresentations: TranscriptRowPresentations, readingScope: UUID, retainedSurfaces: TranscriptSurfaceRetention.Scope?, renderedMessages: RenderedMessageStore,
          forkBoundaries: [UUID: ForkBoundary], editBases: [UUID: MessageEditBase], scrollToRow: TranscriptRowRequest?,
          onFork: @escaping (ChatMessage) -> Void, onEditAsFork: @escaping (ChatMessage) -> Void,
          countChanges: ChangesStartAction?, deliveryActions: MessageDeliveryActions, onToggleTimeline: @escaping (String) -> Void,
@@ -25,9 +29,12 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
         #if os(macOS)
         isEmpty = items.isEmpty
         #else
-        visit = ObjectIdentifier(readingPosition)
+        self.conversation = conversation
+        visit = readingPosition
+        self.items = items
+        self.renderedMessages = renderedMessages
         #endif
-        content = {
+        content = { sheets in
             TranscriptContentView(items: items, readingPosition: readingPosition, rowPresentations: rowPresentations,
                 readingScope: readingScope, retainedSurfaces: retainedSurfaces, renderedMessages: renderedMessages,
                 forkBoundaries: forkBoundaries, editBases: editBases, scrollToRow: scrollToRow, onFork: onFork,
@@ -35,7 +42,7 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
                 onRefreshCompaction: onRefreshCompaction, onBackgroundTap: onBackgroundTap,
                 historyEdgeStatus: historyEdgeStatus, canPrefetchOlderHistory: canPrefetchOlderHistory,
                 canLoadHistory: canLoadHistory, onLoadHistory: onLoadHistory, onShowLatest: onShowLatest, onFirstContent: onFirstContent,
-                bottomBar: bottomBar)
+                bottomBar: bottomBar, sheets: sheets)
         }
     }
 
@@ -43,19 +50,60 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
         ZStack {
             #if os(iOS)
             TranscriptColumnWidthReporter()
-            content().id(visit)
+            TranscriptPager(conversation: conversation, visit: visit, items: items, renderedMessages: renderedMessages,
+                            content: TranscriptPageContent { [sheets, content] in content(sheets) })
             #else
             if isEmpty {
                 Color.clear.contentShape(Rectangle())
             } else {
-                content()
+                content(sheets)
             }
             #endif
         }
+        .sheet(item: $sheets.attachment) { attachment in
+            MessageAttachmentViewer(attachment: attachment)
+                .chatPresentationDiagnostics("sheet-attachment")
+        }
+        #if os(iOS)
+        .sheet(item: $sheets.selection) { selection in
+            NavigationStack {
+                ScrollView {
+                    Text(selection.text)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+                .navigationTitle("Select Text")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done", role: .close) { sheets.selection = nil }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .chatPresentationDiagnostics("sheet-select-text")
+        }
+        .onChange(of: ObjectIdentifier(visit)) { sheets.dismiss() }
+        #endif
         #if os(macOS)
         .animation(.smooth(duration: 0.2), value: isEmpty)
         #endif
     }
+}
+
+@MainActor
+@Observable
+final class TranscriptSheets {
+    var attachment: MessageAttachment?
+    #if os(iOS)
+    var selection: TranscriptTextSelection?
+
+    func dismiss() {
+        attachment = nil
+        selection = nil
+    }
+    #endif
 }
 
 struct TranscriptColumn: ViewModifier {
@@ -132,10 +180,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     private var scrollHalt: TranscriptScrollHalt { nativePresentation.halt }
     private var rowProjection: TranscriptRowProjection { nativePresentation.rowProjection }
     #else
-    @State private var position = TranscriptPosition()
+    @Environment(TranscriptPosition.self) private var position
     private var follow: TranscriptFollow { position.follow }
     private var visibility: TranscriptVisibility { position.visibility }
-    @State private var rowProjection = TranscriptRowProjection()
+    private var rowProjection: TranscriptRowProjection { position.rowProjection }
     @State private var animatedScrollEnd: Task<Void, Never>?
     #endif
     @Environment(\.htmlVisualSource) private var htmlVisualSource
@@ -149,10 +197,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     @Environment(\.surfaceVisibility) private var surfaceVisibility
     @Environment(\.appEnergyPolicy) private var energyPolicy
     #endif
-    #if os(iOS)
-    @State private var selectingMessage: TranscriptTextSelection?
-    #endif
-    @State private var openingAttachment: MessageAttachment?
+    let sheets: TranscriptSheets
 
     init(items: [ChatStreamItem], readingPosition: TranscriptReadingPosition, rowPresentations: TranscriptRowPresentations, readingScope: UUID, retainedSurfaces: TranscriptSurfaceRetention.Scope?, renderedMessages: RenderedMessageStore,
          forkBoundaries: [UUID: ForkBoundary], editBases: [UUID: MessageEditBase], scrollToRow: TranscriptRowRequest?,
@@ -162,7 +207,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
          onBackgroundTap: @escaping () -> Void, historyEdgeStatus: [HistoryEdge.Kind: HistoryEdge.Status],
          canPrefetchOlderHistory: Bool, canLoadHistory: Bool,
          onLoadHistory: @escaping @MainActor (HistoryEdge.Kind) -> Task<Void, Never>?,
-         onShowLatest: @escaping @MainActor () -> Void, onFirstContent: @escaping () -> Void, bottomBar: BottomBar?) {
+         onShowLatest: @escaping @MainActor () -> Void, onFirstContent: @escaping () -> Void, bottomBar: BottomBar?,
+         sheets: TranscriptSheets) {
         self.items = items
         self.readingPosition = readingPosition
         self.rowPresentations = rowPresentations
@@ -187,6 +233,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         self.onShowLatest = onShowLatest
         self.onFirstContent = onFirstContent
         self.bottomBar = bottomBar
+        self.sheets = sheets
         #if os(macOS)
         let saved = retainedSurfaces?.surface(for: readingPosition) as? AppKitTranscriptContainer
         saved?.presentation.restoreFollowing(readingPosition.isFollowingLatest)
@@ -208,33 +255,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }
             #endif
         }
-        .sheet(item: $openingAttachment) { attachment in
-            MessageAttachmentViewer(attachment: attachment)
-                .chatPresentationDiagnostics("sheet-attachment")
-        }
         #if os(macOS)
         .transcriptCodeExportPresentation(presenter: nativePresentation.codeExport)
-        #endif
-        #if os(iOS)
-        .sheet(item: $selectingMessage) { selection in
-            NavigationStack {
-                ScrollView {
-                    Text(selection.text)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-                .navigationTitle("Select Text")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", role: .close) { selectingMessage = nil }
-                    }
-                }
-            }
-            .presentationDetents([.medium, .large])
-            .chatPresentationDiagnostics("sheet-select-text")
-        }
         #endif
     }
 
@@ -326,7 +348,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     private func transcriptSurface(_ rows: [TranscriptRow]) -> some View {
         #if os(macOS)
         let actions = nativePresentation.actions
-        let _ = actions.bind(openAttachment: { [selection = $openingAttachment] in selection.wrappedValue = $0 },
+        let _ = actions.bind(openAttachment: { [sheets] in sheets.attachment = $0 },
             loadHistory: { edge in
                 follow.readHistory()
                 loadHistory(edge)
@@ -413,6 +435,12 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         .simultaneousGesture(TapGesture().onEnded { onBackgroundTap() }, including: .all)
         .onAppear {
             visibility.attachReadingPosition(readingPosition, scope: readingScope, follow: follow)
+        }
+        .onChange(of: ObjectIdentifier(readingPosition)) {
+            historyRead = nil
+            visibility.attachReadingPosition(readingPosition, scope: readingScope, follow: follow)
+            onFirstContent()
+            demandNearVisuals()
         }
         .onDisappear {
             animatedScrollEnd?.cancel()
@@ -572,11 +600,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
 
     private func mountedStart(of rows: [TranscriptRow]) -> Int {
-        switch position.reveal {
-        case .opening: TranscriptRow.openingStart(of: rows, isRendered: renderedMessages.isRendered)
-        case .opened(let rowID), .revealing(let rowID): rows.lastIndex { $0.id == rowID } ?? 0
-        case .complete(let firstMessageID): TranscriptRow.completeStart(firstMessageID: firstMessageID, in: rows)
+        guard position.reveal != .opening else {
+            return TranscriptRow.openingStart(of: rows, isRendered: renderedMessages.isRendered)
         }
+        return position.revealedStart(in: rows) ?? 0
     }
 
     private func mountedRows(from start: Int, of rows: [TranscriptRow]) -> [TranscriptRow] {
@@ -861,8 +888,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 
     private func textSelectionAction(for message: ChatMessage) -> ((String) -> Void)? {
         #if os(iOS)
-        return { [selection = $selectingMessage] text in
-            selection.wrappedValue = TranscriptTextSelection(id: message.id, text: text)
+        return { [sheets] text in
+            sheets.selection = TranscriptTextSelection(id: message.id, text: text)
         }
         #else
         return nil
@@ -986,7 +1013,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         let attachment: (MessageAttachment) -> Void = { [actions = nativePresentation.actions] in actions.openAttachment($0) }
         #else
         let delivery = deliveryActions
-        let attachment: (MessageAttachment) -> Void = { [selection = $openingAttachment] in selection.wrappedValue = $0 }
+        let attachment: (MessageAttachment) -> Void = { [sheets] in sheets.attachment = $0 }
         #endif
         return VStack(alignment: .leading, spacing: 0) {
             ChatBubble(
@@ -1227,7 +1254,6 @@ private struct TranscriptReadingFrame: ViewModifier {
             }) { _, frame in
                 visibility.setFrame(frame, rowID: rowID)
             }
-            .onDisappear { visibility.setFrame(nil, rowID: rowID) }
     }
 }
 
@@ -1519,12 +1545,17 @@ struct TranscriptRow: Identifiable, Equatable {
         return first
     }
 
+    static func fitsOpening(_ rows: some Sequence<Self>) -> Bool {
+        rows.reduce(0) { $0 + $1.mountCost } <= openingBudget
+    }
+
     static func followingStart(of rows: [Self]) -> Int {
         batchStart(before: rows.endIndex, in: rows)
     }
 
-    static func completeStart(firstMessageID: String?, in rows: [Self]) -> Int {
-        guard let firstMessageID, let first = rows.lastIndex(where: { $0.id == firstMessageID }) else { return 0 }
+    static func completeStart(firstMessageID: String?, in rows: [Self]) -> Int? {
+        guard let firstMessageID else { return 0 }
+        guard let first = rows.lastIndex(where: { $0.id == firstMessageID }) else { return nil }
         return rows[..<first].lastIndex(where: \.isMessage).map { $0 + 1 } ?? 0
     }
 

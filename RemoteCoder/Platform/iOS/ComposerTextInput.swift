@@ -144,7 +144,8 @@ private final class ComposerTextCoordinator: NSObject, UITextViewDelegate {
             }
             return
         }
-        if focus.wrappedValue != focused { focus.wrappedValue = focused }
+        guard focus.wrappedValue != focused else { return }
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : AppControlMotion.move) { focus.wrappedValue = focused }
     }
 
     func textViewShouldBeginEditing(_ textView: UITextView) -> Bool { isVisible }

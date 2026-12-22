@@ -400,7 +400,7 @@ private struct ChatScreen: View {
         }
         #if os(iOS)
         .sheet(isPresented: $showSettings) {
-            SettingsView(workspace: workspace)
+            SettingsView(workspace: workspace, onOpenConversation: closeHistoryDrawer)
                 .chatPresentationDiagnostics("sheet-settings")
         }
         #endif
@@ -817,10 +817,10 @@ private struct ChatScreen: View {
 
     private func openSettingsFromDrawer() {
         dismissComposerFocus()
-        closeHistoryDrawer()
         #if os(iOS)
         showSettings = true
         #else
+        closeHistoryDrawer()
         openSettings()
         #endif
     }

@@ -141,6 +141,103 @@ struct TranscriptScrollRenderingTests {
         #expect(saved.anchor == nil)
     }
 
+    @Test func aReturnReusesTheChatsPageAtTheLatestMessage() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let fixture = TranscriptScrollFixture()
+        let (chat, other) = (address("chat"), address("other"))
+        let messages = conversation("Chat", turns: 6)
+        await fixture.visit(chat, showing: messages)
+        let theme = AppThemeStore()
+        let previousTheme = theme.selectedThemeID
+        defer { theme.selectedThemeID = previousTheme }
+        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
+            .environment(theme).environment(\.scenePhase, .active))
+        hosted.show(controller)
+        defer { hosted.close() }
+        let first = try await waitForScroll(in: controller.view)
+        try await settle(first)
+        let heightBefore = first.contentSize.height
+
+        await fixture.visit(other, showing: conversation("Other", turns: 2))
+        let between = try await waitForScroll(in: controller.view, replacing: first)
+        #expect(first.window == nil)
+        theme.selectedThemeID = .caribbeanSunset
+        let contentCount = fixture.firstContentCount
+
+        await fixture.visit(chat, showing: messages + [ChatMessage(role: .codex, text: String(repeating: "Written while away.\n\n", count: 4))])
+        let returned = try await waitForScroll(in: controller.view, replacing: between)
+        try await settle(returned)
+        #expect(returned === first)
+        #expect(returned.contentSize.height > heightBefore)
+        #expect(abs(distanceToLatest(returned)) < 2)
+        #expect(fixture.firstContentCount > contentCount)
+        recordScreenshot(in: controller.view, named: "returned-chat.png")
+    }
+
+    @Test func aChatLeftWhileReadingEarlierMessagesReturnsAtTheLatestAndStillLoadsEarlierOnes() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let fixture = TranscriptScrollFixture()
+        let (chat, other) = (address("chat"), address("other"))
+        let messages = conversation("Chat", turns: 30)
+        await fixture.visit(chat, showing: messages)
+        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
+            .environment(AppThemeStore()).environment(\.scenePhase, .active))
+        hosted.show(controller)
+        defer { hosted.close() }
+        let scroll = try await waitForScroll(in: controller.view)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(messages[10]).id, anchor: .top, motion: .instant)
+        try await settle(scroll)
+        #expect(distanceToLatest(scroll) > scroll.bounds.height)
+
+        await fixture.visit(other, showing: conversation("Other", turns: 2))
+        let between = try await waitForScroll(in: controller.view, replacing: scroll)
+        fixture.request = nil
+        await fixture.visit(chat, showing: messages)
+        let returned = try await waitForScroll(in: controller.view, replacing: between)
+        try await settle(returned)
+        #expect(returned === scroll)
+        #expect(abs(distanceToLatest(returned)) < 2)
+
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(messages[0]).id, anchor: .top, motion: .instant)
+        try await settle(returned)
+        #expect(distanceToLatest(returned) > returned.bounds.height * 3)
+    }
+
+    @Test func theLatestMessageStaysAboveAMessageFieldThatGrows() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let fixture = TranscriptScrollFixture()
+        await fixture.visit(address("chat"), showing: conversation("Chat", turns: 8))
+        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
+            .environment(AppThemeStore()).environment(\.scenePhase, .active))
+        hosted.show(controller)
+        defer { hosted.close() }
+        let scroll = try await waitForScroll(in: controller.view)
+        try await settle(scroll)
+        for height in [100.0, 260, 90] as [CGFloat] {
+            fixture.composerHeight = height
+            try await Task.sleep(for: .milliseconds(60))
+            try await settle(scroll)
+            #expect(abs(scroll.adjustedContentInset.bottom - height - controller.view.safeAreaInsets.bottom) < 0.5)
+            #expect(abs(distanceToLatest(scroll)) < 2)
+        }
+    }
+
+    private func address(_ thread: String) -> ConversationAddress { ConversationAddress(hostID: UUID(uuidString: "00000000-0000-0000-0000-000000000001") ?? UUID(), threadID: thread) }
+
+    private func conversation(_ name: String, turns: Int) -> [ChatMessage] {
+        (0..<turns).flatMap { index in [
+            ChatMessage(role: .user, text: "\(name) question \(index)"),
+            ChatMessage(role: .codex, text: String(repeating: "\(name) answer \(index).\n\n", count: 12))
+        ] }
+    }
+
+    private func distanceToLatest(_ scroll: UIScrollView) -> CGFloat {
+        scroll.contentSize.height - (scroll.contentOffset.y + scroll.bounds.height - scroll.adjustedContentInset.bottom)
+    }
+
     @Test func aShortReturnHasNoSendSpacer() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)
@@ -449,9 +546,9 @@ struct TranscriptScrollRenderingTests {
         throw FixtureError.bubbleNotVisible
     }
 
-    private func waitForScroll(in view: UIView) async throws -> UIScrollView {
+    private func waitForScroll(in view: UIView, replacing previous: UIScrollView? = nil) async throws -> UIScrollView {
         for _ in 0..<100 {
-            if let scroll = scrollView(in: view), scroll.bounds.height > 100, scroll.contentSize.height > 0 { return scroll }
+            if let scroll = scrollView(in: view), scroll !== previous, scroll.bounds.height > 100, scroll.contentSize.height > 0 { return scroll }
             try await Task.sleep(for: .milliseconds(20))
         }
         throw FixtureError.scrollNotMounted
@@ -499,8 +596,18 @@ private final class TranscriptScrollFixture {
     var items: [ChatStreamItem] = []
     var request: TranscriptRowRequest?
     var showsBottomBar = false
+    var conversation: ConversationAddress?
+    var composerHeight: CGFloat = 100
+    @ObservationIgnored var firstContentCount = 0
 
     init(store: RenderedMessageStore = RenderedMessageStore()) { self.store = store }
+
+    func visit(_ address: ConversationAddress, showing messages: [ChatMessage]) async {
+        await store.prepare(messages)
+        conversation = address
+        readingPosition = TranscriptReadingPosition()
+        items = messages.map(ChatStreamItem.message)
+    }
 
     func show(_ messages: [ChatMessage]) async {
         await store.prepare(messages)
@@ -512,16 +619,16 @@ private struct TranscriptScrollFixtureView: View {
     let fixture: TranscriptScrollFixture
 
     var body: some View {
-        ChatTranscriptView(items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: fixture.conversation, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request,
             onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onRefreshCompaction: {},
             onBackgroundTap: {}, historyEdgeStatus: [:], canPrefetchOlderHistory: true, canLoadHistory: true, onLoadHistory: { _ in nil }, onShowLatest: {},
-            onFirstContent: {},
+            onFirstContent: { fixture.firstContentCount += 1 },
             bottomBar: fixture.showsBottomBar ? Color.clear.frame(height: 44) : nil)
             .safeAreaInset(edge: .top) { Text("Transcript rendering test").padding() }
-            .safeAreaInset(edge: .bottom) { Text("Composer").frame(height: 100) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { Text("Composer").frame(height: fixture.composerHeight) }
     }
 }
 
@@ -626,7 +733,7 @@ private final class HistoryPagingRenderFixture {
 private struct HistoryPagingRenderView: View {
     let fixture: HistoryPagingRenderFixture
     var body: some View {
-        ChatTranscriptView(items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: fixture.historyEdgeStatus, canPrefetchOlderHistory: true, canLoadHistory: true, onLoadHistory: fixture.load, onShowLatest: {},
@@ -710,7 +817,7 @@ private final class UnreadyHistoryRenderFixture {
 private struct UnreadyHistoryRenderView: View {
     let fixture: UnreadyHistoryRenderFixture
     var body: some View {
-        ChatTranscriptView(items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: nil, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: [:], canPrefetchOlderHistory: true, canLoadHistory: fixture.canLoadHistory,
@@ -746,7 +853,7 @@ private final class NewerEdgeRenderFixture {
 private struct NewerEdgeRenderView: View {
     let fixture: NewerEdgeRenderFixture
     var body: some View {
-        ChatTranscriptView(items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: nil, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: [:], canPrefetchOlderHistory: true, canLoadHistory: true,
@@ -970,7 +1077,7 @@ private final class ChainedPagesRenderFixture {
 private struct ChainedPagesRenderView: View {
     let fixture: ChainedPagesRenderFixture
     var body: some View {
-        ChatTranscriptView(items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: fixture.historyEdgeStatus, canPrefetchOlderHistory: fixture.canPrefetchOlderHistory, canLoadHistory: true, onLoadHistory: fixture.load, onShowLatest: {},
@@ -1028,7 +1135,7 @@ private final class OlderPageRenderFixture {
 private struct OlderPageRenderView: View {
     let fixture: OlderPageRenderFixture
     var body: some View {
-        ChatTranscriptView(items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: fixture.historyEdgeStatus, canPrefetchOlderHistory: true, canLoadHistory: true, onLoadHistory: fixture.load, onShowLatest: {},

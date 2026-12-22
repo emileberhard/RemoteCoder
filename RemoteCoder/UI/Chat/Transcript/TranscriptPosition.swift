@@ -22,6 +22,7 @@ final class TranscriptPosition {
     let interaction = TranscriptScrollInteraction()
     let visibility = TranscriptVisibility()
     let follow = TranscriptFollow(isFollowingLatest: true)
+    let rowProjection = TranscriptRowProjection()
     private(set) var reveal = Reveal.opening
     private(set) var batchFloorRowID: String?
     private var phase = ScrollPhase.idle
@@ -29,6 +30,7 @@ final class TranscriptPosition {
     private var pending: Pending?
     @ObservationIgnored private var value = ScrollPosition(id: TranscriptAnchor.bottom, anchor: .bottom)
     @ObservationIgnored private(set) var isAtBottom = true
+    @ObservationIgnored private var mountedRowIDs: Set<String> = []
 
     fileprivate var binding: Binding<ScrollPosition> {
         Binding(get: { self.value }, set: { self.value = $0 })
@@ -41,6 +43,7 @@ final class TranscriptPosition {
 
     var canPrepareHistory: Bool { phase == .idle && pendingRow == nil }
     private var atRest: Bool { canPrepareHistory && !interaction.isTrackingOrMoving }
+    var restsAtLatest: Bool { atRest && isAtBottom && follow.isFollowingLatest }
 
     func changed(to phase: ScrollPhase, atBottom: Bool, items: [ChatStreamItem], reduceMotion: Bool) {
         isAtBottom = atBottom
@@ -76,6 +79,7 @@ final class TranscriptPosition {
     }
 
     func didMount(_ ids: Set<String>) {
+        mountedRowIDs = ids
         visibility.retainRows(ids)
         if let pendingRow, !ids.contains(pendingRow) { pending = nil }
     }
@@ -83,6 +87,31 @@ final class TranscriptPosition {
     func didShow(_ ids: Set<String>) {
         visibility.setVisibleRowIDs(ids)
         if let pendingRow, ids.contains(pendingRow) { pending = nil }
+    }
+
+    func beginVisit(showing items: [ChatStreamItem]) {
+        interaction.stop()
+        finishBatch()
+        pending = nil
+        phase = .idle
+        isAtBottom = true
+        follow.followLatest()
+        reveal = returningReveal(of: rowProjection.rows(for: items))
+        scrollToBottom()
+    }
+
+    private func returningReveal(of rows: [TranscriptRow]) -> Reveal {
+        guard let start = revealedStart(in: rows),
+              TranscriptRow.fitsOpening(rows[start...].lazy.filter { !self.mountedRowIDs.contains($0.id) }) else { return .opening }
+        return TranscriptRow.exceedsFollowingBudget(rows[start...]) ? .opened(rows[TranscriptRow.followingStart(of: rows)].id) : reveal
+    }
+
+    func revealedStart(in rows: [TranscriptRow]) -> Int? {
+        switch reveal {
+        case .opening: nil
+        case .opened(let rowID), .revealing(let rowID): rows.lastIndex { $0.id == rowID }
+        case .complete(let firstMessageID): TranscriptRow.completeStart(firstMessageID: firstMessageID, in: rows)
+        }
     }
 
     func open(at start: Int, in rows: [TranscriptRow]) {

@@ -93,7 +93,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         #if os(macOS) && RC_PERF_HARNESS
         case preparation
         #endif
-        case lifecycle, metadataStatus, metadataAction, inventoryRefresh, scheduledActivityRead
+        case launchOpening, lifecycle, metadataStatus, metadataAction, inventoryRefresh, scheduledActivityRead
         case conversationActivity, historyAutoRefresh, historyInvalidation(String), warmConversations
         case routeMove, codexModelCacheLoad, codexModelRefresh, takeOver, marksSync, historyHeaderRecovery, historyRetry
         case titleRegeneration(String), titleRename(String), createdThreadHistory(String), switchHeaderRead(String)
@@ -102,6 +102,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     /// that started it — so the model owns the handles and cancels them when its
     /// host is removed or reconfigured.
     @ObservationIgnored private let ownedTasks = OwnedTasks<OwnedTask>()
+    @ObservationIgnored private(set) var launchReadThreadID: String?
     /// Supersedes pending workspace navigation when another conversation opens.
     @ObservationIgnored var onConversationNavigation: (@MainActor () -> Void)?
     @ObservationIgnored var onGatewayReconnect: (@MainActor () -> Void)?
@@ -835,19 +836,19 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func handleScenePhaseBackground() async {
-        await visualStates.flushAll()
+        let effects = lifecycle.handle(.appPhase(.background))
         fileOpener.cancelDownload()
         drafts.requestFlush()
-        let effects = lifecycle.handle(.appPhase(.background))
         ownedTasks.cancel(.routeMove)
         for screen in screens { screen.changeSummary?.stop() }
-        if !lifecycle.browserDictationHostActive { await gateway.suspendLivenessChecks() }
         reconcileObservation()
         for screen in screens {
             screen.historyEdges.cancelReads()
             screen.historyOpenSignpost.abandon(.cancelled)
         }
         logger.notice("scenePhase background before branch: \(self.liveActivityDebugSummary())")
+        if !lifecycle.browserDictationHostActive { await gateway.suspendLivenessChecks() }
+        await visualStates.flushAll()
         await perform(effects)
         logger.notice("scenePhase background completed: \(self.liveActivityDebugSummary())")
     }
@@ -1302,6 +1303,22 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     func didWarm(_ snapshot: ConversationSnapshot, session: ConversationSession) {
         recentConversations.recordWarmed(snapshot, session: session)
         renderedMessages.ensureRendered(snapshot.messages)
+    }
+
+    func finishLaunchRead(of threadID: String) {
+        if launchReadThreadID == threadID { launchReadThreadID = nil }
+    }
+
+    func readLaunchConversation(_ thread: ConversationHeader) {
+        launchReadThreadID = thread.id
+        ownedTasks.startConcurrent(.launchOpening) { [conversations, historyService] in
+            async let stored = historyService.cachedConversation(header: thread)
+            let session = await conversations.session(threadID: thread.id)
+            guard (try? await session.restore()) != nil else { return }
+            let read = await session.beginHistoryRead()
+            guard !read.holdsLatest, let stored = await stored else { return }
+            _ = await session.merge(stored, read: read)
+        }
     }
 
     var htmlVisualPreparationContext: HTMLVisualPreparationContext? {

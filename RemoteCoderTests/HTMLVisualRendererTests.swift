@@ -1817,7 +1817,7 @@ private struct CompactVisualTranscriptView: View {
     let fixture: CompactVisualTranscriptFixture
 
     var body: some View {
-        ChatTranscriptView(items: fixture.showsContent ? fixture.snapshot.items : [],
+        ChatTranscriptView(conversation: nil, items: fixture.showsContent ? fixture.snapshot.items : [],
             readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations,
             readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.renderedMessages,
             forkBoundaries: [:], editBases: [:], scrollToRow: fixture.request, onFork: { _ in },

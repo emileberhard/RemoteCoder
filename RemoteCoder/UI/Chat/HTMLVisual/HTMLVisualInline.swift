@@ -311,6 +311,8 @@ struct HTMLVisualInline: View {
         .modifier(HostHTMLDialogPresentation(dialogs: dialogs, title: nil))
         .onDisappear {
             instance.setMicrophoneVisibility(false)
+            presented.snapshot = nil
+            presented.sharp = nil
             if blockIndex != nil { rowPresentation?.setPinned(false, for: .htmlVisual(surface)) }
         }
         .accessibilityElement(children: .contain)

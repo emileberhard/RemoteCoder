@@ -63,6 +63,13 @@ pages. Late reads cannot repopulate evicted pages, including after ordering-stam
 compaction. Unchanged cold refreshes preserve file identity. A conflicting cached
 reply between two identical authoritative tail reads is refetched after restoration.
 
+A checkpoint stores the history window as one outline, which holds its pages'
+cursors and entry IDs, and one record per entry. The store remembers the last
+saved checkpoint of the eight most recently used chats and encodes only the
+entries, turn items and sent messages that differ from it, so a save's cost
+follows the new messages and not the length of the chat. Windows that older
+versions saved as a single record stay readable and are split by the next save.
+
 Conversation persistence revisions are separate from presentation revisions.
 Clean flushes skip serialization. One owned task coalesces remote checkpoints
 over five seconds during an active turn and one second while idle; terminal

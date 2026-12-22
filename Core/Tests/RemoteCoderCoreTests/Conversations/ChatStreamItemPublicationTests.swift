@@ -32,4 +32,16 @@ struct ChatStreamItemPublicationTests {
         steered.delivery = .steered
         #expect(![prompt, .message(steered)].differsOnlyInStreamingText(from: [prompt, reply("Hello")]))
     }
+
+    @Test func aRowOrTwoAtTheEndContinuesTheChat() {
+        #expect([prompt, reply("Hello")].continues([prompt]))
+        #expect([prompt, reply("Hello")].continues([prompt, .message(ChatMessage(role: .codex, text: "Thinking"))]))
+    }
+
+    @Test func catchingUpDoesNotContinueTheChat() {
+        let missed = (0..<8).map { ChatStreamItem.message(ChatMessage(role: .codex, text: "Missed \($0)")) }
+        #expect(!([prompt] + missed).continues([prompt]))
+        #expect(!(missed + [prompt]).continues([prompt]))
+        #expect(![prompt].continues([]))
+    }
 }

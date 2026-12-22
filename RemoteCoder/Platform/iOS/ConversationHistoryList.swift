@@ -31,10 +31,13 @@ struct ConversationHistoryList: View, Equatable {
             ZStack {
                 if selection == nil, window.search.isActive {
                     ConversationSearchList(search: window.search, open: actions.openSearch, ask: actions.askSearch)
+                        .transition(.opacity)
                 } else {
                     content
+                        .transition(.opacity)
                 }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: window.search.isActive)
             .safeAreaBar(edge: .top, spacing: 0) {
                 header.scrollItemMenuObstruction(rowMenu)
             }

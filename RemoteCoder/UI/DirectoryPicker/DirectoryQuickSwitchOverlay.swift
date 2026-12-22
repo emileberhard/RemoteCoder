@@ -63,7 +63,7 @@ private struct DirectoryQuickSwitchLayer: View {
                 }
             } else {
                 withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22),
-                              completionCriteria: .removed) {
+                              completionCriteria: .logicallyComplete) {
                     expanded = false
                 } completion: {
                     picker.completeDismissal(of: session)

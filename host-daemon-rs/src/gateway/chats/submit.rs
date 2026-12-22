@@ -1673,20 +1673,27 @@ impl Gateway {
         });
     }
 
-    async fn settle_unhandled(
+    pub(super) async fn settle_unhandled(
         &self,
         chat: &str,
         member: &str,
         client_ids: Vec<String>,
     ) -> anyhow::Result<()> {
         let _guard = self.chats.lock(chat).await;
-        for record in self
+        for mut record in self
             .chats
             .store
             .delivered_steers(chat, member, client_ids)
             .await?
         {
-            self.reconcile_chat_input(record).await?;
+            let taken = self
+                .find_input_turn(member, &record.native_client_id())
+                .await?;
+            if taken.is_none() {
+                record.disposition = Disposition::Unknown;
+                record.reason = Some(INACTIVE_UNKNOWN.into());
+                self.chats.store.update_input(&record).await?;
+            }
         }
         Ok(())
     }

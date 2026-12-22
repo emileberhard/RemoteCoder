@@ -98,6 +98,7 @@ struct ChatImageView: View {
             guard let request else { return }
             await load(request, previews: source.previews)
         }
+        .onAppear { failure = nil }
     }
 
     private func picture(_ preview: HostImagePreview, source: ChatImageSource) -> some View {

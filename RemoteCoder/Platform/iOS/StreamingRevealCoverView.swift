@@ -32,6 +32,11 @@ final class StreamingRevealCoverHost: UIView {
         isUserInteractionEnabled = false
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { layers.stop() }
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 }
