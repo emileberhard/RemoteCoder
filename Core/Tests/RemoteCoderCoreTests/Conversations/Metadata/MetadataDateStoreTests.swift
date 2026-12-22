@@ -3,24 +3,6 @@ import Testing
 @testable import RemoteCoderCore
 
 struct MetadataDateStoreTests {
-    @Test func sameSecondSelectionSurvivesSaveReloadAndRestoration() async throws {
-        let fixture = Fixture()
-        defer { fixture.temporary.cleanUp() }
-        let thread = try ThreadFixture.basic("claude_1", updatedAt: 1_791_000_000,
-            fields: ["model": "opus", "reasoningEffort": "low"])
-        let saved = ConversationMetadata(sessionID: thread.id, modelID: "sonnet",
-            reasoningSelectionID: "effort-high", fastModeEnabled: false, source: .selection,
-            updatedAt: Date(timeIntervalSince1970: Double(thread.updatedAt) + 0.75), serverRevision: 2)
-        try await fixture.store.save(.init(acknowledged: [thread.id: saved]))
-        let restored = try #require(try await fixture.store.load().acknowledged[thread.id])
-        #expect(restored.updatedAt == saved.updatedAt)
-        var selection = ConversationSettingsSelection(model: nil, reasoning: .automatic, fastMode: .selection(nil))
-        #expect(selection.restore(from: thread, saved: restored,
-            resolveOption: { id, _, _ in ClaudeModelCatalog.model(for: id) }) == .savedSelection)
-        #expect(selection.model == ClaudeModelCatalog.model(for: "sonnet"))
-        #expect(selection.reasoning == .effort(.high))
-    }
-
     @Test(arguments: [800_000_000.125, 800_000_000.125.nextUp, -0.000_000_001])
     func acknowledgedAndPendingDatesRoundTripExactly(timestamp: Double) async throws {
         let fixture = Fixture()

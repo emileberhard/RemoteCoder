@@ -3,19 +3,17 @@ import Foundation
 import OSLog
 
 actor GatewayHistoryService {
-    nonisolated struct ReadGenerations: Sendable {
+    private nonisolated struct ReadGenerations: Sendable {
         private static let capacity = 64
         private var entries: [String: UInt64] = [:]
         private var sequence: UInt64 = 0
         private var evictionFloor: UInt64 = 0
 
-        var count: Int { entries.count }
-
         subscript(threadID: String) -> UInt64 { entries[threadID] ?? evictionFloor }
 
         mutating func invalidate(_ threadID: String) {
             sequence += 1
-            if entries[threadID] == nil, count >= Self.capacity {
+            if entries[threadID] == nil, entries.count >= Self.capacity {
                 evictionFloor = sequence
                 entries.removeAll(keepingCapacity: true)
             }
@@ -960,11 +958,6 @@ actor GatewayHistoryService {
                 throw error
             }
         }
-    }
-
-    func diagnosticCounters() async -> (pendingReads: Int, waiters: Int, cacheBytes: Int) {
-        let reads = await scheduler.statistics(hostID: gateway.historyHostID)
-        return (reads.pending + reads.running, reads.waiters, await cache.totalMemoryBytes)
     }
 }
 

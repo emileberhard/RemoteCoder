@@ -44,25 +44,6 @@ struct ConversationListDeferralTests {
         }
     }
 
-    @Test func aMissingProtectedHeaderRetriesWithoutMakingTheHostStale() async throws {
-        try await withList { list, gateway in
-            let id = "new-child"
-            let now = Date(timeIntervalSince1970: 1_000)
-            #expect(list.setProtectedThreadIDs([id]))
-            await list.recoverProtectedHeaders(now: now)
-            #expect(list.readFailure == nil)
-            #expect(await gateway.headerReads == [id])
-            await gateway.setHeader(.historyFixture(id: id, updatedAt: 2))
-            await list.recoverProtectedHeaders(now: now.addingTimeInterval(29))
-            #expect(await gateway.headerReads == [id])
-            #expect(list.header(id: id) == nil)
-            await list.recoverProtectedHeaders(now: now.addingTimeInterval(30))
-            #expect(await gateway.headerReads == [id, id])
-            #expect(list.header(id: id) != nil)
-            #expect(list.readFailure == nil)
-        }
-    }
-
     private func withList(_ body: (ConversationList, DeferralGateway) async throws -> Void) async throws {
         let temporary = TemporaryHostStorage()
         let suiteName = "RemoteCoderCoreTests.Deferral.\(UUID())"

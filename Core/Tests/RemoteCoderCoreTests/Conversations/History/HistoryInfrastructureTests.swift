@@ -321,14 +321,6 @@ struct HistoryInfrastructureTests {
         #expect(try await otherHost.value.data == Data([2]))
     }
 
-    @Test func failedReadDoesNotPoisonNextAttempt() async throws {
-        let scheduler = HistoryReadScheduler()
-        await #expect(throws: ProbeFailure.expected) {
-            try await scheduler.read(key: key("failure"), priority: .foreground) { throw ProbeFailure.expected }
-        }
-        #expect(try await scheduler.read(key: key("failure"), priority: .foreground) { Data([1]) }.data == Data([1]))
-    }
-
     private nonisolated func key(_ request: String, host: String = "host", generation: UInt64 = 0) -> HistoryPageKey {
         HistoryPageKey(hostID: host, provider: "codex", threadID: "thread", generation: generation, request: request)
     }

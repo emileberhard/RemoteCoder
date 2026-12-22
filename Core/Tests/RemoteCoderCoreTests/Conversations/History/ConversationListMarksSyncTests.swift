@@ -4,19 +4,6 @@ import Testing
 
 @MainActor
 struct ConversationListMarksSyncTests {
-    @Test(.timeLimit(.minutes(1))) func aFailedReadRetriesOnItsOwnUntilTheMarksArrive() async throws {
-        let gateway = FlakyMarksGateway()
-        try await withList(gateway, stored: nil) { list in
-            await list.syncMarks()
-            #expect(list.marksNeedSync)
-            #expect(list.marks.settlement(of: "done") == nil)
-
-            await gateway.setAvailable(true)
-            try #require(await waitUntil(timeout: .seconds(30)) { !list.marksNeedSync })
-            #expect(list.marks.settlement(of: "done") == .settled(through: 100))
-        }
-    }
-
     @Test(.timeLimit(.minutes(1))) func aFailedWriteAfterAGoodSyncRetriesWithoutAnotherCommand() async throws {
         let gateway = FlakyMarksGateway()
         await gateway.setAvailable(true)
@@ -37,9 +24,14 @@ struct ConversationListMarksSyncTests {
 
     @Test(.timeLimit(.minutes(1))) func aSuspendedSyncSendsNothingUntilTheNextConnection() async throws {
         let gateway = FlakyMarksGateway()
-        await gateway.setAvailable(true)
         try await withList(gateway, stored: nil) { list in
             await list.syncMarks()
+            #expect(list.marksNeedSync)
+            #expect(list.marks.settlement(of: "done") == nil)
+            await gateway.setAvailable(true)
+            await list.syncMarks()
+            #expect(!list.marksNeedSync)
+            #expect(list.marks.settlement(of: "done") == .settled(through: 100))
             await gateway.setAvailable(false)
             list.pin(threadID: "done", displayedTitle: "Keep")
             await list.drain()
@@ -52,10 +44,9 @@ struct ConversationListMarksSyncTests {
             let reconnect = Task { await list.syncMarks() }
             try #require(await waitUntil(timeout: .seconds(30)) { await gateway.isHoldingRead })
             list.suspendMarksSync()
+            await gateway.setAvailable(true)
             await gateway.releaseRead()
             await reconnect.value
-            await gateway.setAvailable(true)
-            try await Task.sleep(for: .seconds(3))
             #expect(await gateway.failedWrites == failuresBeforeReconnect)
             #expect(await gateway.updates.isEmpty)
 

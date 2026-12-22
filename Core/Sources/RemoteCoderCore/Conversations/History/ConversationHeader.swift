@@ -101,9 +101,7 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
         nativeParentThreadID = try values.decodeIfPresent(String.self, forKey: .nativeParentThreadID)
         forkedFromThreadID = try values.decodeIfPresent(String.self, forKey: .forkedFromThreadID)
         canAcceptDirectInput = try values.decodeIfPresent(Bool.self, forKey: .canAcceptDirectInput)
-        let legacyRelation = try values.decodeIfPresent(ConversationAgentRelation.self, forKey: .agentRelation)
-        agentClassification = try values.decodeIfPresent(ConversationAgentClassification.self, forKey: .agentClassification)
-            ?? legacyRelation.map(ConversationAgentClassification.child) ?? .unresolved
+        agentClassification = try values.decodeIfPresent(ConversationAgentClassification.self, forKey: .agentClassification) ?? .unresolved
         pendingHistorySince = try values.decodeIfPresent(Date.self, forKey: .pendingHistorySince)
         switching = try? values.decodeIfPresent(ConversationSwitchHeader.self, forKey: .switching)
     }

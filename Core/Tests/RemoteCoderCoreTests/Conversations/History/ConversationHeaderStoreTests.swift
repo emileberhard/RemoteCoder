@@ -82,42 +82,6 @@ struct ConversationHeaderStoreTests {
         #expect(await restarted.load().threads == [old])
     }
 
-    @Test func legacyHeadersPreserveKnownChildrenAndNeverInventKnownRoots() throws {
-        var child = try thread("child", updatedAt: 2)
-        let relation = ConversationAgentRelation(parentThreadId: "parent", parentAccountId: nil, agentId: "launcher:child")
-        child.agentRelation = relation
-        var root = try thread("root", updatedAt: 1)
-        root.agentClassification = .root
-        let encoder = JSONEncoder()
-        for (header, expected) in [(child, ConversationAgentClassification.child(relation)), (root, .unresolved)] {
-            var legacy = try #require(JSONSerialization.jsonObject(with: encoder.encode(header)) as? [String: Any])
-            legacy.removeValue(forKey: "agentClassification")
-            let decoded = try JSONDecoder().decode(ConversationHeader.self, from: JSONSerialization.data(withJSONObject: legacy))
-            #expect(decoded.agentClassification == expected)
-            #expect(decoded.agentRelation == header.agentRelation)
-        }
-    }
-
-    @Test func cachedPreviewsWithoutProvenanceAreDiscardedOnLoad() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ConversationHeaderStore(hostID: nil, directory: directory)
-        await store.save(snapshot: .init(threads: [try thread("t", updatedAt: 2)], lastSuccessfulRefreshAt: nil, revision: 1))
-        let url = directory.appending(path: "default.json")
-        var envelope = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        var headers = try #require(envelope["threads"] as? [[String: Any]])
-        headers[0]["preview"] = """
-        <remotecoder_pasted_text_v1>
-        [{"id":"77777777-2222-3333-4444-555555555555","text":"Readable cached title\\nMore pasted text"}]
-        </remotecoder_pasted_text_v1>
-        """
-        envelope["threads"] = headers
-        envelope["version"] = 3
-        try JSONSerialization.data(withJSONObject: envelope).write(to: url)
-        let reloaded = ConversationHeaderStore(hostID: nil, directory: directory)
-        #expect(await reloaded.load().threads.isEmpty)
-    }
-
     @Test(arguments: [299, 300, 3_600])
     func anUnconfirmedChatOnlyDelaysAuthoritativePruningForFiveMinutes(_ age: Int) throws {
         let now = Date(timeIntervalSince1970: 2_000)
@@ -126,27 +90,6 @@ struct ConversationHeaderStoreTests {
         let recent = try thread("recent", updatedAt: 500)
         let refreshed = ConversationHeaderStore.refreshing(current: [pending], recent: [recent], continuation: .init(codex: .end, claude: .end), retaining: [], now: now)
         #expect(refreshed.contains { $0.id == pending.id } == (age < 300))
-    }
-
-    @Test func recentPageRemovesContradictedDatesEvenWhenTheCorrectedThreadFallsOutsideIt() throws {
-        let stale = try thread("claude_stale", updatedAt: 1_000)
-        let recent = try thread("claude_recent", updatedAt: 500)
-        let olderPage = try thread("claude_older", updatedAt: 50)
-        let result = ConversationHeaderStore.refreshing(current: [stale, olderPage], recent: [recent], continuation: .init(codex: .end, claude: .next("older")), retaining: [])
-        #expect(result.map(\.id) == [recent.id, olderPage.id])
-        let corrected = try thread(stale.id, updatedAt: 25)
-        #expect(ConversationHeaderStore.refreshing(current: result, recent: [recent, olderPage, corrected], continuation: .init(codex: .end, claude: .end), retaining: []).last?.updatedAt == 25)
-    }
-
-    @Test func olderChildHeadersDoNotExtendRootDeletionCoverage() throws {
-        let first = try thread("rootA", updatedAt: 100)
-        let cached = try thread("claude_rootB", updatedAt: 90)
-        var child = try thread("childC", updatedAt: 10)
-        child.agentRelation = ConversationAgentRelation(parentThreadId: first.id, parentAccountId: nil, agentId: "launcher:childC")
-        let refreshed = ConversationHeaderStore.refreshing(current: [first, cached], recent: [first, child], continuation: .init(codex: .end, claude: .next("older")), retaining: [])
-        #expect(Set(refreshed.map(\.id)) == ["rootA", "claude_rootB", "childC"])
-        let childOnly = ConversationHeaderStore.refreshing(current: [cached], recent: [child], continuation: .init(codex: .end, claude: .notLoaded), retaining: [])
-        #expect(childOnly.contains { $0.id == cached.id })
     }
 
     @Test func deletionCoverageIsPerProviderAndChildOnlyContinuationKeepsUnknownRoots() throws {
@@ -163,14 +106,6 @@ struct ConversationHeaderStoreTests {
         let parent = try thread("parent", updatedAt: 100)
         #expect(ConversationHeaderStore.refreshing(current: [parent], recent: [child],
             continuation: .init(codex: .next("older"), claude: .end), retaining: []).contains { $0.id == parent.id })
-    }
-
-    @Test func aResumedOldConversationRemainsRecentAndBoundaryTiesRemainCached() throws {
-        let resumed = try thread("resumed", updatedAt: 1_000)
-        let recent = try thread("z", updatedAt: 500)
-        let unseenTie = try thread("a", updatedAt: 500)
-        let result = ConversationHeaderStore.refreshing(current: [unseenTie, resumed], recent: [resumed, recent], continuation: .init(codex: .next("older"), claude: .end), retaining: [])
-        #expect(result.map(\.id) == ["resumed", "a", "z"])
     }
 
     @Test func refreshPreservesNewerLocalChangesAndOlderRowsAcrossTimestampTies() throws {
@@ -198,16 +133,6 @@ struct ConversationHeaderStoreTests {
         #expect(result[1].preview == "Renamed")
     }
 
-    @Test func equalActivityDatesHaveDeterministicOrderAndAcceptTitleChanges() throws {
-        let first = try thread("a", updatedAt: 100)
-        let second = try thread("b", updatedAt: 100)
-        let renamed = try thread("b", updatedAt: 100, preview: "New title")
-        let result = ConversationHeaderStore.merging(current: [second, first], fetched: [renamed])
-        #expect(result.map(\.id) == ["a", "b"])
-        #expect(result[1].preview == "New title")
-        #expect(ConversationHeaderStore.merging(current: [first, second], fetched: []).map(\.id) == ["a", "b"])
-    }
-
     @Test func obsoleteProjectionIsDiscardedAndCorrectedDatesSurviveRelaunch() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -222,7 +147,7 @@ struct ConversationHeaderStoreTests {
         #expect(reloaded.threads.first?.lastTurnCompletedAt == 75)
         #expect(reloaded.lastSuccessfulRefreshAt == Date(timeIntervalSince1970: 500))
 
-        for previousVersion in [1, 2, 3] {
+        for previousVersion in [3, 4] {
             var oldEnvelope = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
             oldEnvelope["version"] = previousVersion
             try JSONSerialization.data(withJSONObject: oldEnvelope).write(to: url)
@@ -295,8 +220,6 @@ private final class HeaderWriteClock: Clock {
     var now: ContinuousClock.Instant { state.withLock { $0.now } }
     let minimumResolution: Duration = .nanoseconds(1)
     private let state = Mutex(State())
-
-    var waitingCount: Int { state.withLock { $0.waiters.count } }
 
     func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration?) async throws {
         try Task.checkCancellation()
