@@ -756,8 +756,10 @@ the original message. Older clients may show raw text until updated.
   32 levels, 24 displayed fields or 32 runs. When a history page exceeds its
   response budget, remove document presentations before verified agent rows.
 
-The agent payload uses the following evidence. The receiving provider home, thread, client ID and SHA-256 of the full
-input must match JobStore evidence. Plain prompts use the admission caller.
+The agent payload uses the following evidence. The client ID and SHA-256 of the full
+input must match JobStore evidence. Two different proofs for one client ID prove
+nothing. The receiving thread is not part of the match, so a fork keeps the sender
+of every message it inherits. Plain prompts use the admission caller.
 Message receipts and job obligations supply immutable envelope hashes, including
 after payload cleanup. The sender is the bound conversation, never a title,
 mutable parent, or a claim in XML. Claude deliveries use their native UUID.
@@ -765,7 +767,7 @@ Merged texts require matching senders, forms, order, digests and known boundarie
 
 Peers advertising `agent.inputOrigin.v1` receive the source thread and form,
 with host supplied by the authenticated link. Remote deliveries and explicit
-resumes keep compact receiver bindings under the existing store cap. Bindings
+resumes keep compact input bindings under the existing store cap. Bindings
 contain no body, grant no permissions and do not establish delivery. A missing
 binding, ambiguous sender, attachment, unknown envelope or insufficient space
 leaves ordinary client behavior intact. Existing peers retain their protocol.

@@ -31,13 +31,12 @@ struct Proof {
 
 #[derive(Serialize, Deserialize)]
 struct Binding {
-    target: ConversationIdentity,
     input: String,
     proof: Proof,
 }
 
 #[derive(Default)]
-pub(super) struct Inputs(HashMap<ConversationIdentity, HashMap<String, Option<Proof>>>);
+pub(super) struct Inputs(HashMap<String, Option<Proof>>);
 
 pub(super) fn delivery(target: &ConversationIdentity, id: &str) -> String {
     match target.provider {
@@ -85,10 +84,8 @@ impl Proof {
 }
 
 impl Inputs {
-    fn put(&mut self, target: &ConversationIdentity, input: String, proof: Proof) {
+    fn put(&mut self, input: String, proof: Proof) {
         self.0
-            .entry(target.clone())
-            .or_default()
             .entry(input)
             .and_modify(|stored| {
                 if let Some(old) = stored {
@@ -133,7 +130,7 @@ impl Inputs {
         } else {
             delivery(target, &record.delivery_id)
         };
-        self.put(target, id, proof);
+        self.put(id, proof);
     }
 
     pub(super) fn job(&mut self, job: &JobRecord) {
@@ -151,7 +148,7 @@ impl Inputs {
                 Some(spec.prompt.len()),
             )
         {
-            self.put(thread, job.initial_input_id(), proof);
+            self.put(job.initial_input_id(), proof);
         }
         let Recipient::Conversation {
             conversation: target,
@@ -173,7 +170,6 @@ impl Inputs {
                 _ => return,
             };
             self.put(
-                target,
                 delivery(target, id),
                 Proof {
                     host: None,
@@ -207,9 +203,7 @@ impl Inner {
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "json") {
                 match read::<Binding>(&path, MAX_AGENT_BYTES) {
-                    Ok(binding) => self
-                        .inputs
-                        .put(&binding.target, binding.input, binding.proof),
+                    Ok(binding) => self.inputs.put(binding.input, binding.proof),
                     Err(error) => {
                         tracing::warn!(%error,"unable to restore agent input attribution")
                     }
@@ -219,50 +213,34 @@ impl Inner {
         Ok(())
     }
 
-    pub(super) fn retain_input(&self, target: &ConversationIdentity, input: String) -> Result<u64> {
-        let Some(Some(proof)) = self
-            .inputs
-            .0
-            .get(target)
-            .and_then(|index| index.get(&input))
-        else {
+    pub(super) fn retain_input(&self, input: String) -> Result<u64> {
+        let Some(Some(proof)) = self.inputs.0.get(&input) else {
             return Ok(0);
         };
         self.save_origin(&Binding {
-            target: target.clone(),
             input,
             proof: proof.clone(),
         })
     }
 
     fn remember(&mut self, binding: Binding) -> Result<()> {
-        let Binding {
-            target,
-            input,
-            proof,
-        } = &binding;
-        if let Some(existing) = self.inputs.0.get(target).and_then(|index| index.get(input)) {
-            ensure!(existing.as_ref() == Some(proof), "conflicting input origin");
+        if let Some(existing) = self.inputs.0.get(&binding.input) {
+            ensure!(
+                existing.as_ref() == Some(&binding.proof),
+                "conflicting input origin"
+            );
             return Ok(());
         }
         self.save_origin(&binding)?;
-        self.inputs
-            .put(&binding.target, binding.input, binding.proof);
+        self.inputs.put(binding.input, binding.proof);
         Ok(())
     }
 
     fn save_origin(&self, binding: &Binding) -> Result<u64> {
-        let key = fingerprint(&serde_json::to_vec(&(&binding.target, &binding.input))?);
+        let key = fingerprint(binding.input.as_bytes());
         let dir = self.root.join("input-origins");
         let path = dir.join(format!("{key}.json"));
         if path.try_exists()? {
-            let retained: Binding = read(&path, MAX_AGENT_BYTES)?;
-            ensure!(
-                retained.target == binding.target
-                    && retained.input == binding.input
-                    && retained.proof == binding.proof,
-                "conflicting retained input origin"
-            );
             return Ok(0);
         }
         let bytes = serde_json::to_vec(binding)?;
@@ -279,13 +257,6 @@ impl Inner {
 }
 
 impl JobStore {
-    pub(crate) async fn has_thread_metadata(&self, target: ConversationIdentity) -> Result<bool> {
-        self.access(move |inner| {
-            Ok(inner.parents.contains_key(&target) || inner.inputs.0.contains_key(&target))
-        })
-        .await
-    }
-
     async fn remember(&self, binding: Binding) {
         if let Err(error) = self.access(move |inner| inner.remember(binding)).await {
             tracing::warn!(%error,"agent input attribution unavailable")
@@ -294,12 +265,10 @@ impl JobStore {
 
     pub(crate) async fn wait_input(
         &self,
-        target: ConversationIdentity,
         record: &crate::chats::InputRecord,
         text: &str,
     ) -> Result<()> {
         let binding = Binding {
-            target,
             input: record.native_client_id(),
             proof: Proof {
                 host: None,
@@ -334,7 +303,6 @@ impl JobStore {
         source: Source,
     ) {
         self.remember(Binding {
-            target: target.clone(),
             input: delivery(target, id),
             proof: Proof {
                 host: Some(host.to_owned()),
@@ -346,12 +314,7 @@ impl JobStore {
         .await;
     }
 
-    pub(crate) async fn resume_input(
-        &self,
-        target: &ConversationIdentity,
-        job: &JobRecord,
-        caller: &Origin,
-    ) {
+    pub(crate) async fn resume_input(&self, job: &JobRecord, caller: &Origin) {
         if let SpecEvidence::Known { spec } = &job.spec
             && let Some(proof) = Proof::caller(
                 caller,
@@ -361,7 +324,6 @@ impl JobStore {
             )
         {
             self.remember(Binding {
-                target: target.clone(),
                 input: job.initial_input_id(),
                 proof,
             })
@@ -371,19 +333,17 @@ impl JobStore {
 
     pub(crate) async fn agent_inputs(
         &self,
-        target: ConversationIdentity,
         local: String,
         items: Vec<(Vec<String>, String)>,
     ) -> Result<Vec<Option<Value>>> {
         let proofs = self
             .access(move |inner| {
-                let index = inner.inputs.0.get(&target);
                 Ok(items
                     .into_iter()
                     .map(|(ids, text)| {
                         let proofs = ids
                             .iter()
-                            .map(|id| index?.get(id)?.clone())
+                            .map(|id| inner.inputs.0.get(id)?.clone())
                             .collect::<Option<Vec<_>>>()?;
                         Some((proofs, text))
                     })
@@ -464,7 +424,6 @@ mod tests {
         let merged = vec![id.clone(), delivery(&target, "b")];
         let values = store
             .agent_inputs(
-                target,
                 "local".into(),
                 vec![
                     (vec![id.clone()], text.clone()),
@@ -485,6 +444,36 @@ mod tests {
         assert_eq!(
             values[3].as_ref().unwrap()["body"],
             "browser exited 0\nnative exited 1"
+        );
+    }
+
+    #[tokio::test]
+    async fn proofs_saved_with_their_receiving_thread_still_attribute() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("input-origins");
+        private_state::ensure_private_directory(&saved).unwrap();
+        let proof = json!({
+            "target": {"provider":"codex","providerHome":{"kind":"known","path":"/codex"},"threadId":"child"},
+            "input": "delivery",
+            "proof": {"host":"remote","source":{"threadId":"parent","form":"prompt"},
+                "digest": fingerprint(b"Review"),"bytes":6}
+        });
+        private_state::replace(
+            &saved.join(format!("{}.json", "a".repeat(64))),
+            &serde_json::to_vec(&proof).unwrap(),
+        )
+        .unwrap();
+        let store = JobStore::open(dir.path().to_owned()).await.unwrap();
+        let values = store
+            .agent_inputs(
+                "local".into(),
+                vec![(vec!["delivery".into()], "Review".into())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            values[0].as_ref().unwrap()["sender"],
+            json!({"hostId":"remote","threadId":"parent"})
         );
     }
 }

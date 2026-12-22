@@ -1069,4 +1069,65 @@ for line in sys.stdin:
         }
         assert_eq!(fixture.state_files(), files);
     }
+
+    #[tokio::test]
+    async fn a_claude_fork_keeps_the_agent_that_wrote_a_message() {
+        use crate::agents::jobs::store::inputs::{Form, Source};
+        use crate::providers::claude::conversation_index::delivery_uuid;
+        let fixture = Fixture::new().await;
+        let uuid = delivery_uuid(SOURCE_THREAD, "delivery");
+        let records: Vec<Value> = serde_json::from_str(
+            &json!(fixture.source_records())
+                .to_string()
+                .replace("\"p1\"", &format!("\"{uuid}\"")),
+        )
+        .unwrap();
+        fixture.write_transcript(&records);
+        fixture
+            .index_items(
+                "claude-turn-a",
+                &[json!({"type":"userMessage","id":uuid,"clientId":uuid,"content":[]})],
+                1_000,
+            )
+            .await;
+        let target = fixture.gateway.agent_conversation(SOURCE_THREAD).unwrap();
+        fixture
+            .gateway
+            .jobs
+            .store()
+            .await
+            .unwrap()
+            .remote_input(
+                &target,
+                "delivery",
+                "Remember ALPHA",
+                "peer",
+                Source {
+                    thread_id: "sender".into(),
+                    form: Form::Prompt,
+                },
+            )
+            .await;
+        let first_input = async |thread: &str| {
+            let page = fixture
+                .call(
+                    "thread/items/list",
+                    json!({"threadId":thread,"limit":20,"sortDirection":"asc"}),
+                )
+                .await;
+            page["result"]["data"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{page}"))
+                .iter()
+                .find(|entry| entry["item"]["type"] == "userMessage")
+                .unwrap()["item"]
+                .clone()
+        };
+        let original = first_input(SOURCE_THREAD).await;
+        assert_eq!(original["rcInput"]["kind"], "agent", "{original}");
+        let (thread, _) = forked_session(&fixture.fork(None).await);
+        let copied = first_input(&thread).await;
+        assert_eq!(copied["clientId"], original["clientId"]);
+        assert_eq!(copied["rcInput"], original["rcInput"]);
+    }
 }
