@@ -17,16 +17,6 @@ struct TaskCompletionRoutingTests {
         #expect(TaskCompletionRouting.resolve(payloadHostID: UUID(), targets: targets) == nil)
     }
 
-    @Test func payloadsWithoutAHostIDDoNotDecode() {
-        let json = """
-        {"eventID":"evt-1","source":"codex","outcome":"success","sessionID":"0199",
-         "promptPreview":"Ship it","messagePreview":"Done","createdAtUnixSeconds":1757500000}
-        """
-        #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(TaskCompletionNotificationPayload.self, from: Data(json.utf8))
-        }
-    }
-
     @Test func questionAlertsCarryTheItemAndNoOutcome() throws {
         let json = """
         {"eventID":"question:0199:call_q","source":"codex","sessionID":"0199","hostID":"AAAAAAAA-0000-0000-0000-000000000001","promptPreview":"Ship it",

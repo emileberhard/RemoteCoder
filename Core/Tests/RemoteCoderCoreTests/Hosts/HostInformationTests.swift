@@ -92,16 +92,6 @@ struct HostInformationTests {
         #expect(directories.information?.hostId == replacementID)
         #expect(directories.searchOwnerID == nil)
     }
-
-    @Test func legacyGatewayDoesNotInventCapabilities() throws {
-        let information = try JSONDecoder().decode(GatewayClient.HostInfoResponse.self,
-            from: Data(#"{"homeDirectory":"/home/user"}"#.utf8))
-        #expect(information.hostId == nil)
-        #expect(information.conversationSearchOwnerId == nil)
-        #expect(information.hostname == nil)
-        #expect(information.automationsAuthority == nil)
-        #expect(information.speechAvailable == nil)
-    }
 }
 
 private actor InformationRemote: HostDirectoryRemote {

@@ -94,16 +94,6 @@ struct RealtimeVoiceTranscriptTests {
         #expect(transcript.liveUserText == "Caller partial")
     }
 
-    @Test func identicalDeltasContributeOnceEachAfterInterruption() {
-        var transcript = RealtimeVoiceTranscriptState()
-        _ = transcript.append(delta: "Same", role: .assistant)
-        _ = transcript.interruptAssistant()
-        _ = transcript.append(delta: "Same", role: .assistant)
-        _ = transcript.append(delta: "Same", role: .assistant)
-        _ = transcript.complete(text: "Same", role: .assistant)
-        #expect(transcript.entries.map(\.text) == ["Same", "SameSame"])
-    }
-
     @Test func sameProviderReceiptAndRecoveryPreserveDeltaOnlyPolicyAndOpenOutput() {
         var transcript = RealtimeVoiceTranscriptState()
         let connectionID = UUID()

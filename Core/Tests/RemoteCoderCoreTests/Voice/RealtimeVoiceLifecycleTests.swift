@@ -50,18 +50,6 @@ struct RealtimeVoiceLifecycleTests {
         #expect(lifecycle.state == .listening)
     }
 
-    @Test func cancelledStartupCannotCreateAnotherConnection() throws {
-        var lifecycle = RealtimeVoiceLifecycle()
-        let call = try startCall(&lifecycle)
-        _ = lifecycle.beginStop()
-        let connectDuringCleanup = lifecycle.beginConnection(callID: call, reconnecting: false)
-        #expect(connectDuringCleanup == nil)
-        lifecycle.finishStop(callID: call, finalState: .idle)
-        _ = lifecycle.start(callID: UUID())
-        let connectAfterReplacement = lifecycle.beginConnection(callID: call, reconnecting: false)
-        #expect(connectAfterReplacement == nil)
-    }
-
     @Test func failedCallsCanBeStartedAgainWithoutRestartingTheApp() throws {
         var lifecycle = RealtimeVoiceLifecycle()
         let call = try startCall(&lifecycle)

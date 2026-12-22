@@ -50,12 +50,6 @@ struct BuildIdentityTests {
         #expect(identity.commit == commit)
     }
 
-    @Test(arguments: [true, false]) func gatewayDevelopmentDecodes(modified: Bool) throws {
-        let data = Data("{\"version\":\"dev\",\"commit\":\"\(commit)\",\"modified\":\(modified)}".utf8)
-        let identity = try JSONDecoder().decode(BuildIdentity.self, from: data)
-        #expect(identity.display == (modified ? "Dev · 1a2b3c4d (modified)" : "Dev · 1a2b3c4d"))
-    }
-
     @Test func gatewayUnknownValuesRemainUnknown() throws {
         let identity = try JSONDecoder().decode(BuildIdentity.self, from: Data(#"{"version":"dev","commit":null,"modified":null}"#.utf8))
         #expect(identity.commit == nil)

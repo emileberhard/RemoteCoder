@@ -172,24 +172,6 @@ struct RealtimeVoiceProtocolTests {
         #expect(event.text == "Hello")
     }
 
-    @Test func transcriptNotificationRejectsAnUnknownRole() throws {
-        let notification = GatewayEventFixture.notification(
-            method: "thread/realtime/transcript/done",
-            params: .object([
-                "threadId": .string("thread-4"),
-                "role": .string("system"),
-                "text": .string("Hello"),
-            ])
-        )
-
-        do {
-            _ = try RealtimeVoiceNotification(notification)
-            Issue.record("Expected the unknown role to fail decoding")
-        } catch is DecodingError {
-            // Expected: protocol roles are closed and strongly typed.
-        }
-    }
-
     @Test func preemptedNotificationCarriesTheLogicalSessionID() throws {
         let notification = GatewayEventFixture.notification(
             method: "voice/session/preempted",

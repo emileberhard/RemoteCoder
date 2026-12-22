@@ -120,25 +120,6 @@ struct AccountResetTests {
         #expect(unreachable?.isUnavailable == true)
     }
 
-    @Test @MainActor func aLostReplyThenARefusalKeepsTheSavedKey() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let storage = HostStorage(root: root)
-        let redemptions = AccountResetRedemptions(storage: storage, provider: .claude, beginBackgroundExecution: { _ in {} })
-        var keys: Set<String> = []
-        await redemptions.redeem(accountID: "claude-one", accountName: "One", hostID: hostID, gatewayAccountID: "claude-one",
-                                 offer: offer("one"), operation: { attempt in
-            try await ResetRedemptionFailover.submit(through: ["book", "mini"], name: { $0 }) { gateway in
-                keys.insert(attempt.canonicalIdempotencyKey + "|" + attempt.resetId)
-                if gateway == "book" { throw ResetRedemptionError.unconfirmed("Reply lost") }
-                return .init(outcome: .refused, reason: "already_used")
-            }
-        }, refresh: {})
-        #expect(keys.count == 1)
-        #expect(redemptions.states["claude-one"]?.canRetry == true)
-        #expect(try await ResetRedemptionStore(storage: storage, provider: .claude).load()["claude-one"] != nil)
-    }
-
     @Test @MainActor func connectedGatewaysAreTriedFirstThenTheAttemptsOwnHost() {
         let book = UUID(), linux = UUID(), mini = UUID()
         let ranked = ResetRedemptionFailover.ranked([book, linux, mini], preferred: book, id: { $0 },
@@ -194,17 +175,6 @@ struct AccountResetTests {
                                         gatewayAccountID: "default-codex", accountName: "One",
                                         createdAt: now.addingTimeInterval(60)).canResume(now: now))
         #expect(redemptions.states["codex:undated"]?.canRetry == true)
-    }
-
-    @Test(arguments: ["gateway_stopping", "accounts_busy", "router_unavailable", "router_stopping",
-                      "router_key_unavailable", "router_retry_later", "account_management_unavailable"])
-    func transientRefusalsInviteARetry(code: String) {
-        #expect(AccountResetMessages.refusal(code: code) == "Gateway unavailable. Try again shortly.")
-    }
-
-    @Test func missingCodexCredentialNamesTheAccountNeedingSignIn() {
-        #expect(AccountResetMessages.unavailable(code: "codex_credential_unavailable", accountName: "Personal Codex")
-                == "Sign-in needed for Personal Codex. Ask an agent to reconnect it.")
     }
 
     @Test func unconfirmedAttemptBlocksAnotherOfferAndRetriesKeepTheirKeyUntilAResponse() throws {

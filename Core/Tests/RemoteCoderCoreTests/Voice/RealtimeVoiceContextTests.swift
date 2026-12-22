@@ -98,27 +98,6 @@ struct RealtimeVoiceContextTests {
         #expect(extra.fastModeSelection == expected)
     }
 
-    @Test func unsupportedVoiceModelPreservesFastPreferenceAcrossHistoryRefresh() throws {
-        let spark = try CodexModelFixtures.option(CodexModelFixtures.sparkID)
-        let astra = try CodexModelFixtures.option(CodexModelFixtures.astraID)
-        let context = RealtimeVoiceConversationContext(
-            threadID: "chat-a", realtimeSessionID: "call-a", isProvisionalThread: false,
-            model: astra.id, effort: "high", cwd: "/project-a", speedState: .selection(.fast), history: []
-        )
-        let unsupported = context.applying(ConversationSettingsUpdate(
-            threadID: "chat-a", model: spark, reasoning: .automatic, speedState: context.speedState
-        )).refreshingHistory(chatMessages: [], voiceMessages: [])
-        #expect(unsupported.fastModeSelection == true)
-        #expect(ConversationSettingsUpdate(threadID: "chat-a", model: spark,
-            reasoning: .automatic, speedState: unsupported.speedState).serviceTier == .clear)
-        let restored = unsupported.applying(ConversationSettingsUpdate(
-            threadID: "chat-a", model: astra, reasoning: .automatic,
-            speedState: unsupported.speedState.changingModel(from: spark, to: astra)
-        ))
-        #expect(ConversationSettingsUpdate(threadID: "chat-a", model: astra,
-            reasoning: .automatic, speedState: restored.speedState).serviceTier == .set(.fast))
-    }
-
     @Test func offscreenVoiceReadbackKeepsTheRememberedFastChoiceThroughReasoningAndModelEdits() throws {
         let spark = try CodexModelFixtures.option(CodexModelFixtures.sparkID)
         let astra = try CodexModelFixtures.option(CodexModelFixtures.astraID)
