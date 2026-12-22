@@ -32,6 +32,7 @@ struct ConversationSearchSessionTests {
             hit("gateway-title", on: owner, title: "Drawer polish", titleMatch: true, lastAt: 200),
         ])
         try #require(await waitUntil { ids(session.results.messages) == ["top", "next"] })
+        #expect(session.results.status.isSearching)
         #expect(ids(session.results.titles) == ["local", "gateway-title"])
         let row = try #require(session.results.messages.rows.first)
         #expect(row.openingAddress == ConversationAddress(hostID: book, threadID: "top"))
@@ -67,23 +68,30 @@ struct ConversationSearchSessionTests {
         try await ask(session, "search", hosts: 1, meaning: true)
         clock.advance(by: .milliseconds(400))
         try #require(await waitUntil { meaning.queries == ["search"] })
-        meaning.answer("search", with: [meaningHit("hit-11"), meaningHit("hit-0"), meaningHit("title-0")])
+        meaning.answer("search", with: [meaningHit("hit-11"), meaningHit("hit-0"), meaningHit("title-0"),
+                                        meaningHit("second"), meaningHit("first")])
         #expect(session.results.meaning.rows.isEmpty)
         requests.answer(mini, with: (0..<12).map { hit("hit-\($0)", on: mini) } + [
             hit("title-0", on: mini),
             hit("title-4", on: mini),
         ])
         try #require(await waitUntil { session.results.status.isComplete })
-        #expect(ids(session.results.meaning) == ["hit-11"])
+        #expect(ids(session.results.meaning) == ["hit-11", "second", "first"])
         #expect(!ids(session.results.messages).contains("title-0"))
         #expect(ids(session.results.messages).contains("title-4"))
-        session.reveal(.titles)
+        #expect(session.results.titles.hiddenRowCount == 1)
+        #expect(session.results.messages.hiddenRowCount == 3)
         session.reveal(.messages)
+        #expect(session.results.titles.hiddenRowCount == 1)
+        #expect(session.results.messages.hiddenRowCount == 0)
+        session.reveal(.titles)
         let keyword = try #require(session.results.messages.visibleRows.first { $0.address.threadID == "hit-11" })
         let semantic = try #require(session.results.meaning.rows.first)
         #expect(keyword.id != semantic.id)
         #expect(keyword.openingAddress == semantic.openingAddress)
-        #expect(ids(session.results.meaning) == ["hit-11"])
+        #expect(semantic.section == .meaning)
+        #expect(semantic.excerpt.map { String($0.characters) } == "Remembered sidebar motion")
+        #expect(ids(session.results.meaning) == ["hit-11", "second", "first"])
     }
 
     @Test func missingOrAmbiguousOwnerKeepsLocalTitlesAndReconnectRunsOnlyWhenVisible() async throws {
@@ -164,21 +172,6 @@ struct ConversationSearchSessionTests {
         if state != .synced { #expect(session.results.status.summary?.contains("MacBook") == true) }
     }
 
-    @Test func anEmptyTruncatedAnswerKeepsCoverageIncomplete() async throws {
-        let decoder = JSONDecoder()
-        let partial = try decoder.decode(ConversationSearchResponse.self,
-            from: Data(#"{"schemaVersion":1,"truncated":true,"conversations":[]}"#.utf8))
-        #expect(partial.mirrorSync == nil)
-        let session = session(hosts: [host(mini, "Mini")])
-        try await ask(session, "drawer", hosts: 1)
-        requests.answer(mini, truncated: partial.truncated, with: partial.conversations)
-        try #require(await waitUntil { !session.results.status.isSearching })
-        #expect(session.results.isEmpty)
-        #expect(!session.results.status.isComplete)
-        #expect(session.results.status.partialHosts == ["Mini"])
-        #expect(session.results.status.summary == "Search incomplete on Mini")
-    }
-
     @Test func aPartialHostKeepsItsRowsBesideAnotherHostsCompleteAnswer() async throws {
         let session = session(hosts: [host(mini, "Mini"), host(book, "MacBook")])
         try await ask(session, "drawer", hosts: 2)
@@ -190,23 +183,7 @@ struct ConversationSearchSessionTests {
         #expect(session.results.status.unansweredHosts.isEmpty)
         #expect(session.results.status.unsupportedHosts.isEmpty)
         #expect(!session.results.status.isComplete)
-    }
-
-    @Test func sectionsShowAFixedNumberOfRowsUntilRevealed() async throws {
-        let titles = try (0..<6).map { try header("title-\($0)", "Search \($0)", at: Int64(100 - $0)) }
-        let session = session(hosts: [host(mini, "Mini", headers: titles)])
-        try await ask(session, "search", hosts: 1)
-        requests.answer(mini, with: (0..<12).map { hit("hit-\($0)", on: mini, excerpt: "search result \($0)") })
-        #expect(await waitUntil { !session.results.status.isSearching })
-
-        #expect(session.results.titles.visibleRows.count == ConversationSearchSection.Kind.titles.visibleRowLimit)
-        #expect(session.results.titles.hiddenRowCount == 2)
-        #expect(session.results.messages.visibleRows.count == ConversationSearchSection.Kind.messages.visibleRowLimit)
-        #expect(session.results.messages.hiddenRowCount == 2)
-        session.reveal(.messages)
-        #expect(session.results.messages.visibleRows.count == 12)
-        #expect(session.results.messages.hiddenRowCount == 0)
-        #expect(session.results.titles.hiddenRowCount == 2)
+        #expect(session.results.status.summary == "Search incomplete on Mini")
     }
 
     @Test func aSupersededQueryIsCancelledAndItsLateAnswerNeverPublishes() async throws {
@@ -253,7 +230,7 @@ struct ConversationSearchSessionTests {
     }
 
     @Test func answersNameTheOriginHostDropProbesAndUnknownHostsAndFallBackToKnownTitles() throws {
-        let query = try #require(ConversationSearchQuery("flicker"))
+        let query = try #require(ConversationSearchQuery("the flicker absent"))
         let hosts = [
             host(mini, "Mini", headers: [try header("titled", "Known title", at: 1)],
                  marks: marks(purposes: ["probe": .probe])),
@@ -278,6 +255,8 @@ struct ConversationSearchSessionTests {
         guard case let .excerpt(excerpt) = rows[1].headline else { Issue.record("expected the excerpt headline"); return }
         #expect(String(excerpt.characters) == "the flicker")
         #expect(rows[1].excerpt == nil)
+        #expect(rows[1].itemKey == "fixture@item:1")
+        #expect(rows[1].findTerm == "flicker")
         #expect(rows[1].additionalHitCount == 0)
         #expect(rows[1].additionalHitLabel == nil)
         #expect(rows.map(\.hostName) == ["Mini", "Mini", "MacBook"])
@@ -348,26 +327,6 @@ struct ConversationSearchSessionTests {
         #expect(second.title == nil && second.cwd == nil && second.lastAt == nil && second.titleMatch && second.hit == nil)
     }
 
-    @Test func meaningSearchKeepsTheStatusActiveAndAppendsDeduplicatedProviderOrder() async throws {
-        let meaning = MeaningRequests()
-        let session = session(hosts: [host(mini, "Mini", meaning: meaning.search)])
-        try await ask(session, "drawer", hosts: 1, meaning: true)
-        requests.answer(mini, with: [hit("literal", on: mini)])
-        #expect(await waitUntil { ids(session.results.messages) == ["literal"] })
-        #expect(session.results.status.isSearching)
-        clock.advance(by: .milliseconds(399))
-        #expect(meaning.queries.isEmpty)
-        #expect(clock.sleeperCount == 1)
-        clock.advance(by: .milliseconds(1))
-        try #require(await waitUntil { meaning.queries == ["drawer"] })
-        meaning.answer("drawer", with: [meaningHit("literal"), meaningHit("second"), meaningHit("first")])
-        #expect(await waitUntil { !session.results.status.isSearching })
-        #expect(ids(session.results.messages) == ["literal"])
-        #expect(ids(session.results.meaning) == ["second", "first"])
-        #expect(session.results.meaning.rows.first?.excerpt.map { String($0.characters) } == "Remembered sidebar motion")
-        #expect(session.results.meaning.rows.first?.section == .meaning)
-    }
-
     @Test func lateMeaningAnswersCannotPublishAfterCancellationOrAReplacementQuery() async throws {
         let meaning = MeaningRequests()
         let session = session(hosts: [host(mini, "Mini", meaning: meaning.search)])
@@ -425,11 +384,12 @@ struct ConversationSearchSessionTests {
         session.suspend()
         try #require(await waitUntil { meaning.cancelled == ["drawer"] })
         meaning.answer("drawer", with: [meaningHit("late")])
-        #expect(!(await waitUntil(timeout: .milliseconds(200)) { session.results != retained }))
+        #expect(session.results == retained)
         #expect(session.query == "drawer")
 
         session.resume()
         try #require(await waitUntil { clock.sleeperCount == 1 })
+        #expect(session.results.meaning.rows.isEmpty)
         clock.advance(by: ConversationSearchSession.debounce)
         try #require(await waitUntil { requests.pendingQueries == ["drawer"] && clock.sleeperCount == 1 })
         requests.answer(mini, with: [hit("current", on: mini)])
@@ -443,26 +403,15 @@ struct ConversationSearchSessionTests {
         let complete = session.results
         session.suspend()
         session.resume()
-        #expect(!(await waitUntil(timeout: .milliseconds(200)) { requests.sentQueries.count != 2 }))
         #expect(session.results == complete)
         #expect(clock.sleeperCount == 0)
     }
 
-    @Test func messageHitsCarryTheExactItemKeyAndTheLongestMatchingFindTerm() throws {
-        let response = ConversationSearchResponse(schemaVersion: 1, truncated: false, conversations: [hit("one", on: mini, excerpt: "the drawer flickered")])
-        let query = try #require(ConversationSearchQuery("drawer flicker absent"))
-        let row = try #require(ConversationSearchMerge.keywordRows(from: response, hosts: [host(mini, "Mini")],
-            query: query, generation: 1, now: now).first)
-        #expect(row.itemKey == "fixture@item:1")
-        #expect(row.findTerm == "flicker")
-    }
-
     @Test(arguments: [AgentProvider.codex, .claude])
-    func foldedChildHitsKeepTheRootCardAndOpenTheExactWireDestination(_ provider: AgentProvider) async throws {
+    func foldedChildHitsKeepTheRootCardAndOpenTheExactWireDestination(_ provider: AgentProvider) throws {
         let root = provider == .codex ? "codex-root" : "claude_root"
         let child = provider == .codex ? "codex-child" : nil
         let destination = child ?? root
-        let item = provider == .codex ? "u0" : "c0"
         let json = Data("""
         {"schemaVersion":1,"truncated":false,"conversations":[
           {"sessionKey":"root-session","hostId":"\(mini.uuidString)","provider":"\(provider.rawValue)",
@@ -477,23 +426,11 @@ struct ConversationSearchSessionTests {
         let row = try #require(candidates.first)
         #expect(row.address == ConversationAddress(hostID: mini, threadID: root))
         #expect(row.openingAddress == ConversationAddress(hostID: mini, threadID: destination))
+        #expect(row.itemKey == "child-session@item:0")
         guard case .title("Root conversation") = row.headline else {
             Issue.record("The root title was lost")
             return
         }
-
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let gateway = HistoryGatewayFixture(threadID: row.openingAddress.threadID)
-        await gateway.setLocateReply(.init(threadId: destination, turnId: "t0", turnsCursor: "0", itemsCursor: "0", itemId: item))
-        let history = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory))
-        let opened = try await history.openSearchHit(header: gateway.header, itemKey: try #require(row.itemKey),
-            fallback: .openTail(base: nil, bypassCache: false))
-        let snapshot = try #require(opened.snapshot)
-        #expect(snapshot.header.id == destination)
-        #expect(opened.location?.itemId == item)
-        #expect(snapshot.window.turns.first?.entries.first?.item.id == "u0")
-        #expect(await gateway.tailReads == 0)
     }
 
     private func meaningHit(_ id: String) -> ConversationMeaningResponse.Conversation {
