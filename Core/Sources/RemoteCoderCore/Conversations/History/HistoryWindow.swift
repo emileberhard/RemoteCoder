@@ -100,6 +100,12 @@ struct HistoryRange<Element: Codable & Sendable & Identifiable>: Codable, Sendab
         return value
     }
 
+    func replacingElements(_ elements: (Int, Page) throws -> [Element]) rethrows -> Self {
+        var value = self
+        for index in pages.indices { value.pages[index].elements = try elements(index, pages[index]) }
+        return value
+    }
+
     mutating func measure(_ bytes: (Page) -> Int) {
         for index in pages.indices where pages[index].encodedBytes == nil {
             pages[index].encodedBytes = bytes(pages[index])
@@ -206,6 +212,41 @@ struct HistoryWindow: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey { case items, metadata }
+
+    struct Outline: Codable, Sendable {
+        private let window: HistoryWindow
+        let entryIDs: [[String]]?
+
+        private enum CodingKeys: String, CodingKey { case entryIDs }
+
+        init(_ window: HistoryWindow) {
+            var outline = HistoryWindow()
+            outline.items = window.items.replacingElements { _, _ in [] }
+            outline.metadata = window.metadata
+            self.window = outline
+            entryIDs = window.items.pages.map { $0.elements.map(\.id) }
+        }
+
+        init(from decoder: any Decoder) throws {
+            window = try HistoryWindow(from: decoder)
+            entryIDs = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent([[String]].self, forKey: .entryIDs)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            try window.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeIfPresent(entryIDs, forKey: .entryIDs)
+        }
+
+        func window(reading entry: (String) throws -> Entry) throws -> HistoryWindow {
+            guard let entryIDs else { return window }
+            guard entryIDs.count == window.items.pages.count else { throw CocoaError(.fileReadCorruptFile) }
+            var complete = window
+            complete.items = try window.items.replacingElements { index, _ in try entryIDs[index].map(entry) }
+            complete.rebuild()
+            return complete
+        }
+    }
 
     func turn(_ id: String) -> Turn? { turnIndex[id].map { turns[$0] } }
 
