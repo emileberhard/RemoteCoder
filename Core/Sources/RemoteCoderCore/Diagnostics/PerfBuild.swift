@@ -77,12 +77,10 @@ enum PerfBuild {
     struct Variant: Sendable {
         var disabled: Set<String>
         var mountCap: Int?
-        var keptChats: Int?
     }
 
     nonisolated static var disabled: Set<String> { variant.withLock { $0.disabled } }
     nonisolated static var mountCap: Int? { variant.withLock { $0.mountCap } }
-    nonisolated static var keptChats: Int? { variant.withLock { $0.keptChats } }
     private static let variant = Mutex(launchVariant)
 
     /// Switches variants inside one launch: `mountCap=16,reveal`, or empty for the launch variant.
@@ -92,9 +90,6 @@ enum PerfBuild {
             if part.hasPrefix("mountCap=") {
                 guard let cap = Int(part.dropFirst("mountCap=".count)), cap > 0 else { throw .invalidMountCap(String(part)) }
                 next.mountCap = cap
-            } else if part.hasPrefix("keptChats=") {
-                guard let kept = Int(part.dropFirst("keptChats=".count)), kept >= 0 else { throw .invalidKeptChats(String(part)) }
-                next.keptChats = kept
             } else {
                 next.disabled.insert(String(part))
             }
@@ -107,13 +102,13 @@ enum PerfBuild {
         variant.withLock { $0 = next }
     }
 
-    enum ArmFailure: Error { case unknownSwitches([String]), launchOnlySwitches([String]), invalidMountCap(String), invalidKeptChats(String) }
+    enum ArmFailure: Error { case unknownSwitches([String]), launchOnlySwitches([String]), invalidMountCap(String) }
 
     private static let controlArm = "control"
     private static let launchOnly: Set = ["resourceSampler"]
     private static let switchable: Set = [
         "reveal", "readingFrames", "geometryProjections", "scrollTargets", "scrollPosition",
-        "geometryGroup", "latestEdge", "contextMenu", "textSelection", "tooltips", "pageTurn",
+        "geometryGroup", "latestEdge", "contextMenu", "textSelection", "tooltips",
     ]
 
     /// Named event counts reported as deltas per measurement window.

@@ -82,7 +82,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             if newValue.differsOnlyInStreamingText(from: currentStreamItems) {
                 currentStreamItems = newValue
             } else {
-                withMutation(keyPath: \.streamItems) { currentStreamItems = newValue }
+                var arrival = Transaction()
+                arrival.disablesAnimations = loadingTranscriptID != nil || !newValue.continues(currentStreamItems)
+                withTransaction(arrival) {
+                    withMutation(keyPath: \.streamItems) { currentStreamItems = newValue }
+                }
             }
         }
     }
@@ -478,9 +482,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         messages = snapshot.messages
         projectedForkBoundaries = snapshot.forkBoundaries
         projectedEditBases = snapshot.editBases
-        var arrival = Transaction()
-        arrival.disablesAnimations = loadingTranscriptID != nil || !snapshot.items.continues(currentStreamItems)
-        withTransaction(arrival) { streamItems = snapshot.items }
+        streamItems = snapshot.items
         if visuals != snapshot.visuals {
             visuals = snapshot.visuals
             if viewer.resolve(in: visuals) == nil { closeVisual() }
@@ -1445,7 +1447,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             }
             #endif
             let id = await self.target.sessionIndex.conversationID(for: thread.id) ?? ChatMessage.deterministicID(for: thread.id)
-            let opensAtLaunch = self.target.finishLaunchRead(of: thread.id)
             let previous = await self.target.conversationWarmer.prepareOpening(threadID: thread.id)
             guard !Task.isCancelled, self.isCurrentResumeLoad(loadID, threadID: thread.id) else { return .superseded }
             let session = await self.conversations.session(conversationID: id, threadID: thread.id)
@@ -1453,7 +1454,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             if previous !== session { self.target.conversationWarmer.invalidate(thread.id) }
             await self.adopt(session)
             guard self.isCurrentResumeLoad(loadID, threadID: thread.id) else { return .superseded }
-            return await self.loadResumeConversation(thread, session: session, retained: previous === session && !opensAtLaunch,
+            return await self.loadResumeConversation(thread, session: session, retained: previous === session,
                 loadID: loadID, settingsRevision: settingsRevision, opening: opening, revisiting: revisiting)
         }
     }
@@ -1511,17 +1512,18 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                                     revisiting: Bool) async throws -> ConversationSearchLocation? {
         if !revisiting {
             let stored = await session.beginHistoryRead()
-            let holdsLatest = stored.base.map { $0.isLoaded && $0.newer == nil } ?? false
-            if !holdsLatest, let cached = await historyService.cachedConversation(header: thread) {
+            if !stored.holdsLatest, let cached = await historyService.cachedConversation(header: thread) {
                 try checkResumeLoad(loadID, threadID: thread.id)
                 await applyConversationSnapshot(cached, read: stored, from: session, source: "disk")
             }
         }
         try checkResumeLoad(loadID, threadID: thread.id)
-        if !retained, target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id) {
+        let followed = retained && target.launchReadThreadID != thread.id
+        if !followed, target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id) {
             await target.replayOpenedGatewayTurn(threadID: thread.id, owner: session)
             try checkResumeLoad(loadID, threadID: thread.id)
         }
+        target.finishLaunchRead(of: thread.id)
         let observed = target.conversationWarmer.observation(threadID: thread.id, revision: thread.updatedAt)
         let read = await session.beginHistoryRead()
         try checkResumeLoad(loadID, threadID: thread.id)

@@ -40,7 +40,7 @@ struct SettingsView: View {
                     AutomationsSettingsPage(
                         workspace: workspace,
                         isVisible: presented && windowVisible && scenePhase == .active && pane == .automations,
-                        dismissSettings: dismiss)
+                        onOpenConversation: { dismiss() })
                 }
             }
             Tab("Dictation", systemImage: "waveform", value: SettingsPane.dictation) {

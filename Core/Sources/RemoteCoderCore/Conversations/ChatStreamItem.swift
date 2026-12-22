@@ -105,8 +105,9 @@ extension [ChatStreamItem] {
     }
 
     func continues(_ previous: [ChatStreamItem]) -> Bool {
-        let shared = zip(previous, self).prefix { $0.id == $1.id }.count
-        return shared > 0 && previous.count - shared <= Self.liveStep && count - shared <= Self.liveStep
+        let shared = Swift.max(1, Swift.max(previous.count, count) - Self.liveStep)
+        guard previous.count >= shared, count >= shared else { return false }
+        return (0..<shared).allSatisfy { self[$0].id == previous[$0].id }
     }
 
     private static var liveStep: Int { 3 }

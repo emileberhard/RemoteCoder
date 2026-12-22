@@ -120,7 +120,7 @@ struct ViewedImageStrip: View {
                 }
                 return
             }
-            guard completed != references || thumbnails.isEmpty else { return }
+            guard completed != references || thumbnails.count < Set(references.compactMap(\.self)).count else { return }
             let results = await source.previews.thumbnails(references, pixels: HostImagePreviews.stripPixels)
             guard !Task.isCancelled else { return }
             var loaded: [HostFileReference: HostImagePreview] = [:]
@@ -128,7 +128,7 @@ struct ViewedImageStrip: View {
                 if let key = references[index] { loaded[key] = preview }
             }
             thumbnails = loaded
-            if loaded.count == Set(references).count { completed = references }
+            completed = references
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }

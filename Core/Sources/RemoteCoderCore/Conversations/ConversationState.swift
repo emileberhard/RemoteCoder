@@ -258,6 +258,8 @@ struct ConversationState: Sendable {
         let owner: UUID
         let order: UInt64
         let base: HistoryWindow?
+
+        var holdsLatest: Bool { base.map { $0.isLoaded && $0.newer == nil } ?? false }
     }
 
     struct QueueHoldNote: Equatable, Sendable {

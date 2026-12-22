@@ -42,6 +42,7 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
     private var pages: [TranscriptPage<Content>] = []
     private var turnedFrom: TranscriptPage<Content>?
     private weak var crossfade: TranscriptCrossfade?
+    private var settling: Task<Void, Never>?
 
     init(crossfade: TranscriptCrossfade?) {
         self.crossfade = crossfade
@@ -53,7 +54,7 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
-        pages.removeLast(max(0, pages.count - 1))
+        releaseKeptPages()
     }
 
     func show(_ next: TranscriptPager<Content>, insets: EdgeInsets, transaction: Transaction) {
@@ -61,6 +62,7 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
             withTransaction(transaction) { shown.update(to: next, insets: insets) }
             return
         }
+        let turned = turnedFrom != nil
         turnedFrom = nil
         let current = pages.first
         let kept = pages.firstIndex { $0.shows(next) }.map { pages.remove(at: $0) }
@@ -72,11 +74,15 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
         }
         pages.insert(page, at: 0)
         if let current {
-            if current === page { crossfade?.stay() } else { fadeOut(current) }
+            if current !== page { fadeOut(current) } else if !turned { crossfade?.stay() }
         }
         pages.removeAll { $0 !== page && !$0.isReturnable }
         pages.removeLast(max(0, pages.count - 1 - TranscriptPagerLimits.keptPages))
-        if page.host.parent == nil { embed(page.host) }
+        if page.host.parent == nil { embed(page) }
+    }
+
+    func releaseKeptPages() {
+        pages.removeAll { $0.host.parent == nil && $0 !== turnedFrom }
     }
 
     func turn(to destination: TranscriptCrossfade.Destination) -> Bool {
@@ -85,8 +91,9 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
         let page = pages.remove(at: index)
         pages.insert(page, at: 0)
         turnedFrom = leaving
+        page.takeInsets(of: leaving)
         fadeOut(leaving)
-        embed(page.host)
+        embed(page)
         return true
     }
 
@@ -95,25 +102,33 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
         turnedFrom = nil
         pages.remove(at: index)
         pages.insert(leaving, at: 0)
-        remove(page.host)
-        embed(leaving.host)
+        remove(page)
+        embed(leaving)
     }
 
     private func fadeOut(_ page: TranscriptPage<Content>) {
         let copy = page.messagesCopy(in: view)
-        remove(page.host)
+        remove(page)
         guard let copy else { return }
         view.insertSubview(copy, at: 0)
         crossfade?.leaves(copy)
     }
 
-    private func remove(_ host: UIViewController) {
-        host.willMove(toParent: nil)
-        host.view.removeFromSuperview()
-        host.removeFromParent()
+    private func remove(_ page: TranscriptPage<Content>) {
+        page.host.willMove(toParent: nil)
+        page.host.view.removeFromSuperview()
+        page.host.removeFromParent()
+        page.setAttached(false)
+        settling?.cancel()
+        settling = Task { [weak self] in
+            do { try await Task.sleep(for: TranscriptPagerLimits.settleDelay) } catch { return }
+            for page in self?.pages ?? [] where page.host.parent == nil { page.host.view.layoutIfNeeded() }
+        }
     }
 
-    private func embed(_ host: UIViewController) {
+    private func embed(_ page: TranscriptPage<Content>) {
+        let host = page.host
+        page.setAttached(true)
         addChild(host)
         host.view.backgroundColor = .clear
         host.view.frame = view.bounds
@@ -124,12 +139,8 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
 }
 
 private enum TranscriptPagerLimits {
-    static var keptPages: Int {
-        #if RC_PERF_HARNESS
-        if let kept = PerfBuild.keptChats { return kept }
-        #endif
-        return 5
-    }
+    static let settleDelay = Duration.seconds(1)
+    static let keptPages = 5
 }
 
 @MainActor
@@ -142,7 +153,7 @@ private final class TranscriptPage<Content: View> {
     private let inputs: TranscriptPageInputs<Content>
     let host: UIHostingController<TranscriptPageRoot<Content>>
 
-    var isReturnable: Bool { conversation != nil }
+    var isReturnable: Bool { conversation != nil && !renderedMessages.isRetired }
 
     init(showing pager: TranscriptPager<Content>, insets: EdgeInsets) {
         visit = pager.visit
@@ -155,9 +166,13 @@ private final class TranscriptPage<Content: View> {
     }
 
     func isReady(for destination: TranscriptCrossfade.Destination) -> Bool {
-        conversation == destination.conversation && position.restsAtLatest && !items.isEmpty
+        isReturnable && conversation == destination.conversation && position.restsAtLatest && !items.isEmpty
             && destination.items.differsOnlyInStreamingText(from: items)
     }
+
+    func setAttached(_ attached: Bool) { position.isAttached = attached }
+
+    func takeInsets(of page: TranscriptPage) { inputs.show(inputs.content, insets: page.inputs.insets) }
 
     func messagesCopy(in view: UIView) -> UIView? {
         guard let messages = position.interaction.scrollView, let copy = messages.snapshotView(afterScreenUpdates: false) else { return nil }

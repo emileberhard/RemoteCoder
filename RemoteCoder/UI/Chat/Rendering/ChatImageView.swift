@@ -43,6 +43,7 @@ struct ChatImageView: View {
     @Environment(\.surfaceVisibility) private var surfaceVisibility
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.transcriptRowVisibility) private var rowVisibility
+    @Environment(TranscriptPosition.self) private var page: TranscriptPosition?
     @State private var loaded: (reference: HostFileReference, preview: HostImagePreview)?
     @State private var failure: (reference: HostFileReference, message: String)?
 
@@ -60,9 +61,10 @@ struct ChatImageView: View {
     }
 
     private func preview(_ reference: HostFileReference, source: ChatImageSource) -> some View {
-        let shown = loaded?.reference == reference ? loaded?.preview : source.previews.cached(reference)
+        let attached = page?.isAttached ?? true
+        let shown = !attached ? nil : loaded?.reference == reference ? loaded?.preview : source.previews.cached(reference)
         let failed = failure?.reference == reference ? failure?.message : nil
-        let active = shown == nil && failed == nil && rowVisibility?.isVisible == true && surfaceVisibility.isVisible && scenePhase == .active
+        let active = attached && shown == nil && failed == nil && rowVisibility?.isVisible == true && surfaceVisibility.isVisible && scenePhase == .active
         let request = active ? reference : nil
         return Group {
             if let shown {
@@ -98,7 +100,11 @@ struct ChatImageView: View {
             guard let request else { return }
             await load(request, previews: source.previews)
         }
-        .onDisappear { failure = nil }
+        .onChange(of: attached) {
+            guard !attached else { return }
+            loaded = nil
+            failure = nil
+        }
     }
 
     private func picture(_ preview: HostImagePreview, source: ChatImageSource) -> some View {
