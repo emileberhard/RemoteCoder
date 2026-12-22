@@ -1,8 +1,6 @@
 import Foundation
 
 struct ReasoningEffortVisibility: RawRepresentable, Equatable {
-    static let codexKey = "reasoning.visibleLevels.codex"
-    static let claudeKey = "reasoning.visibleLevels.claude"
     static let defaultValue = Self(rawValue: "low,medium,high,xhigh")
     static let offered = Self(rawValue: ReasoningEffort.allCases.map(\.rawValue).joined(separator: ","))
 

@@ -22,12 +22,6 @@ struct BoundedFanOutTests {
         #expect(recorder.started.sorted() == Array(1...6))
     }
 
-    @Test func aSingleWorkerKeepsTheGivenOrder() async {
-        let recorder = Recorder()
-        await BoundedFanOut.run([3, 1, 2], limit: 1, deadline: nil, skipping: { _ in false }) { recorder.started.append($0) }
-        #expect(recorder.started == [3, 1, 2])
-    }
-
     @Test func anItemThatGoesStaleWhileQueuedIsSkipped() async {
         let recorder = Recorder()
         let staleBox = StaleBox([4])

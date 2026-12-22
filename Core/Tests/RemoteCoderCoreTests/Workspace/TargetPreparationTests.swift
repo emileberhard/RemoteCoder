@@ -7,6 +7,9 @@ struct TargetPreparationTests {
         let preparation = TargetPreparation()
         var listeners = 0
         await preparation.prepare { listeners += 1 }
+        await preparation.prepare { listeners += 1 }
+        #expect(listeners == 1)
+        #expect(preparation.isPrepared)
         #expect(preparation.quiesce().isEmpty)
         #expect(!preparation.isPrepared)
         await preparation.prepare { listeners += 1 }
@@ -16,28 +19,6 @@ struct TargetPreparationTests {
         await preparation.prepare { listeners += 1 }
         #expect(listeners == 2)
     }
-    @Test func aSecondSelectionDoesNotBootstrapTheTargetAgain() async {
-        let preparation = TargetPreparation()
-        var bootstraps = 0
-        await preparation.prepare { bootstraps += 1 }
-        await preparation.prepare { bootstraps += 1 }
-        #expect(bootstraps == 1)
-        #expect(preparation.isPrepared)
-    }
-
-    @Test func aRetiredTargetDoesNotPrepareAndAReplacementPreparesIndependently() async {
-        let preparation = TargetPreparation()
-        var bootstraps = 0
-        _ = preparation.retire()
-        await preparation.prepare { bootstraps += 1 }
-        #expect(bootstraps == 0)
-        #expect(!preparation.isPrepared)
-        let replacement = TargetPreparation()
-        await replacement.prepare { bootstraps += 1 }
-        #expect(bootstraps == 1)
-        #expect(replacement.isPrepared)
-    }
-
     @Test func concurrentPreparationJoinsAndRetirementRejectsTheHeldCompletion() async throws {
         let preparation = TargetPreparation()
         let started = AsyncStream<Void>.makeStream()

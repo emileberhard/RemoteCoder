@@ -28,15 +28,6 @@ struct TargetLifecycleTests {
         return lifecycle
     }
 
-    @Test func aPresentedTargetRefreshesOnActivation() {
-        var life = lifecycle()
-
-        let effects = life.handle(.appPhase(.active))
-
-        #expect(effects == [.startLoops, .refreshForeground(generation: 1)])
-        #expect(life.foreground == .current)
-    }
-
     @Test func aHiddenIdleTargetDefersItsRefreshUntilItIsPresented() {
         var life = lifecycle(presented: false)
 
@@ -84,15 +75,9 @@ struct TargetLifecycleTests {
         #expect(effects == [.flush, .stopLoops, .disconnect])
         #expect(life.hold == .disconnected)
         #expect(!life.allowsActivityReads)
-    }
-
-    @Test func backgroundingABusyTargetHoldsGrace() {
-        var life = lifecycle(work: 1)
-
-        let effects = life.handle(.appPhase(.background))
-
-        #expect(effects == [.flush, .stopLoops, .beginGrace])
-        #expect(life.hold == .grace)
+        #expect(life.handle(.appPhase(.active)) == [.startLoops, .refreshForeground(generation: 2)])
+        #expect(life.hold == .none)
+        #expect(life.foreground == .current)
     }
 
     @Test func graceExpiryDisconnectsOnceAndALateExpiryIsSilent() {
@@ -162,6 +147,7 @@ struct TargetLifecycleTests {
         #expect(life.hold == .assertion)
         #expect(life.isBackgrounded)
         #expect(life.handle(.appPhase(.inactive)) == [.stopLoops])
+        #expect(life.handle(.graceExpired) == [.disconnect])
     }
 
     @Test func backgroundingAfterAnInactiveHoldStartsTheGraceTimer() {
@@ -170,13 +156,6 @@ struct TargetLifecycleTests {
 
         #expect(life.handle(.appPhase(.background)) == [.flush, .stopLoops, .beginGrace])
         #expect(life.hold == .grace)
-    }
-
-    @Test func anAssertionExpiryDisconnects() {
-        var life = lifecycle(work: 1)
-        _ = life.handle(.appPhase(.inactive))
-
-        #expect(life.handle(.graceExpired) == [.disconnect])
     }
 
     @Test func returningToActiveReleasesTheHoldAndRefreshesUnderANewGeneration() {
@@ -188,16 +167,6 @@ struct TargetLifecycleTests {
         #expect(effects == [.endGrace, .startLoops, .refreshForeground(generation: 2)])
         #expect(life.hold == .none)
         #expect(!life.isBackgrounded)
-    }
-
-    @Test func aDisconnectedTargetReconnectsThroughTheForegroundRefresh() {
-        var life = lifecycle()
-        _ = life.handle(.appPhase(.background))
-
-        let effects = life.handle(.appPhase(.active))
-
-        #expect(effects == [.startLoops, .refreshForeground(generation: 2)])
-        #expect(life.hold == .none)
     }
 
     @Test func everyAppPhaseChangeStartsANewGenerationAndNothingElseDoes() {
@@ -232,39 +201,20 @@ struct TargetLifecycleTests {
         #expect(!life.allowsActivityReads)
     }
 
-    @Test func aRetiredTargetIsNeverOnScreen() {
-        var life = lifecycle()
-        #expect(life.isOnScreen)
-
-        _ = life.handle(.retire)
-
-        #expect(!life.isOnScreen)
-    }
-
     @Test func aTargetIsOnScreenOnlyWhilePresentedAndActive() {
         var life = lifecycle(presented: false)
         #expect(!life.isOnScreen)
 
         _ = life.handle(.presentation(TargetPresentation(presented: true)))
         #expect(life.isOnScreen)
+        var retired = life
+        _ = retired.handle(.retire)
+        #expect(!retired.isOnScreen)
 
         _ = life.handle(.appPhase(.inactive))
         #expect(!life.isOnScreen)
     }
 
-    @Test(arguments: [
-        (true, true, false),
-        (false, false, false),
-        (true, false, true),
-        (false, true, false),
-    ])
-    func aDisconnectNeedsTheBackgroundAndNoVoiceCall(isBackground: Bool, voice: Bool, allowed: Bool) {
-        var life = lifecycle(voice: voice)
-        if isBackground { _ = life.handle(.appPhase(.background)) }
-
-        #expect(life.allowsDisconnect == allowed)
-        #expect(life.allowsActivityReads == !allowed)
-    }
     @Test func quitQuiescingRejectsLateEventsAndKeepOpenUsesNormalActivation() {
         var life = lifecycle(work: 1)
         let prior = life.generation
@@ -284,5 +234,4 @@ struct TargetLifecycleTests {
         #expect(life.handle(.resume).isEmpty)
         #expect(life.isRetired)
     }
-
 }

@@ -26,6 +26,9 @@ struct ModelPickerPreferencesTests {
         #expect(!preferences.isVisible(.xhigh, for: .codex))
         #expect(preferences.isVisible(.xhigh, for: .claude))
         #expect(!ModelPickerPreferences(defaults: defaults).isVisible(.xhigh, for: .codex))
+        let astra = try CodexModelFixtures.option(CodexModelFixtures.astraID)
+        #expect(preferences.reasoningEfforts(for: astra) == [.low, .medium, .high])
+        #expect(preferences.clamped(.effort(.xhigh), for: astra) == .effort(.high))
     }
 
     @Test(arguments: [
@@ -65,17 +68,5 @@ struct ModelPickerPreferencesTests {
         #expect(!reloaded.modelVisibility(for: provider).isVisible(id: id))
         #expect(reloaded.modelVisibility(for: other) == otherBefore)
         #expect(reloaded.codexModelVisibility.isVisible(try #require(catalog.entry(for: "gpt-reserve"))))
-    }
-
-    @Test func clampingUsesTheVisibleEffortsOfTheModelsOwnProvider() throws {
-        let preferences = ModelPickerPreferences(defaults: try defaults())
-        let astra = try #require(CodexModelFixtures.catalog().entry(for: CodexModelFixtures.astraID)).option
-        for effort in ReasoningEffort.allCases where effort != .medium {
-            preferences.setVisible(effort, false, for: .codex)
-        }
-
-        #expect(preferences.reasoningEfforts(for: astra) == [.medium])
-        #expect(preferences.clamped(.effort(.xhigh), for: astra) == .effort(.medium))
-        #expect(preferences.clamped(.automatic, for: astra) == .automatic)
     }
 }

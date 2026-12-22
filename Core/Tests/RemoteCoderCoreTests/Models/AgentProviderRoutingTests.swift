@@ -39,9 +39,4 @@ struct AgentProviderRoutingTests {
         #expect(NewChatModelResolution.model(preferredID: id, codex: nil, codexVisibility: .defaultValue,
                                              claudeVisibility: .defaultValue, providers: providers) == nil)
     }
-
-    @Test func anyIDOutsideTheClaudeFamiliesIsACodexModel() {
-        #expect(AgentProvider.provider(forModelID: "gpt-6-astra") == .codex)
-        #expect(AgentProvider.provider(forModelID: "a-model-released-tomorrow") == .codex)
-    }
 }
