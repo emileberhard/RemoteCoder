@@ -297,12 +297,11 @@ async function codexOrigin() {
     }
     const accepted = await complete(second, { ...params, retryAttempt: 1 });
     assert.deepEqual([...routes.values()], ["subscription"]);
-    const takeover = JSON.parse(messages.find(body => body.includes("synthetic-from-Claude"))).at(-1).content
-        .filter(part => part.type === "text").map(part => part.text);
-    const words = takeover.findIndex(text => text.includes("synthetic-from-Claude"));
-    const note = takeover[words + 1] ?? "";
-    assert(note.startsWith("<remotecoder_note>") && note.includes("The user has just switched this chat from")
-        && note.includes("fromCodex"), "Claude did not receive the quoted conversation after the user's words");
+    assert(messages.slice(before).flatMap(body => JSON.parse(body)).some(({ content }) => {
+        const texts = Array.isArray(content) ? content.map(part => part.text ?? "") : [];
+        const note = texts[texts.findIndex(text => text.includes("synthetic-from-Claude")) + 1] ?? "";
+        return note.startsWith("<remotecoder_note>") && note.includes("The user has just switched this chat from") && note.includes("fromCodex");
+    }), "Claude did not receive the quoted conversation after the user's words");
     const back = await change(first, claude, "codex", "rcjob-mock");
     const cursor = await subscribe(first, threadId);
     const document = "<delivery><status>Ready</status></delivery>";
