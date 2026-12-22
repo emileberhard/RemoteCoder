@@ -71,9 +71,10 @@ again whenever it comes back on screen.
   pass an absolute cwd.
   argv is an array of strings, as in
   run(["git","status"]); there is no shell, so use ["sh","-c","..."] for pipes. timeoutMs is
-  at most 120000. Use it for live data (git status, a
-  script, a file read). Run read-only commands on load; put commands with effects behind
-  a tap, because the page reloads whenever it comes back on screen.
+  at most 120000, each stream returns at most 1 MiB, and a page can have four commands
+  running at once. Use it for live data (git status, a script, a file read). Run read-only
+  commands on load; put commands with effects behind a tap, because the page reloads
+  whenever it comes back on screen.
 
 State belongs to the visual, not to a version: design the value so a later version of the
 page can still read it. In the publish preview load() gives the real saved value, so the
