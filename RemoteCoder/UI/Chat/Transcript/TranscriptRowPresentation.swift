@@ -2,12 +2,13 @@ import SwiftUI
 
 @MainActor
 final class TranscriptRowPresentation {
-    enum Pin: Hashable { case mermaid(Int), htmlVisual(UUID), questionFocus, questionConfirmation }
+    enum Pin: Hashable { case mermaid(Int), htmlVisual(UUID), questionFocus, questionConfirmation, voiceMessage(Int) }
 
     private var store: TranscriptRowPresentations
     private let rowID: String
     private var loadedState: TranscriptRowPresentationState?
     private var pins: Set<Pin> = []
+    private var voicePlayers: [Int: VoiceMessagePlayback] = [:]
     var onPinChange: (Bool) -> Void = { _ in }
 
     init(store: TranscriptRowPresentations, rowID: String) {
@@ -55,6 +56,13 @@ final class TranscriptRowPresentation {
     var questionResendID: UUID? {
         get { state.questionResendID }
         set { state.questionResendID = newValue }
+    }
+
+    func voicePlayer(_ index: Int) -> VoiceMessagePlayback {
+        if let player = voicePlayers[index] { return player }
+        let player = VoiceMessagePlayback()
+        voicePlayers[index] = player
+        return player
     }
 
     func setPinned(_ pinned: Bool, for owner: Pin) {

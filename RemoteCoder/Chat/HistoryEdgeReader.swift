@@ -32,6 +32,7 @@ final class HistoryEdgeReader {
 
     private struct Read {
         let request: Request
+        let priority: HistoryReadScheduler.Priority
         let task: Task<Void, Never>
     }
 
@@ -92,9 +93,18 @@ final class HistoryEdgeReader {
     }
 
     func showLatest() {
+        cancelOlderRead()
         guard tailRecovery.pending == .latest || host?.endsAtNewerHistoryEdge == true else { return }
         tailRecovery.request(.latest)
         read(.newer, request: .latest, priority: .foreground, failure: .failed)
+    }
+
+    private func cancelOlderRead() {
+        deferredLoads.remove(.older)
+        guard let older = reads[.older], older.priority == .foreground else { return }
+        older.task.cancel()
+        reads[.older] = nil
+        status[.older] = nil
     }
 
     func prefetchEarlier() {
@@ -233,7 +243,7 @@ final class HistoryEdgeReader {
             self.status[kind] = nil
             if let failureMessage, !defersFailure { self.host?.historyReadFailed(failureMessage) }
         }
-        reads[kind] = Read(request: request, task: task)
+        reads[kind] = Read(request: request, priority: priority, task: task)
         return task
     }
 }

@@ -824,6 +824,7 @@ final class TranscriptVisibility {
     @ObservationIgnored private var rowStates: [String: TranscriptRowVisibilityState] = [:]
     @ObservationIgnored private(set) var visibleRowIDs: Set<String> = []
     private(set) var isFarFromLatest = false
+    private(set) var readingHeight: CGFloat = 0
     @ObservationIgnored private var scrollPhase = ScrollPhase.idle
     @ObservationIgnored fileprivate private(set) var hasScrolled = false
     @ObservationIgnored private var motion: MotionSignpost?
@@ -866,6 +867,10 @@ final class TranscriptVisibility {
     private func endMotion() {
         motion?.end()
         motion = nil
+    }
+
+    func setReadingHeight(_ height: CGFloat) {
+        if height != readingHeight { readingHeight = height }
     }
 
     func setFarFromLatest(_ isFar: Bool) {

@@ -118,6 +118,23 @@ struct ChatHistoryReadTests {
         #expect(await gateway.pageReads > pages)
     }
 
+    @Test(.timeLimit(.minutes(1))) func anEarlierPageStillOnItsWayCannotReplaceTheLatestMessagesJumpedTo() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let (chat, gateway) = try await openInProcess(fixture, entries: 240)
+        defer { await gateway.releaseHeldRead() }
+        let shown = chat.messages.map(\.text)
+        await gateway.holdNextRead(.page)
+        let read = try #require(chat.historyEdges.load(.older))
+        await gateway.waitForHeldRead()
+        chat.historyEdges.showLatest()
+        #expect(chat.historyEdges.isIdle)
+        await gateway.releaseHeldRead()
+        await read.value
+        #expect(chat.messages.map(\.text) == shown)
+        #expect(chat.historyEdgeStatus[.older] == nil)
+    }
+
     @Test(.timeLimit(.minutes(2))) func jumpingToTheLatestReadsTheGatewayTailEvenWhileItsPagesAreCached() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }

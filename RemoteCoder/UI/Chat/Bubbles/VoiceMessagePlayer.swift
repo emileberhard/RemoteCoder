@@ -10,7 +10,7 @@ struct VoiceDraftPlayer: View {
     var body: some View {
         Group {
             if let recording {
-                VoiceMessagePlayer(screen: screen, recording: recording, sent: false)
+                VoiceMessagePlayer(screen: screen, recording: recording, index: 0, sent: false)
             } else if failed {
                 Button("Retry preview", systemImage: "arrow.clockwise") { attempt += 1 }
                     .buttonStyle(.plain)
@@ -44,7 +44,15 @@ struct VoiceMessageContent<Content: View>: View {
         guard let screen, let thread = screen.activeSessionID else { return nil }
         return screen.voiceRecordings[thread, ids]
     }
-    @State private var expanded = false
+    @Environment(\.transcriptRowPresentation) private var presentation
+    @State private var localExpanded = false
+
+    private var expanded: Bool {
+        get { presentation?.timelineExpanded ?? localExpanded }
+        nonmutating set {
+            if let presentation { presentation.timelineExpanded = newValue } else { localExpanded = newValue }
+        }
+    }
 
     private var thread: String? {
         guard screen?.target.isGatewayConnected == true, surface.isVisible, visibility?.isVisible != false else { return nil }
@@ -55,7 +63,7 @@ struct VoiceMessageContent<Content: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             if let screen, let recordings {
                 ForEach(recordings.indices, id: \.self) { index in
-                    VoiceMessagePlayer(screen: screen, recording: recordings[index], sent: true)
+                    VoiceMessagePlayer(screen: screen, recording: recordings[index], index: index, sent: true)
                 }
             }
             if ids.count == 1, recordings?.count == 1, recordings?.first?.standalone == true,
@@ -113,12 +121,15 @@ struct VoiceMessageContent<Content: View>: View {
 private struct VoiceMessagePlayer: View {
     let screen: ChatScreenModel
     let recording: VoiceMessageRecording
+    let index: Int
     let sent: Bool
-    @State private var player = VoiceMessagePlayback()
+    @Environment(\.transcriptRowPresentation) private var presentation
+    @State private var ownPlayer = VoiceMessagePlayback()
     @State private var scrubbing: Double?
     @Environment(\.scenePhase) private var phase
     @Environment(\.surfaceVisibility) private var surface
 
+    private var player: VoiceMessagePlayback { presentation?.voicePlayer(index) ?? ownPlayer }
     private var duration: Double { player.duration ?? recording.duration ?? 0 }
     private var position: Double { scrubbing ?? player.position }
     private var time: String {
@@ -169,7 +180,11 @@ private struct VoiceMessagePlayer: View {
                 .accessibilityValue("\(player.rate, format: .number)×")
             }
         }
-        .onDisappear { player.close() }
+        .onChange(of: player.playing) { _, playing in presentation?.setPinned(playing, for: .voiceMessage(index)) }
+        .onDisappear {
+            presentation?.setPinned(false, for: .voiceMessage(index))
+            player.close()
+        }
         .onChange(of: surface.isVisible && phase == .active) { _, visible in
             if !visible { player.pause() }
         }

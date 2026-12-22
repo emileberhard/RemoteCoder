@@ -2194,6 +2194,8 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
 - **Voice messages.** ComposerDocument owns recording runs. Only removal or
   conversion may replace one. ConversationProjection derives playback IDs
   from canonical items. VoiceMessagePlayback owns a single active player.
+  The transcript row owns each player and keeps its host mounted while it plays,
+  so scrolling past a playing message does not stop it.
   File reads, verification, waveform scanning and decoding stay off the main actor.
 - **Saved recordings.** Every dictation is written as it is spoken to
   SpeechKit's `DictationRecordingStore` (`DictationRecordingStore.app` in

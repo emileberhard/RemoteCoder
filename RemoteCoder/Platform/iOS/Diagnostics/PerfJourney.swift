@@ -142,6 +142,8 @@ final class PerfJourneyRun {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
               let screen = workspace.selectedScreen else { throw Failure.notLoaded(thread) }
         let probe = try PerfScrollProbe(window: window) { screen.hasHistoryEdge(.older) }
+        probe.returnToLatest()
+        try await Task.sleep(for: .milliseconds(500))
         let finger = PerfFinger(window: window)
         let before = screen.presentedStream.items.count
         let x = window.bounds.midX

@@ -17,6 +17,11 @@ final class TranscriptScrollContainer: UIScrollView {
         case row(String, UnitPoint?)
     }
 
+    private struct AwaitedRow {
+        let id: String
+        let anchor: UnitPoint?
+    }
+
     private enum Reach {
         static let ahead: CGFloat = 2.5
         static let behind: CGFloat = 1
@@ -49,6 +54,7 @@ final class TranscriptScrollContainer: UIScrollView {
     private var hosts: [String: TranscriptRowHost] = [:]
     private(set) var index: TranscriptRowIndex?
     private var pinnedRows: Set<String> = []
+    private weak var editedView: UIView?
     private var editedRow: String?
     private var staleHosts: Set<String> = []
     private var environment: EnvironmentValues?
@@ -60,11 +66,15 @@ final class TranscriptScrollContainer: UIScrollView {
     private var reservedBottom: CGFloat = 0
     private var insets = UIEdgeInsets.zero
     private var columnWidth: CGFloat = 0
+    private var laidOutSize = CGSize.zero
     private var geometryIsStale = false
+    private var reflows = false
     private var joinsOlderPage = false
     private var motion: Animation?
     private var destination: Destination?
+    private var awaitedRow: AwaitedRow?
     private var phase = ScrollPhase.idle
+    private var isUnsettled = false
     private var travel: CGFloat = 0
     private var lastSample: (offset: CGFloat, time: CFTimeInterval)?
     private var speed: CGFloat = 0
@@ -73,6 +83,7 @@ final class TranscriptScrollContainer: UIScrollView {
     private var latest: (rowID: String, height: CGFloat)?
     private var reportedViewport = CGSize.zero
     private weak var readingPosition: TranscriptReadingPosition?
+    weak var crossfade: TranscriptCrossfade?
     private lazy var frames = UIUpdateLink(view: self) { [weak self] _, _ in self?.beginFrame() }
 
     init() {
@@ -101,7 +112,6 @@ final class TranscriptScrollContainer: UIScrollView {
 
     required init?(coder: NSCoder) { nil }
 
-    var messagesView: UIView { rowsView }
     var mountedRowIDs: Set<String> { Set(hosts.keys) }
     var restsAtLatest: Bool { isAtRest && destination == nil && isAtBottom && follow.isFollowingLatest }
     private var isMovingByHand: Bool { isTracking || isDragging || isDecelerating }
@@ -116,6 +126,7 @@ final class TranscriptScrollContainer: UIScrollView {
                  environment: EnvironmentValues, environmentInputs: TranscriptHostEnvironment,
                  content: @escaping (TranscriptRowInputs) -> AnyView) {
         let span = PerfBuild.span("rows.update"); defer { span.end() }
+        if let previous = self.environmentInputs, environmentInputs.reflows(comparedTo: previous) { reflows = true }
         let refreshesHosts = self.environmentInputs != environmentInputs || self.renderedMessages !== renderedMessages
             || presentationOwner != ObjectIdentifier(presentations)
         self.environment = environment
@@ -163,8 +174,16 @@ final class TranscriptScrollContainer: UIScrollView {
             applyRange()
             guard isAtRest else { return }
             contentOffset.y = follow.isFollowingLatest ? maximumOffset : min(contentOffset.y, maximumOffset)
+            keepEditedTextVisible()
         }
         if let animation { UIView.animate(animation, changes: adjust) } else { adjust() }
+        setNeedsLayout()
+    }
+
+    private func keepEditedTextVisible() {
+        guard let editedView, isAtRest else { return }
+        let hidden = editedView.convert(editedView.bounds, to: self).maxY + TranscriptLayout.spacing - readingViewport.maxY
+        if hidden > 0 { contentOffset.y = min(maximumOffset, contentOffset.y + hidden) }
     }
 
     func attach(_ position: TranscriptReadingPosition, scope: UUID) {
@@ -173,9 +192,8 @@ final class TranscriptScrollContainer: UIScrollView {
     }
 
     func beginVisit() {
-        stopScrollingAndZooming()
-        destination = nil
-        change(to: .idle)
+        halt()
+        awaitedRow = nil
         follow.followLatest()
         geometryIsStale = true
         setNeedsLayout()
@@ -190,26 +208,54 @@ final class TranscriptScrollContainer: UIScrollView {
         rowContent = nil
     }
 
-    func showLatest(animated: Bool) {
+    private func halt() {
         stopScrollingAndZooming()
+        destination = nil
+        change(to: .idle)
+    }
+
+    func showLatest(animated: Bool) {
+        halt()
+        awaitedRow = nil
         follow.followLatest()
-        go(to: .latest, animated: animated)
+        let start = contentOffset.y
+        layoutIfNeeded()
+        contentOffset.y = maximumOffset
+        layoutIfNeeded()
+        contentOffset.y = maximumOffset
+        if animated { animateArrival(at: .latest, from: start) }
     }
 
     func reveal(_ rowID: String, anchor: UnitPoint?, animated: Bool) {
-        stopScrollingAndZooming()
-        follow.revealRow()
-        go(to: .row(rowID, anchor), animated: animated)
+        halt()
+        awaitedRow = AwaitedRow(id: rowID, anchor: anchor)
+        let start = contentOffset.y
+        setNeedsLayout()
+        layoutIfNeeded()
+        if animated, awaitedRow == nil { animateArrival(at: .row(rowID, anchor), from: start) }
     }
 
-    func shows(_ frameInWindow: CGRect) -> Bool { convert(bounds, to: nil).intersects(frameInWindow) }
+    private func animateArrival(at destination: Destination, from start: CGFloat) {
+        let end = contentOffset.y
+        guard window != nil, abs(end - start) > 1 else { return }
+        contentOffset.y = end + max(-bounds.height / 2, min(bounds.height / 2, start - end))
+        self.destination = destination
+        change(to: .animating)
+        layoutIfNeeded()
+        setContentOffset(CGPoint(x: 0, y: end), animated: true)
+    }
+
+    func shows(_ frameInWindow: CGRect) -> Bool { convert(readingViewport, to: nil).intersects(frameInWindow) }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window == nil else {
+            crossfade?.arrive(rowsView)
             setNeedsLayout()
             return
         }
+        halt()
+        geometryIsStale = true
         frames.isEnabled = false
         preparation?.cancel()
         preparation = nil
@@ -224,6 +270,7 @@ final class TranscriptScrollContainer: UIScrollView {
         refreshStaleHosts()
         if geometryIsStale { commitGeometry() }
         fillViewport()
+        approachAwaitedRow()
         prepareAhead()
         placeHosts(motion)
         motion = nil
@@ -262,7 +309,12 @@ final class TranscriptScrollContainer: UIScrollView {
     private func adoptWidth() {
         let scale = environmentInputs?.interfaceScale ?? 1
         let width = max(1, min(bounds.width - TranscriptColumn.horizontalMargin * 2, ReadableContentWidth.transcript * scale))
+        if bounds.size != laidOutSize {
+            laidOutSize = bounds.size
+            geometryIsStale = true
+        }
         guard width != columnWidth else { return }
+        if columnWidth > 0 { reflows = true }
         columnWidth = width
         for (id, host) in hosts { rows[id]?.height = host.measure(width: width) }
         geometryIsStale = true
@@ -327,17 +379,18 @@ final class TranscriptScrollContainer: UIScrollView {
 
     private func isEdge(_ id: String) -> Bool { rows[id]?.inputs.row.isHistoryEdge == true }
 
+    private func edge(_ row: TranscriptLogicalRow?) -> HistoryEdge.Kind? {
+        guard case .content(.historyEdge(let edge)) = row?.inputs.row.kind else { return nil }
+        return edge.kind
+    }
+
     private func isReady(_ id: String) -> Bool {
         guard let message = rows[id]?.inputs.row.message else { return true }
         return renderedMessages?.isReady(message) == true
     }
 
-    private var hasOlderEdge: Bool { order.first?.inputs.row.isHistoryEdge == true }
-
-    private var endsAtNewerEdge: Bool {
-        guard case .content(.historyEdge(let edge)) = order.last?.inputs.row.kind else { return false }
-        return edge.kind == .newer
-    }
+    private var hasOlderEdge: Bool { edge(order.first) == .older }
+    private var endsAtNewerEdge: Bool { edge(order.last) == .newer }
 
     private func stillRow() -> TranscriptRowIndex.Row? {
         guard let index else { return nil }
@@ -346,7 +399,7 @@ final class TranscriptScrollContainer: UIScrollView {
         let visible = index.rows(in: bounds)
         let placed = visible.filter { hosts[$0.id]?.isPlaced == true && survives($0) }
         if joinsOlderPage, let row = topOfUnbrokenRun(placed) { return row }
-        if let row = placed.first { return row }
+        if let row = placed.first(where: { $0.maxY > readingViewport.minY }) ?? placed.first { return row }
         if travel < 0, let row = index.row(after: bounds.maxY), survives(row) { return row }
         return visible.first(where: survives)
     }
@@ -366,6 +419,7 @@ final class TranscriptScrollContainer: UIScrollView {
         geometryIsStale = false
         let still = stillRow()
         joinsOlderPage = false
+        defer { reflows = false }
         let scale = traitCollection.displayScale
         let heights = order.map { ($0.height * scale).rounded(.up) / scale }
         var top = index?.first?.minY ?? 0
@@ -373,7 +427,8 @@ final class TranscriptScrollContainer: UIScrollView {
         for (position, row) in order.enumerated() {
             if let still {
                 if row.id == still.id {
-                    top = still.minY - above
+                    let read = reflows ? max(0, min(1, (readingViewport.minY - still.minY) / max(1, still.maxY - still.minY))) : 0
+                    top = still.minY - above - read * (heights[position] - (still.maxY - still.minY))
                     break
                 }
             } else if !row.inputs.row.isHistoryEdge, let previous = index?.row(for: row.id) {
@@ -397,9 +452,11 @@ final class TranscriptScrollContainer: UIScrollView {
             index = nil
             return
         }
+        let grew = latest.map { last.id == $0.rowID ? last.maxY - last.minY > $0.height : index?.row(for: last.id) == nil } ?? false
+        latest = (last.id, last.maxY - last.minY)
         index = next
         applyRange()
-        settle(after: last)
+        settle(afterGrowth: grew)
     }
 
     private func applyRange() {
@@ -415,10 +472,8 @@ final class TranscriptScrollContainer: UIScrollView {
         if contentOffset != offset { contentOffset = offset }
     }
 
-    private func settle(after last: TranscriptRowIndex.Row) {
-        let height = last.maxY - last.minY
-        let grew = latest.map { last.id != $0.rowID || height > $0.height } ?? false
-        latest = (last.id, height)
+    private func settle(afterGrowth grew: Bool) {
+        isUnsettled = !isAtRest
         guard destination == nil, isAtRest else { return }
         if grew, follow.waitsForGrowth {
             events.followedGrowth()
@@ -427,6 +482,18 @@ final class TranscriptScrollContainer: UIScrollView {
         let target = follow.isFollowingLatest ? maximumOffset : min(maximumOffset, max(minimumOffset, contentOffset.y))
         guard abs(target - contentOffset.y) > 0.01 else { return }
         if let motion { UIView.animate(motion) { self.contentOffset.y = target } } else { contentOffset.y = target }
+    }
+
+    private func approachAwaitedRow() {
+        guard let row = awaitedRow, isAtRest, index?.row(for: row.id) != nil else { return }
+        follow.revealRow()
+        for _ in 0..<4 {
+            guard let target = offset(of: .row(row.id, row.anchor)) else { return }
+            if hosts[row.id] != nil { awaitedRow = nil }
+            guard abs(target - contentOffset.y) > 0.5 else { return }
+            contentOffset.y = target
+            fillViewport()
+        }
     }
 
     private func fillViewport() {
@@ -468,7 +535,7 @@ final class TranscriptScrollContainer: UIScrollView {
         }
         if geometryIsStale { commitGeometry() }
         frames.isEnabled = hasPendingRows || !isAtRest
-        frames.requiresContinuousUpdates = hasPendingRows
+        frames.requiresContinuousUpdates = hasPendingRows || isUnsettled || phase == .animating
         prepareRenders(CGRect(x: 0, y: bounds.minY - height * Reach.rendered, width: bounds.width, height: height * (Reach.rendered + 2)))
     }
 
@@ -501,7 +568,7 @@ final class TranscriptScrollContainer: UIScrollView {
         for (id, host) in hosts {
             guard let row = index.row(for: id) else { continue }
             var frame = CGRect(x: x, y: row.minY, width: columnWidth, height: row.maxY - row.minY)
-            if row.id == index.first?.id, isEdge(row.id) { frame.origin.y = min(frame.minY, bounds.midY) }
+            if hasOlderEdge, row.id == index.first?.id { frame.origin.y = min(frame.minY, bounds.midY) }
             if host.isPlaced { moving.append((host, frame)) } else { arriving.append((host, frame)) }
         }
         UIView.performWithoutAnimation { for (host, frame) in arriving { host.place(in: frame) } }
@@ -521,12 +588,13 @@ final class TranscriptScrollContainer: UIScrollView {
         let viewport = CGSize(width: bounds.width, height: readingViewport.height)
         if viewport != reportedViewport {
             reportedViewport = viewport
+            visibility.setReadingHeight(viewport.height)
             events.viewportChanged(viewport)
         }
         visibility.setFarFromLatest(TranscriptLayout.isFarFromLatest(latestEnd: index.last?.maxY ?? 0, visibleBottom: readingViewport.maxY,
                                                                      viewportHeight: readingViewport.height))
         PerfBuild.gauge("transcriptSubviews", hosts.count)
-        let visible = index.visibility(in: bounds).ids.filter { hosts[$0]?.isPlaced == true }
+        let visible = index.visibility(in: readingViewport).ids.filter { hosts[$0]?.isPlaced == true }
         if visible != visibility.visibleRowIDs {
             let appeared = visible.subtracting(visibility.visibleRowIDs).compactMap { rows[$0]?.inputs.row }
             visibility.setVisibleRowIDs(visible)
@@ -548,29 +616,10 @@ final class TranscriptScrollContainer: UIScrollView {
         if hasOlderEdge, !follow.isFollowingLatest, isShort(above, opposite: below, isTowards: travel <= 0) {
             events.needsHistory(.older)
         }
-        if isEdge(last.id), isShort(below, opposite: above, isTowards: travel >= 0) { events.needsHistory(.newer) }
-    }
-
-    private func go(to destination: Destination, animated: Bool) {
-        self.destination = destination
-        layoutIfNeeded()
-        guard let start = offset(of: destination) else {
-            self.destination = nil
-            return
+        if endsAtNewerEdge, isShort(below, opposite: above, isTowards: travel >= 0) { events.needsHistory(.newer) }
+        for id in visibility.visibleRowIDs {
+            if case .reload(let turnID) = edge(rows[id]) { events.needsHistory(.reload(turnID: turnID)) }
         }
-        let limit = bounds.height / 2
-        if abs(start - contentOffset.y) > limit {
-            contentOffset.y = animated ? start + (start > contentOffset.y ? -limit : limit) : start
-            layoutIfNeeded()
-        }
-        guard let end = offset(of: destination), animated, abs(end - contentOffset.y) > 1 else {
-            if let end = offset(of: destination) { contentOffset.y = end }
-            self.destination = nil
-            setNeedsLayout()
-            return
-        }
-        change(to: .animating)
-        setContentOffset(CGPoint(x: 0, y: end), animated: true)
     }
 
     private func offset(of destination: Destination) -> CGFloat? {
@@ -584,7 +633,9 @@ final class TranscriptScrollContainer: UIScrollView {
 
     private func beginFrame() {
         frameSpent = 0
-        if hasPendingRows { setNeedsLayout() }
+        if phase == .animating, !isScrollAnimating { return settled() }
+        if isUnsettled, isAtRest { geometryIsStale = true }
+        if hasPendingRows || geometryIsStale { setNeedsLayout() }
     }
 
     private func sampleTravel() {
@@ -641,7 +692,7 @@ final class TranscriptScrollContainer: UIScrollView {
     var placedRowsForBench: [String: PlacedRowForBench] {
         guard let index else { return [:] }
         return Dictionary(uniqueKeysWithValues: index.rows(in: bounds).filter { hosts[$0.id]?.isPlaced == true && !isEdge($0.id) }.map {
-            ($0.id, PlacedRowForBench(minY: $0.minY, height: $0.maxY - $0.minY, kind: String(String(describing: rows[$0.id]?.inputs.row.kind).prefix(60))))
+            ($0.id, PlacedRowForBench(minY: $0.minY, height: $0.maxY - $0.minY, kind: rows[$0.id]?.inputs.row.message?.role.rawValue ?? "other"))
         })
     }
     #endif
@@ -650,11 +701,14 @@ final class TranscriptScrollContainer: UIScrollView {
 
     @objc private func editingBegan(_ notification: Notification) {
         guard let view = notification.object as? UIView, view.isDescendant(of: rowsView) else { return }
+        editedView = view
         editedRow = hosts.first { view.isDescendant(of: $0.value.view) }?.key
+        keepEditedTextVisible()
     }
 
     @objc private func editingEnded(_ notification: Notification) {
         guard let view = notification.object as? UIView, view.isDescendant(of: rowsView) else { return }
+        editedView = nil
         editedRow = nil
         setNeedsLayout()
     }
@@ -671,6 +725,7 @@ extension TranscriptScrollContainer: TranscriptReadingPositionCapturing {
 extension TranscriptScrollContainer: UIScrollViewDelegate {
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         destination = nil
+        awaitedRow = nil
         follow.beginUserScroll()
         change(to: .interacting)
         follow.userScrollMoved(atBottom: isAtBottom)
@@ -678,6 +733,11 @@ extension TranscriptScrollContainer: UIScrollViewDelegate {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if phase == .idle, isScrollAnimating {
+            awaitedRow = nil
+            follow.beginUserScroll()
+            change(to: .animating)
+        }
         if isMovingByHand { follow.userScrollMoved(atBottom: isAtBottom) }
     }
 
@@ -725,7 +785,7 @@ struct TranscriptScrollSurface: UIViewRepresentable {
     @Environment(AppThemeStore.self) private var themeStore
 
     func makeUIView(context: Context) -> TranscriptScrollContainer {
-        context.environment.transcriptCrossfade?.arrive(container.messagesView)
+        container.crossfade = context.environment.transcriptCrossfade
         return container
     }
 
@@ -735,7 +795,7 @@ struct TranscriptScrollSurface: UIViewRepresentable {
         container.hasHistoryRoom = hasHistoryRoom
         container.setRows(rows, presentations: presentations, renderedMessages: renderedMessages,
                           reservedBottom: reservedBottom,
-                          animatesChanges: environment.appEnergyPolicy.animatesDecorations(sceneActive: environment.scenePhase == .active,
+                          animatesChanges: !context.transaction.disablesAnimations && environment.appEnergyPolicy.animatesDecorations(sceneActive: environment.scenePhase == .active,
                               visible: environment.surfaceVisibility.isVisible, reduceMotion: environment.accessibilityReduceMotion),
                           environment: environment,
                           environmentInputs: TranscriptHostEnvironment(environment, themeStore: themeStore, codeExportPresenter: nil),

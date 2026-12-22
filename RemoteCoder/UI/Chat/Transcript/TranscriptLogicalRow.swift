@@ -3,6 +3,7 @@ import SwiftUI
 struct TranscriptHostEnvironment: Equatable {
     let interfaceScale: CGFloat
     let dynamicTypeSize: DynamicTypeSize
+    let legibilityWeight: LegibilityWeight?
     let colorScheme: ColorScheme
     let colorSchemeContrast: ColorSchemeContrast
     let displayScale: CGFloat
@@ -30,6 +31,7 @@ struct TranscriptHostEnvironment: Equatable {
     @MainActor init(_ environment: EnvironmentValues, themeStore: AppThemeStore, codeExportPresenter: AnyObject?) {
         interfaceScale = environment.interfaceScale
         dynamicTypeSize = environment.dynamicTypeSize
+        legibilityWeight = environment.legibilityWeight
         colorScheme = environment.colorScheme
         colorSchemeContrast = environment.colorSchemeContrast
         displayScale = environment.displayScale
@@ -63,7 +65,7 @@ struct TranscriptHostEnvironment: Equatable {
 
     func reflows(comparedTo previous: Self) -> Bool {
         interfaceScale != previous.interfaceScale || dynamicTypeSize != previous.dynamicTypeSize
-            || layoutDirection != previous.layoutDirection || locale != previous.locale
+            || legibilityWeight != previous.legibilityWeight || layoutDirection != previous.layoutDirection || locale != previous.locale
     }
 }
 

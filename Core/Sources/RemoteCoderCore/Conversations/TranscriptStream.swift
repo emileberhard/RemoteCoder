@@ -16,7 +16,9 @@ struct TranscriptStream: Equatable, Sendable {
         var positions: [String: Int]?
         revisions = items.indices.map { index in
             let item = items[index]
-            if previous.items.indices.contains(index), previous.items[index].showsSameRow(as: item) { return previous.revisions[index] }
+            if previous.items.indices.contains(index), previous.items[index].id == item.id {
+                return previous.items[index].showsSameRow(as: item) ? previous.revisions[index] : Self.nextRevision()
+            }
             let known = positions ?? Dictionary(previous.items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             positions = known
             guard let position = known[item.id], previous.items[position].showsSameRow(as: item) else { return Self.nextRevision() }

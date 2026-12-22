@@ -397,7 +397,8 @@ struct TranscriptScrollRenderingTests {
         try await settle(scroll)
         let visible = try container(scroll).mountedRowIDs
         #expect(!visible.isEmpty)
-        #expect(try visible.count <= container(scroll).visibility.visibleRowIDs.count + 1)
+        let index = try #require(try container(scroll).index)
+        #expect(visible.allSatisfy { index.row(for: $0).map { $0.maxY > scroll.bounds.minY && $0.minY < scroll.bounds.maxY } == true })
 
         drawer.rest(open: false)
         try await Task.sleep(for: .milliseconds(600))

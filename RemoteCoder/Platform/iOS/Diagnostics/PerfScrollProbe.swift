@@ -64,6 +64,8 @@ final class PerfScrollProbe {
 
     enum Failure: Error { case noTranscript }
 
+    func returnToLatest() { container?.showLatest(animated: false) }
+
     func start() {
         PerfBuild.resetSpans()
         container?.slowMountsForBench = []
@@ -121,8 +123,8 @@ final class PerfScrollProbe {
             if container.waitsForRenderForBench { unrendered += elapsed }
         }
         let next = container.placedRowsForBench
+        for (id, row) in next { largestShift = max(largestShift, abs(row.minY - (placed[id]?.minY ?? row.minY))) }
         let moved = next.filter { id, row in placed[id].map { abs(row.minY - $0.minY) > 1 } == true }
-        for (id, row) in moved { largestShift = max(largestShift, abs(row.minY - (placed[id]?.minY ?? row.minY))) }
         if !moved.isEmpty, shifts.count < 8 {
             let arrived = next.filter { placed[$0.key] == nil }.map { "+\($0.value.kind) \($0.value.height)" }
             let left = placed.filter { next[$0.key] == nil }.map { "-\($0.value.kind) \($0.value.height)" }

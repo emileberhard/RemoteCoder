@@ -1491,13 +1491,15 @@ then the nearest rows inside a runway of 2.5 screens ahead of the motion and one
 until the frame has spent 4 ms while moving or 6 ms at rest. Hosts leave one screen beyond the runway; at most 96 exist. Rows
 whose message has no prepared render wait for it, and renders are prepared six screens
 ahead. SwiftUI's scroll visibility does not follow a UIKit scroll view, so an HTML visual
-compares its global frame with the container's. None of this waits for scroll rest. While the overlay drawer moves or stays open,
-only visible rows mount.
+compares its global frame with the container's. A row counts as visible in the reading
+viewport, the part no bar or keyboard covers. None of this waits for scroll rest. While the
+overlay drawer moves or stays open, only visible rows mount.
 
 Rows above the reader extend the content into negative coordinates. The first placed
 visible row keeps its content coordinate through every insertion, measurement and fold,
 and `contentInset.top` opens the range above, so an insertion writes no offset and can
-land during a drag or a flick. One extra screen stays open above an older edge because a
+land during a drag or a flick. When the text size, bold text or the width changes every
+height, the row keeps the same fraction of itself above the reading edge. One extra screen stays open above an older edge because a
 range that grows under a finger already past its end makes the content jump. When an older
 page also fills in the turn at the edge, the rows below the filled gap keep their place.
 
@@ -1507,6 +1509,8 @@ requested, merged and saved without the transcript waiting for its renders or it
 write. Once the window is half full it pages only towards an edge the reader is scrolling
 to, while five screens remain on the opposite side, or within one screen of that edge. The
 far side is what `HistoryWindow` evicts, so a resting reader never loses it. Following needs no earlier history and requests none.
+A jump to the latest messages cancels an earlier page still on its way, because its answer
+would replace them.
 
 Mac receives the complete loaded logical source, bounded by `HistoryWindow`
 (2,000 entries/16 MiB, subject to page-granularity retention). Never-measured
@@ -1733,7 +1737,9 @@ tail. A window with a newer edge never re-arms following on scroll alone.
 Row commands on Mac wait for their mounted target and a positive viewport. On iOS
 `reveal` and `showLatest` bring the target within half a screen, mount and measure what
 is around it, then animate or place the rest; the destination row stays the still row
-until the scroll ends. User scrolling, another command or removal of the row releases it.
+until the scroll ends. A target whose row or render has not arrived is awaited: following
+ends and the list moves once the row can be measured. User scrolling, another command or
+removal of the row releases it.
 Find uses centered, immediate positioning; an anchorless timeline request
 minimally exposes its header. Newer explicit commands supersede older ones.
 
