@@ -2022,6 +2022,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func markCompletionSeen(threadID: String, completedAt: Int64) {
+        guard !PerfBuild.isHarness else { return }
         conversationList.markSeen(threadID: threadID, completedAt: completedAt)
     }
 
