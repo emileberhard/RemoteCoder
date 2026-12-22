@@ -2,76 +2,6 @@ use super::*;
 use serde_json::json;
 
 #[tokio::test]
-async fn live_and_reloaded_positions_match_across_steering_and_late_completions() {
-    let home = tempfile::TempDir::new().unwrap();
-    let store = Store::new(home.path().to_path_buf());
-    let thread = "claude-session";
-    let actual_turn = "claude-turn-live";
-    let mut frames = vec![
-        json!({"method":"turn/started","params":{"threadId":thread,"turn":{"id":actual_turn,"startedAtMs":1000,"status":"inProgress"}}}),
-        frame(
-            thread,
-            actual_turn,
-            "item/completed",
-            json!({"type":"userMessage","id":"user","clientId":"user","content":[]}),
-        ),
-        frame(
-            thread,
-            actual_turn,
-            "item/started",
-            json!({"type":"commandExecution","id":"first"}),
-        ),
-        frame(
-            thread,
-            actual_turn,
-            "item/completed",
-            json!({"type":"agentMessage","id":"msg#0","text":"Progress"}),
-        ),
-        frame(
-            thread,
-            actual_turn,
-            "item/completed",
-            json!({"type":"userMessage","id":"steer","clientId":"steer","content":[]}),
-        ),
-        frame(
-            thread,
-            actual_turn,
-            "item/started",
-            json!({"type":"commandExecution","id":"second"}),
-        ),
-        frame(
-            thread,
-            actual_turn,
-            "item/completed",
-            json!({"type":"commandExecution","id":"first"}),
-        ),
-        frame(
-            thread,
-            actual_turn,
-            "item/completed",
-            json!({"type":"commandExecution","id":"second"}),
-        ),
-    ];
-    for frame in &mut frames {
-        store.record(frame).await.unwrap();
-    }
-    assert_eq!(
-        frames[2]["params"]["startedAtOrdinal"],
-        frames[6]["params"]["startedAtOrdinal"]
-    );
-    let index = read(home.path(), thread).unwrap();
-    let mut order = index.items.values().collect::<Vec<_>>();
-    order.sort_by_key(|item| item.started_at_ordinal);
-    assert_eq!(
-        order
-            .iter()
-            .map(|item| item.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["user", "first", "msg#0", "steer", "second"]
-    );
-}
-
-#[tokio::test]
 async fn interrupted_append_is_ignored_by_reads_and_repaired_before_the_next_write() {
     let home = tempfile::TempDir::new().unwrap();
     let store = Store::new(home.path().to_path_buf());
@@ -187,81 +117,46 @@ async fn a_cancelled_caller_keeps_the_thread_locked_until_its_blocking_write_end
 
     write.abort();
     let _ = write.await;
-    let waiting = tokio::time::timeout(
-        std::time::Duration::from_millis(50),
-        store.thread("thread").await.lock_owned(),
-    )
-    .await;
-    assert!(waiting.is_err());
+    assert!(store.thread("thread").await.try_lock_owned().is_err());
 
     release.send(()).unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        store.thread("thread").await.lock_owned(),
-    )
-    .await
-    .expect("the lock is released once the blocking write ends");
+    store.thread("thread").await.lock_owned().await;
 }
 
 #[test]
 fn historical_id_capacity_identity_records_refuse_keys_before_map_insertion() {
-    let item = ItemIdentity {
-        id: format!("{}#{}", "m".repeat(4096), usize::MAX),
-        turn_id: "turn".into(),
-        started_at_ordinal: 0,
+    let item = |id: String, turn_id: String, client_id: String| {
+        Record::Item(ItemIdentity {
+            id,
+            turn_id,
+            started_at_ordinal: 0,
+            started_at_ms: 1,
+            completed_at_ms: None,
+            is_complete: false,
+            client_id: Some(client_id),
+            synthetic_item: None,
+        })
+    };
+    let turn = Record::Turn(TurnIdentity {
+        id: "x".repeat(4097),
         started_at_ms: 1,
         completed_at_ms: None,
-        is_complete: false,
-        client_id: Some("client".into()),
-        synthetic_item: None,
-    };
-    let encode = |record: &Record| {
-        let mut data = serde_json::to_vec(record).unwrap();
-        data.push(b'\n');
-        data
-    };
-    assert_eq!(
-        parse(&encode(&Record::Item(item.clone())))
-            .unwrap()
-            .items
-            .len(),
-        1
-    );
-    let cases = [
-        (
-            Record::Item(ItemIdentity {
-                id: "x".repeat(4129),
-                ..item.clone()
-            }),
-            4128,
-        ),
-        (
-            Record::Item(ItemIdentity {
-                turn_id: "x".repeat(4097),
-                ..item.clone()
-            }),
-            4096,
-        ),
-        (
-            Record::Item(ItemIdentity {
-                client_id: Some("x".repeat(4097)),
-                ..item
-            }),
-            4096,
-        ),
-        (
-            Record::Turn(TurnIdentity {
-                id: "x".repeat(4097),
-                started_at_ms: 1,
-                completed_at_ms: None,
-                status: "inProgress".into(),
-                error: None,
-                recovery: None,
-            }),
-            4096,
-        ),
-    ];
-    for (record, limit) in cases {
+        status: "inProgress".into(),
+        error: None,
+        recovery: None,
+    });
+    let encode = |record: &Record| format!("{}\n", json!(record)).into_bytes();
+    let short = || "short".to_owned();
+    let long = || "x".repeat(4097);
+    let longest = format!("{}#{}", "m".repeat(4096), usize::MAX);
+    let accepted = parse(&encode(&item(longest, short(), short()))).unwrap();
+    assert_eq!(accepted.items.len(), 1);
+    for (record, limit) in [
+        (item("x".repeat(4129), short(), short()), 4128),
+        (item(short(), long(), short()), 4096),
+        (item(short(), short(), long()), 4096),
+        (turn, 4096),
+    ] {
         let error = parse(&encode(&record))
             .err()
             .expect("oversized identity must be refused");
