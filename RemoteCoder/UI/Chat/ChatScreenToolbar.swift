@@ -7,6 +7,7 @@ struct ChatScreenToolbar: View {
     let onReturnToParent: () -> Void
     let onOpenConversations: (() -> Void)?
     let onChooseFolder: () -> Void
+    let onNewChat: () -> Void
     let onNewChatInHome: () -> Void
 
     var body: some View {
@@ -30,7 +31,7 @@ struct ChatScreenToolbar: View {
                 navigationButton
             }
         } trailing: {
-            NewChatButton(onNewChat: screen.startNewConversation, onNewChatInHome: onNewChatInHome)
+            NewChatButton(onNewChat: onNewChat, onNewChatInHome: onNewChatInHome)
         }
     }
 

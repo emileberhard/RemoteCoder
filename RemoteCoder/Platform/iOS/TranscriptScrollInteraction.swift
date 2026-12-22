@@ -33,15 +33,19 @@ final class TranscriptScrollInteraction {
 struct TranscriptScrollInteractionAnchor: UIViewRepresentable {
     let interaction: TranscriptScrollInteraction
 
-    func makeUIView(context: Context) -> AnchorView { AnchorView(interaction: interaction) }
+    func makeUIView(context: Context) -> AnchorView {
+        AnchorView(interaction: interaction, crossfade: context.environment.transcriptCrossfade)
+    }
 
     func updateUIView(_ view: AnchorView, context: Context) {}
 
     final class AnchorView: UIView {
         private let interaction: TranscriptScrollInteraction
+        private let crossfade: TranscriptCrossfade?
 
-        init(interaction: TranscriptScrollInteraction) {
+        init(interaction: TranscriptScrollInteraction, crossfade: TranscriptCrossfade?) {
             self.interaction = interaction
+            self.crossfade = crossfade
             super.init(frame: .zero)
             isUserInteractionEnabled = false
         }
@@ -51,7 +55,9 @@ struct TranscriptScrollInteractionAnchor: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window != nil else { return }
-            interaction.scrollView = sequence(first: self as UIView, next: \.superview).lazy.compactMap { $0 as? UIScrollView }.first
+            let messages = sequence(first: self as UIView, next: \.superview).first { $0.superview is UIScrollView }
+            interaction.scrollView = messages?.superview as? UIScrollView
+            if let messages { crossfade?.arrive(messages) }
         }
     }
 }

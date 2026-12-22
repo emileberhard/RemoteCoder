@@ -171,15 +171,17 @@ struct ChatComposerView: View {
                               minimumInlineWidth: minimumInlineWidth + LayoutMetrics.surfaceInset * 2) {
             composerSurface
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: presentation)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: presentation)
     }
 
     private var composerSurface: some View {
         VStack(spacing: 0) {
             if screen.isLoadingConversationSettings {
-                ProgressView("Loading conversation settings…")
-                    .scaledFont(.subheadline)
-                    .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget)
+                LateContent {
+                    ProgressView("Loading conversation settings…").scaledFont(.subheadline)
+                }
+                .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget)
+                .id(screen.transcriptIdentity)
             } else if let reason = screen.newChatModelUnavailableReason {
                 UnresolvedModelControls(
                     reason: reason,
@@ -188,7 +190,7 @@ struct ChatComposerView: View {
                     retry: canRetryCodexModels ? { Task { await screen.target.refreshCodexModels() } } : nil
                 )
                 .padding(.horizontal, 12)
-            } else if screen.areConversationSettingsReady, let selectedModel = screen.selectedModel {
+            } else if screen.showsConversationSettings, let selectedModel = screen.selectedModel {
                 if showsSettings { settingsControls(selectedModel) }
             } else {
                 Button("Retry conversation settings") {
@@ -260,14 +262,14 @@ struct ChatComposerView: View {
                 PendingQuestionBar(prompt: prompt, action: onOpenPendingQuestion)
                     .composerControlHitRegion()
                     .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity)
             }
             attachmentStrip
             composerBar
                 .disabled(screen.currentDraft == nil || !screen.drafts.acceptsInput)
         }
-        .animation(reduceMotion ? nil : .smooth, value: screen.pendingQuestion?.itemID)
-        .animation(reduceMotion ? nil : .smooth, value: attachmentStripState)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: screen.pendingQuestion?.itemID)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: attachmentStripState)
         .environment(\.providerHealth, screen.target.providerHealth)
         .environment(\.modelSwitching, screen.modelSwitching)
         .padding(.horizontal, LayoutMetrics.surfaceInset)
@@ -357,6 +359,7 @@ struct ChatComposerView: View {
             #endif
             observationStatusControl
         }
+        .allowsHitTesting(screen.areConversationSettingsReady || screen.activeSessionID == nil)
         .id(screen.transcriptIdentity)
     }
 
@@ -454,7 +457,7 @@ struct ChatComposerView: View {
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress))
         .foregroundStyle(.primary)
-        .animation(reduceMotion ? nil : .smooth, value: screen.composerStopState == .hidden)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: screen.composerStopState == .hidden)
     }
 
     @ViewBuilder
@@ -489,7 +492,7 @@ struct ChatComposerView: View {
                 tint: usage.fillColor,
                 diameter: ComposerMetrics.iconSize
             )
-            .animation(reduceMotion ? nil : .smooth, value: usage)
+            .animation(reduceMotion ? nil : AppControlMotion.move, value: usage)
             .scaledFrame(width: ControlMetrics.minimumTarget, height: ControlMetrics.minimumTarget)
             .contentShape(.rect)
         }
@@ -650,7 +653,7 @@ struct ChatComposerView: View {
             .scrollIndicators(.hidden)
             .environment(\.chatImageSource, ChatImageSource(screen: screen))
             .defaultScrollAnchor(.trailing, for: .sizeChanges)
-            .animation(reduceMotion ? nil : .smooth,
+            .animation(reduceMotion ? nil : AppControlMotion.move,
                        value: attachmentStripState)
             .padding(.horizontal, -8)
             .composerControlHitRegion()
@@ -690,7 +693,7 @@ struct ChatComposerView: View {
                     .transition(.blurReplace)
             }
         }
-        .animation(reduceMotion ? nil : .smooth, value: isOpenInOtherClient)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: isOpenInOtherClient)
         .onChange(of: isOpenInOtherClient) { _, locked in
             guard !locked, focusAfterTakeOver else { return }
             focusAfterTakeOver = false
@@ -704,20 +707,29 @@ struct ChatComposerView: View {
         }
     }
 
+    private func dispatchBlockStatus(_ block: ConversationActivity.DispatchBlock) -> some View {
+        HStack {
+            if let activity = screen.currentConversationActivity {
+                ConversationActivityIndicator(state: activity, style: .labeled)
+            }
+            Spacer()
+            Text(block.label)
+                .scaledFont(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
     private var unlockedComposerBar: some View {
         VStack(spacing: 0) {
             if let block = screen.currentConversationDispatchBlock {
-                HStack {
-                    if let activity = screen.currentConversationActivity {
-                        ConversationActivityIndicator(state: activity, style: .labeled)
-                    }
-                    Spacer()
-                    Text(block.label)
-                        .scaledFont(.caption2)
-                        .foregroundStyle(.secondary)
+                if block == .unknown {
+                    LateContent(after: .seconds(1)) { dispatchBlockStatus(block) }
+                        .id(screen.transcriptIdentity)
+                } else {
+                    dispatchBlockStatus(block)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
             }
             ComposerSlashCommandArea(screen: screen, focus: focus)
             if let document = screen.composerDocument {

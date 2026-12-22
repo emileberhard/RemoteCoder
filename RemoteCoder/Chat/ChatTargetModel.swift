@@ -1237,7 +1237,10 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         guard switchDirectory.accept(header, authoritative: authoritative) else { return }
         let modes = switchDirectory.observationModes
         Task { [conversations] in await conversations.setObservationModes(modes) }
-        for screen in screens where screen.activeSessionID == header.threadId { screen.adoptSwitchHeader(header) }
+        for screen in screens where screen.activeSessionID == header.threadId {
+            screen.adoptSwitchHeader(header)
+            screen.followChangeSummary()
+        }
         guard replayedBefore != (header.observationMode == .gateway) else { return }
         reconcileObservation()
         guard header.observationMode == .gateway else { return }

@@ -438,12 +438,31 @@ final class PerfHarness {
         let outcome = commands.select(address)
         guard outcome == .changed else { throw JourneyFailure.invalidSelection }
         let deadline = ContinuousClock.now + .seconds(30)
-        while !hasLoaded(address) || appearedAddress != address || window.isHistoryDrawerOpen || drawer.map({ $0.motion.restingOpen == nil }) == true {
+        while !hasLoaded(address) || appearedAddress != address || !sidebarRests(open: commands.isPersistent, in: window) {
             guard ContinuousClock.now < deadline else { throw JourneyFailure.timedOut }
             try await Task.sleep(for: .milliseconds(16))
         }
         return ["host": address.hostID.uuidString, "thread": address.threadID, "recentPresentationHit": cached,
-                "loaded": true, "drawerClosed": true]
+                "loaded": true, "drawerClosed": !commands.isPersistent]
+    }
+
+    func performNewChat(on host: UUID) async throws {
+        guard let window = workspace?.keyWindow, let commands = window.performanceSidebar, commands.isOpen() else {
+            throw JourneyFailure.unavailableWindow
+        }
+        commands.startNewChat(host)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while window.selectedScreen?.hostID != host || window.selectedScreen?.shownNewChatDraft == nil
+            || !sidebarRests(open: commands.isPersistent, in: window) {
+            guard ContinuousClock.now < deadline else { throw JourneyFailure.timedOut }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    var isSidebarOpen: Bool { workspace?.keyWindow.performanceSidebar?.isOpen() == true }
+
+    private func sidebarRests(open: Bool, in window: ChatWindowModel) -> Bool {
+        window.performanceSidebar?.isOpen() == open && window.isHistoryDrawerOpen == open && drawer.map { $0.motion.restingOpen != nil } ?? true
     }
 
     private func drawerLayers(commandID: String) -> [String: Any] {
@@ -530,7 +549,7 @@ final class PerfHarness {
         guard let commands = window.performanceSidebar else { throw JourneyFailure.unavailableWindow }
         let previous = commands.isOpen()
         if previous != requested { commands.toggle() }
-        while window.performanceSidebar?.isOpen() != requested || window.isHistoryDrawerOpen != requested || drawer.map({ $0.motion.restingOpen == nil }) == true {
+        while !sidebarRests(open: requested, in: window) {
             guard ContinuousClock.now < deadline else { throw JourneyFailure.timedOut }
             try await Task.sleep(for: .milliseconds(16))
         }

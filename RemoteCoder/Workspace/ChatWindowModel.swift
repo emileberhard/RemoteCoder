@@ -16,6 +16,9 @@ final class ChatWindowModel {
     @ObservationIgnored private var historyDrawerOverlaysTranscript = true
     let search: ConversationSearchSession
     let drawer = DrawerPresentation(isOpen: false)
+    #if os(iOS)
+    let crossfade = TranscriptCrossfade()
+    #endif
     private(set) var revealedProjects: Set<String> = []
     private(set) var revealsAllDrafts = false
     private(set) var revealsAllAutomations = false

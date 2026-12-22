@@ -247,6 +247,21 @@ struct ChatHistoryReadTests {
         #expect(!chat.streamItems.endsAtNewerHistoryEdge)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aSavedChatShowsBeforeTheGatewayReportsItsRunningTurns() async throws {
+        let gateway = try await servingUserHistory(entries: 4)
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        defer { await gateway.releaseRequest(); await fixture.cleanUp(); await gateway.stop() }
+        _ = try await open(fixture)
+        let relaunched = try await fixture.relaunch()
+        await gateway.holdRequest("daemon/activeTurns")
+        let chat = try #require(relaunched.screen(for: fixture.mini.id))
+        chat.resumeConversation(try fixture.thread(threadID, updatedAt: 1))
+        #expect(await waitUntil { await gateway.hasHeldRequest && !chat.messages.isEmpty })
+        #expect(chat.loadingTranscriptID == threadID)
+        await gateway.releaseRequest()
+        #expect(await waitUntil { chat.loadingTranscriptID == nil })
+    }
+
     private func evictOtherThreads(_ chat: ChatScreenModel) async {
         for index in 0..<65 { await chat.target.historyService.invalidate(threadID: "unrelated-\(index)") }
     }

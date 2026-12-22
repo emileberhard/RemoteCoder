@@ -28,6 +28,7 @@ final class ConversationList {
     private(set) var hasDiscardedHeaders = false
     private(set) var isLoadingOlder = false
     var isLoading = false
+    var isRestoring: Bool { !hasLoadedPersistedThreads && !headerReadsRetired }
     private(set) var readFailure: HistoryListFailure?
     private(set) var marksReplica = ConversationMarksReplica()
     private(set) var projects: [String: ProjectIdentity] = [:]
@@ -43,7 +44,7 @@ final class ConversationList {
     @ObservationIgnored private var pendingEventRefresh: RefreshIntent?
     @ObservationIgnored private var refreshDeferred = false
 
-    @ObservationIgnored private var hasLoadedPersistedThreads = false
+    private var hasLoadedPersistedThreads = false
     @ObservationIgnored private var persistedSnapshotLoadTask: Task<ConversationHeaderStore.Snapshot, Never>?
     @ObservationIgnored private var hasLoadedPersistedMarks = false
     @ObservationIgnored private var marksLoad: Task<ConversationMarksStore.Loaded, Never>?

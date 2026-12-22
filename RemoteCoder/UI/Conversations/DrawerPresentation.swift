@@ -45,7 +45,7 @@ final class DrawerPresentation {
         container.slide(open: open)
         Task { [weak self] in
             guard let self else { return }
-            handOffMotion()
+            self.container?.handOffMotion()
             isOpen = self.container?.headsOpen ?? open
         }
     }
@@ -53,8 +53,6 @@ final class DrawerPresentation {
     func rest(open: Bool) {
         settle(resting: open == isOpen ? open : nil)
     }
-
-    func handOffMotion() { container?.handOffMotion() }
 
     private func settle(resting: Bool?) {
         isSettledOpen = resting == true

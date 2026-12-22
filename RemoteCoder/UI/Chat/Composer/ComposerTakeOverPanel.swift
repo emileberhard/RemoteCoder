@@ -35,8 +35,8 @@ struct ComposerTakeOverPanel: View {
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 0.98, pressedOpacity: 0.9))
         .disabled(isTakingOver)
-        .animation(animates ? .smooth : nil, value: activity)
-        .animation(animates ? .smooth : nil, value: isTakingOver)
+        .animation(animates ? AppControlMotion.move : nil, value: activity)
+        .animation(animates ? AppControlMotion.move : nil, value: isTakingOver)
         .task {
             try? await Task.sleep(for: .milliseconds(350))
             if animates { lockAttention.toggle() }
