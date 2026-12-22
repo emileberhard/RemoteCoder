@@ -43,7 +43,6 @@ struct ChatImageView: View {
     @Environment(\.surfaceVisibility) private var surfaceVisibility
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.transcriptRowVisibility) private var rowVisibility
-    @Environment(TranscriptPosition.self) private var page: TranscriptPosition?
     @State private var loaded: (reference: HostFileReference, preview: HostImagePreview)?
     @State private var failure: (reference: HostFileReference, message: String)?
 
@@ -61,7 +60,7 @@ struct ChatImageView: View {
     }
 
     private func preview(_ reference: HostFileReference, source: ChatImageSource) -> some View {
-        let attached = page?.isAttached ?? true
+        let attached = rowVisibility?.isAttached ?? true
         let shown = !attached ? nil : loaded?.reference == reference ? loaded?.preview : source.previews.cached(reference)
         let failed = failure?.reference == reference ? failure?.message : nil
         let active = attached && shown == nil && failed == nil && rowVisibility?.isVisible == true && surfaceVisibility.isVisible && scenePhase == .active

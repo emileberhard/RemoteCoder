@@ -25,7 +25,6 @@ final class TranscriptPosition {
     let rowProjection = TranscriptRowProjection()
     private(set) var reveal = Reveal.opening
     private(set) var batchFloorRowID: String?
-    var isAttached = true
     private var phase = ScrollPhase.idle
     private(set) var requestRevision = 0
     private var pending: Pending?

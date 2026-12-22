@@ -96,8 +96,8 @@ private struct PageProbeView: View {
                 loadPicture(for: probe)
                 appeared(probe)
             }
-            .onChange(of: position.isAttached) {
-                if !position.isAttached { picture = nil }
+            .onChange(of: position.visibility.isAttached) {
+                if !position.visibility.isAttached { picture = nil }
             }
     }
 
