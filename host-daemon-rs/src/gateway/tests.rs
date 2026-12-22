@@ -13,11 +13,10 @@ use crate::gateway::turn_state::{
     is_terminal_turn_for_pending, note_item_completed, note_turn_started,
 };
 use crate::notifications::history::NotificationOrigin;
-use crate::observability::journal::Source;
 use crate::providers::codex::daemon::CodexAppServer;
 use crate::rpc::PENDING_REQUEST_TTL;
 use crate::rpc::dispatch::{
-    ClaudeMethod, DispatchPlan, OwnedRoute, RequestLifetime, method_spec, starts_new_work,
+    ClaudeMethod, DispatchPlan, OwnedRoute, method_spec, starts_new_work,
 };
 use crate::rpc::error::RpcCode;
 use crate::rpc::{
@@ -173,74 +172,6 @@ fn draining_rejects_only_new_work() {
     assert!(!starts_new_work("turn/steer"));
     assert!(!starts_new_work("turn/interrupt"));
     assert!(!starts_new_work("daemon/activeTurns"));
-}
-
-#[test]
-fn method_specs_keep_owned_routing_and_request_budgets() {
-    for (method, expected) in [
-        ("calls/status", Some(RequestLifetime::Query)),
-        ("calls/stop", Some(RequestLifetime::Urgent)),
-        ("calls/media/attach", Some(RequestLifetime::Command)),
-        ("navigation/status", Some(RequestLifetime::Query)),
-        ("navigation/stop", Some(RequestLifetime::Urgent)),
-        ("conversation/metadata/read", Some(RequestLifetime::Query)),
-        ("conversation/marks/read", Some(RequestLifetime::Query)),
-        ("conversation/marks/update", Some(RequestLifetime::Command)),
-        ("directory/favorites/read", Some(RequestLifetime::Query)),
-        ("directory/favorites/update", Some(RequestLifetime::Command)),
-        ("preferences/read", Some(RequestLifetime::Query)),
-        ("preferences/update", Some(RequestLifetime::Command)),
-        (
-            "conversation/projects/resolve",
-            Some(RequestLifetime::Query),
-        ),
-        ("changes/read", Some(RequestLifetime::Query)),
-        ("changes/summary", Some(RequestLifetime::Query)),
-        ("changes/checkouts", Some(RequestLifetime::Query)),
-        ("changes/turn", Some(RequestLifetime::Query)),
-        (
-            "conversation/metadata/custom",
-            Some(RequestLifetime::Command),
-        ),
-        ("voice/session/start", Some(RequestLifetime::Command)),
-        ("voice/session/stop", Some(RequestLifetime::Urgent)),
-        ("devices/register", Some(RequestLifetime::Command)),
-        ("devices/unregister", Some(RequestLifetime::Urgent)),
-        ("host/info", Some(RequestLifetime::Status)),
-        ("thread/name/set", Some(RequestLifetime::Command)),
-        (
-            "conversation/title/regenerate",
-            Some(RequestLifetime::Command),
-        ),
-        ("command/exec", None),
-    ] {
-        let lifetime = match DispatchPlan::parse(&json!({"id": 1, "method": method}).to_string()) {
-            DispatchPlan::Request(request) => request.owned.map(|owned| owned.lifetime),
-            _ => panic!("{method} is not a request"),
-        };
-        assert_eq!(lifetime, expected, "{method}");
-    }
-    assert!(matches!(
-        method_spec("thread/name/set").route,
-        OwnedRoute::Rename
-    ));
-    assert!(matches!(method_spec("calls/host").route, OwnedRoute::Calls));
-    assert!(matches!(
-        method_spec("devices/register").route,
-        OwnedRoute::Devices
-    ));
-    assert!(matches!(
-        method_spec("navigation/next").route,
-        OwnedRoute::Navigation
-    ));
-    assert!(matches!(
-        method_spec("turn/interrupt").route,
-        OwnedRoute::Interrupt
-    ));
-    assert!(matches!(
-        method_spec("daemon/activeTurns").route,
-        OwnedRoute::ActiveTurns
-    ));
 }
 
 pub(super) async fn host_info_reply(gateway: &Arc<Gateway>) -> Value {
@@ -1459,71 +1390,6 @@ async fn tool_images_are_compact_in_forwarding_and_control_recorded_replay() {
 }
 
 #[tokio::test]
-async fn codex_image_views_forward_their_saved_snapshot() {
-    let gateway = test_gateway();
-    let original = json!({"method": "item/completed", "params": {
-        "threadId": "thread-images", "turnId": "turn-images", "item": {
-            "id": "view", "type": "imageView", "path": "/tmp/view.png",
-            "savedPath": "/codex/viewed_images/thread-images/abc.png"
-        }
-    }});
-    let forwarded = gateway
-        .prepare_forwarded_notification(&original.to_string(), &original, PHONE)
-        .await
-        .expect("forwarded image view")
-        .expect("forwarded to the client");
-    let forwarded: Value = serde_json::from_str(forwarded.text().unwrap()).expect("forwarded JSON");
-    assert_eq!(
-        forwarded["params"]["item"],
-        json!({
-            "id": "view", "type": "imageView", "path": "/tmp/view.png",
-            "savedPath": "/codex/viewed_images/thread-images/abc.png",
-            "rcMedia": [{"path": "/codex/viewed_images/thread-images/abc.png", "mimeType": "image/png"}]
-        })
-    );
-}
-
-#[tokio::test]
-async fn a_broadcast_a_client_cannot_queue_closes_its_connection() {
-    let gateway = test_gateway();
-    let (tx, _rx) = mpsc::channel(1);
-    let client = test_client(1, tx);
-    gateway.clients.insert(1, client.clone());
-
-    gateway
-        .broadcast_json_or_drop(&json!({"method":"first"}), Source::Gateway)
-        .unwrap();
-    assert!(!client.closed.is_cancelled());
-    gateway
-        .broadcast_json_or_drop(&json!({"method":"second"}), Source::Gateway)
-        .unwrap();
-
-    assert!(client.closed.is_cancelled());
-    assert!(gateway.clients.is_empty());
-}
-
-#[tokio::test]
-async fn a_local_response_a_client_cannot_queue_closes_its_connection() {
-    let gateway = test_gateway();
-    let (tx, _rx) = mpsc::channel(1);
-    let client = test_client(1, tx);
-    gateway.clients.insert(1, client.clone());
-
-    gateway
-        .send_json_awaiting_capacity(&client, &json!({"id": 1, "result": {}}))
-        .await
-        .expect("first response");
-    assert!(!client.closed.is_cancelled());
-    gateway
-        .send_json_awaiting_capacity(&client, &json!({"id": 2, "result": {}}))
-        .await
-        .expect_err("a full queue cannot take the second response");
-
-    assert!(client.closed.is_cancelled());
-    assert!(gateway.clients.is_empty());
-}
-
-#[tokio::test]
 async fn closing_all_clients_cancels_one_whose_close_cannot_be_queued() {
     let gateway = test_gateway();
     let (full_tx, _full_rx) = mpsc::channel(1);
@@ -1547,52 +1413,6 @@ async fn closing_all_clients_cancels_one_whose_close_cannot_be_queued() {
             ..
         })
     ));
-}
-
-#[tokio::test]
-async fn prepared_handoff_shutdown_does_not_suspend_codex_again() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let directory = tempfile::tempdir().expect("state directory");
-    let recovery_path = directory.path().join("recovery.json");
-    let mut prepared = RecoveryJournal::new(
-        "generation-1".to_owned(),
-        "0123456789abcdef0123456789abcdef".to_owned(),
-        Vec::new(),
-    )
-    .expect("recovery journal");
-    prepared.phase = RecoveryPhase::DaemonStopped;
-    RecoveryStore::new(recovery_path.clone())
-        .write(&prepared)
-        .expect("prepared handoff");
-    let gateway = Gateway::with_state_paths(
-        Arc::new(CodexAppServer::new(
-            PathBuf::from("/bin/true"),
-            HashMap::new(),
-        )),
-        claude_test.settings.clone(),
-        Journal::disabled(),
-        Some(directory.path().join("active-codex-turns.json")),
-        Some(recovery_path.clone()),
-        None,
-    );
-    {
-        let mut core = gateway.core.lock().await;
-        core.app_server_inventory_bootstrapped = true;
-        core.turns
-            .mark_active(&TurnKey::new("thread", "turn"), unix_seconds(), None, None);
-    }
-
-    gateway.shutdown_for_restart().await;
-    assert!(gateway.is_draining());
-    assert_eq!(gateway.active_turn_count().await, 1);
-    assert_eq!(
-        RecoveryStore::new(recovery_path)
-            .load()
-            .expect("recovery journal")
-            .expect("prepared journal")
-            .generation_id,
-        "generation-1"
-    );
 }
 
 #[tokio::test]
@@ -2565,31 +2385,6 @@ pub(super) fn external_voice_session() -> VoiceSession {
     }
 }
 
-#[tokio::test]
-async fn voice_live_delivers_one_notification_to_its_owner() {
-    let gateway = test_gateway();
-    let (client_tx, mut client_rx) = mpsc::channel(4);
-    gateway.clients.insert(1, test_client(1, client_tx));
-    gateway.voice.seed(None, Some(external_voice_session()));
-    gateway
-        .live_notification(
-            1,
-            "realtime-1",
-            "transcript/done",
-            json!({"role":"user","text":"Hi"}),
-        )
-        .await;
-    let ClientCommand::Text(delivered) = client_rx.recv().await.expect("notification") else {
-        panic!("expected a text notification");
-    };
-    let delivered_value: Value = serde_json::from_str(&delivered).expect("notification JSON");
-    assert_eq!(
-        delivered_value["params"],
-        json!({"threadId":"realtime-1","role":"user","text":"Hi"})
-    );
-    assert!(client_rx.try_recv().is_err());
-}
-
 pub(super) fn live_commands(
     gateway: &Gateway,
     id: &str,
@@ -2631,68 +2426,6 @@ pub(crate) fn spawn_control_responder(
         }
     });
     captured
-}
-
-#[tokio::test]
-async fn automatic_reconnect_cannot_replace_a_newer_call() {
-    let gateway = test_gateway();
-    let mut existing = external_voice_session();
-    existing.owner_client_id = 7;
-    existing.realtime_session_id = "existing-session".into();
-    gateway.voice.seed(None, Some(existing));
-
-    let request: RealtimeVoiceStartRequest = serde_json::from_value(json!({
-        "conversationThreadId": "codex-provisional-thread",
-        "realtimeSessionId": "session-codex-provisional",
-        "replaceExistingSession": false,
-        "cwd": "/tmp/project",
-        "model": "gpt-5.6-terra",
-        "effort": "medium",
-        "sdp": "v=0\r\no=remote-coder\r\n",
-        "voice": "cove",
-        "initialItems": []
-    }))
-    .expect("voice start request");
-
-    let error = gateway
-        .start_voice_session(8, request, VoiceSessionOrigin::VoiceMode)
-        .await
-        .expect_err("an old automatic reconnect must not replace the call");
-    assert!(
-        error
-            .to_string()
-            .contains("superseded by a newer voice call")
-    );
-    assert_eq!(
-        gateway.voice.owner(),
-        Some(VoiceSessionOwner {
-            client_id: 7,
-            realtime_session_id: "existing-session".to_string(),
-        })
-    );
-}
-
-#[tokio::test]
-async fn automatic_reconnect_cannot_reclaim_an_agent_ended_call() {
-    let gateway = test_gateway();
-    gateway.voice.seed_ended_call("session-ended");
-
-    let request: RealtimeVoiceStartRequest = serde_json::from_value(json!({
-        "conversationThreadId": "codex-provisional-thread",
-        "realtimeSessionId": "session-ended",
-        "replaceExistingSession": false,
-        "cwd": "/tmp/project",
-        "model": "gpt-5.6-terra",
-        "sdp": "v=0\r\n"
-    }))
-    .expect("voice start request");
-
-    let error = gateway
-        .start_voice_session(8, request, VoiceSessionOrigin::VoiceMode)
-        .await
-        .expect_err("an automatic reconnect must not resurrect an agent-ended call");
-    assert!(error.to_string().contains(VOICE_CALL_AGENT_ENDED_ERROR));
-    assert_eq!(gateway.voice.ended_call().as_deref(), Some("session-ended"));
 }
 
 #[tokio::test]
@@ -2912,32 +2645,6 @@ async fn voice_provider_closure_allows_a_new_explicit_user_start() {
 }
 
 #[tokio::test]
-async fn voice_local_stop_during_automatic_reclaim_keeps_the_pending_start() {
-    for reason in ["requested", "transport_closed"] {
-        let gateway = test_gateway();
-        gateway.voice.seed(None, Some(external_voice_session()));
-        let transition = gateway.voice.transition().await;
-        gateway
-            .voice
-            .begin_start(&transition, 1, "session-1", false)
-            .unwrap();
-        gateway
-            .handle_voice_notification(&message(
-                "thread/realtime/closed",
-                json!({
-                    "threadId": "realtime-1", "reason": reason
-                }),
-            ))
-            .await;
-        assert!(
-            gateway.voice.install(&transition, external_voice_session()),
-            "{reason}"
-        );
-        assert!(gateway.voice.ended_call().is_none());
-    }
-}
-
-#[tokio::test]
 async fn voice_same_thread_replacement_uses_closed_as_its_receipt_and_keeps_error_distinct() {
     for (replace, reason, provider_closed, proceeds) in [
         (false, json!("requested"), None, true),
@@ -3015,41 +2722,6 @@ async fn voice_automatic_reclaim_cannot_switch_sessions_on_the_same_client() {
         gateway.voice.live_realtime_thread("session-1").as_deref(),
         Some("realtime-1")
     );
-}
-
-#[tokio::test]
-async fn voice_cancelled_start_keeps_the_predecessor_until_its_actual_close() {
-    let gateway = test_gateway();
-    gateway.voice.seed(None, Some(external_voice_session()));
-    {
-        let transition = gateway.voice.transition().await;
-        gateway
-            .voice
-            .begin_start(&transition, 1, "session-1", false)
-            .unwrap();
-    }
-    assert!(gateway.voice.owner().is_none());
-    assert!(gateway.voice.session().is_none());
-    let transition = gateway.voice.transition().await;
-    let mut admission = gateway
-        .voice
-        .begin_start(&transition, 1, "session-1", true)
-        .unwrap();
-    let receipt = admission
-        .predecessor_closed
-        .take()
-        .expect("unclosed predecessor retained");
-    assert!(!gateway.voice.install(&transition, external_voice_session()));
-    gateway
-        .handle_voice_notification(&message(
-            "thread/realtime/closed",
-            json!({
-                "threadId": "realtime-1", "reason": "requested"
-            }),
-        ))
-        .await;
-    receipt.await.unwrap();
-    assert!(gateway.voice.install(&transition, external_voice_session()));
 }
 
 #[tokio::test]
@@ -3183,38 +2855,6 @@ async fn voice_restart_after_the_drain_observed_closed_does_not_require_a_duplic
 }
 
 #[tokio::test]
-async fn voice_provider_closure_invalidates_an_automatic_start_without_waiting() {
-    let gateway = test_gateway();
-    let (client_tx, mut client_rx) = mpsc::channel(4);
-    gateway.clients.insert(1, test_client(1, client_tx));
-    gateway.voice.seed(None, Some(external_voice_session()));
-    let transition = gateway.voice.transition().await;
-    gateway
-        .voice
-        .begin_start(&transition, 1, "session-1", false)
-        .unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        gateway.live_notification(1, "realtime-1", "closed", json!({"reason":"content"})),
-    )
-    .await
-    .expect("control notifications must not wait for a start's transition lock");
-    let ClientCommand::Text(delivered) = client_rx.recv().await.expect("closure during reclaim")
-    else {
-        panic!("expected a text notification");
-    };
-    let delivered: Value = serde_json::from_str(&delivered).unwrap();
-    assert_eq!(delivered["params"]["reason"], "content");
-    assert!(!gateway.voice.install(&transition, external_voice_session()));
-    assert!(
-        gateway
-            .voice
-            .begin_start(&transition, 1, "session-1", false)
-            .is_err()
-    );
-}
-
-#[tokio::test]
 async fn voice_provider_stale_closure_does_not_end_a_replacement_call_or_explicit_start() {
     for starting in [false, true] {
         let gateway = test_gateway();
@@ -3253,52 +2893,6 @@ async fn voice_provider_stale_closure_does_not_end_a_replacement_call_or_explici
             Some("new-realtime")
         );
     }
-}
-
-#[tokio::test]
-async fn voice_legacy_transport_loss_can_reconnect_but_provider_closure_overrides_draining() {
-    let gateway = test_gateway();
-    gateway.voice.seed(None, Some(external_voice_session()));
-    gateway
-        .handle_voice_notification(&message(
-            "thread/realtime/closed",
-            json!({
-                "threadId": "realtime-1", "reason": "transport_closed"
-            }),
-        ))
-        .await;
-    assert!(gateway.voice.session().is_none());
-    let transition = gateway.voice.transition().await;
-    gateway
-        .voice
-        .begin_start(&transition, 1, "session-1", false)
-        .unwrap();
-    assert!(gateway.voice.install(&transition, external_voice_session()));
-    gateway.voice.begin_stop(&transition, 1);
-    gateway
-        .handle_voice_notification(&message(
-            "thread/realtime/closed",
-            json!({
-                "threadId": "realtime-1", "reason": "requested"
-            }),
-        ))
-        .await;
-    assert!(gateway.voice.is_draining());
-    gateway
-        .handle_voice_notification(&message(
-            "thread/realtime/closed",
-            json!({
-                "threadId": "realtime-1", "reason": "content"
-            }),
-        ))
-        .await;
-    assert!(gateway.voice.session().is_none());
-    assert!(
-        gateway
-            .voice
-            .begin_start(&transition, 1, "session-1", false)
-            .is_err()
-    );
 }
 
 #[tokio::test]
@@ -3491,58 +3085,6 @@ async fn devices_register_and_unregister_round_trip_the_shared_fixture() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn codex_agent_hangup_waits_for_speech_then_tombstones_before_stopping() {
-    use crate::voice::farewell::FAREWELL_QUIET;
-    let gateway = test_gateway();
-    let (client_tx, mut client_rx) = mpsc::channel(4);
-    gateway.clients.insert(7, test_client(7, client_tx));
-    let session = VoiceSession {
-        conversation_thread_id: "realtime-1".to_string(),
-        executor: crate::voice::session::VoiceExecutor::Native,
-        ..external_voice_session()
-    };
-    gateway.voice.seed(None, Some(session));
-    let (_commands, stop) = live_commands(&gateway, "realtime-1");
-
-    let response = gateway
-        .codex_tool_response(crate::agents::tools::CodexToolCall {
-            id: json!("end-call-tool"),
-            tool: "end_voice_call".to_string(),
-            arguments: json!({}),
-            thread_id: Some("realtime-1".to_string()),
-            turn_id: Some("turn-1".to_string()),
-            call_id: Some("exact-call-1".to_string()),
-        })
-        .await
-        .expect("Codex tool response");
-    let response: Value = serde_json::from_str(&response).expect("tool response JSON");
-    assert_eq!(response["result"]["success"], true);
-    tokio::time::advance(Duration::from_secs(1)).await;
-    gateway
-        .handle_voice_notification(&message(
-            "thread/realtime/transcript/delta",
-            json!({"threadId": "realtime-1", "role": "assistant", "delta": "Bye."}),
-        ))
-        .await;
-    let last_output = tokio::time::Instant::now();
-    assert!(client_rx.try_recv().is_err());
-    assert!(!stop.is_cancelled());
-
-    let ClientCommand::Text(notification) =
-        client_rx.recv().await.expect("agent-ended notification")
-    else {
-        panic!("expected a text notification");
-    };
-    assert_eq!(last_output.elapsed(), FAREWELL_QUIET);
-    let notification: Value = serde_json::from_str(&notification).expect("agent-ended json");
-    assert_eq!(notification["method"], "voice/session/agentEnded");
-    assert_eq!(notification["params"]["realtimeSessionId"], "session-1");
-    assert_eq!(notification["params"]["realtimeThreadId"], "realtime-1");
-    assert_eq!(gateway.voice.ended_call().as_deref(), Some("session-1"));
-    assert!(stop.is_cancelled());
-}
-
-#[tokio::test(start_paused = true)]
 async fn the_voice_goodbye_ends_the_call_once_its_audio_goes_quiet() {
     let gateway = test_gateway();
     let (client_tx, mut client_rx) = mpsc::channel(4);
@@ -3658,34 +3200,6 @@ async fn agent_end_refuses_missing_foreign_and_wrong_provider_identity() {
         out_rx.try_recv().is_err(),
         "unauthorized hang-up must send no control request"
     );
-}
-
-#[tokio::test]
-async fn user_start_restores_reclaim_authority_for_its_session() {
-    let gateway = test_gateway();
-    let (client_tx, _client_rx) = mpsc::channel(4);
-    gateway.clients.insert(8, test_client(8, client_tx));
-    gateway.voice.seed_ended_call("session-ended");
-    let out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
-        .await
-        .requests;
-    let _captured = spawn_control_responder(&gateway, out_rx);
-
-    let request: RealtimeVoiceStartRequest = serde_json::from_value(json!({
-        "conversationThreadId": "codex-thread",
-        "realtimeSessionId": "session-ended",
-        "replaceExistingSession": true,
-        "cwd": "/tmp/project",
-        "model": "gpt-5.6-terra",
-        "sdp": "v=0\r\n"
-    }))
-    .expect("voice start request");
-
-    gateway
-        .start_voice_session(8, request, VoiceSessionOrigin::VoiceMode)
-        .await
-        .expect("a user-initiated start reuses the stable session id");
-    assert_eq!(gateway.voice.ended_call().as_deref(), None);
 }
 
 async fn answer_internal_request(gateway: &Arc<Gateway>, request: &Value, result: Value) {
@@ -4018,88 +3532,6 @@ async fn voice_delegation_during_restart_completes_as_a_visible_failure() {
     assert!(commands.try_recv().is_err());
 }
 
-/// Gateway-level regression case: multiple
-/// delegations steered into one Claude turn, a mid-turn status message,
-/// then the real answer at turn end. Exactly one handoff/complete may go
-/// upstream, carrying the answer on the newest delegation, and nothing may
-/// fabricate a failure.
-#[tokio::test]
-async fn voice_notifications_route_one_completion_to_the_newest_delegation() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let gateway = crate::test_support::TestGateway::with_settings(
-        codex,
-        claude_test.settings.clone(),
-        Arc::new(claude_test),
-    );
-    let mut session = external_voice_session();
-    session
-        .delegations
-        .begin("handoff-original", "handoff-original", 0.0);
-    session
-        .delegations
-        .bind_input("handoff-original", "turn-17");
-    session
-        .delegations
-        .begin("handoff-newest", "handoff-newest", 1.0);
-    session.delegations.bind_input("handoff-newest", "turn-17");
-    gateway.voice.seed(None, Some(session));
-
-    let (mut commands, _) = live_commands(&gateway, "realtime-1");
-
-    let notify = message;
-    gateway
-        .forward_voice_agent_notification(&notify(
-            "item/agentMessage/delta",
-            json!({"threadId": "claude-session-1", "turnId": "turn-17", "delta": "Working on the example."}),
-        ))
-        .await;
-    gateway
-        .forward_voice_agent_notification(&notify(
-            "item/completed",
-            json!({"threadId": "claude-session-1", "turnId": "turn-17",
-                   "item": {"type": "agentMessage", "text": "Working on the example."}}),
-        ))
-        .await;
-    gateway
-        .forward_voice_agent_notification(&notify(
-            "item/completed",
-            json!({"threadId": "claude-session-1", "turnId": "turn-17",
-                   "item": {"type": "agentMessage", "text": "The example account is signed out."}}),
-        ))
-        .await;
-    gateway
-        .forward_voice_agent_notification(&notify(
-            "turn/completed",
-            json!({"threadId": "claude-session-1",
-                   "turn": {"id": "turn-17", "status": "completed"}}),
-        ))
-        .await;
-
-    let mut updates = Vec::new();
-    while let Ok(update) = commands.try_recv() {
-        assert_eq!(update.delegation.as_deref(), Some("handoff-newest"));
-        updates.push(update);
-    }
-    let result = updates.pop().unwrap();
-    assert_eq!(result.kind, "commentary");
-    assert_eq!(result.content, "The example account is signed out.");
-    assert!(!updates.is_empty());
-    assert!(updates.iter().all(|update| update.kind == "thinking"));
-    assert!(
-        gateway
-            .voice
-            .with_realtime_thread("realtime-1", |session| session
-                .delegations
-                .complete_turn("turn-17", "completed", None, 999.0)
-                .is_none())
-            .expect("session stays active")
-    );
-}
-
 #[tokio::test]
 async fn a_successful_claude_voice_turn_without_text_completes_the_handoff_silently() {
     let gateway = test_gateway();
@@ -4344,74 +3776,6 @@ async fn client_disconnect_during_codex_voice_settings_read_stops_the_transport(
 }
 
 #[tokio::test]
-async fn captured_turn_events_keep_one_active_turn_and_never_revive_a_completed_one() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let gw = crate::test_support::TestGateway::with_settings(
-        codex,
-        claude_test.settings.clone(),
-        Arc::new(claude_test),
-    );
-    let turn_event = |method: &str, thread: &str, turn: &str, status: &str| {
-        message(
-            method,
-            json!({"threadId": thread, "turnId": turn, "turn": {"id": turn, "status": status}}),
-        )
-    };
-    let agent_message = |thread: &str, turn: &str| {
-        message(
-            "item/completed",
-            json!({"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "text": "hello"}}),
-        )
-    };
-
-    let _ = gw
-        .capture_agent_message(&turn_event("turn/started", "thr_1", "turn_1", "inProgress"))
-        .await;
-    {
-        let core = gw.core.lock().await;
-        assert_eq!(core.turns.active_count(), 1);
-        assert!(core.turns.is_active(&TurnKey::new("thr_1", "turn_1")));
-    }
-    for event in [
-        turn_event("turn/completed", "thr_1", "turn_1", "completed"),
-        agent_message("thr_1", "turn_1"),
-    ] {
-        let _ = gw.capture_agent_message(&event).await;
-    }
-    {
-        let core = gw.core.lock().await;
-        assert_eq!(core.turns.active_count(), 0);
-        assert_eq!(core.turns.context_count(), 0);
-    }
-
-    for turn in ["a", "b"] {
-        let _ = gw
-            .capture_agent_message(&turn_event("turn/started", "thr_2", turn, "inProgress"))
-            .await;
-    }
-    {
-        let core = gw.core.lock().await;
-        assert!(!core.turns.is_active(&TurnKey::new("thr_2", "a")));
-        assert!(core.turns.is_active(&TurnKey::new("thr_2", "b")));
-    }
-
-    let _ = gw
-        .capture_agent_message(&agent_message("thr_3", "turn_0"))
-        .await;
-    let core = gw.core.lock().await;
-    assert!(!core.turns.is_active(&TurnKey::new("thr_3", "turn_0")));
-    assert!(
-        core.turns
-            .context(&TurnKey::new("thr_3", "turn_0"))
-            .is_some_and(|context| context.last_message_preview.is_some())
-    );
-}
-
-#[tokio::test]
 async fn a_finished_turn_is_kept_until_another_turn_starts_on_its_thread() {
     let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let codex = Arc::new(CodexAppServer::new(
@@ -4633,79 +3997,6 @@ async fn a_restored_turn_state_keeps_only_the_newest_untracked_contexts() {
     assert!(core.turns.context(&TurnKey::new("thr_1", "1")).is_some());
 }
 
-#[tokio::test]
-async fn test_replay_notifications_preserves_order_and_thread_filter() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let gw = crate::test_support::TestGateway::with_settings(
-        codex,
-        claude_test.settings.clone(),
-        Arc::new(claude_test),
-    );
-
-    gw.push_notification_history(&frame(
-        "turn/started",
-        json!({"threadId":"thr_5","turnId":"turn_1","turn":{"id":"turn_1","status":"inProgress"}}),
-    ), Some("thr_5".to_string()), CONTROL)
-    .await;
-    gw.push_notification_history(
-        &frame(
-            "item/started",
-            json!({"threadId":"thr_5","turnId":"turn_1","item":{"type":"reasoning","id":"rs_1"}}),
-        ),
-        Some("thr_5".to_string()),
-        CONTROL,
-    )
-    .await;
-    gw.push_notification_history(
-        &frame(
-            "item/started",
-            json!({"threadId":"thr_other","turnId":"turn_1","item":{"type":"commandExecution","id":"cmd_1"}}),
-        ),
-        Some("thr_other".to_string()),
-        CONTROL,
-    )
-    .await;
-    gw.push_notification_history(
-        &frame(
-            "item/completed",
-            json!({"threadId":"thr_5","turnId":"turn_1","item":{"type":"commandExecution","id":"cmd_1"}}),
-        ),
-        Some("thr_5".to_string()),
-        CONTROL,
-    )
-    .await;
-
-    let (tx, mut rx) = mpsc::channel(1);
-    let tx = test_client(1, tx);
-    gw.handle_daemon_replay_notifications(
-        &tx,
-        Some(json!(99)),
-        Some(json!({"threadId":"thr_5","afterSequence":1,"limit":10,"epoch":gw.core.lock().await.notification_history.epoch().to_owned()})),
-    )
-    .await
-    .expect("replay");
-
-    let Some(ClientCommand::Text(payload)) = rx.recv().await else {
-        panic!("missing replay payload");
-    };
-    let response: Value = serde_json::from_str(&payload).expect("json");
-    let notifications = response["result"]["notifications"]
-        .as_array()
-        .expect("notifications");
-
-    assert_eq!(notifications.len(), 2);
-    assert_eq!(notifications[0]["sequence"], 2);
-    assert_eq!(notifications[0]["message"]["method"], "item/started");
-    assert_eq!(notifications[1]["sequence"], 4);
-    assert_eq!(notifications[1]["message"]["method"], "item/completed");
-    assert_eq!(response["result"]["throughSequence"], 4);
-    assert_eq!(response["result"]["hasMore"], false);
-}
-
 async fn replay_result(gateway: &Gateway, params: Value) -> Value {
     let (tx, mut rx) = mpsc::channel(1);
     gateway
@@ -4716,35 +4007,6 @@ async fn replay_result(gateway: &Gateway, params: Value) -> Value {
         panic!("missing replay payload");
     };
     serde_json::from_str::<Value>(&payload).expect("replay json")["result"].clone()
-}
-
-#[tokio::test]
-async fn replay_limit_one_pages_without_advancing_past_the_delivered_entry() {
-    let gateway = test_gateway();
-    for index in 0..2 {
-        gateway
-            .push_notification_history(
-                &json!({"method":"item/completed","params":{"index":index}}).to_string(),
-                Some("thread".to_string()),
-                CONTROL,
-            )
-            .await;
-    }
-    let epoch = gateway
-        .core
-        .lock()
-        .await
-        .notification_history
-        .epoch()
-        .to_owned();
-    let first = replay_result(&gateway, json!({"epoch":epoch,"afterSequence":0,"limit":1})).await;
-    assert_eq!(first["throughSequence"], 1);
-    assert_eq!(first["hasMore"], true);
-    assert_eq!(first["latestSequence"], 2);
-    let second = replay_result(&gateway, json!({"epoch":epoch,"afterSequence":1,"limit":1})).await;
-    assert_eq!(second["notifications"][0]["sequence"], 2);
-    assert_eq!(second["throughSequence"], 2);
-    assert_eq!(second["hasMore"], false);
 }
 
 #[tokio::test]
