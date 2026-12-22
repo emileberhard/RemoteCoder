@@ -8,16 +8,19 @@ struct AttentionSummaryTests {
     private let now = Date(timeIntervalSince1970: 1_000_000)
 
     @Test func conversationsThatNeedYouComeBeforeRunningOnesWithinTheLimit() throws {
+        var agent = try thread("agent", updatedAt: 990)
+        agent.agentRelation = .init(parentThreadId: "asks", parentAccountId: nil, agentId: "launcher:run")
         let summary = AttentionSummary(hosts: [
             host(mini, name: "Mini", threads: [
                 try thread("running-new", updatedAt: 900),
                 try thread("asks", updatedAt: 100),
                 try thread("idle", updatedAt: 950),
-            ], activity: ["running-new": .working, "asks": .working, "idle": .idle], questions: ["asks": asks(2)]),
+                agent,
+            ], activity: ["running-new": .working, "agent": .working, "asks": .working, "idle": .idle], questions: ["asks": asks(2)]),
             host(book, name: "Book", threads: [
                 try thread("waits", updatedAt: 200),
-                try thread("running-old", updatedAt: 300),
-            ], activity: ["waits": .waiting, "running-old": .working]),
+                try thread("running-new", updatedAt: 300),
+            ], activity: ["waits": .waiting, "running-new": .working]),
         ], limit: 3, at: now)
 
         #expect(summary.entries.map(\.address.threadID) == ["waits", "asks", "running-new"])
@@ -33,6 +36,7 @@ struct AttentionSummaryTests {
         ], limit: 8, at: now)
         #expect(unread.pendingQuestions == nil)
         #expect(unread.badgeLabel == nil)
+        #expect(!unread.showsHostNames)
 
         let answered = AttentionSummary(hosts: [
             host(mini, name: "Mini", threads: [try thread("a", updatedAt: 1)], activity: ["a": .idle], questions: ["a": []]),
@@ -86,26 +90,6 @@ struct AttentionSummaryTests {
         #expect(summary.hostsWithUnknownStatus == ["Mini", "Book"])
         #expect(summary.runningCount == 1)
         #expect(summary.needsYouCount == 0)
-    }
-
-    @Test func sameThreadOnTwoHostsStaysTwoAddressesAndAgentsAreSkipped() throws {
-        var agent = try thread("agent", updatedAt: 5)
-        agent.agentRelation = .init(parentThreadId: "shared", parentAccountId: nil, agentId: "launcher:run")
-        let shared = try thread("shared", updatedAt: 1)
-        let summary = AttentionSummary(hosts: [
-            host(mini, name: "Mini", threads: [shared, agent], activity: ["shared": .working, "agent": .working]),
-        ], limit: 8, at: now)
-        let twoHosts = AttentionSummary(hosts: [
-            host(mini, name: "Mini", threads: [shared], activity: ["shared": .working]),
-            host(book, name: "Book", threads: [shared], activity: ["shared": .working]),
-        ], limit: 8, at: now)
-
-        #expect(summary.entries.map(\.address.threadID) == ["shared"])
-        #expect(summary.showsHostNames == false)
-        #expect(Set(twoHosts.entries.map(\.address)) == [
-            ConversationAddress(hostID: mini, threadID: "shared"),
-            ConversationAddress(hostID: book, threadID: "shared"),
-        ])
     }
 
     private func host(
