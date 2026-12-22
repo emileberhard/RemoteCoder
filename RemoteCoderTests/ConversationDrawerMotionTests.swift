@@ -152,6 +152,27 @@ struct ConversationDrawerMotionTests {
         withExtendedLifetime(drawer) {}
     }
 
+    @Test func aRequestedMoveSlidesBeforeTheOpenStateChanges() async {
+        let presentation = DrawerPresentation(isOpen: false)
+        let container = ContainerStub(presentation: presentation)
+        presentation.move(open: true)
+        #expect(container.events == ["slide open=true whileOpen=false"])
+        await container.updated()
+        #expect(container.events == ["slide open=true whileOpen=false", "hand off", "set open=true"])
+        #expect(presentation.isOpen)
+    }
+
+    @Test func aMoveReversedBeforeItsStateChangesKeepsTheLastDirection() async {
+        let presentation = DrawerPresentation(isOpen: true)
+        let container = ContainerStub(presentation: presentation)
+        presentation.move(open: false)
+        presentation.move(open: true)
+        while container.events.count(where: { $0 == "hand off" }) < 2 { await Task.yield() }
+        await Task.yield()
+        #expect(presentation.isOpen)
+        #expect(!container.events.contains { $0.hasPrefix("set") })
+    }
+
     @Test func pressingARowThatIsStillPressedHoldsItStill() throws {
         let surface = SurfaceStub()
         let motion = surface.motion(isOpen: true)
@@ -173,6 +194,35 @@ struct ConversationDrawerMotionTests {
         presentation.rest(open: false)
         #expect(!notified.withLock { $0 })
     }
+}
+
+@MainActor
+private final class ContainerStub: DrawerContainer {
+    private(set) var headsOpen: Bool
+    private(set) var events: [String] = []
+    private let presentation: DrawerPresentation
+    private var update: CheckedContinuation<Void, Never>?
+
+    init(presentation: DrawerPresentation) {
+        self.presentation = presentation
+        headsOpen = presentation.isOpen
+        presentation.container = self
+    }
+
+    func slide(open: Bool) {
+        headsOpen = open
+        events.append("slide open=\(open) whileOpen=\(presentation.isOpen)")
+    }
+
+    func setOpen(_ open: Bool) {
+        events.append("set open=\(open)")
+        update?.resume()
+        update = nil
+    }
+
+    func handOffMotion() { events.append("hand off") }
+
+    func updated() async { await withCheckedContinuation { update = $0 } }
 }
 
 @MainActor

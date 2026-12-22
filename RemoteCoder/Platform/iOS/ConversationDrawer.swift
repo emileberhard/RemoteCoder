@@ -120,10 +120,10 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         scrim.accessibilityIdentifier = "close-conversations"
         scrim.accessibilityTraits = .button
         scrim.accessibilityActivateBlock = { [presentation] in
-            presentation.isOpen = false
+            presentation.move(open: false)
             return true
         }
-        scrim.addAction(UIAction { [presentation] _ in presentation.isOpen = false }, for: [.touchUpInside, .touchUpOutside])
+        scrim.addAction(UIAction { [presentation] _ in presentation.move(open: false) }, for: [.touchUpInside, .touchUpOutside])
         embed(sidebar, in: view)
         view.addSubview(card)
         embed(content, in: card)
@@ -181,7 +181,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
 
     override func accessibilityPerformEscape() -> Bool {
         guard presentation.isOpen else { return false }
-        presentation.isOpen = false
+        presentation.move(open: false)
         return true
     }
 
@@ -197,14 +197,18 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         sidebar.view.accessibilityElementsHidden = !open
     }
 
-    func setOpen(_ open: Bool) {
-        updateAccess(open: open)
-        guard open != motion.headsOpen else {
-            if let resting = motion.restingOpen { presentation.rest(open: resting) }
-            return
-        }
+    var headsOpen: Bool { motion.headsOpen }
+
+    func slide(open: Bool) {
+        guard open != motion.headsOpen else { return }
         HapticService.shared.cancelInteraction(owner: hapticOwner)
         motion.move(open: open, animated: !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    func setOpen(_ open: Bool) {
+        slide(open: open)
+        updateAccess(open: open)
+        if let resting = motion.restingOpen { presentation.rest(open: resting) }
         UIAccessibility.post(notification: .screenChanged, argument: open ? sidebar.view : content.view)
     }
 
@@ -291,7 +295,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
     private func hitDuringSlide(at point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isSliding, let drawn = card.layer.presentation() else { return nil }
         if drawn.frame.contains(point) {
-            if presentation.isOpen { return scrim }
+            if motion.headsOpen { return scrim }
             return drawn.frame.minX > Self.tappableOffset ? card : nil
         }
         return sidebar.view.hitTest(view.convert(point, to: sidebar.view), with: event)

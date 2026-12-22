@@ -48,7 +48,7 @@ final class PerfJourneyRun {
             _ = await meter.rest(.seconds(1), limit: .seconds(8))
             try await show(journey.threads[0])
             for step in journey.steps { try await perform(step) }
-            let trace = journey.graphTraceLevel.map { PerfGraphTrace(level: $0, prefix: PerfHarness.directory.appending(path: "graph")) }
+            let trace = try journey.graphTraceLevel.map { try PerfGraphTrace(level: $0, directory: PerfHarness.directory) }
             for round in 1...journey.repeats {
                 self.round = round
                 for arm in round.isMultiple(of: 2) ? journey.arms.reversed() : journey.arms {

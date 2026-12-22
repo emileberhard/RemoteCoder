@@ -8,8 +8,8 @@ import SwiftUI
 struct ConversationHistoryView: View {
     var workspace: ChatWorkspaceModel
     let window: ChatWindowModel
-    let presentation: DrawerPresentation
-    let isVisible: Bool
+    let cover: HistoryCover
+    let isUncovered: Bool
     let history: DrawerHistory
 
     @State private var movingAgent: ConversationAddress?
@@ -88,7 +88,7 @@ struct ConversationHistoryView: View {
                 undo = nil
             }
             .task {
-                for await restsClosed in Observations({ @MainActor [presentation] in presentation.isSettledClosed })
+                for await restsClosed in Observations({ @MainActor [drawer = cover.drawer] in drawer.isSettledClosed })
                 where restsClosed {
                     prepareForOpening()
                 }
@@ -96,6 +96,8 @@ struct ConversationHistoryView: View {
             .onChange(of: isVisible, initial: true) { _, visible in visibility.isVisible = visible }
             .environment(\.surfaceVisibility, SurfaceVisibility(visibility))
     }
+
+    private var isVisible: Bool { isUncovered && cover.showsHistory }
 
     private var canSearch: Bool {
         isVisible && scenePhase != .background

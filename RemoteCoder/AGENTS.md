@@ -1756,19 +1756,26 @@ entrypoint linked above.
   - `DrawerMotion` owns progress: 1:1 drag, a velocity-carrying spring on
     release, and `isOpen` requests from the current position. The render server
     draws each spring, so a slide survives a busy main thread once committed.
-    Call `DrawerPresentation.handOffMotion()` before main-thread work that
-    follows an `isOpen` change, and never move a panel per frame from the app.
-  - `DrawerPresentation` owns the open state: `isOpen` flips when a drag or
-    request begins, and `isSettledOpen` and `isSettledClosed` follow the
-    motion's resting state as stored flags, so each notifies only when it changes, because
-    `ChatScreen` reads `isSettledOpen` and must not run when a drag starts. The window owns it. Only the container and the `DrawerOpenChange` modifier
-    react to `isOpen`, so a drag runs neither `ChatScreen`'s body nor the
-    history list before its first moved frame. `ConversationHistoryView`
+    Never move a panel per frame from the app.
+  - A control opens or closes the drawer with `DrawerPresentation.move(open:)`.
+    It only starts the slide, so the first moved frame waits for nothing else;
+    the next main-actor turn hands the slide to the render server
+    (`handOffMotion()`) and sets `isOpen`, so everything that reacts to it runs
+    once, behind a slide that is already moving. Setting `isOpen` in the tap
+    delays the slide by all of that work.
+  - `DrawerPresentation` owns the open state: `isOpen` flips when a drag begins
+    or a request's slide is under way, and `isSettledOpen` and `isSettledClosed`
+    follow the motion's resting state as stored flags, so each notifies only when
+    it changes. The window owns it. Views read it through `HistoryCover`, and
+    only in the leaf that needs it (`HistoryCoverEffects`, the history list, the
+    file and directory presenters). `ChatScreen`'s body reads none of it, so
+    opening, closing or resting never runs that body. Only the container and
+    the `DrawerOpenChange` modifier react to `isOpen`. `ConversationHistoryView`
     prepares its rows once each time the drawer comes to rest closed (one
     snapshot, no live observation), so the reveal shows current rows; it goes
     live, recaptures the drawer rank and animates its surface only once the
-    drawer rests open. Then `ChatScreen` covers the chat (its
-    `SurfaceVisibility`, composer and file-presentation blocks) and marks the
+    drawer rests open. Then `HistoryCoverEffects` covers the chat (its
+    `SurfaceVisibility` and composer block) and marks the
     window's drawer open for refresh, warming and the transcript-cover
     policy. Closing uncovers it at once. Only the transcript's idle reveal task
     observes the overlay's settled-closed flag to pause older rows during motion

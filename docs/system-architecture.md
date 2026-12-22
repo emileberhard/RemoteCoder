@@ -282,9 +282,10 @@ about 40 points at roughly 450 points per second is enough to open or close it,
 while a slow drag still rests on the nearer side. A critically
 damped spring (200 ms opening, 145 ms closing) carries the release velocity,
 limited to the fastest that cannot overshoot the resting edge.
-Button, conversation-selection and accessibility requests set
-`DrawerPresentation.isOpen`, which starts the same spring from the current
-position and velocity in the same call.
+Button, conversation-selection and accessibility requests call
+`DrawerPresentation.move(open:)`, which starts the same spring from the current
+position and velocity in the same call and updates the open state, with the work
+that follows it, on the next main-actor turn.
 Reduce Motion removes their travel and the sidebar parallax. A request that
 arrives during a drag ends that drag's control, so a later finger lift cannot
 reopen a drawer that a selection closed. A drag that begins from the closed

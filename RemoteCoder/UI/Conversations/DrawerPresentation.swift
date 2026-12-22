@@ -2,8 +2,19 @@ import Observation
 
 @MainActor
 protocol DrawerContainer: AnyObject {
+    var headsOpen: Bool { get }
+    func slide(open: Bool)
     func setOpen(_ open: Bool)
     func handOffMotion()
+}
+
+@MainActor
+struct HistoryCover {
+    let drawer: DrawerPresentation
+    let isPersistent: Bool
+
+    var showsHistory: Bool { isPersistent ? drawer.isOpen : drawer.isSettledOpen }
+    var hidesChat: Bool { !isPersistent && drawer.isSettledOpen }
 }
 
 @MainActor
@@ -24,6 +35,19 @@ final class DrawerPresentation {
         self.isOpen = isOpen
         isSettledOpen = isOpen
         isSettledClosed = !isOpen
+    }
+
+    func move(open: Bool) {
+        guard let container else {
+            isOpen = open
+            return
+        }
+        container.slide(open: open)
+        Task { [weak self] in
+            guard let self else { return }
+            handOffMotion()
+            isOpen = self.container?.headsOpen ?? open
+        }
     }
 
     func rest(open: Bool) {

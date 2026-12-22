@@ -9,9 +9,11 @@ extension HostFileOpener {
 struct HostFilePresentation: ViewModifier {
     @Bindable var opener: HostFileOpener
     let isBlocked: Bool
+    var cover: HistoryCover?
     let scope: UUID?
 
     func body(content: Content) -> some View {
+        let isBlocked = isBlocked || cover?.hidesChat == true
         let shows = !isBlocked && opener.presents(in: scope)
         return content
             .quickLookPreview(Binding(

@@ -12,11 +12,12 @@ extension HostFileOpener {
 struct HostFilePresentation: ViewModifier {
     let opener: HostFileOpener
     let isBlocked: Bool
+    var cover: HistoryCover?
     let scope: UUID?
 
     func body(content: Content) -> some View {
         content.background {
-            HostFilePresentationAnchor(opener: opener, isBlocked: isBlocked, scope: scope)
+            HostFilePresentationAnchor(opener: opener, isBlocked: isBlocked || cover?.hidesChat == true, scope: scope)
                 .id(ObjectIdentifier(opener))
         }
     }

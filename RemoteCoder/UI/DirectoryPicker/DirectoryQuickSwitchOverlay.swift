@@ -2,17 +2,19 @@ import Foundation
 import SwiftUI
 
 extension View {
-    func directoryQuickSwitchOverlay(isEnabled: Bool) -> some View {
-        modifier(DirectoryQuickSwitchHost(isEnabled: isEnabled))
+    func directoryQuickSwitchOverlay(isEnabled: Bool, cover: HistoryCover? = nil) -> some View {
+        modifier(DirectoryQuickSwitchHost(isEnabled: isEnabled, cover: cover))
     }
 }
 
 private struct DirectoryQuickSwitchHost: ViewModifier {
     let isEnabled: Bool
+    let cover: HistoryCover?
     @State private var picker = DirectoryQuickSwitchPresentation()
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
+        let isEnabled = isEnabled && cover?.hidesChat != true
         content
             .environment(picker)
             .overlay {

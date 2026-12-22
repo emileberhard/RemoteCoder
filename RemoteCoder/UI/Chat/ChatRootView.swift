@@ -271,11 +271,6 @@ private struct ChatScreen: View {
     @State private var fileImportRequest = 0
     private let logger = AppLogger(category: "ChatScreen")
 
-    private struct HistoryDrawerState: Equatable {
-        let isOpen: Bool
-        let overlaysTranscript: Bool
-    }
-
     var body: some View {
         eventPresenter?.install(for: screen, perform: perform)
         actions.bind(actionHandlers)
@@ -301,9 +296,13 @@ private struct ChatScreen: View {
         #if os(iOS)
         .reasoningPickerOverlay()
         #endif
-        .directoryQuickSwitchOverlay(isEnabled: !isHistoryCovering && !showDirectoryPicker && !isShowingSettingsSheet && !isVoiceModePresented)
-        .onChange(of: blocksComposerFocus) { _, blocked in
+        .directoryQuickSwitchOverlay(isEnabled: !showDirectoryPicker && !isShowingSettingsSheet && !isVoiceModePresented, cover: historyCover)
+        .onChange(of: blocksChatNavigation) { _, blocked in
             if blocked { window.cancelComposerFocus() }
+        }
+        .background {
+            HistoryCoverEffects(cover: historyCover, workspace: workspace, window: window,
+                                isUncovered: isUncovered, chatVisibility: chatVisibility)
         }
         .onChange(of: screen.acceptsConversationInput) { _, acceptsInput in
             if !acceptsInput { composerPresentations.dismiss() }
@@ -369,8 +368,8 @@ private struct ChatScreen: View {
         }
         .background {
             ChatNavigationKeys { key in
-                guard !blocksChatNavigation, !(isHistorySettledOpen && window.search.isActive) else { return false }
-                let visible = isHistorySettledOpen ? history.snapshot : nil
+                guard !blocksChatNavigation, !(historyCover.showsHistory && window.search.isActive) else { return false }
+                let visible = historyCover.showsHistory ? history.snapshot : nil
                 let snapshot = visible ?? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window)
                 if let address = key.destination(from: screen.openAddress, in: snapshot.items) {
                     selectConversation(address)
@@ -383,7 +382,6 @@ private struct ChatScreen: View {
         .onChange(of: isWindowVisible, initial: true) { _, visible in
             workspace.setWindowVisible(window, isVisible: visible)
         }
-        .onChange(of: isChatSurfaceVisible, initial: true) { _, visible in chatVisibility.isVisible = visible }
         .onDisappear {
             window.cancelComposerFocus()
             eventPresenter?.remove(screen)
@@ -394,9 +392,6 @@ private struct ChatScreen: View {
             event.performIfCurrent(in: window, navigationGeneration: workspace.navigationGeneration, perform: perform)
         }
         .modifier(DrawerOpenChange(presentation: window.drawer, action: drawerOpenChanged))
-        .task(id: HistoryDrawerState(isOpen: isHistorySettledOpen, overlaysTranscript: !usesPersistentSidebar)) {
-            workspace.setHistoryDrawerOpen(isHistorySettledOpen, overlaysTranscript: !usesPersistentSidebar, in: window)
-        }
         .background {
             ConversationAgentsProbe(screen: screen, isPaused: scenePhase != .active)
         }
@@ -539,10 +534,7 @@ private struct ChatScreen: View {
                     workspace: workspace,
                     screen: screen,
                     onReturnToParent: returnToAgentParent,
-                    onOpenConversations: usesPersistentSidebar ? nil : {
-                        dismissComposerFocus()
-                        window.drawer.isOpen = true
-                    },
+                    onOpenConversations: usesPersistentSidebar ? nil : { window.drawer.move(open: true) },
                     onChooseFolder: openDirectoryPickerFromHeader,
                     onNewChatInHome: startNewChatInHome,
                     onNewChatOnHost: startNewChat(onHostID:),
@@ -552,7 +544,7 @@ private struct ChatScreen: View {
                     reviewChanges: reviewChanges
                 ))
                 .background { chatBackground }
-            .modifier(HostFilePresentation(opener: screen.target.fileOpener, isBlocked: blocksFilePresentation, scope: nil))
+            .modifier(HostFilePresentation(opener: screen.target.fileOpener, isBlocked: blocksFilePresentation, cover: historyCover, scope: nil))
             .modifier(ChatScreenPresentations(
                 workspace: workspace, screen: screen,
                 presentedQuestion: $presentedQuestion, showDirectoryPicker: $showDirectoryPicker))
@@ -697,20 +689,16 @@ private struct ChatScreen: View {
     }
 
     private var blocksFilePresentation: Bool {
-        isHistoryCovering || blocksFilePresentationOutsideDrawer
-    }
-
-    private var blocksFilePresentationOutsideDrawer: Bool {
         screen.gallery != nil || showDirectoryPicker || isShowingSettingsSheet || isVoiceModePresented || isCameraPresented || presentedQuestion != nil
             || screen.target.fileImports.errorMessage != nil || screen.alert?.message != nil
     }
 
     private var blocksComposerFocus: Bool {
-        isHistoryCovering || blocksChatNavigation
+        historyCover.hidesChat || blocksChatNavigation
     }
 
     private var blocksChatNavigation: Bool {
-        blocksFilePresentationOutsideDrawer || renamingChat != nil
+        blocksFilePresentation || renamingChat != nil
             || isReviewingChangesSheet
             || commandPalette != nil || screen.target.voiceError != nil || composerPresentations.blocksFocus
             || isVisualViewerPresented
@@ -767,8 +755,8 @@ private struct ChatScreen: View {
         ConversationHistoryView(
             workspace: workspace,
             window: window,
-            presentation: window.drawer,
-            isVisible: isWindowVisible && isHistorySettledOpen && !isVoiceModePresented,
+            cover: historyCover,
+            isUncovered: isWindowVisible && !isVoiceModePresented,
             history: history,
             screenActions: actions
         )
@@ -871,21 +859,21 @@ private struct ChatScreen: View {
         SidebarPresentation.isPersistent(sizeClass: horizontalSizeClass)
     }
 
-    private var isHistorySettledOpen: Bool {
-        usesPersistentSidebar ? window.drawer.isOpen : window.drawer.isSettledOpen
+    private var historyCover: HistoryCover {
+        HistoryCover(drawer: window.drawer, isPersistent: usesPersistentSidebar)
     }
 
-    private var isHistoryCovering: Bool {
-        isHistorySettledOpen && !usesPersistentSidebar
-    }
-
-    private var isChatSurfaceVisible: Bool {
-        isWindowVisible && !isHistoryCovering && !isVoiceModePresented && !isCameraPresented && !isVisualViewerPresented && screen.gallery == nil
+    private var isUncovered: Bool {
+        isWindowVisible && !isVoiceModePresented && !isCameraPresented && !isVisualViewerPresented && screen.gallery == nil
     }
 
     private func toggleHistory() {
-        dismissComposerFocus()
-        window.drawer.isOpen.toggle()
+        guard !usesPersistentSidebar else {
+            dismissComposerFocus()
+            window.drawer.isOpen.toggle()
+            return
+        }
+        window.drawer.move(open: !window.drawer.isOpen)
     }
 
     private func toggleInspector() {
@@ -995,7 +983,7 @@ private struct ChatScreen: View {
 
     private func closeHistoryDrawer() {
         guard !usesPersistentSidebar else { return }
-        window.drawer.isOpen = false
+        window.drawer.move(open: false)
     }
 
     private func presentDictationRefusal() {
@@ -1009,6 +997,32 @@ private struct ChatScreen: View {
         guard showDirectoryPicker == false else { return }
         dismissComposerFocus()
         showDirectoryPicker = true
+    }
+}
+
+private struct HistoryCoverEffects: View {
+    private struct HistoryState: Equatable {
+        let isOpen: Bool
+        let overlaysTranscript: Bool
+    }
+
+    let cover: HistoryCover
+    let workspace: ChatWorkspaceModel
+    let window: ChatWindowModel
+    let isUncovered: Bool
+    let chatVisibility: SurfaceVisibilityState
+
+    var body: some View {
+        let state = HistoryState(isOpen: cover.showsHistory, overlaysTranscript: !cover.isPersistent)
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onChange(of: cover.hidesChat) { _, hidden in
+                if hidden { window.cancelComposerFocus() }
+            }
+            .onChange(of: isUncovered && !cover.hidesChat, initial: true) { _, visible in chatVisibility.isVisible = visible }
+            .task(id: state) {
+                workspace.setHistoryDrawerOpen(state.isOpen, overlaysTranscript: state.overlaysTranscript, in: window)
+            }
     }
 }
 

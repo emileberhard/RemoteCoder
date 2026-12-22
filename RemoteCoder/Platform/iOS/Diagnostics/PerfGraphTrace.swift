@@ -9,13 +9,17 @@ struct PerfGraphTrace {
 
     private let stopTracing: Stop
 
-    init(level: UInt32, prefix: URL) {
+    init(level: UInt32, directory: URL) throws {
+        let files = FileManager.default
+        for earlier in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where earlier.pathExtension == "ag-trace" {
+            try files.removeItem(at: earlier)
+        }
         let everywhere = UnsafeMutableRawPointer(bitPattern: -2)
         guard let start = dlsym(everywhere, "AGGraphStartTracing"), let stop = dlsym(everywhere, "AGGraphStopTracing") else {
             preconditionFailure("AttributeGraph tracing is unavailable on this system")
         }
         stopTracing = unsafeBitCast(stop, to: Stop.self)
-        setenv("AG_TRACE_FILE", prefix.path, 1)
+        setenv("AG_TRACE_FILE", directory.appending(path: "graph").path, 1)
         unsafeBitCast(start, to: Start.self)(nil, level)
     }
 
