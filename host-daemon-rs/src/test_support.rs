@@ -55,6 +55,7 @@ pub(crate) enum ClaudeCliMode {
     RestartAbortedStreaming,
     SuspendLogsInterrupt,
     MessagesAcknowledgeInterrupt(PathBuf),
+    HoldsFollowUp,
 }
 
 pub(crate) fn write_claude_cli_stub(path: &Path, mode: ClaudeCliMode) {
@@ -64,6 +65,7 @@ pub(crate) fn write_claude_cli_stub(path: &Path, mode: ClaudeCliMode) {
         ClaudeCliMode::RestartAbortedStreaming => ("restart", None),
         ClaudeCliMode::SuspendLogsInterrupt => ("suspend", None),
         ClaudeCliMode::MessagesAcknowledgeInterrupt(history) => ("messages", Some(history)),
+        ClaudeCliMode::HoldsFollowUp => ("follow", None),
     };
     let history = history.map_or_else(
         || "None".to_owned(),
@@ -140,8 +142,54 @@ emit({'type': 'system', 'subtype': 'init', 'session_id': session, 'apiKeySource'
 if MODE == 'messages' and '--resume' in args and orphaned.exists():
     orphaned.unlink()
     emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': session, 'result': '', 'num_turns': 0, 'origin': {'kind': 'task-notification'}})
+held = None
+def session_state(value):
+    emit({'type': 'system', 'subtype': 'session_state_changed', 'session_id': session, 'state': value})
+def begin(inputs):
+    started = {'type': 'system', 'subtype': 'init', 'session_id': session, 'apiKeySource': 'none', 'fast_mode_state': 'off', 'permissionMode': 'bypassPermissions'}
+    if inputs:
+        started['user_message_uuids'] = inputs
+    emit(started)
+def take(frame):
+    record({'type': 'user', 'uuid': frame['uuid'], 'cwd': cwd, 'sessionId': session, 'timestamp': stamp(), 'message': frame['message']})
+    emit({**frame, 'isReplay': True})
+def say(identity, text):
+    message = {'id': identity, 'role': 'assistant', 'model': 'claude-opus-5-6', 'content': [{'type': 'text', 'text': text}], 'stop_reason': 'end_turn'}
+    value = {'type': 'assistant', 'uuid': 'uuid-' + identity, 'sessionId': session, 'session_id': session, 'timestamp': stamp(), 'parent_tool_use_id': None, 'message': message}
+    record(value)
+    emit(value)
+def finish(text):
+    emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': session, 'result': text})
 for line in sys.stdin:
     frame = json.loads(line)
+    if MODE == 'follow':
+        if frame.get('type') == 'control_request':
+            request = frame['request']
+            question = request.get('question')
+            if question == 'exit':
+                sys.exit(1)
+            if question == 'answer':
+                if held:
+                    take(held)
+                say('msg_follow', 'follow-up answer')
+                finish('follow-up answer')
+                session_state('idle')
+            emit({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': frame['request_id'], 'response': {'response': question, 'synthetic': False}}})
+        elif frame.get('type') == 'user' and frame.get('shouldQuery') is not False:
+            text = json.dumps(frame['message'])
+            if 'late steer' in text:
+                held = frame
+                finish('final reply')
+                begin([held['uuid']])
+            else:
+                session_state('running')
+                begin([frame['uuid']])
+                take(frame)
+                say('msg_final', 'final reply')
+                if 'background result' in text:
+                    finish('final reply')
+                    begin([])
+        continue
     if frame.get('type') == 'control_cancel_request':
         append(root / 'controls.jsonl', frame)
         continue
@@ -660,6 +708,9 @@ pub(crate) fn claude_event(
 ) -> serde_json::Value {
     match notification {
         crate::providers::claude::ClaudeNotification::Event(value) => value,
+        crate::providers::claude::ClaudeNotification::InputReleased { .. } => {
+            serde_json::Value::Null
+        }
         crate::providers::claude::ClaudeNotification::IngressBarrier(_)
         | crate::providers::claude::ClaudeNotification::CompactionRequested(_) => {
             panic!("Provider fixture expected a Claude event")

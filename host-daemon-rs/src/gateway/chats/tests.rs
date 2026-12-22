@@ -70,6 +70,7 @@ async fn claim(gateway: &TestGateway, input: &str, turn: &str, access: &str, cho
             turn_id: Some(turn.into()),
             reason: None,
             coverage: None,
+            through: None,
             retryable: false,
             access: Some(access.into()),
             account: None,
@@ -836,4 +837,247 @@ async fn a_codex_list_page_is_topped_up_past_hidden_members() {
             json!({"limit":1,"sortKey":"updated_at","includeCompletionTimes":true,"cursor":"c2"}),
         ]
     );
+}
+
+struct FollowUp {
+    stub: crate::providers::claude::restart::test_support::StubClaude,
+    gateway: Arc<Gateway>,
+    agent: Arc<crate::providers::claude::ClaudeSupervisor>,
+    codex: tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
+    _tasks: [tokio_util::task::AbortOnDropHandle<()>; 2],
+}
+
+impl FollowUp {
+    const CLAUDE: &str = crate::providers::claude::restart::test_support::THREAD;
+
+    async fn after(first: &str) -> (Self, String) {
+        use crate::CodexAppServer;
+        use crate::observability::journal::Journal;
+        use crate::providers::claude::restart::test_support::StubClaude;
+
+        let stub = StubClaude::with_mode(crate::test_support::ClaudeCliMode::HoldsFollowUp);
+        let settings = crate::providers::claude::settings::ClaudeSettings {
+            enabled: true,
+            ..stub.settings.clone()
+        };
+        let gateway = Gateway::with_state_paths(
+            Arc::new(CodexAppServer::new("/bin/true".into(), Default::default())),
+            settings.clone(),
+            Journal::disabled(),
+            Some(stub.turn_state_path()),
+            None,
+            None,
+        );
+        let (sender, events) = tokio::sync::mpsc::channel(256);
+        let agent = crate::providers::claude::ClaudeSupervisor::new(
+            settings,
+            sender,
+            Journal::disabled(),
+            crate::agents::mcp::McpTokens::default(),
+        );
+        gateway.set_claude_agent(Arc::clone(&agent));
+        let owner = Arc::clone(&gateway);
+        let ingress = tokio::spawn(async move { owner.claude_notification_loop(events).await });
+        let mut control = FakeControl::attach(&gateway, 64).await.requests;
+        *gateway.control_init_result.lock().await = Some(json!({}));
+        let (log, codex) = tokio::sync::mpsc::unbounded_channel();
+        let owner = Arc::clone(&gateway);
+        let responder = tokio::spawn(async move {
+            while let Some(raw) = control.recv().await {
+                let request: Value = serde_json::from_str(&raw).unwrap();
+                let method = request["method"].as_str().unwrap().to_owned();
+                let result = match method.as_str() {
+                    "thread/start" => json!({"thread":{"id":"codex-member"}}),
+                    "turn/start" => {
+                        json!({"turn":{"id":"codex-turn","status":"inProgress","items":[]}})
+                    }
+                    "thread/turns/list" | "thread/items/list" => {
+                        json!({"data":[],"nextCursor":null})
+                    }
+                    _ => json!({}),
+                };
+                let _ = log.send((method, request["params"].clone()));
+                if let Some(id) = request["id"].as_str()
+                    && let Some(reply) = owner.control_requests.lock().unwrap().remove(id)
+                {
+                    let _ = reply.send(Ok(result));
+                }
+            }
+        });
+        let chat = Self {
+            stub,
+            gateway,
+            agent,
+            codex,
+            _tasks: [ingress, responder].map(tokio_util::task::AbortOnDropHandle::new),
+        };
+        chat.choose(0, Harness::Claude, "opus", "claude:claude")
+            .await;
+        let started = chat
+            .submit("first", first, crate::chats::IfActive::Queue, None)
+            .await;
+        assert_eq!(started["disposition"], "accepted", "{started}");
+        (chat, started["turnId"].as_str().unwrap().to_owned())
+    }
+
+    async fn choose(&self, revision: u64, provider: Harness, model: &str, target: &str) {
+        self.gateway
+            .chats
+            .store
+            .save_selection(SaveRequest {
+                chat: Self::CLAUDE.into(),
+                cwd: self.stub.cwd.clone(),
+                origin: Harness::Claude,
+                origin_model_provider: Some("claude:claude".into()),
+                request_id: format!("save-{revision}"),
+                fingerprint: format!("save-{revision}"),
+                expected_revision: revision,
+                selection: Selection {
+                    provider,
+                    ..selection(model, "high")
+                },
+                target: Some(target.into()),
+                switched: true,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn submit(
+        &self,
+        id: &str,
+        text: &str,
+        if_active: crate::chats::IfActive,
+        turn: Option<&str>,
+    ) -> Value {
+        let mut request = submit::SubmitRequest::new(
+            Self::CLAUDE,
+            id,
+            json!([{"type":"text","text":text}]),
+            if_active,
+        );
+        request.expected_turn_id = turn.map(str::to_owned);
+        self.gateway
+            .submit_input(Self::CLAUDE, "operator", request)
+            .await
+            .unwrap()
+            .settled()
+            .await
+    }
+
+    async fn steer_late(&self, turn: &str) {
+        let steered = self
+            .submit(
+                "steer",
+                "late steer",
+                crate::chats::IfActive::Steer,
+                Some(turn),
+            )
+            .await;
+        assert_eq!(steered["disposition"], "delivered", "{steered}");
+    }
+
+    async fn switch_while_claude_holds_work(&self) {
+        self.agent
+            .side_question(Self::CLAUDE, "taken")
+            .await
+            .unwrap();
+        self.agent.wait_for_notification_ingress().await.unwrap();
+        assert_eq!(self.agent.active_turn_id(Self::CLAUDE).await, None);
+        self.choose(1, Harness::Codex, "gpt-a", "codex:openai")
+            .await;
+        let early = self
+            .submit("next", "next", crate::chats::IfActive::Queue, None)
+            .await;
+        assert_eq!(
+            (early["disposition"].as_str(), early["reason"].as_str()),
+            (Some("wait"), Some("busy")),
+            "{early}"
+        );
+        self.gateway.start_chat_queue();
+        self.gateway
+            .chat_queue_rpc(
+                Self::CLAUDE,
+                "thread/queue/add",
+                &json!({"clientUserMessageId":"queued","input":[{"type":"text","text":"next"}]}),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn handed_to_codex(&mut self) -> String {
+        let mut injected = String::new();
+        loop {
+            let (method, params) = self.codex.recv().await.unwrap();
+            match method.as_str() {
+                "thread/inject_items" => injected.push_str(&params["items"].to_string()),
+                "turn/start" => return injected,
+                _ => {}
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_steer_taken_after_the_final_reply_reaches_the_next_model_with_its_answer() {
+    let (mut chat, turn) = FollowUp::after("first").await;
+    chat.steer_late(&turn).await;
+    chat.switch_while_claude_holds_work().await;
+    chat.agent
+        .side_question(FollowUp::CLAUDE, "answer")
+        .await
+        .unwrap();
+    let handed = chat.handed_to_codex().await;
+    let places = ["final reply", "late steer", "follow-up answer"].map(|text| {
+        handed
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {handed}"))
+    });
+    assert!(places.is_sorted(), "{handed}");
+    chat.agent.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_background_result_that_follows_a_reply_is_answered_before_the_next_model_starts() {
+    let (mut chat, _) = FollowUp::after("background result").await;
+    chat.switch_while_claude_holds_work().await;
+    chat.agent
+        .side_question(FollowUp::CLAUDE, "answer")
+        .await
+        .unwrap();
+    let handed = chat.handed_to_codex().await;
+    assert!(handed.contains("follow-up answer"), "{handed}");
+    chat.agent.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_claude_that_exits_with_an_unhandled_steer_releases_the_chat_and_says_so() {
+    let (mut chat, turn) = FollowUp::after("first").await;
+    chat.steer_late(&turn).await;
+    chat.switch_while_claude_holds_work().await;
+    assert!(
+        chat.agent
+            .side_question(FollowUp::CLAUDE, "exit")
+            .await
+            .is_err()
+    );
+    let handed = chat.handed_to_codex().await;
+    assert!(
+        handed.contains("final reply") && !handed.contains("late steer"),
+        "{handed}"
+    );
+    let steer = chat
+        .gateway
+        .chats
+        .store
+        .input(FollowUp::CLAUDE, "operator", "steer")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(steer.disposition, Disposition::Unknown);
+    assert_eq!(
+        steer.reason.as_deref(),
+        Some(crate::chats::store::INACTIVE_UNKNOWN)
+    );
+    chat.agent.stop_all().await;
 }

@@ -5,6 +5,7 @@ use super::{
     WakeEvidence, annotate_agent_initiated, lifecycle,
 };
 use crate::ids::new_session_uuid;
+use crate::providers::InputActivity;
 use crate::providers::claude::translate::TurnTranslator;
 use crate::providers::claude::{
     ClaudeSelection, ClaudeTurnRequest, ClaudeUserInput, claude_thread_id,
@@ -352,7 +353,7 @@ impl ClaudeSupervisor {
                 _ if matches!(origin, TurnOrigin::Compaction { .. }) => {
                     return Err(compaction_conflict());
                 }
-                Some(runtime) if !runtime.is_idle() || !runtime.input.unconsumed().is_empty() => {
+                Some(runtime) if runtime.activity() != InputActivity::Idle => {
                     return Err(TurnStartError {
                         data: None,
                         code: RpcCode::ServerBusy,
