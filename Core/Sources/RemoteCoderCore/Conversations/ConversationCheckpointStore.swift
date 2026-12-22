@@ -1535,15 +1535,6 @@ actor ConversationCheckpointStore {
         return state
     }
 
-    isolated deinit {
-        backgroundIndexing?.cancel()
-        walReclamationTask?.cancel()
-        for (id, database) in databases {
-            do { try database.checkpointWAL() }
-            catch { logger.error("Checkpoint WAL reclamation failed conversation=\(id.uuidString): \(error.localizedDescription)") }
-        }
-    }
-
     private func reclaimIndexedWAL(_ id: UUID) {
         guard pendingWALCheckpoints.remove(id) != nil, databases[id] == nil, fences[id] == nil,
               let record = records[id], record.invalidation == nil else { return }
