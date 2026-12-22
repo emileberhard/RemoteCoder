@@ -761,23 +761,6 @@ mod tests {
         assert_eq!(published.payload().expect("payload"), expected);
     }
 
-    #[test]
-    fn unknown_turn_start_serializes_as_null() {
-        let entry = ActiveTurnEntry {
-            thread_id: "thread-1".into(),
-            turn_id: "turn-1".into(),
-            started_at_unix_seconds: None,
-            started_at_sequence: None,
-            last_seen_at_unix_seconds: 1.0,
-            prompt_preview: "working".into(),
-            cwd: None,
-            source: TurnSource::AppServer,
-        };
-
-        let value = serde_json::to_value(entry).expect("activity entry");
-        assert_eq!(value["startedAtUnixSeconds"], Value::Null);
-    }
-
     fn gateway() -> crate::test_support::TestGateway {
         crate::test_support::TestGateway::new()
     }

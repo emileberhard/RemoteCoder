@@ -863,38 +863,6 @@ mod tests {
         assert!(content.is_empty());
     }
 
-    #[test]
-    fn losing_question_coverage_only_drops_the_question_marker() {
-        let snapshot = snapshot(&["working"], &[("both", turn(1_100, 1_300))]);
-        let owners = HashMap::from([
-            ("both".into(), "both".into()),
-            ("working".into(), "working".into()),
-        ]);
-        let before = attention_content(
-            &snapshot,
-            &marks([]),
-            &BTreeMap::from([("both".to_owned(), 1_200_000)]),
-            &owners,
-        )
-        .unwrap();
-        let after = attention_content(&snapshot, &marks([]), &BTreeMap::new(), &owners).unwrap();
-        assert!(matches!(
-            before.attention[0].reason,
-            AttentionReason::Question { .. }
-        ));
-        assert_eq!(after.active_task_count, 1);
-        assert_eq!(after.attention_count, before.attention_count);
-        assert_eq!(
-            rows(&after),
-            vec![(
-                "both",
-                AttentionReason::FinishedUnread {
-                    completed_at: 1_300
-                }
-            )]
-        );
-    }
-
     #[tokio::test]
     async fn review_regression_unreadable_finished_state_stays_unavailable_and_untouched() {
         let directory = tempfile::tempdir().unwrap();

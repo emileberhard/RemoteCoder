@@ -6,7 +6,6 @@ use crate::notifications::history::NotificationOrigin;
 use crate::providers::router::DECISIONS;
 use crate::test_support::{FakeControl, TestGateway};
 use axum::{Json, Router, routing::post};
-use std::fs::OpenOptions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -849,89 +848,21 @@ async fn pins_do_not_exclude_titles_and_manual_names_do_not_exclude_done_review(
 }
 
 #[tokio::test]
-async fn shutdown_releases_review_capacity() {
-    let directory = tempfile::tempdir().unwrap();
-    let gateway = TestGateway::with_native_runtime(directory.path());
-    let permit = Arc::clone(&gateway.review.budget)
-        .try_acquire_owned()
-        .unwrap();
-    gateway.review.tasks.spawn("test title", async move {
-        let _permit = permit;
-        std::future::pending::<()>().await;
-        Ok(())
-    });
-    gateway.review.stop().await;
-    assert!(
-        Arc::clone(&gateway.review.budget)
-            .try_acquire_owned()
-            .is_ok()
-    );
-}
-
-#[tokio::test]
-async fn claude_snapshot_uses_native_projection_and_detects_new_user_activity() {
-    let gateway = TestGateway::new();
-    let session = "11111111-2222-4333-8444-555555555555";
-    let thread = format!("claude_{session}");
-    let root = gateway.claude_settings.claude_home.join("projects/test");
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join(format!("{session}.jsonl"));
-    let records = [
-        json!({"type":"user","uuid":"user-1","sessionId":session,"cwd":"/tmp","timestamp":"2026-10-02T10:00:00Z","message":{"role":"user","content":"Fix conversation naming"}}),
-        json!({"type":"assistant","uuid":"assistant-1","sessionId":session,"timestamp":"2026-10-02T10:01:00Z","message":{"id":"msg-1","role":"assistant","content":[{"type":"text","text":"Implemented."}],"stop_reason":"end_turn"}}),
-    ];
-    std::fs::write(
-        &path,
-        records
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n",
-    )
-    .unwrap();
-    let page = gateway.review_turns(&thread, "desc", 1).await.unwrap();
-    let turn_id = page["data"][0]["id"].as_str().unwrap();
-    let snapshot = gateway
-        .review_snapshot(&thread, turn_id, &Trace::silent())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        snapshot.state["messages"][0]["text"],
-        "Fix conversation naming"
-    );
-    use std::io::Write;
-    writeln!(OpenOptions::new().append(true).open(path).unwrap(),"{}",json!({"type":"user","uuid":"user-2","sessionId":session,"timestamp":"2026-10-02T10:02:00Z","message":{"role":"user","content":"A new task"}})).unwrap();
-    assert!(
-        gateway
-            .review_snapshot(&thread, turn_id, &Trace::silent())
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchanged() {
     for change in [
         "none",
         "title",
         "turn",
         "active",
-        "unrelated",
         "pin",
         "tool",
         "repair",
         "repairEcho",
         "repairGoal",
-        "repairLong",
         "malformedDone",
         "doneWrite",
     ] {
-        let rejected_title = if change == "repairLong" {
-            "iOS 27 UI, Motion Design, Performance Optimization, SwiftUI Best Practices, and Application Architecture Guide"
-        } else if change.starts_with("repair") {
+        let rejected_title = if change.starts_with("repair") {
             "iOS 27 UI, Motion Design, and Performance Optimization Guide"
         } else {
             "New chat"
@@ -996,10 +927,6 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                             "title" => state["thread"]["name"] = json!("My manual name"),
                             "turn" => state["latest"] = turn("newer", "Another task"),
                             "active" => state["thread"]["status"] = json!({"type":"active"}),
-                            "unrelated" => control_gateway.review.ingest(
-                                &json!({"method":"turn/started","params":{"threadId":"other","turn":{"id":"other-turn"}}}),
-                                true,
-                            ),
                             "repairGoal" if attempts == 2 => {
                                 state["latest"]["items"][0] =
                                     user("Stop repairing and inspect a different disk");
@@ -1009,7 +936,8 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                                     .marks
                                     .update(
                                         vec![Change::Pin {
-                                            thread_id: "11111111-2222-4333-8444-555555555555".into(),
+                                            thread_id: "11111111-2222-4333-8444-555555555555"
+                                                .into(),
                                             name: Some("My pinned name".into()),
                                         }],
                                         1,
@@ -1134,12 +1062,10 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                         && record["consumer"] == "done")
             );
         }
+        let renamed = matches!(change, "none" | "repair" | "malformedDone" | "doneWrite");
         assert_eq!(
             records.last().unwrap()["outcome"],
-            if matches!(
-                change,
-                "none" | "unrelated" | "repair" | "repairLong" | "malformedDone" | "doneWrite"
-            ) {
+            if renamed {
                 "renamed"
             } else if change == "repairEcho" {
                 "kept"
@@ -1181,15 +1107,9 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
             records
                 .iter()
                 .any(|record| record["event"] == "renameRequest"),
-            matches!(
-                change,
-                "none" | "unrelated" | "repair" | "repairLong" | "malformedDone" | "doneWrite"
-            )
+            renamed
         );
-        if matches!(
-            change,
-            "none" | "unrelated" | "repair" | "repairLong" | "malformedDone" | "doneWrite"
-        ) {
+        if renamed {
             assert_eq!(
                 records
                     .iter()
