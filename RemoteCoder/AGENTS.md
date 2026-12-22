@@ -1639,7 +1639,8 @@ entrypoint linked above.
   observed changes. Its `body` reads live sidebar state
   only while open with no snapshot yet. Leaving the closed rest prepares one, so
   the first drag after launch shows the chats loaded since. Apart from the sort, the projection stays linear
-  in the row count, formatting each per-host working directory once per path.
+  in the row count. It builds a row only for a chat that is shown and formats each
+  per-host working directory once per path.
   It emits one flat list with the Pinned, Automations, Chats, project and Settled headers and
   "Show N more" items as items, so a row keeps its `ForEach` identity when a pin moves it
   between sections and slides instead of crossfading; only the Mac arm

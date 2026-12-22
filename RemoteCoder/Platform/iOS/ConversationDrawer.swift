@@ -325,7 +325,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         return sidebar.view.hitTest(view.convert(point, to: sidebar.view), with: event)
     }
 
-    @objc private func panned(_ pan: UIPanGestureRecognizer) {
+    @objc func panned(_ pan: UIPanGestureRecognizer) {
         if pan.state == .began, motion.restingOpen == nil { pan.setTranslation(.zero, in: view) }
         let translation = pan.translation(in: view).x / max(width, 1)
         switch pan.state {

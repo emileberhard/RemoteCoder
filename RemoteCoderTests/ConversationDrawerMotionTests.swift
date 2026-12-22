@@ -159,11 +159,11 @@ struct ConversationDrawerMotionTests {
         let finger = FingerStub()
         for (state, x) in [(UIGestureRecognizer.State.began, 0.5), (.changed, 0)] {
             finger.move(to: x, state)
-            drawer.perform(Selector(("panned:")), with: finger)
+            drawer.panned(finger)
             #expect(!presentation.isSettledClosed && !presentation.isOpen)
         }
         finger.move(to: 0, .ended)
-        drawer.perform(Selector(("panned:")), with: finger)
+        drawer.panned(finger)
         #expect(presentation.isSettledClosed && !presentation.isOpen)
     }
 

@@ -123,9 +123,9 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         #expect(threads.allSatisfy { activity.state(for: $0) == .working })
         let attention = AttentionSummary(hosts: [.init(hostID: hostID, hostName: "Host",
             threads: threads.map { .historyFixture(id: $0) }, marks: ConversationMarksReplica().effective,
-            remoteHomePath: nil, activityByThreadID: Dictionary(uniqueKeysWithValues: threads.map { ($0, activity.state(for: $0)) }),
+            remoteHomePath: nil, activity: { activity.state(for: $0) },
             activeThreadID: "selected", loadingThreadID: nil, isLoading: false,
-            questionAskTimesByThreadID: [:])], limit: 8, at: .now)
+            questionAskTimesByThreadID: [:], waitingSince: activity.waitingSince)], limit: 8, at: .now)
         #expect(attention.runningCount == threads.count)
         #expect(attention.entries.count == 8)
         #expect(await selected.snapshot().messages.map(\.text) == ["selected"])
