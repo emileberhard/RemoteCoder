@@ -614,7 +614,7 @@ that the maintainer configuration's `clusterRoutes` names (read over SSH, each
 host's log root resolved from `protocol-fixtures/host-log-roots.json`);
 `--store` reads explicit hosts instead.
 `metrickit`, `states`, `compare`, `diagnostics`, `counts`, `persistence`, `timeline`,
-`activity`, `export-cost` and `releases` take the exact `--device` and print JSON that names
+`activity`, `export-cost`, `slowdowns` and `releases` take the exact `--device` and print JSON that names
 the stores read and any that failed, when the host cap removed data or is
 unmet, and each segment it could not read (corrupt, or expanding beyond the
 app's 50 MiB queue cap).
@@ -845,7 +845,11 @@ only, never WebKit's processes, and it cannot apportion battery to a feature.
   percentiles, drawer CPU per visit (a contiguous drawer stretch with an active
   measured interval), the interval-peak footprint median and nearest-rank p95,
   and disk per active hour, each with the minutes it covers. Builds without a
-  field report it as unknown. The store and journal readers
+  field report it as unknown.
+  `slowdowns` lists the releases on which a wait got longer than on the release
+  before: the longest pause while swiping the drawer open, a dictation's text, and
+  a chat's content. `app_telemetry_waits.py` owns the rule and `app_telemetry_moments.py`
+  the log lines it reads; changing one of those lines silences its wait. The store and journal readers
   resolve each host's log root from `protocol-fixtures/host-log-roots.json`,
   which the gateway's `HostPaths` test also pins.
 - **Checkpoint inventory.** `TelemetryContext` queries each loaded checkpoint owner

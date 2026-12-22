@@ -4,6 +4,8 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 
+from .app_telemetry_moments import moment
+
 REFERENCE_DATE = datetime.datetime(2001, 1, 1, tzinfo=datetime.UTC)
 TELEMETRY_RECORD_TYPES = frozenset({"run", "sample", "context", "export", "counts", "loss", "checkpointInventory"})
 PERSISTENCE = re.compile(
@@ -27,6 +29,7 @@ def summarize_segment(lines: Iterable[bytes]) -> dict:
     minutes: defaultdict[str, Counter] = defaultdict(Counter)
     persistence: list[dict] = []
     energy: list[dict] = []
+    moments: list[tuple] = []
     metrickit: list[dict] = []
     telemetry: list[dict] = []
     records = 0
@@ -58,6 +61,8 @@ def summarize_segment(lines: Iterable[bytes]) -> dict:
         if record.get("subsystem") != "RemoteCoder":
             continue
         message = record.get("message", "")
+        if found := moment(message):
+            moments.append((stamp, *found))
         if record.get("category") == "PersistenceMetrics" and (match := PERSISTENCE.fullmatch(message)):
             persistence.append({"ts": stamp, "owner": match["owner"],
                                 **{name: float(match[name]) if name == "milliseconds" else int(match[name])
@@ -68,7 +73,7 @@ def summarize_segment(lines: Iterable[bytes]) -> dict:
     return {
         "records": records, "first": first, "last": last,
         "minutes": {minute: dict(counts) for minute, counts in sorted(minutes.items())},
-        "persistence": persistence, "energy": energy, "metrickit": metrickit, "telemetry": telemetry,
+        "persistence": persistence, "energy": energy, "moments": moments, "metrickit": metrickit, "telemetry": telemetry,
     }
 
 

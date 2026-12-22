@@ -49,6 +49,11 @@ field data, device identifiers or traces here.
    previous comparable build, naming the metric and its coverage), then the
    table. Keep field evidence, lab evidence and inference apart.
 
+`just app-telemetry slowdowns --device <dir>` answers the narrow question first:
+did a release make one of the logged waits longer? Maintainers have an automation
+that asks it every 15 minutes. A new wait belongs there only after a replay over
+the kept logs shows that it rarely reports a release that was not slower.
+
 ## Records
 
 Each build has one JSON-lines file; each line is a distinct snapshot of its row
