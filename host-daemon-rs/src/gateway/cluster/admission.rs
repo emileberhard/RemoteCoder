@@ -645,39 +645,25 @@ mod tests {
     }
 
     #[test]
-    fn an_inherited_antigravity_continuation_needs_the_peer_capability() {
+    fn delegated_work_needs_the_peer_capability_it_uses() {
         let inherited = continuation(Provider::Antigravity, None);
-        assert_eq!(
-            unsupported_by_peer(&hello(&[]), &inherited),
-            Some("Antigravity jobs")
-        );
-        assert_eq!(
-            unsupported_by_peer(&hello(&[ANTIGRAVITY_JOBS_CAPABILITY]), &inherited),
-            None
-        );
-        assert_eq!(
-            unsupported_by_peer(&hello(&[]), &continuation(Provider::Codex, None)),
-            None
-        );
-    }
-
-    #[test]
-    fn ultrafast_still_needs_its_own_capability() {
         let ultrafast = continuation(Provider::Codex, Some(codex(Some("ultrafast"))));
-        assert_eq!(
-            unsupported_by_peer(&hello(&[ANTIGRAVITY_JOBS_CAPABILITY]), &ultrafast),
-            Some("delegated Ultrafast")
-        );
-        assert_eq!(
-            unsupported_by_peer(&hello(&[ULTRAFAST_JOBS_CAPABILITY]), &ultrafast),
-            None
-        );
-        assert_eq!(
-            unsupported_by_peer(
-                &hello(&[]),
-                &continuation(Provider::Codex, Some(codex(None)))
+        let standard = continuation(Provider::Codex, Some(codex(None)));
+        for (capabilities, operation, missing) in [
+            (&[][..], &inherited, Some("Antigravity jobs")),
+            (&[ANTIGRAVITY_JOBS_CAPABILITY], &inherited, None),
+            (
+                &[ANTIGRAVITY_JOBS_CAPABILITY],
+                &ultrafast,
+                Some("delegated Ultrafast"),
             ),
-            None
-        );
+            (&[ULTRAFAST_JOBS_CAPABILITY], &ultrafast, None),
+            (&[], &standard, None),
+        ] {
+            assert_eq!(
+                unsupported_by_peer(&hello(capabilities), operation),
+                missing
+            );
+        }
     }
 }
