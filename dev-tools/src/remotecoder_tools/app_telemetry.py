@@ -45,6 +45,7 @@ from .app_telemetry_summary import (
 )
 from .app_telemetry_releases import RELEASES_NOTE, release_rows
 from .app_telemetry_symbols import Capture, annotate_heaviest, profile, symbolicate
+from .app_telemetry_waits import WAITS_NOTE, slowdowns
 from .diagnostics import _parse_since
 
 SEGMENT_SLACK_MS = 3_600_000
@@ -115,6 +116,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         func=cmd_checkpoint_inventory)
     command("releases", "one row per build: CPU, drawer, memory and disk per measured state, with minutes",
             "14d").set_defaults(func=cmd_releases)
+    command("slowdowns", "releases on which a wait the user feels got slower than on the release before",
+            "14d").set_defaults(func=cmd_slowdowns)
     command("export-cost", "what the log export and the sampler cost on the device", "24h").set_defaults(
         func=cmd_export_cost)
 
@@ -455,6 +458,15 @@ async def cmd_activity(args: argparse.Namespace) -> int:
 async def cmd_releases(args: argparse.Namespace) -> int:
     runs, coverage = _telemetry(args)
     return _emit({"coverage": coverage, "note": RELEASES_NOTE, "builds": release_rows(runs)})
+
+
+async def cmd_slowdowns(args: argparse.Namespace) -> int:
+    listings = _listings(args)
+    entries, coverage = _select(args, "logs", listings)
+    spans = run_spans(_telemetry(args, listings)[0])
+    moments = [tuple(moment) for _, entry in entries for moment in entry.get("moments", [])]
+    return _emit({"coverage": coverage, "note": WAITS_NOTE,
+                  "slowdowns": [slowdown.as_json() for slowdown in slowdowns(spans, moments)]})
 
 
 async def cmd_export_cost(args: argparse.Namespace) -> int:
