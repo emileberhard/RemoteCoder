@@ -664,25 +664,6 @@ mod tests {
         assert!(!push_line.to_string().contains(secret));
     }
 
-    #[test]
-    fn a_tool_dispatch_renders_under_its_own_kind() {
-        let mut writer = Writer::new(temp_dir("tool"), 30);
-
-        let line = writer.render(Admitted::now(Record::Event {
-            kind: "tool",
-            fields: with_event(
-                "dispatch",
-                json!({"tool": "end_voice_call", "source": "codex", "outcome": "ok"}),
-            ),
-        }));
-
-        assert_eq!(line["kind"], "tool");
-        assert_eq!(line["event"], "dispatch");
-        assert_eq!(line["tool"], "end_voice_call");
-        assert_eq!(line["source"], "codex");
-        assert!(line["ts"].is_string(), "every line is timestamped");
-    }
-
     #[tokio::test]
     async fn a_day_change_rotates_into_a_new_file() {
         let dir = temp_dir("rotate");

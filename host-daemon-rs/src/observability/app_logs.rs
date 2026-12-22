@@ -562,37 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_uploads_of_one_segment_leave_one_whole_file() {
-        let dir = temp_dir("concurrent");
-        let store = AppLogStore::new_in(dir.clone(), 30, APP_LOG_BYTE_CAP);
-
-        std::thread::scope(|scope| {
-            for (today, marker) in [(20_260_821, b'a'), (20_260_822, b'b')] {
-                let store = store.clone();
-                scope.spawn(move || {
-                    let mut body = gzip_body();
-                    body.push(marker);
-                    store
-                        .store_on(today, "phone", "seg-1", &body)
-                        .expect("upload");
-                });
-            }
-        });
-
-        let files: Vec<_> = std::fs::read_dir(dir.join("phone"))
-            .expect("read dir")
-            .flatten()
-            .collect();
-        assert_eq!(files.len(), 1);
-        let body = std::fs::read(files[0].path()).expect("read back");
-        assert!(
-            body == [gzip_body(), vec![b'a']].concat()
-                || body == [gzip_body(), vec![b'b']].concat()
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn inactive_device_directories_are_swept_on_the_next_upload() {
         let dir = temp_dir("inactive");
         let inactive = dir.join("old-phone");

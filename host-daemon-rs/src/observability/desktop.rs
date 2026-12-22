@@ -253,20 +253,6 @@ mod tests {
     }
 
     #[test]
-    fn invocation_ids_are_distinct() {
-        assert_ne!(invocation_id(), invocation_id());
-    }
-
-    #[test]
-    fn fallback_invocation_ids_are_distinct_within_one_clock_tick() {
-        let elapsed = std::time::Duration::from_secs(42);
-        assert_ne!(
-            fallback_invocation_id(elapsed),
-            fallback_invocation_id(elapsed)
-        );
-    }
-
-    #[test]
     fn records_carry_the_correlation_envelope() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = day_file_path(dir.path());

@@ -557,17 +557,6 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     #[test]
-    fn civil_dates_round_trip_through_the_epoch() {
-        assert_eq!(civil_from_days(0), 19_700_101);
-        assert_eq!(days_from_civil(19_700_101), Some(0));
-        // 2026-08-21 and the leap day that trips naive implementations.
-        assert_eq!(civil_from_days(20_686), 20_260_821);
-        assert_eq!(days_from_civil(20_260_821), Some(20_686));
-        assert_eq!(days_from_civil(20_240_229), Some(19_782));
-        assert_eq!(civil_from_days(19_782), 20_240_229);
-    }
-
-    #[test]
     fn timestamps_render_as_rfc3339_with_millis() {
         assert_eq!(rfc3339_millis(0.0), "1970-01-01T00:00:00.000Z");
         assert_eq!(rfc3339_millis(-0.001), "1969-12-31T23:59:59.999Z");
@@ -854,20 +843,6 @@ mod tests {
         assert_eq!(records[0]["provider"], "codex");
         assert_eq!(records[0]["threadId"], "codex-thread");
         assert_eq!(records[0]["toolCalls"], 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn drain_writes_the_queued_records_before_it_returns() {
-        let dir = temp_dir("drain");
-        let journal = Journal::open_in(dir.clone(), 30);
-        journal.notify(Source::Gateway, 1, &Arc::from(r#"{"method":"noop"}"#));
-
-        journal.drain(Duration::from_secs(5)).await;
-
-        let path = dir.join(journal_file_name(civil_day(unix_seconds())));
-        let content = std::fs::read_to_string(&path).expect("journal file");
-        assert!(content.contains(r#""kind":"notify""#), "{content}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

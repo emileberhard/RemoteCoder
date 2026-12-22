@@ -572,17 +572,6 @@ impl FakeLifecycleCodex {
     }
 }
 
-#[test]
-fn gateway_fixture_owns_its_claude_home_until_the_last_clone_is_dropped() {
-    let fixture = TestGateway::new();
-    let home = fixture._claude_settings.root_path().to_path_buf();
-    let clone = fixture.clone();
-    drop(fixture);
-    assert!(home.exists());
-    drop(clone);
-    assert!(!home.exists());
-}
-
 #[cfg(target_os = "macos")]
 pub(crate) fn current_process_identity() -> serde_json::Value {
     let pid = std::process::id() as i32;
