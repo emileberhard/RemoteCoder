@@ -27,7 +27,7 @@ def main():
     provenance = os.environ.get("RC_BUILD_PROVENANCE")
     if not provenance:
         print(
-            "Use just ios-simulator-test or just ios-ui-test to provide the owned result directory",
+            "Use just mac-test or just ios-simulator-test to provide the owned result directory",
             file=sys.stderr,
         )
         return 2

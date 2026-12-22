@@ -118,22 +118,3 @@ when a newer push arrives. The explicit `gateway-release` build kind builds its 
 and checks runtime approval without repeating the gate's fmt, clippy or tests.
 Retained gateway copies are signature/identity checked before reuse; new copies
 are verified under a .partial sibling and renamed before deployment.
-
-## Deferred product observation
-
-On iPhone Duo / iOS 27.1,
-`RemoteCoderTests/TranscriptScrollRenderingTests/aShortReplyUnderATallComposerShowsNoJumpControl()`
-renders a jump-to-latest control beneath a short reply when the fixture's composer
-is 400 points tall. The view is 466 × 678 points and its adjusted transcript
-viewport is 175.67 points tall. The control is visible in the
-[captured screenshot](images/duo-27.1-short-reply-jump-control.png) from
-[the hosted test failure](https://github.com/emileberhard/RemoteCoder/actions/runs/40565329077).
-This is separate product work.
-
-The precreated hosted iPhone 18 Pro / iOS 27.0 also timed out on
-`RemoteCoderTests/ChatHistoryReadTests/aPageReadThatOutlivesInvalidationLeavesTheReplacementSessionEmpty()`
-in [both attempts of the baseline run](https://github.com/emileberhard/RemoteCoder/actions/runs/40569114222).
-Each attempt passed 69 of 70 tests; the first history fixture reported localhost
-WebSocket timeouts. The cause is not established. The same seven history tests
-and two jump-control tests passed on the existing iPhone 17 Pro / iOS 27.0
-worker.

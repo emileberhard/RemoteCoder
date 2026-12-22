@@ -366,12 +366,11 @@ creates another call lifecycle. System call controls stay system-owned.
 
 ## Verification
 
-When changing the behavior these iOS suites cover, run them explicitly in one
-GUI test host simulator operation:
+When changing the behavior these suites cover, run them explicitly:
 
 ```sh
-just ios-simulator-test RemoteCoderTests/HapticServiceTests \
-  RemoteCoderTests/ReasoningPickerTests RemoteCoderTests/ReasoningControlLifecycleTests
+just mac-test RemoteCoderMacTests/ReasoningPickerTests
+just ios-simulator-test RemoteCoderTests/HapticServiceTests RemoteCoderTests/ReasoningControlLifecycleTests
 ```
 
 Core `HapticServiceTests` cover recipes, synchronous

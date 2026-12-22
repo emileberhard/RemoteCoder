@@ -16,15 +16,12 @@ holds the detailed history, recovery, voice and persistence contracts.
   and `just verify` also run `scripts/lint-glass`,
   `scripts/lint-haptics` and `scripts/lint-platform-imports`, which enforce the
   shared glass and haptic entry points and the platform-import boundary below.
-- UI tests launch through `launchRemoteCoder` in `UITestSupport`. It and the hosted
-  test scheme skip the startup notification permission request in Debug.
-- `just ios-ui-test` explicitly drives the multi-host drawer. It opens the drawer from
-  `open-conversations`, proves rows from more than one gateway are listed
-  (`conversation-row-<host uuid>|<thread id>`), and selects one row per host,
-  asserting that `active-host` follows the row's owner. It needs a simulator
-  that already has several gateways with cached conversations, so it has its
-  own scheme and stays out of the default Mac-native suite. `just ios-simulator-test` runs the
-  remaining app-hosted integration tests only when the root policy calls for them.
+- `just mac-test` hosts `RemoteCoderMacTests` in the Mac app. `-hosting-tests` keeps
+  it from opening windows, taking focus or starting `RemoteCoderAppModel`, and
+  `CFFIXED_USER_HOME` gives it its own preferences and Application Support.
+  `just ios-simulator-test` runs `RemoteCoderTests`, which need UIKit or iOS services,
+  only when the root policy calls for them. Its scheme skips the startup notification
+  permission request in Debug. Both targets compile `RemoteCoderTestSupport/`.
 - App layout: `App/` (scenes, `RemoteCoderAppModel`, `ExternalEventRouter`,
   intents), `Workspace/` (workspace, `ChatWindowModel`, per-target registry and
   flows), `Chat/` (`ChatTargetModel`, `ChatScreenModel` and their owners), `UI/`
@@ -107,8 +104,9 @@ holds the detailed history, recovery, voice and persistence contracts.
 - `Core/Sources/RemoteCoderCore/` owns platform-independent production sources.
   Both the app target and the Swift package compile those exact files; do not
   copy them back into the app or introduce a test-only implementation. Add pure
-  logic tests under `Core/Tests/RemoteCoderCoreTests/`. Keep actual UIKit/SwiftUI
-  hosting and iOS SDK integration tests under `RemoteCoderTests/`.
+  logic tests under `Core/Tests/RemoteCoderCoreTests/`. App-model, SwiftUI, WebKit and
+  AppKit tests belong in `RemoteCoderMacTests/`, UIKit and iOS SDK integration tests in
+  `RemoteCoderTests/`.
 
 ## Public configuration
 

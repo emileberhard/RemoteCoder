@@ -30,8 +30,9 @@ EXEMPT_ROOTS = frozenset(
         "RemoteCoderNotificationService",
         "RemoteCoderLocationPushService",
         "RemoteCoderShareExtension",
+        "RemoteCoderMacTests",
+        "RemoteCoderTestSupport",
         "RemoteCoderTests",
-        "RemoteCoderUITests",
         "Shared",
     )
 )

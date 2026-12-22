@@ -17,8 +17,9 @@ SOURCE_ROOTS = (
     "RemoteCoderLocationPushService",
     "RemoteCoderNotificationService",
     "RemoteCoderShareExtension",
+    "RemoteCoderMacTests",
+    "RemoteCoderTestSupport",
     "RemoteCoderTests",
-    "RemoteCoderUITests",
     "Shared",
 )
 

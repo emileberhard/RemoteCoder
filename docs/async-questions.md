@@ -121,13 +121,8 @@ recovery, epoch replacement, and observer cleanup. Swift tests own replica mergi
 receipt recovery, editor lifetime, original indices, stale reads, and presentation.
 
 `rc-gateway e2e-questions-live --cwd <test-directory> --receipt <json>` exercises
-actual Codex item handling and both host RPCs. For deterministic UI verification,
-run the pinned app-server and candidate gateway under a temporary HOME/CODEX_HOME
-on the GUI test host, with `question_model_fixture.py` as a loopback Responses provider.
-No account credentials or production conversations are needed. The app's ignored
-local configuration points only at that lab. `QuestionLifecycleUITests` proves
-Close versus Dismiss, answer admission, and persistence through app relaunch.
-The fixture run is distinct from a subscription-provider probe and deployment.
+actual Codex item handling and both host RPCs. It is distinct from a
+subscription-provider probe and deployment.
 
 Quiescent unloaded watches may serve a verified snapshot for at most ten seconds;
 source invalidation and connection-generation changes bypass that freshness bound.

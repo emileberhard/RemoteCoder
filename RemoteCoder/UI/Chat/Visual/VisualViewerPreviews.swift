@@ -3,16 +3,7 @@ import CryptoKit
 import SwiftUI
 
 struct PreviewVisualRows: View {
-    enum Mode: String {
-        case rows = "visualRows"
-        case viewer = "visualViewer"
-
-        static var launchState: Self? {
-            let arguments = ProcessInfo.processInfo.arguments
-            guard let flag = arguments.firstIndex(of: "-visual-object-preview"), arguments.indices.contains(flag + 1) else { return nil }
-            return Self(rawValue: arguments[flag + 1])
-        }
-    }
+    enum Mode { case rows, viewer }
 
     let mode: Mode
     @Environment(\.chatScreenPreview) private var context

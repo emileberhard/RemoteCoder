@@ -58,9 +58,9 @@ microphone/call suppression remain centrally owned.
 ## Focused verification
 
 When selection, layout, or feedback behavior changes, explicitly run
-`just ios-simulator-test RemoteCoderTests/DirectoryQuickSwitchTests`. This
-compiles the app and runs the isolated selection/layout/feedback tests on the
-GUI test host, using recording haptic players and no gateway requests. The requested
+`just mac-test RemoteCoderMacTests/DirectoryQuickSwitchTests`. This
+runs the isolated selection/layout/feedback tests in the Mac app, using recording
+haptic players and no gateway requests. The requested
 verification deliberately excludes UI automation, simulator visual checks,
 integration runs, and physical haptic acceptance. Use `just install-dev` from
 main for the final device build, installation and launch.

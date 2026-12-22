@@ -49,8 +49,8 @@ jobs:
               BEGIN { split(excluded, names, " "); for (i in names) skip[names[i]] = 1 }
               { split($2, path, "/") }
               path[1] in skip { next }
-              platform == "mac" && (path[1] == "RemoteCoderTests" || path[1] == "RemoteCoderUITests") { next }
-              $2 ~ /^Core\/Tests\// && (platform == "mac" || $2 !~ /^Core\/Tests\/RemoteCoderCoreTests\/SharedSupport\//) { next }
+              path[1] == (platform == "mac" ? "RemoteCoderTests" : "RemoteCoderMacTests") { next }
+              $2 ~ /^Core\/Tests\// && $2 !~ /^Core\/Tests\/RemoteCoderCoreTests\/SharedSupport\// { next }
               { print }
             ' | sha256sum | cut -c1-40
           }
@@ -249,7 +249,7 @@ jobs:
       - run: scripts/select-xcode
       - *setup-just
       - *provenance
-      - run: just mac-build-local
+      - run: just mac-test-local
       - *write-pass
       - *publish-pass
 

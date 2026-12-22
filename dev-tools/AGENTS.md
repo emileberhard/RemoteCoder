@@ -372,10 +372,7 @@ receipt shape, and note what each leaves behind:
   holds exact thread and item ids and the final snapshot, never credentials.
   `question_model_fixture.py` is a deterministic loopback Responses provider for an
   isolated Codex app-server and gateway on the GUI test host: it accepts `RCQ_ASK_*`
-  markers, has no account credentials and is not production inference. The
-  `QuestionLifecycleUITests` opt-in scenario needs `RCQ_ASK_UI_ANSWER` and
-  `RCQ_ASK_UI_DISMISS` seed conversations plus the isolated local app
-  configuration. Keep all lab state under a temporary `HOME`/`CODEX_HOME`, disable
+  markers, has no account credentials and is not production inference. Keep all lab state under a temporary `HOME`/`CODEX_HOME`, disable
   pushes and Claude, and stop only the recorded lab processes afterwards.
 - `e2e-queue-live` creates one hidden Codex probe conversation and runs four short
   turns in it: a busy shell sleep with two queued messages behind it, then a

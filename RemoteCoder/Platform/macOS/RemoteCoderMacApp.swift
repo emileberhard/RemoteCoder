@@ -3,6 +3,19 @@ import AppKit
 import SwiftUI
 
 @main
+enum RemoteCoderMacMain {
+    @MainActor static func main() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-hosting-tests") {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            NSApplication.shared.run()
+            return
+        }
+        #endif
+        RemoteCoderMacApp.main()
+    }
+}
+
 struct RemoteCoderMacApp: App {
     @NSApplicationDelegateAdaptor(RemoteCoderMacAppDelegate.self) private var delegate
     private var app: RemoteCoderAppModel { delegate.app }

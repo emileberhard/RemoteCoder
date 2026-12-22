@@ -767,7 +767,7 @@ class RemoteBuildTests(unittest.TestCase):
             "RemoteCoderTests/AccountIsolationTests",
             "RemoteCoderTests/ConversationHandoffTests",
         ]
-        ui = ["RemoteCoderUITests/ReasoningPickerUITests"]
+        mac = ["RemoteCoderMacTests/RouterAccountDirectoryTests"]
         install = ["--optimized", "--device", "synthetic-iphone"]
         for kind, arguments, command in (
             (
@@ -775,7 +775,7 @@ class RemoteBuildTests(unittest.TestCase):
                 selectors,
                 ["just", "ios-simulator-test-local", *selectors],
             ),
-            ("ios-ui-test", ui, ["just", "ios-ui-test-local", *ui]),
+            ("mac-test", mac, ["just", "mac-test-local", *mac]),
             ("ios-install", install, ["./scripts/install-device", *install]),
             ("ios-install", [], ["./scripts/install-device"]),
             ("mac-install", [], ["./scripts/install-mac"]),
@@ -787,10 +787,6 @@ class RemoteBuildTests(unittest.TestCase):
         ):
             with self.subTest(kind=kind, arguments=arguments):
                 self.assertEqual(module.build_command(kind, arguments), command)
-        self.assertEqual(
-            module.SIMULATOR_KINDS,
-            {"ios-simulator-test", "ios-ui-test"},
-        )
 
     def test_fingerprint_checks_file_contents_and_symlink_target(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -146,12 +146,13 @@ with Path('arguments.jsonl').open('a') as stream:
 scheme = args[args.index('-scheme') + 1]
 derived = Path(args[args.index('-derivedDataPath') + 1])
 product = derived / 'Build/Products/Debug-iphonesimulator/RemoteCoder.app/PlugIns/RemoteCoderTests.xctest/RemoteCoderTests'
-if os.environ['FIXTURE_MODE'] != 'stale' or scheme == 'RemoteCoder':
-    product.parent.mkdir(parents=True, exist_ok=True)
-    product.write_text(scheme)
+product.parent.mkdir(parents=True, exist_ok=True)
+product.write_text(scheme)
+if os.environ['FIXTURE_MODE'] == 'stale':
+    os.utime(product, (0, 0))
 log = Path(os.environ['XCODE_LOG_FIXTURE']).read_text().replace('/recorded/', str(Path.cwd()) + '/')
 print(log, end='')
-sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' and scheme == 'RemoteCoderUITests' else 0)
+sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' else 0)
 """
                 )
                 for path in bin_dir.iterdir():
@@ -186,7 +187,7 @@ sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' and scheme == 'Rem
                     for line in (root / "arguments.jsonl").read_text().splitlines()
                 ]
                 ios = recipe == "ios-build-local"
-                self.assertEqual(len(commands), 2 if ios else 1)
+                self.assertEqual(len(commands), 1)
                 for command in commands:
                     self.assertNotIn("-quiet", command)
                     if ios:
@@ -219,11 +220,11 @@ sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' and scheme == 'Rem
                 ]
                 self.assertEqual(
                     [stage["exitCode"] for stage in stages],
-                    [0, expected] if ios else [0],
+                    [expected],
                 )
                 self.assertEqual(
                     [stage["stage"] for stage in stages],
-                    ["iosCompile"] * 2 if ios else ["macCompile"],
+                    ["iosCompile" if ios else "macCompile"],
                 )
                 self.assertEqual(
                     len(stages[0]["xcodeExitZeroDiagnostics"]),
@@ -231,16 +232,6 @@ sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' and scheme == 'Rem
                 )
                 if mode == "stale":
                     self.assertIn("missing or stale", result.stderr)
-                    self.assertLess(
-                        next(
-                            Path(path)
-                            for path in stages[0]["verifiedProducts"]
-                            if path.endswith(".xctest/RemoteCoderTests")
-                        )
-                        .stat()
-                        .st_mtime,
-                        stages[1]["startedAt"],
-                    )
 
     def test_multiple_simulator_selectors_reach_one_verified_test_invocation(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -413,73 +404,65 @@ else:
                 "RC_DERIVED_DATA": str(root / "derived"),
                 "RC_COMPILATION_OWNER": "1",
             }
-            for recipe in ("ios-simulator-test-local", "ios-ui-test-local"):
-                with self.subTest(recipe=recipe):
-                    (root / "arguments.jsonl").unlink(missing_ok=True)
-                    subprocess.run(
-                        ["just", recipe, *selectors],
-                        cwd=root,
-                        env=environment,
-                        capture_output=True,
-                        check=True,
+            subprocess.run(
+                ["just", "ios-simulator-test-local", *selectors],
+                cwd=root,
+                env=environment,
+                capture_output=True,
+                check=True,
+            )
+            commands = [
+                json.loads(line)
+                for line in (root / "arguments.jsonl").read_text().splitlines()
+            ]
+            arguments = commands[-1]
+            self.assertEqual(len(commands), 3)
+            settings, build = commands[:2]
+            self.assertIn("build-for-testing", build)
+            self.assertIn("-showBuildSettings", settings)
+            self.assertIn("-alltargets", settings)
+            self.assertEqual(settings[settings.index("-project") + 1], "RemoteCoder.xcodeproj")
+            self.assertIn("test-without-building", commands[2])
+            self.assertNotIn("-showBuildSettings", commands[2])
+            self.assertEqual(arguments[arguments.index("-xctestrun") + 1],
+                str(root / "derived/Build/Products/RemoteCoder_iphonesimulator27.2-arm64.xctestrun"))
+            self.assertEqual(arguments[arguments.index("-derivedDataPath") + 1], str(root / "derived"))
+            self.assertNotIn("-project", arguments)
+            self.assertEqual(arguments[arguments.index("-destination") + 1], build[build.index("-destination") + 1])
+            for command in (settings, build):
+                self.assertEqual(
+                    command[command.index("-configuration") + 1], "Debug"
+                )
+                if "-showBuildSettings" not in command:
+                    self.assertTrue(
+                        command[command.index("-destination") + 1].startswith(
+                            "platform=iOS Simulator,"
+                        )
                     )
-                    commands = [
-                        json.loads(line)
-                        for line in (root / "arguments.jsonl").read_text().splitlines()
-                    ]
-                    arguments = commands[-1]
-                    if recipe == "ios-simulator-test-local":
-                        self.assertEqual(len(commands), 3)
-                        settings, build = commands[:2]
-                        self.assertIn("build-for-testing", build)
-                        self.assertIn("-showBuildSettings", settings)
-                        self.assertIn("-alltargets", settings)
-                        self.assertEqual(settings[settings.index("-project") + 1], "RemoteCoder.xcodeproj")
-                        self.assertIn("test-without-building", commands[2])
-                        self.assertNotIn("-showBuildSettings", commands[2])
-                        self.assertEqual(arguments[arguments.index("-xctestrun") + 1],
-                            str(root / "derived/Build/Products/RemoteCoder_iphonesimulator27.2-arm64.xctestrun"))
-                        self.assertEqual(arguments[arguments.index("-derivedDataPath") + 1], str(root / "derived"))
-                        self.assertNotIn("-project", arguments)
-                        self.assertEqual(arguments[arguments.index("-destination") + 1], build[build.index("-destination") + 1])
-                        for command in (settings, build):
-                            self.assertEqual(
-                                command[command.index("-configuration") + 1], "Debug"
-                            )
-                            if "-showBuildSettings" not in command:
-                                self.assertTrue(
-                                    command[command.index("-destination") + 1].startswith(
-                                        "platform=iOS Simulator,"
-                                    )
-                                )
-                            self.assertIn("CODE_SIGNING_ALLOWED=YES", command)
-                            self.assertIn("CODE_SIGN_IDENTITY=-", command)
-                    else:
-                        self.assertEqual(len(commands), 1)
-                        self.assertIn("test", arguments)
-                        self.assertEqual(arguments[arguments.index("-project") + 1], "RemoteCoder.xcodeproj")
-                    self.assertEqual(
-                        [a for a in arguments if a.startswith("-only-testing:")],
-                        ["-only-testing:" + s for s in selectors],
-                    )
-                    self.assertEqual(
-                        arguments[arguments.index("-collect-test-diagnostics") + 1],
-                        "never",
-                    )
-                    negative = subprocess.run(
-                        [
-                            "just",
-                            recipe,
-                            "RemoteCoderTests/ChatHistoryReadTests/notATest",
-                        ],
-                        cwd=root,
-                        env=environment | {"TEST_TOTAL_TESTS": "0"},
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertNotEqual(negative.returncode, 0)
-                    self.assertIn("No test execution was verified", negative.stdout)
+                self.assertIn("CODE_SIGNING_ALLOWED=YES", command)
+                self.assertIn("CODE_SIGN_IDENTITY=-", command)
+            self.assertEqual(
+                [a for a in arguments if a.startswith("-only-testing:")],
+                ["-only-testing:" + s for s in selectors],
+            )
+            self.assertEqual(
+                arguments[arguments.index("-collect-test-diagnostics") + 1],
+                "never",
+            )
+            negative = subprocess.run(
+                [
+                    "just",
+                    "ios-simulator-test-local",
+                    "RemoteCoderTests/ChatHistoryReadTests/notATest",
+                ],
+                cwd=root,
+                env=environment | {"TEST_TOTAL_TESTS": "0"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(negative.returncode, 0)
+            self.assertIn("No test execution was verified", negative.stdout)
             for failure in (
                 "aps",
                 "missingExtension:RemoteCoderLiveActivities",
@@ -578,6 +561,6 @@ else:
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(
-                "App-hosted selectors require just ios-simulator-test", result.stderr
+                "App-hosted selectors require just mac-test or just ios-simulator-test", result.stderr
             )
             self.assertFalse((root / "python3-called").exists())

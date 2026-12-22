@@ -121,30 +121,6 @@ are disabled, including in the expanded viewer.
 multiple diagrams, and unchanged non-Mermaid code. The Core `MermaidQueueTests`
 cover serial/coalesced work, cancellation, admission limits, cache
 identity/eviction/limits and retry without an app host or WebKit.
-`MermaidWebKitTests` runs the **bundled runtime and real headless WebKit** against
-14 diagram families, light/dark and accessibility metadata, malformed syntax,
-source injection and attempts to enable navigation.
-
-`MermaidDiagramUITests` opens a DEBUG-only, opt-in, offline fixture through
-`-mermaid-preview-fixture`. It uses the production Markdown parser, ChatBubble and views,
-not a screenshot-only replacement. Tests cover inline source/copy, vector zoom,
-Fit, dark appearance, accessibility text size, streaming completion, invalid
-source recovery and wide diagrams in landscape. Screenshots are retained in
-`.xcresult` attachments. No prompt, command, or call is submitted.
-
-For changes affecting Mermaid rendering or its UI, use the relevant explicit
-GUI test host simulator suites. These are outside standard verification:
-
-```sh
-just ios-simulator-test RemoteCoderTests/MermaidMarkdownTests \
-  RemoteCoderTests/MermaidWebKitTests
-just core-test MermaidQueueTests
-just ios-ui-test RemoteCoderUITests/MermaidDiagramUITests
-just install-dev
-```
-
-Wait for document loading and landscape geometry before UI interaction.
-Whole-screen captures avoid XCTest's rotated application-crop artifact.
-Run logs and receipts stay outside source control. Physical VoiceOver and
-tactile acceptance remain separate from simulator evidence, and device
-installation requires its own source-scoped receipt.
+`MermaidWebKitTests` runs the **bundled runtime and real WebKit** in the Mac test
+host (`just mac-test RemoteCoderMacTests/MermaidWebKitTests`), including malformed
+syntax, source injection and attempts to enable navigation.
