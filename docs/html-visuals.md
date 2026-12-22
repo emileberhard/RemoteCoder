@@ -50,7 +50,9 @@ legacy HTML the gateway synthesizes a version-zero record with just index.html,
 whose digest is the original marker. /visuals/{digest}/files/{path} accepts
 only listed files and supports single byte ranges, including suffix requests.
 Full files are verified before caching. Native WebKit and the preview use a
-per-version rcapp origin. The web sandbox receives a one-hour read grant tied
+per-version rcapp origin. Its scheme handler gives WebKit each file in one part,
+because WebKit can keep an image cut off at its first part when the rest arrives
+during that part's decode. Only audio and video arrive in 512 KiB parts. The web sandbox receives a one-hour read grant tied
 to a live session. It can reuse warm bridge bytes even if the browser requests
 the same images again. Export a single page as HTML and a folder as ZIP.
 

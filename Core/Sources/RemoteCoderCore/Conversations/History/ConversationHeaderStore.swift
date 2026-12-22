@@ -42,7 +42,7 @@ actor ConversationHeaderStore {
         baseDirectory = directory ?? Self.defaultBaseDirectory(storage: storage)
     }
 
-    isolated deinit { cooldown?.task.cancel() }
+    deinit { cooldown?.task.cancel() }
 
     func load() -> Snapshot {
         if let cached = cache {

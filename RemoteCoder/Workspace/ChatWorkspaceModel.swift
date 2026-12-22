@@ -1506,11 +1506,13 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         return isShowing ? .unchanged : .changed
     }
 
-    func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel) -> ConversationSwitchOutcome {
+    func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel,
+                                 opened: @escaping @MainActor (ChatScreenModel) -> Void = { _ in }) -> ConversationSwitchOutcome {
         if refusesSwitchWhileDictating(in: window) { return .refusedWhileDictating }
         commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { [weak window] workspace in
-            guard let window, !workspace.refusesSwitchWhileDictating(in: window) else { return }
-            workspace.startNewConversation(onHostID: hostID, in: window)
+            guard let window, !workspace.refusesSwitchWhileDictating(in: window),
+                  let destination = workspace.startNewConversation(onHostID: hostID, in: window) else { return }
+            opened(destination)
         }
         return .changed
     }

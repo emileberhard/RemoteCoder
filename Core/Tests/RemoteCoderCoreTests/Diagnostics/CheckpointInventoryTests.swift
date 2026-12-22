@@ -18,6 +18,7 @@ struct CheckpointInventoryTests: ConversationHistoryFixtures {
             _ = try await observer.load(state.conversationID)
             _ = try await observer.conversationIDs()
         }
+        await observer.retire()
         let before = try #require(await observer.inventory(threadIDs: [:]))
         let entry = try #require(before.entries.first)
         #expect(before.hostID == host)

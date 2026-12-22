@@ -642,6 +642,26 @@ struct HTMLVisualWebKitTests {
         try await wait { try await page.callJavaScript("return document.body.dataset.value", contentWorld: .page) as? String == "42" }
     }
 
+    @Test(arguments: [("image/jpeg", [1_300_000]), ("video/mp4", [512 << 10, 512 << 10, 1_300_000 - (1 << 20)])])
+    func deliversWholeFilesExceptMedia(mime: String, parts: [Int]) async throws {
+        let source = "<body></body>"
+        let bodies = ["index.html": Data(source.utf8), "asset": Data(repeating: 7, count: 1_300_000)]
+        let records = bodies.mapValues { ["sha256": VisualManifest.digest($0), "bytes": $0.count, "mime": mime] as [String: Any] }
+        let raw = try JSONSerialization.data(withJSONObject: ["version": 1, "entry": "index.html", "files": records])
+        let id = try reference(String(decoding: raw, as: UTF8.self))
+        let document = try await VisualDocument(manifest: VisualManifest.decode(raw, for: id)) { path, _, range in
+            guard let body = bodies[path] else { throw URLError(.fileDoesNotExist) }
+            return range.map { body.subdata(in: $0) } ?? body
+        }
+        let origin = try HTMLVisualWebContent.baseURL(for: id)
+        var delivered: [Int] = []
+        for try await result in VisualResources(origin: origin, document: document)
+            .reply(for: URLRequest(url: origin.appending(path: "asset"))) {
+            if case .data(let data) = result { delivered.append(data.count) }
+        }
+        #expect(delivered == parts)
+    }
+
     private func reference(_ source: String) throws -> HTMLVisualReference {
         let digest = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
         let url = try #require(URL(string: "rc-visual:" + digest))

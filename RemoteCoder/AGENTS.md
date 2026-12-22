@@ -1581,7 +1581,7 @@ entrypoint linked above.
   message text with `TranscriptSearch` off the main actor, only when the query
   or transcript identity changes, and jumps with `revealTranscriptRow(_:)`.
 - `ConversationHistoryView` owns snapshot observation and the captured layout.
-  `ChatScreen` holds both bindings. Plain keys read the displayed snapshot
+  `DrawerHistory` holds both bindings. Plain keys read the displayed snapshot
   while open, including held order during interaction, and project live rows
   on demand while closed. The `ConversationHistoryList` seam
   presents it: the iOS arm uses inset dividers between rows and a filled

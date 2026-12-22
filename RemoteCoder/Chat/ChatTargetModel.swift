@@ -1074,7 +1074,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             await ownedTasks.drain()
             for task in running { await task.value }
             await drafts.drainSubmissions()
-            await conversations.flush()
+            await conversations.retire()
             await conversationList.flushMarks()
             await historyService.invalidateAll()
         }
@@ -2022,6 +2022,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func markCompletionSeen(threadID: String, completedAt: Int64) {
+        guard !PerfBuild.isHarness else { return }
         conversationList.markSeen(threadID: threadID, completedAt: completedAt)
     }
 
