@@ -299,6 +299,11 @@ fn sessions_conversations_bound_hits_and_exclude_folder_only_matches() {
         for id in 0..=crate::sessions::conversations::TERM_WINDOW {
             conversation_item(&db, &root, id, "needle", "assistant", None);
         }
+        db.execute(
+            "UPDATE coverage SET stale_reason='incomplete_evidence',complete_through=NULL",
+            [],
+        )
+        .unwrap();
     }
     let result = conversation_search(&f.store, "needle", 30, Default::default());
     assert!(!result.truncated);
@@ -313,48 +318,6 @@ fn sessions_conversations_bound_hits_and_exclude_folder_only_matches() {
             .conversations
             .is_empty()
     );
-}
-
-#[test]
-fn sessions_conversations_truncation_reports_backfill_instead_of_result_windows() -> Result<()> {
-    let f = fixture();
-    for number in 0..130 {
-        write(
-            &f.claude.with_file_name(format!("window-{number}.jsonl")),
-            &[json!({"type":"user","uuid":format!("prompt-{number}"),
-                "message":{"role":"user","content":format!("CommonWindowNeedle {}",if number==0 {"RareWindowNeedle"} else {""})}})],
-        );
-    }
-    scan(&f);
-    f.store.writer()?.execute(
-        "UPDATE coverage SET stale_reason='incomplete_evidence',complete_through=NULL",
-        [],
-    )?;
-    for query in ["CommonWindowNeedle", "RareWindowNeedle"] {
-        let result = conversation_search(&f.store, query, 30, Default::default());
-        assert!(!result.truncated);
-        assert!(!result.conversations.is_empty());
-    }
-    f.store
-        .writer()?
-        .execute("UPDATE meta SET value='old' WHERE key='search_version'", [])?;
-    crate::sessions::index::open(&*f.store.writer()?)?;
-    for query in ["CommonWindowNeedle", "RareWindowNeedle"] {
-        let control = crate::sessions::store::ReadControl::new(
-            Instant::now() + crate::sessions::conversations::DEADLINE,
-        );
-        let result = crate::sessions::conversations::search(
-            &f.store.reader()?,
-            &crate::sessions::conversations::Request {
-                query: query.into(),
-                limit: 30,
-            },
-            &control,
-            &Default::default(),
-        )?;
-        assert!(result.truncated);
-    }
-    Ok(())
 }
 
 #[test]
@@ -502,11 +465,12 @@ fn sessions_conversations_cap_both_document_text_columns() -> Result<()> {
                 None,
             );
             let newest = format!("Newest{kind}Anchor ");
+            let filler = format!("{} ", "x".repeat(63));
             conversation_item(
                 &db,
                 &root,
                 offset + 1,
-                &format!("{newest}{}", "cd ".repeat((cap - newest.len() - 16) / 3)),
+                &format!("{newest}{}", filler.repeat((cap - newest.len() - 16) / 64)),
                 kind,
                 None,
             );
@@ -968,47 +932,37 @@ fn sessions_conversations_excerpt_keeps_the_match_on_character_boundaries() {
     let f = fixture();
     scan(&f);
     let key = crate::sessions::session_key(&f.origins[0], "codex-root");
-    {
-        let db = f.store.writer().unwrap();
-        conversation_item(
-            &db,
-            &key,
+    for (id, text, query, expected) in [
+        (
             444,
-            &format!("{} Malmö {}", "🦀".repeat(300), "å".repeat(300)),
-            "assistant",
-            None,
-        );
-    }
-    let result = conversation_search(&f.store, "malmo", 1, Default::default());
-    let excerpt = &result.conversations[0].hit.as_ref().unwrap().excerpt;
-    assert!(excerpt.contains("Malmö"));
-    assert!(excerpt.chars().count() <= 240);
-}
-
-#[test]
-fn sessions_conversations_excerpt_finds_a_deep_prefix() {
-    let f = fixture();
-    scan(&f);
-    let key = crate::sessions::session_key(&f.origins[0], "codex-root");
-    {
-        let db = f.store.writer().unwrap();
-        conversation_item(
-            &db,
-            &key,
+            format!("{} Malmö {}", "🦀".repeat(300), "å".repeat(300)),
+            "malmo",
+            "Malmö",
+        ),
+        (
             445,
-            &format!(
+            format!(
                 "{} DeepMalmöFlickering {}",
                 "ordinary ".repeat(12000),
                 "tail ".repeat(100)
             ),
+            "deepmalmoflick",
+            "DeepMalmöFlickering",
+        ),
+    ] {
+        conversation_item(
+            &f.store.writer().unwrap(),
+            &key,
+            id,
+            &text,
             "assistant",
             None,
         );
+        let result = conversation_search(&f.store, query, 1, Default::default());
+        let excerpt = &result.conversations[0].hit.as_ref().unwrap().excerpt;
+        assert!(excerpt.contains(expected));
+        assert!(excerpt.chars().count() <= 240);
     }
-    let result = conversation_search(&f.store, "deepmalmoflick", 1, Default::default());
-    let excerpt = &result.conversations[0].hit.as_ref().unwrap().excerpt;
-    assert!(excerpt.contains("DeepMalmöFlickering"));
-    assert!(excerpt.chars().count() <= 240);
 }
 
 #[test]

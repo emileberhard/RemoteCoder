@@ -241,6 +241,7 @@ pub(crate) fn resolve(db: &Reader, hits: Vec<Hit>, limit: usize) -> Result<Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::wait_until;
 
     fn provider(args: Vec<String>) -> Provider {
         Provider {
@@ -301,22 +302,16 @@ mod tests {
         ]));
         let running = slow.clone();
         let task = tokio::spawn(async move { running.search(&request).await });
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !pid.exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await?;
+        let started = pid.clone();
+        wait_until("the provider to start", move || started.exists()).await;
         let child: i32 = std::fs::read_to_string(pid)?.trim().parse()?;
         task.abort();
         assert!(matches!(task.await, Err(error) if error.is_cancelled()));
         assert_eq!(slow.permits.available_permits(), 2);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while nix::sys::signal::kill(Pid::from_raw(child), None).is_ok() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+        wait_until("the provider to exit", move || {
+            nix::sys::signal::kill(Pid::from_raw(child), None).is_err()
         })
-        .await?;
+        .await;
         Ok(())
     }
 }

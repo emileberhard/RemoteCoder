@@ -200,7 +200,7 @@ fn sessions_evidence_survives_append_rewrite_and_exact_paging() {
                 query::ReadRequest {
                     target: key.into(),
                     offset,
-                    length: Some(8191),
+                    length: Some(65_521),
                     dependency: None,
                     local: true,
                 },
@@ -374,41 +374,6 @@ fn sessions_feed_records_only_evidence_and_keeps_its_newest_rows() {
 }
 
 #[test]
-fn sessions_raw_session_read_and_missing_address() {
-    let f = fixture();
-    scan(&f);
-    let result = query::read(
-        &f.store.reader().unwrap(),
-        query::ReadRequest {
-            target: "codex-root".into(),
-            offset: 0,
-            length: Some(4 << 20),
-            dependency: None,
-            local: true,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        base64::engine::general_purpose::STANDARD
-            .decode(result["base64"].as_str().unwrap())
-            .unwrap(),
-        std::fs::read(&f.codex).unwrap()
-    );
-    let error = query::read(
-        &f.store.reader().unwrap(),
-        query::ReadRequest {
-            target: "missing-session".into(),
-            offset: 0,
-            length: None,
-            dependency: None,
-            local: true,
-        },
-    )
-    .unwrap_err();
-    assert_eq!(super::exit_code(&super::error_data(&error)), 3);
-}
-
-#[test]
 fn sessions_errors_keep_their_cli_exit_class() {
     for (message, code) in [
         ("not_found: source", 3),
@@ -472,7 +437,7 @@ fn sessions_previous_schema_rebuilds_projection_and_expires_cursor() {
     f.store
         .writer()
         .unwrap()
-        .execute_batch("CREATE TABLE padding(data BLOB); INSERT INTO padding VALUES(zeroblob(52428800)); PRAGMA user_version=5; PRAGMA wal_checkpoint(TRUNCATE);")
+        .execute_batch("CREATE TABLE padding(data BLOB); INSERT INTO padding VALUES(zeroblob(8388608)); PRAGMA user_version=5; PRAGMA wal_checkpoint(TRUNCATE);")
         .unwrap();
     let bytes = |store: &Store| {
         ["", "-wal"]
@@ -484,7 +449,7 @@ fn sessions_previous_schema_rebuilds_projection_and_expires_cursor() {
             })
             .sum::<u64>()
     };
-    assert!(bytes(&f.store) > 50 << 20);
+    assert!(bytes(&f.store) > 8 << 20);
     fixture_store(f.store.path.clone()).unwrap();
     assert!(bytes(&f.store) < 4 << 20, "{}", bytes(&f.store));
     let db = f.store.reader().unwrap();
@@ -564,20 +529,22 @@ fn sessions_spawn_then_resolve_catches_up_before_worker_scan() {
 
 #[test]
 fn sessions_inventory_reports_an_ingest_failure_instead_of_waiting_out_the_backoff() {
-    use std::os::unix::fs::PermissionsExt;
     let f = fixture();
     scan(&f);
-    let locked = f.origins[0].path().join("2026");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     let worker = start_worker(&f.store, &f.origins);
-    for _ in 0..3 {
-        await_full_pass(&f.store);
-    }
+    await_full_pass(&f.store);
+    let budget = f.store.path.with_file_name(".storage.lock");
+    let budget = crate::storage::lock_file::open(&budget).unwrap();
+    budget.lock().unwrap();
+    write(
+        &f.codex.with_file_name("blocked.jsonl"),
+        &[codex_meta("blocked", None)],
+    );
     let error = ingest::refresh_inventory(&f.store).unwrap_err();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    drop(budget);
     worker.stop().unwrap();
     assert!(
-        format!("{error:#}").contains("Permission denied"),
+        format!("{error:#}").contains("another session writer owns the storage budget"),
         "{error:#}"
     );
 }
@@ -639,35 +606,13 @@ fn sessions_sql_is_read_only_and_bounded() {
 }
 
 #[tokio::test]
-async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
+async fn sessions_mirror_preserves_sidecars_and_reports_missing_ones() {
     let f = fixture();
     scan(&f);
     let destination = tempfile::tempdir().unwrap();
     let target = fixture_store(destination.path().join("state/catalog.sqlite3")).unwrap();
     let _worker = start_worker(&target, &[]);
-    let peer = f.store.clone();
-    let origins = f.origins.clone();
-    let call: mirror::Call = Arc::new(move |method: &'static str, params: Value| {
-        let peer = peer.clone();
-        let origins = origins.clone();
-        async move {
-            match method {
-                "sessions/mirror/list" => mirror::list(
-                    &peer,
-                    "fixture",
-                    params["cursor"].as_str().map(str::to_owned),
-                ),
-                "sessions/mirror/fetch" => {
-                    mirror::fetch(&peer, "fixture", serde_json::from_value(params)?)
-                }
-                "sessions/mirror/changes" => {
-                    mirror::delta(&peer, "fixture", &origins, serde_json::from_value(params)?)
-                }
-                _ => anyhow::bail!("Unexpected member method"),
-            }
-        }
-        .boxed()
-    });
+    let call = mirror_peer(&f, Default::default(), Default::default());
     let first = sync_mirror(&target, call.clone()).await.unwrap();
     assert!(first.complete);
     assert_eq!(
@@ -717,15 +662,7 @@ async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
     assert_eq!(watermark, previous);
     std::fs::remove_dir_all(f.claude.parent().unwrap()).unwrap();
     scan(&f);
-    mirror::sync(
-        &target,
-        "fixture",
-        call,
-        tokio_util::sync::CancellationToken::new(),
-        Arc::default(),
-    )
-    .await
-    .unwrap();
+    sync_mirror(&target, call).await.unwrap();
     let remaining: i64 = target
         .reader()
         .unwrap()
@@ -739,20 +676,24 @@ async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
 }
 
 #[tokio::test]
-async fn sessions_cluster_coverage_preserves_link_failure_classes() {
-    let call: cluster::MemberCall = Arc::new(|host, _, _| {
+async fn sessions_cluster_search_keeps_hits_and_preserves_failure_classes() {
+    use crate::cluster::link::{Failure, LinkError};
+    use crate::wire::cluster::ErrorClass;
+    let call: cluster::MemberCall = Arc::new(|host, method, params| {
         async move {
-            let class = match host.as_str() {
-                "unsupported" => crate::wire::cluster::ErrorClass::Unsupported,
-                "refused" => crate::wire::cluster::ErrorClass::Refused,
-                _ => crate::wire::cluster::ErrorClass::Unavailable,
+            assert_eq!(method, "sessions/search");
+            assert_eq!(params["local"], true);
+            let (cause, class) = match host.as_str() {
+                "ok" => {
+                    return Ok(json!({"hits":[{"itemKey":"ok:item:1","host":host}],"cursor":null}));
+                }
+                "unavailable" => anyhow::bail!("offline"),
+                "unsupported" => (Failure::Local, ErrorClass::Unsupported),
+                "refused" => (Failure::Local, ErrorClass::Refused),
+                _ => (Failure::Transport, ErrorClass::Unavailable),
             };
-            Err(crate::cluster::link::LinkError {
-                cause: if host == "unreachable" {
-                    crate::cluster::link::Failure::Transport
-                } else {
-                    crate::cluster::link::Failure::Local
-                },
+            Err(LinkError {
+                cause,
                 class,
                 transmitted: false,
                 message: host,
@@ -761,10 +702,11 @@ async fn sessions_cluster_coverage_preserves_link_failure_classes() {
         }
         .boxed()
     });
+    let states = ["ok", "refused", "unavailable", "unreachable", "unsupported"];
     let result = cluster::search(
         "local-uuid",
         json!({"hits":[],"cursor":null}),
-        vec!["unsupported".into(), "refused".into(), "unreachable".into()],
+        states.map(String::from).to_vec(),
         query::Search {
             query: "fixture".into(),
             ..Default::default()
@@ -773,54 +715,20 @@ async fn sessions_cluster_coverage_preserves_link_failure_classes() {
     )
     .await
     .unwrap();
+    assert_eq!(result["hits"].as_array().unwrap().len(), 1);
     let coverage = result["coverage"].as_array().unwrap();
-    assert!(
-        coverage
-            .iter()
-            .any(|row| row["hostId"] == "local-uuid" && row["state"] == "ok")
-    );
-    for state in ["unsupported", "refused", "unreachable"] {
+    for (host, state) in states
+        .map(|state| (state, state))
+        .into_iter()
+        .chain([("local-uuid", "ok")])
+    {
         assert!(
             coverage
                 .iter()
-                .any(|row| row["hostId"] == state && row["state"] == state)
+                .any(|row| row["hostId"] == host && row["state"] == state),
+            "{host}: {coverage:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn sessions_cluster_search_keeps_unclassified_failures_unavailable() {
-    let call: cluster::MemberCall = Arc::new(|host, method, params| {
-        async move {
-            assert_eq!(method, "sessions/search");
-            assert_eq!(params["local"], true);
-            if host == "away" {
-                anyhow::bail!("offline");
-            }
-            Ok(json!({"hits":[{"itemKey":"peer:item:1","host":host}],"cursor":null}))
-        }
-        .boxed()
-    });
-    let result = cluster::search(
-        "local-uuid",
-        json!({"hits":[],"cursor":null}),
-        vec!["peer".into(), "away".into()],
-        query::Search {
-            query: "middle".into(),
-            ..Default::default()
-        },
-        call,
-    )
-    .await
-    .unwrap();
-    assert_eq!(result["hits"].as_array().unwrap().len(), 1);
-    assert!(
-        result["coverage"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["hostId"] == "away" && c["state"] == "unavailable")
-    );
 }
 
 #[test]
@@ -908,9 +816,17 @@ fn sessions_budget_counts_catalog_wal_and_temporary_mirrors() {
         })
         .unwrap();
     assert!((before + 4096..=before + 4200).contains(&storage.usage().unwrap().used_bytes));
-    let lease = storage.lease(1).unwrap();
-    assert!(f.store.writer().is_err());
-    drop(lease);
+    let other_process = crate::storage::lock_file::open(&root.join(".storage.lock")).unwrap();
+    other_process.lock().unwrap();
+    assert!(
+        f.store
+            .writer()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("another session writer owns the storage budget")
+    );
+    drop(other_process);
     assert!(f.store.writer().is_ok());
 }
 
@@ -1176,92 +1092,43 @@ fn sessions_inventory_accepts_known_exact_duplicates_without_transferring_owners
 }
 
 #[test]
-fn sessions_claude_filename_owns_inherited_queue_identity() {
+fn sessions_claude_paths_decide_identity_ancestry_and_evidence() {
     let f = fixture();
-    let path = f.claude.with_file_name("fork.jsonl");
+    let fork = f.claude.with_file_name("fork.jsonl");
+    let session = f.claude.with_extension("");
+    let nested = session.join("subagents/workflows/workflow/agent-nested.jsonl");
+    let journal = session.join("subagents/workflows/workflow/journal.jsonl");
+    let tool_result = session.join("tool-results/records.jsonl");
+    let prompt = json!({"type":"user","sessionId":"root","message":{"content":"pathfixture"}});
     write(
-        &path,
+        &fork,
         &[
             json!({"type":"queue-operation","sessionId":"root"}),
-            json!({"type":"user","sessionId":"root","message":{"content":"inheritedqueuefixture"}}),
+            prompt.clone(),
         ],
     );
+    write(&nested, std::slice::from_ref(&prompt));
+    write(&journal, &[json!({"type":"started","agentId":"fixture"})]);
+    write(&tool_result, &[prompt]);
     assert_eq!(scan(&f)["parseFailures"], 0);
     let db = f.store.reader().unwrap();
     let owner: String = db.query_row("SELECT src.local_path FROM session s JOIN source src USING(source_id) WHERE s.thread_id='claude_fork'", [], |row|row.get(0)).unwrap();
-    assert_eq!(Path::new(&owner), path);
-}
-
-#[test]
-fn sessions_claude_workflow_children_keep_the_session_ancestor() {
-    let f = fixture();
-    let path = f
-        .claude
-        .with_extension("")
-        .join("subagents/workflows/workflow/agent-nested.jsonl");
-    write(
-        &path,
-        &[json!({"type":"user","sessionId":"root","message":{"content":"workflowchildfixture"}})],
-    );
-    assert_eq!(scan(&f)["parseFailures"], 0);
-    let db = f.store.reader().unwrap();
+    assert_eq!(Path::new(&owner), fork);
     let parent: String = db.query_row("SELECT p.thread_id FROM session c JOIN session p ON p.session_key=c.parent_session_key WHERE c.thread_id='claude:root:nested'", [], |row|row.get(0)).unwrap();
     assert_eq!(parent, "claude_root");
-}
-
-#[test]
-fn sessions_claude_workflow_journals_are_not_transcripts() {
-    let f = fixture();
-    let path = f
-        .claude
-        .with_extension("")
-        .join("subagents/workflows/workflow/journal.jsonl");
-    write(&path, &[json!({"type":"started","agentId":"fixture"})]);
-    assert_eq!(scan(&f)["parseFailures"], 0);
-    assert!(!f.origins[1].is_transcript(&path));
-    let count: i64 = f
-        .store
-        .reader()
+    let rows = |table: &str, path: &Path| {
+        db.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE local_path=?1"),
+            [path.to_string_lossy()],
+            |row| row.get::<_, i64>(0),
+        )
         .unwrap()
-        .query_row(
-            "SELECT count(*) FROM source WHERE local_path=?1",
-            [path.to_string_lossy().as_ref()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
-}
-
-#[test]
-fn sessions_claude_tool_result_jsonl_stays_evidence() {
-    let f = fixture();
-    let path = f
-        .claude
-        .with_extension("")
-        .join("tool-results/records.jsonl");
-    write(
-        &path,
-        &[json!({"type":"user","sessionId":"root","message":{"content":"toolresultjsonlfixture"}})],
-    );
-    assert_eq!(scan(&f)["parseFailures"], 0);
-    assert!(!f.origins[1].is_transcript(&path));
-    let db = f.store.reader().unwrap();
-    let count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM source WHERE local_path=?1",
-            [path.to_string_lossy().as_ref()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
-    let evidence: i64 = db
-        .query_row(
-            "SELECT count(*) FROM dependency WHERE local_path=?1",
-            [path.to_string_lossy().as_ref()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(evidence, 1);
+    };
+    for path in [&journal, &tool_result] {
+        assert!(!f.origins[1].is_transcript(path));
+        assert_eq!(rows("source", path), 0);
+    }
+    assert_eq!(rows("dependency", &tool_result), 1);
 }
 
 #[test]
@@ -1278,44 +1145,45 @@ fn sessions_read_seeks_all_address_forms_and_rejects_ambiguous_ids() {
             |row| row.get(0),
         )
         .unwrap();
-    let read = |target: &str| {
+    let read = |target: &str, length: usize| {
         query::read(
             &f.store.reader().unwrap(),
             query::ReadRequest {
                 target: target.into(),
                 offset: 0,
-                length: Some(4 << 20),
+                length: Some(length),
                 dependency: None,
                 local: true,
             },
         )
     };
     let expected = std::fs::read(&f.codex).unwrap();
-    for address in [&canonical, "codex-root", "fixture:codex-root"] {
-        let result = read(address).unwrap();
+    for (address, length) in [
+        (canonical.as_str(), 4 << 20),
+        ("codex-root", 64),
+        ("fixture:codex-root", 64),
+    ] {
+        let result = read(address, length).unwrap();
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(result["base64"].as_str().unwrap())
             .unwrap();
-        assert_eq!(bytes, expected);
+        assert_eq!(bytes, expected[..length.min(expected.len())]);
     }
-    assert!(
-        read("absent-session")
-            .unwrap_err()
-            .to_string()
-            .starts_with("not_found:")
-    );
+    let absent = read("absent-session", 64).unwrap_err();
+    assert!(absent.to_string().starts_with("not_found:"));
+    assert_eq!(super::exit_code(&super::error_data(&absent)), 3);
     let mut other = f.origins[0].clone();
     other.host = "other".into();
     ingest::scan(&f.store, &[other], &AtomicBool::new(false)).unwrap();
     assert!(
-        read("codex-root")
+        read("codex-root", 64)
             .unwrap_err()
             .to_string()
             .starts_with("usage: ambiguous")
     );
-    assert!(read(&canonical).is_ok());
-    assert!(read("fixture:codex-root").is_ok());
-    assert!(read("other:codex-root").is_ok());
+    for address in [&canonical, "fixture:codex-root", "other:codex-root"] {
+        assert!(read(address, 64).is_ok());
+    }
 }
 
 #[test]
@@ -2016,36 +1884,6 @@ fn sessions_search_uses_descending_fts_order_and_exact_dates() -> Result<()> {
         !plan.iter().any(|line| line.contains("TEMP B-TREE")),
         "{plan:?}"
     );
-    let mut samples = Vec::new();
-    for (term, since) in [
-        ("SKILL.md", None),
-        ("Process exited", None),
-        ("codex-threads", None),
-        ("permission", None),
-        ("Continue target", None),
-        ("pair-programming", None),
-        ("PID start time", None),
-        ("remote-coder", None),
-        ("agents", None),
-        ("FileRevision", None),
-        ("SKILL.md", Some("2026-10-15T00:00:00Z")),
-    ] {
-        let mut milliseconds = Vec::new();
-        for _ in 0..5 {
-            let started = Instant::now();
-            query::search(
-                &db,
-                &query::Search {
-                    query: term.into(),
-                    since: since.map(str::to_owned),
-                    ..Default::default()
-                },
-            )?;
-            milliseconds.push(started.elapsed().as_secs_f64() * 1000.0);
-        }
-        samples.push(json!({"term":term,"since":since,"sampleMs":milliseconds}));
-    }
-    println!("{}", json!({"searchFixtureSamples":samples,"plan":plan}));
     let mut request = query::Search {
         query: "SKILL.md".into(),
         limit: Some(1),

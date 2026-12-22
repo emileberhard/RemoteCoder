@@ -755,7 +755,7 @@ mod tests {
         writeln!(std::fs::OpenOptions::new().append(true).open(path).unwrap(),"{}",json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":needle}]}})).unwrap();
     }
 
-    fn wait_text(store: &Store, needle: &str) -> Duration {
+    fn wait_text(store: &Store, needle: &str) {
         let started = Instant::now();
         loop {
             let found: bool = store
@@ -768,7 +768,7 @@ mod tests {
                 )
                 .unwrap();
             if found {
-                return started.elapsed();
+                return;
             }
             assert!(
                 started.elapsed() < Duration::from_secs(10),
@@ -883,7 +883,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         append(&path, "resumedcoldsession");
-        assert!(wait_text(&store, "resumedcoldsession") < Duration::from_secs(10));
+        wait_text(&store, "resumedcoldsession");
         let new = origin.path().join("new/nested/new.jsonl");
         std::fs::create_dir_all(new.parent().unwrap())?;
         std::fs::write(
@@ -894,7 +894,7 @@ mod tests {
             ),
         )?;
         append(&new, "newsessionevent");
-        assert!(wait_text(&store, "newsessionevent") < Duration::from_secs(10));
+        wait_text(&store, "newsessionevent");
         worker.stop()?;
         Ok(())
     }
