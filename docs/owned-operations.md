@@ -685,7 +685,8 @@ budget, starting after maintenance-lock acquisition, so waiting for another
 owner cannot consume inventory's turn and inventory cannot consume reclamation's
 turn. A skipped reclamation check reports `reclamation-deadline`; incomplete inventory preserves unknown
 values. The scheduled `cache-maintain` pass delays no build admission, so it may spend
-ten minutes on each root measurement and five minutes reclaiming. A build that starts in
+five minutes reclaiming. Its launchd job must be `ProcessType` Interactive: launchd's
+default disk throttling stretched the root measurement from 12 seconds past its limit. A build that starts in
 an idle worktree during that pass waits for its lease. Expired-mirror retention also starts a fresh reclamation budget after
 candidate discovery and its shared open-file snapshot. Owned lease descriptors
 are excluded from retirement activity checks. Operators can schedule
