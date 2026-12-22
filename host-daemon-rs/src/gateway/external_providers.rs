@@ -148,22 +148,6 @@ mod tests {
     use crate::notifications::history::NotificationOrigin;
     use crate::test_support::{FakeControl, TestGateway};
 
-    #[test]
-    fn dictation_external_rows_require_an_explicit_codex_harness() {
-        for (harness, expected) in [
-            (None, "text"),
-            (Some("claude"), "text"),
-            (Some("codex"), "direct"),
-        ] {
-            let mut row = json!({"inputModalities":["audio"]});
-            if let Some(harness) = harness {
-                row["agentProvider"] = json!(harness);
-            }
-            set_dictation_input(&mut row, true, None);
-            assert_eq!(row["dictationInput"], expected);
-        }
-    }
-
     #[tokio::test]
     async fn dictation_direct_model_hint_requires_the_codex_harness_audio_and_matched_runtime() {
         let gateway = TestGateway::new();

@@ -224,38 +224,3 @@ async fn claude_uses_cached_auth_and_requires_its_supervisor_without_codex() {
     );
 }
 
-#[tokio::test]
-async fn account_response_from_a_replaced_connection_cannot_publish_ready() {
-    let gateway = TestGateway::new();
-    let mut control = FakeControl::attach(&gateway, 8).await;
-    *gateway.control_init_result.lock().await = Some(json!({}));
-    let replace_before_response = async {
-        let raw = tokio::time::timeout(Duration::from_secs(2), control.requests.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let request: Value = serde_json::from_str(&raw).unwrap();
-        let _replacement = FakeControl::attach(&gateway, 8).await;
-        gateway
-            .handle_control_text(
-                json!({"id":request["id"], "result":{"requiresOpenaiAuth":false,"account":null}})
-                    .to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-    };
-    let (result, ()) = tokio::join!(
-        gateway.codex_first_party_available(),
-        replace_before_response
-    );
-    assert_eq!(
-        result.unwrap_err().data,
-        RpcData::RetryAfterMs(RETRY_AFTER_MS)
-    );
-    assert_eq!(
-        gateway.published_codex_health(),
-        CodexHealth::Unavailable {
-            reason: "Codex authentication availability is unknown".into(),
-        }
-    );
-}

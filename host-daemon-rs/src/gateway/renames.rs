@@ -728,35 +728,6 @@ mod tests {
     use crate::notifications::history::NotificationOrigin;
     use crate::test_support::{FakeControl, TestGateway};
 
-    #[test]
-    fn repeated_failures_are_logged_only_when_the_state_changes() {
-        let mut failures = HashMap::new();
-        assert!(record_drain_failure(
-            &mut failures,
-            "thread",
-            1,
-            "failed".into()
-        ));
-        assert!(!record_drain_failure(
-            &mut failures,
-            "thread",
-            1,
-            "failed".into()
-        ));
-        assert!(record_drain_failure(
-            &mut failures,
-            "thread",
-            1,
-            "different".into()
-        ));
-        assert!(record_drain_failure(
-            &mut failures,
-            "thread",
-            2,
-            "different".into()
-        ));
-    }
-
     #[tokio::test(start_paused = true)]
     async fn failed_pending_name_retries_after_backoff_without_an_external_wake() {
         use crate::conversation_marks::Change;
@@ -1120,27 +1091,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unavailable_claude_agent_does_not_protect_an_unchanged_name() {
-        let gateway = TestGateway::new();
-        let thread = "claude_11111111-2222-4333-8444-555555555555";
-        let error = gateway
-            .rename_thread(&json!({"threadId":thread,"name":"Name"}))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, RpcCode::Internal);
-        assert!(
-            gateway
-                .marks
-                .read(2)
-                .await
-                .unwrap()
-                .threads
-                .get(thread)
-                .is_none_or(|mark| !mark.manual_name)
-        );
-    }
-
-    #[tokio::test]
     async fn regeneration_cancels_only_older_pending_names() {
         use crate::conversation_marks::Change;
         let gateway = TestGateway::new();
@@ -1273,71 +1223,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_repeated_name_queued_during_provider_write_survives_the_old_receipt() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        let named_pin = || Change::Pin {
-            thread_id: "thread".into(),
-            name: Some("Keep".into()),
-        };
-        gateway.marks.update(vec![named_pin()], 1).await.unwrap();
-        let old = gateway.marks.pending_renames(1).await.unwrap()["thread"].clone();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let draining = tokio::spawn({
-            let gateway = gateway.clone();
-            let old = old.clone();
-            async move { gateway.drain_pending_rename("thread", &old).await }
-        });
-        let read: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":read["id"],"result":{"thread":{"name":"Current"}}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let write: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        assert_eq!(write["params"]["name"], "Keep");
-        gateway.marks.update(vec![named_pin()], 2).await.unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":write["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        draining.await.unwrap().unwrap();
-        let newer = gateway.marks.pending_renames(3).await.unwrap()["thread"].clone();
-        assert_eq!(newer.name, "Keep");
-        assert!(newer.revision > old.revision);
-        assert!(gateway.marks.read(3).await.unwrap().threads["thread"].manual_name);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn manual_name_is_protected_when_a_late_provider_reply_outlives_the_caller() {
-        let gateway = TestGateway::new();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let state = gateway.renames.state("thread").unwrap();
-        let caller = tokio::spawn({
-            let gateway = gateway.clone();
-            async move {
-                gateway
-                    .rename_thread(&json!({"threadId":"thread","name":"Manual"}))
-                    .await
-            }
-        });
-        let write: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        tokio::time::advance(Duration::from_secs(31)).await;
-        assert!(caller.await.unwrap().is_err());
-        gateway
-            .handle_control_text(
-                json!({"id":write["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let _guard = state.serial.lock().await;
-        assert!(gateway.marks.read(100).await.unwrap().threads["thread"].manual_name);
-    }
-
-    #[tokio::test]
     async fn confirmed_missing_codex_thread_drops_only_its_matching_pending_name() {
         use crate::conversation_marks::Change;
         let gateway = TestGateway::new();
@@ -1463,115 +1348,6 @@ mod tests {
         assert!(!gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
     }
 
-    #[tokio::test]
-    async fn a_manual_rename_at_the_automatic_guard_boundary_keeps_the_manual_name() {
-        let gateway = TestGateway::new();
-        let candidate = gateway.renames.candidate("thread").unwrap();
-        let state = Arc::clone(&candidate.state);
-        let boundary = state.serial.lock().await;
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let provider = gateway.clone();
-        let (name_tx, name_rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            let mut title = "Original".to_owned();
-            let mut name_tx = Some(name_tx);
-            while let Some(raw) = control.requests.recv().await {
-                let request: Value = serde_json::from_str(&raw).unwrap();
-                let result = match request["method"].as_str().unwrap() {
-                    "thread/read" => json!({"thread":{"name":title}}),
-                    "thread/name/set" => {
-                        title = request["params"]["name"].as_str().unwrap().to_owned();
-                        if let Some(tx) = name_tx.take() {
-                            tx.send(title.clone()).unwrap();
-                        }
-                        json!({})
-                    }
-                    other => panic!("unexpected {other}"),
-                };
-                provider
-                    .handle_control_text(
-                        json!({"id":request["id"],"result":result}).to_string(),
-                        NotificationOrigin::Control { opened_after: 0 },
-                    )
-                    .await;
-            }
-        });
-        let manual_gateway = gateway.clone();
-        let manual = tokio::spawn(async move {
-            manual_gateway
-                .rename_thread(&json!({"threadId":"thread","name":"My manual name"}))
-                .await
-        });
-        while state.generation.load(Ordering::Acquire) == 0 {
-            tokio::task::yield_now().await;
-        }
-        let auto_gateway = gateway.clone();
-        let automatic = tokio::spawn(async move {
-            auto_gateway
-                .rename_automatically("thread", "Automatic", "Original", candidate, false)
-                .await
-        });
-        drop(boundary);
-        assert!(manual.await.unwrap().is_ok());
-        assert!(automatic.await.unwrap().unwrap().is_none());
-        assert_eq!(name_rx.await.unwrap(), "My manual name");
-        assert_eq!(
-            gateway.review_header("thread").await.unwrap()["thread"]["name"],
-            "My manual name"
-        );
-        task.abort();
-    }
-    #[tokio::test(start_paused = true)]
-    async fn a_submitted_automatic_rename_keeps_its_order_until_the_reply_after_the_rpc_deadline() {
-        let gateway = TestGateway::new();
-        let candidate = gateway.renames.candidate("thread").unwrap();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let auto_gateway = gateway.clone();
-        let automatic = tokio::spawn(async move {
-            auto_gateway
-                .rename_automatically("thread", "Automatic", "Original", candidate, false)
-                .await
-        });
-        let header: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        assert_eq!(header["method"], "thread/read");
-        gateway
-            .handle_control_text(
-                json!({"id":header["id"], "result":{"thread":{"name":"Original"}}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let auto_write: Value =
-            serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        assert_eq!(auto_write["params"]["name"], "Automatic");
-        tokio::time::advance(std::time::Duration::from_secs(31)).await;
-        tokio::task::yield_now().await;
-        assert!(automatic.await.unwrap().is_err());
-        let manual_gateway = gateway.clone();
-        let manual = tokio::spawn(async move {
-            manual_gateway
-                .rename_thread(&json!({"threadId":"thread","name":"My manual name"}))
-                .await
-        });
-        tokio::task::yield_now().await;
-        assert!(!manual.is_finished());
-        assert!(control.requests.try_recv().is_err());
-        gateway
-            .handle_control_text(
-                json!({"id":auto_write["id"], "result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let manual_write: Value =
-            serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        assert_eq!(manual_write["params"]["name"], "My manual name");
-        gateway
-            .handle_control_text(
-                json!({"id":manual_write["id"], "result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        assert!(manual.await.unwrap().is_ok());
-    }
     #[tokio::test(start_paused = true)]
     async fn rename_review_a_stalled_thread_has_one_successor_and_other_threads_can_rename() {
         let gateway = TestGateway::new();

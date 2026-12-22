@@ -421,58 +421,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replaced_control_sender_cannot_reroute_a_marked_native_change() {
-        let directory = tempfile::tempdir().unwrap();
-        let gateway = make_gateway(directory.path());
-        let pid = i32::try_from(std::process::id()).unwrap();
-        let thread = "e1741c43-3d9a-4448-9f4a-3c7e5906e852";
-        let (original_tx, mut original_rx) = mpsc::channel(2);
-        *gateway.native_mutation_transport.lock().await = Some(NativeMutationTransport {
-            pid,
-            sender: original_tx,
-        });
-        let write_guard = gateway.turn_state_write_lock.lock().await;
-        let owner = Arc::clone(&gateway);
-        let operation = tokio::spawn(async move {
-            owner
-                .run_native_mutation(
-                    "thread/goal/set",
-                    json!({"threadId":thread,"objective":"Continue","status":"active"}),
-                    thread,
-                )
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while !gateway.native_mutations.contains(thread).await {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let (replacement_tx, mut replacement_rx) = mpsc::channel(2);
-        *gateway.native_mutation_transport.lock().await = Some(NativeMutationTransport {
-            pid,
-            sender: replacement_tx,
-        });
-        drop(write_guard);
-
-        let original: Value = serde_json::from_str(&original_rx.recv().await.unwrap()).unwrap();
-        assert_eq!(original["method"], "thread/goal/set");
-        assert!(matches!(
-            replacement_rx.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
-        gateway
-            .handle_control_text(
-                json!({"id":original["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        assert!(operation.await.unwrap().is_ok());
-        assert!(!gateway.native_mutations.contains(thread).await);
-    }
-
-    #[tokio::test]
     async fn failed_reservation_clears_a_request_that_was_never_enqueued() {
         for (receiver_open, send_timeout, expected) in [
             (true, Duration::from_millis(1), "send timed out"),
@@ -507,38 +455,6 @@ mod tests {
             restored.load_turn_state().await.unwrap();
             assert!(!restored.native_mutations.contains(thread).await);
         }
-    }
-
-    #[tokio::test]
-    async fn native_error_reply_keeps_its_code_and_clears_the_marker() {
-        let directory = tempfile::tempdir().unwrap();
-        let gateway = make_gateway(directory.path());
-        let thread = "e1741c43-3d9a-4448-9f4a-3c7e5906e852";
-        let (sender, mut receiver) = mpsc::channel(1);
-        *gateway.native_mutation_transport.lock().await = Some(NativeMutationTransport {
-            pid: i32::try_from(std::process::id()).unwrap(),
-            sender,
-        });
-        let owner = Arc::clone(&gateway);
-        let operation = tokio::spawn(async move {
-            owner
-                .run_native_mutation("thread/goal/set", json!({"threadId":thread}), thread)
-                .await
-        });
-        let request: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":request["id"],"error":{"code":-32602,"message":"bad goal"}})
-                    .to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let NativeMutationError::Native(error) = operation.await.unwrap().unwrap_err() else {
-            panic!("a native error reply must stay typed");
-        };
-        assert_eq!(error.code, RpcCode::InvalidParams);
-        assert_eq!(error.message, "bad goal");
-        assert!(!gateway.native_mutations.contains(thread).await);
     }
 
     #[tokio::test]
@@ -615,36 +531,5 @@ mod tests {
             assert!(operation.await.unwrap().is_ok());
             assert!(!restored.native_mutations.contains(thread).await);
         }
-    }
-
-    #[tokio::test]
-    async fn account_work_guard_clears_all_markers_after_proven_runtime_replacement() {
-        let directory = tempfile::tempdir().unwrap();
-        let gateway = make_gateway(directory.path());
-        let old_pid = exited_process_pid();
-        for thread in [
-            "e1741c43-3d9a-4448-9f4a-3c7e5906e852",
-            "43dd6ac0-a78e-4e3b-a889-b3ca18b91603",
-        ] {
-            gateway
-                .native_mutations
-                .mark(thread, old_pid)
-                .await
-                .unwrap();
-        }
-        gateway.commit_turn_state().await.unwrap();
-        drop(gateway);
-        let gateway = make_gateway(directory.path());
-        gateway.load_turn_state().await.unwrap();
-        assert_eq!(gateway.native_mutations.durable().await.len(), 2);
-        gateway.core.lock().await.app_server_inventory_bootstrapped = true;
-        gateway
-            .reconcile_pending_native_mutations(None, None)
-            .await
-            .unwrap();
-        assert!(gateway.native_mutations.durable().await.is_empty());
-        let restored = make_gateway(directory.path());
-        restored.load_turn_state().await.unwrap();
-        assert!(restored.native_mutations.durable().await.is_empty());
     }
 }

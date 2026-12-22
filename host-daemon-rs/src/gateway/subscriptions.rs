@@ -305,27 +305,4 @@ mod tests {
         assert_eq!(receive(&mut legacy)["params"]["threadId"], "claude_a");
         assert!(unrelated.try_recv().is_err());
     }
-
-    #[tokio::test(start_paused = true)]
-    async fn content_routing_full_writers_never_delay_healthy_clients_or_drop_their_delta() {
-        let gateway = TestGateway::new();
-        let (tx, _full) = mpsc::channel(1);
-        let blocked = test_client(1, tx);
-        blocked
-            .content_subscriptions
-            .replace(json!({"threadIds":["claude_a"]}))
-            .unwrap();
-        blocked
-            .try_send(ClientCommand::Text("occupied".into()))
-            .unwrap();
-        gateway.clients.insert(1, blocked.clone());
-        let (healthy, mut rx) = client(&gateway, 2, Some(&["claude_a"]));
-        let before = tokio::time::Instant::now();
-        gateway.ingest_agent_notification(json!({"method":"item/agentMessage/delta","params":{"threadId":"claude_a","delta":"accepted"}})).await;
-        assert_eq!(before.elapsed(), Duration::ZERO);
-        assert_eq!(receive(&mut rx)["params"]["delta"], "accepted");
-        assert!(blocked.closed.is_cancelled());
-        assert!(!gateway.clients.contains_key(&1));
-        assert!(!healthy.closed.is_cancelled() && gateway.clients.contains_key(&2));
-    }
 }

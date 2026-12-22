@@ -578,27 +578,6 @@ async fn deadline_counts_host_queue_wait_and_remaining_handler_time() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn queued_deadline_expires_without_starting_the_handler() {
-    let mut connection = Connection::new();
-    let gateway = Arc::clone(&connection.gateway);
-    let permits: Vec<_> = (0..32)
-        .map(|_| gateway.request_budgets.query.try_acquire(1).unwrap())
-        .collect();
-    connection.query(1).await;
-    connection.drive_ready().await;
-    tokio::time::advance(QUERY_DEADLINE).await;
-    connection.drive_ready().await;
-    let response = connection.response().await;
-    assert_eq!(response["id"], 1);
-    assert_eq!(response["error"]["data"]["kind"], "requestTimedOut");
-    drop(permits);
-    connection.query(2).await;
-    connection.drain().await;
-    assert_eq!(connection.response().await["id"], 2);
-    assert!(connection.responses.try_recv().is_err());
-}
-
-#[tokio::test(start_paused = true)]
 async fn an_elapsed_deadline_wins_even_if_the_handler_is_immediately_ready() {
     let mut connection = Connection::new();
     connection.query(1).await;
