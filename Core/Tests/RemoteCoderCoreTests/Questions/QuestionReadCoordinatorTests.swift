@@ -34,30 +34,6 @@ struct QuestionReadCoordinatorTests {
         await registry.invalidate(threadID: "retained")
     }
 
-    @Test func selectionReadsOnlyAddedScopesWhileReconnectRefreshesEveryScope() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let remote = QuestionReadFixture()
-        let registry = sessions(storage: temporary.storage)
-        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, asksQuestions: { _ in true }, presentedPrompt: { _ in nil })
-        replica.requestAddedScopes(["retained"])
-        await remote.waitForRead()
-        await remote.completeWithPendingQuestions(askedAtMs: nil)
-        #expect(await waitUntil { replica.pendingAskTimesByThreadID["retained"] != nil })
-        replica.requestAddedScopes(["retained"])
-        replica.requestAddedScopes(["retained", "new"])
-        #expect(await waitUntil { await remote.count == 2 })
-        #expect(await remote.currentThreads == ["new"])
-        await remote.completeWithPendingQuestions(askedAtMs: nil)
-        #expect(await waitUntil { replica.pendingAskTimesByThreadID["new"] != nil })
-        replica.requestScopes(["retained", "new"])
-        #expect(await waitUntil { await remote.count == 3 })
-        #expect(await remote.currentThreads == ["new", "retained"])
-        let stopped = replica.stop()
-        await remote.completeWithPendingQuestions(askedAtMs: nil)
-        await stopped?.value
-    }
-
     @Test func narrowingScopesKeepsKnownCountsCurrentAndReopeningPublishesNothingNew() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -134,7 +110,7 @@ struct QuestionReadCoordinatorTests {
         replica.requestAddedScopes(["selected", "other"])
         replica.sessionBound(initial)
         if attentionReadFinished {
-            #expect(await waitUntil { await remote.count == 2 })
+            await remote.waitForRead(after: 1)
             #expect(await remote.currentThreads == ["selected"])
         }
         await remote.completeWithPendingQuestions(askedAtMs: 1_000)
@@ -145,14 +121,17 @@ struct QuestionReadCoordinatorTests {
 
         replica.sessionBound(current)
         replica.requestAddedScopes(["selected", "other", "new"])
-        #expect(await waitUntil { await remote.count == (attentionReadFinished ? 3 : 2) })
+        await remote.waitForRead(after: attentionReadFinished ? 2 : 1)
         #expect(await remote.currentThreads == ["new"])
         await remote.completeWithPendingQuestions(askedAtMs: 1_000)
         #expect(await waitUntil { replica.pendingAskTimesByThreadID["new"] == [1_000] })
+        replica.requestScopes(["selected", "other", "new"])
+        await remote.waitForRead(after: attentionReadFinished ? 3 : 2)
+        #expect(await remote.currentThreads == ["new", "other", "selected"])
         let stopped = replica.stop()
         await remote.completeWithPendingQuestions(askedAtMs: 1_000)
         await stopped?.value
-        #expect(await remote.count == (attentionReadFinished ? 3 : 2))
+        #expect(await remote.count == (attentionReadFinished ? 4 : 3))
         #expect(await registry.openThreadIDs() == ["selected"])
         await registry.invalidate(threadID: "selected")
     }
@@ -170,8 +149,8 @@ struct QuestionReadCoordinatorTests {
         await remote.complete()
         #expect(await waitUntil { received.count == 1 })
         for _ in 0..<20 { reader.changed(threadID: "thread", epoch: "e", revision: 1, itemIDs: []) }
-        let deadline = ContinuousClock.now + .milliseconds(200)
-        while ContinuousClock.now < deadline, await remote.count == 1 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(reader.stop() == nil)
+        reader.resume()
         #expect(await remote.count == 1)
         #expect(received[0].0 == "thread")
         #expect(received[0].1 == [])
@@ -224,6 +203,35 @@ struct QuestionReadCoordinatorTests {
         #expect(await remote.count == 1)
     }
 
+    @Test(arguments: [false, true])
+    func aResponseForAnEvictedScopeCannotRepublishOrSuppressANewRead(_ retainsOwner: Bool) async throws {
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let sessions = sessions(storage: temporary.storage)
+        let retained: ConversationSession?
+        if retainsOwner { retained = await sessions.session(threadID: "evicted") }
+        else { retained = nil }
+        let remote = QuestionReadFixture()
+        var received: [String] = []
+        let reader = QuestionReadCoordinator(remote: remote, sessions: sessions, asksQuestions: { _ in true }) { thread, _ in received.append(thread) }
+        reader.request(threadID: "evicted")
+        await remote.waitForRead(after: 0)
+        for index in 0..<32 { reader.request(threadID: "other-\(index)") }
+        await remote.complete()
+        await remote.waitForRead(after: 1)
+        #expect(!received.contains("evicted"))
+        if let retained { #expect(await retained.snapshot().questionCoverage != .ready) }
+        reader.changed(threadID: "evicted", epoch: "e", revision: 1, itemIDs: [])
+        await remote.complete()
+        await remote.waitForRead(after: 2)
+        #expect(await remote.currentThreads.contains("evicted"))
+        let task = reader.stop()
+        await remote.complete()
+        await task?.value
+        await sessions.invalidate(threadID: "evicted")
+        #expect(await sessions.openThreadIDs().isEmpty)
+    }
+
     private func sessions(storage: HostStorage) -> ConversationSessions {
         let hostID = UUID()
         return ConversationSessions(hostID: hostID, sessionIndex: ConversationIndex(hostID: hostID, storage: storage),
@@ -246,12 +254,14 @@ private actor QuestionReadFixture: QuestionRemote {
     func dismissQuestion(_ request: QuestionDismissal) async throws -> QuestionDismissalResult {
         throw CancellationError()
     }
-    func waitForRead() async {
-        if count == 0 { await withCheckedContinuation { started = $0 } }
+    func waitForRead(after previous: Int = 0) async {
+        if count <= previous { await withCheckedContinuation { started = $0 } }
     }
     func complete() {
-        continuation?.resume(returning: [.init(threadId: "thread", epoch: "e", revision: 1,
-            coverage: .ready, reason: nil, records: [], pendingItemIds: [], missingItemIds: [])])
+        continuation?.resume(returning: queries.map {
+            .init(threadId: $0.threadId, epoch: "e", revision: 1, coverage: .ready, reason: nil,
+                records: [], pendingItemIds: [], missingItemIds: [])
+        })
         continuation = nil
     }
 

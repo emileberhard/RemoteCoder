@@ -18,6 +18,8 @@ struct QuestionReplyEnvelopeTests {
         #expect(entries.map(\.itemID) == ["call_abc", "call_abc"])
         #expect(entries.map(\.index) == [0, 1])
         #expect(entries.map(\.reply) == replies)
+        let quoted = #"call/with "quotes""#
+        #expect(QuestionReplyEnvelope.parse(QuestionReplyEnvelope.text(itemID: quoted, replies: replies))?.map(\.itemID) == [quoted, quoted])
         #expect(QuestionReply.displayText(replies) == "Patch\n\nIt's smaller & safer / faster")
     }
 
@@ -46,12 +48,5 @@ struct QuestionReplyEnvelopeTests {
         <send_user_message_question_reply>[{"questionItemId":"[\\"other_tool\\",\\"call_1\\",0]","question":"Q","answer":"A"},{"questionItemId":"[\\"request_user_input_async\\",\\"call_1\\",-1]","question":"Q","answer":"A"},{"question":"Q"}]</send_user_message_question_reply>
         """
         #expect(QuestionReplyEnvelope.parse(foreign) == [])
-    }
-
-    @Test func questionItemIDsPreserveCallIDsWithSpecialCharacters() {
-        let raw = QuestionReplyEnvelope.questionItemID(itemID: "call/with \"quotes\"", index: 3)
-        let parsed = QuestionReplyEnvelope.parseQuestionItemID(raw)
-        #expect(parsed?.itemID == "call/with \"quotes\"")
-        #expect(parsed?.index == 3)
     }
 }

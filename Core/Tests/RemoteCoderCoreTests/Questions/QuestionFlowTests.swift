@@ -9,25 +9,18 @@ struct QuestionFlowTests {
         QuestionPrompt.Question(title: "Ship today?", options: ["Yes", "No"]),
     ]
 
-    @Test func recommendedOptionsArePreselectedAndFreeTextStartsEmpty() {
-        let flow = QuestionFlow(questions: questions)
-        #expect(flow.current == 0)
-        #expect(flow.selectedOption(at: 0) == 0)
-        #expect(flow.selectedOption(at: 1) == nil)
-        #expect(flow.freeText(at: 1) == "")
-        #expect(flow.isAnswered(0))
-        #expect(!flow.isAnswered(1))
-        // Preselection counts, but the free-text question still blocks Send.
-        #expect(!flow.canSend)
-        #expect(flow.answerTexts == nil)
-    }
-
     @Test func typingNeverAdvancesAndWhitespaceIsNotAnAnswer() {
         var flow = QuestionFlow(questions: questions)
+        #expect(flow.selectedOption(at: 0) == 0)
+        #expect(flow.isAnswered(0))
+        #expect(flow.selectedOption(at: 1) == nil)
+        #expect(flow.freeText(at: 1) == "")
+        #expect(!flow.canSend)
+        #expect(flow.answerTexts == nil)
         flow.setFreeText("   ", at: 1)
         #expect(flow.current == 0)
         #expect(!flow.isAnswered(1))
-        flow.setFreeText("Because it is smaller.", at: 1)
+        flow.setFreeText("  Because it is smaller. \n", at: 1)
         #expect(flow.current == 0)
         #expect(flow.canSend)
         #expect(flow.answerTexts == ["Rewrite", "Because it is smaller.", "Yes"])
@@ -70,14 +63,6 @@ struct QuestionFlowTests {
         #expect(flow.selectedOption(at: 1) == nil)
     }
 
-    @Test func singleFreeTextQuestionSendsTrimmedText() {
-        var flow = QuestionFlow(questions: [QuestionPrompt.Question(title: "Name?", options: [])])
-        #expect(!flow.hasSeveral)
-        #expect(flow.isFirst && flow.isLast)
-        flow.setFreeText("  RemoteCoder \n", at: 0)
-        #expect(flow.answerTexts == ["RemoteCoder"])
-    }
-
     @Test func partialAnswersKeepOriginalIndicesAndEditsAcrossRefresh() throws {
         var flow = QuestionFlow(questions: questions)
         flow.setFreeText("Keep this draft", at: 1)
@@ -89,7 +74,9 @@ struct QuestionFlowTests {
         let entries = try #require(flow.entries(itemID: "q"))
         #expect(entries.map(\.index) == [1, 2])
         #expect(entries.map(\.reply.answer) == ["Keep this draft", "Yes"])
+        #expect(flow.hasSeveral)
         flow.updateIndices([1])
+        #expect(!flow.hasSeveral && flow.isFirst && flow.isLast)
         #expect(flow.current == 1)
         #expect(flow.freeText(at: 1) == "Keep this draft")
         flow.updateIndices([])
