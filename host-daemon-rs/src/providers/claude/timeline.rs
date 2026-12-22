@@ -12,13 +12,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
-use walkdir::WalkDir;
 
 use crate::providers::claude::project_slug;
 
 /// Locates a session file by uuid.
 ///
-/// The slug cannot be inverted, so the projects tree is searched by file name.
+/// The slug cannot be inverted, so every project directory is asked for the file
+/// by name, without listing the sessions inside it.
 /// The result must stay inside the configured Claude home.
 pub(crate) fn resolve_session_path(session_uuid: &str, claude_home: &Path) -> Result<PathBuf> {
     find_session_path(session_uuid, claude_home)?
@@ -57,26 +57,34 @@ impl SessionFiles {
 
 pub(crate) fn find_session_path(session_uuid: &str, claude_home: &Path) -> Result<Option<PathBuf>> {
     let file_name = session_file_name(session_uuid)?;
+    let projects = match std::fs::read_dir(claude_home.join("projects")) {
+        Ok(projects) => projects,
+        Err(error) if is_not_found(&error) => return Ok(None),
+        Err(error) => return Err(error).context("Could not list Claude project directories"),
+    };
     let mut unreadable = None;
     let mut found = None;
     let mut files = SessionFiles::default();
-    for entry in WalkDir::new(claude_home.join("projects"))
-        .min_depth(2)
-        .max_depth(2)
-    {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) if error.io_error().is_some_and(is_not_found) => continue,
+    for project in projects {
+        let project = project.context("Could not list Claude project directories")?;
+        if !project.file_type()?.is_dir() {
+            continue;
+        }
+        let candidate = project.path().join(&file_name);
+        match candidate.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => continue,
+            Err(error) if is_not_found(&error) => continue,
             Err(error) => {
                 unreadable.get_or_insert(error);
                 continue;
             }
-        };
-        if entry.file_type().is_file()
-            && entry.file_name().to_str() == Some(file_name.as_str())
-            && files.register(entry.path())?
-        {
-            found = Some(contained_session_path(entry.path(), claude_home)?);
+        }
+        if files.register(&candidate)? {
+            let path = contained_session_path(&candidate, claude_home)?;
+            if path.file_name() == Some(file_name.as_ref()) {
+                found = Some(path);
+            }
         }
     }
     match (found, unreadable) {
@@ -380,17 +388,30 @@ mod tests {
     #[test]
     fn a_session_deleted_after_enumeration_is_skipped_by_identity_registration() {
         let home = tempfile::tempdir().unwrap();
-        write_session(home.path(), "/repo", "vanished", &[json!({"type":"user"})]);
-        let candidate = WalkDir::new(home.path().join("projects"))
-            .min_depth(2)
-            .max_depth(2)
-            .into_iter()
-            .map(Result::unwrap)
-            .find(|entry| entry.file_type().is_file())
-            .unwrap();
-        fs::remove_file(candidate.path()).unwrap();
-        assert!(!SessionFiles::default().register(candidate.path()).unwrap());
+        let candidate = write_session(home.path(), "/repo", "vanished", &[json!({"type":"user"})]);
+        fs::remove_file(&candidate).unwrap();
+        assert!(!SessionFiles::default().register(&candidate).unwrap());
         assert_eq!(find_session_path("vanished", home.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_session_lookup_follows_new_moved_and_deleted_files() {
+        let home = tempfile::tempdir().unwrap();
+        let find = |id: &str| find_session_path(id, home.path()).unwrap();
+        write_session(home.path(), "/repo/a", "other", &[json!({"type":"user"})]);
+        assert_eq!(find("chat"), None);
+
+        let created = write_session(home.path(), "/repo/b", "chat", &[json!({"type":"user"})]);
+        assert_eq!(find("chat"), Some(created.canonicalize().unwrap()));
+        assert_eq!(find("CHAT"), None);
+
+        let moved = home.path().join("projects/-repo-c/chat.jsonl");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(&created, &moved).unwrap();
+        assert_eq!(find("chat"), Some(moved.canonicalize().unwrap()));
+
+        fs::remove_file(&moved).unwrap();
+        assert_eq!(find("chat"), None);
     }
 
     #[test]
