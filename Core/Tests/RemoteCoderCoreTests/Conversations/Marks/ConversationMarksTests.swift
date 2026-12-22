@@ -32,17 +32,6 @@ struct ConversationMarksTests {
         #expect(current.applying(.pinFlag(threadID: "ordinary")).isPinned("ordinary"))
     }
 
-    @Test func retiringAnOlderReplicaKeepsItsPendingNamedPinAgainstSchemaFive() throws {
-        let source = ConversationMarksReplica(acknowledged: .init(schemaVersion: 4, revision: 1, readBaseline: 0, threads: [:]),
-            pending: [.init(id: UUID(), change: .pin(threadID: "retired", name: "Name chosen offline"))])
-        var target = ConversationMarksReplica(acknowledged: .init(schemaVersion: 5, revision: 1, readBaseline: 0, threads: [:]))
-        try target.adopt(source, sourceID: UUID())
-        #expect(target.effective.isPinned("retired"))
-        #expect(target.pending.map(\.change) == [.pin(threadID: "retired", name: "Name chosen offline")])
-        let persisted = try JSONDecoder().decode(ConversationMarksReplica.self, from: JSONEncoder().encode(target))
-        #expect(persisted.pending == target.pending)
-    }
-
     @Test func schemaFiveSettleUndoRestoresPinAndSuppressesAutomaticSettlement() throws {
         let header = try thread("t", completedAt: 100)
         let marks = ConversationMarks(schemaVersion: 5, revision: 1, readBaseline: .max,

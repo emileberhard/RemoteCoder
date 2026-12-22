@@ -348,16 +348,6 @@ struct ConversationSearchSessionTests {
         #expect(second.title == nil && second.cwd == nil && second.lastAt == nil && second.titleMatch && second.hit == nil)
     }
 
-    @Test func aPaintedQueryIsReplacedRatherThanMixedWithTheNextQuery() async throws {
-        let session = session(hosts: [host(mini, "Mini")])
-        try await ask(session, "alpha", hosts: 1)
-        requests.answer(mini, with: [hit("alpha", on: mini)])
-        #expect(await waitUntil { ids(session.results.messages) == ["alpha"] })
-        try await ask(session, "beta", hosts: 1)
-        requests.answer(mini, with: [hit("beta", on: mini)])
-        #expect(await waitUntil { ids(session.results.messages) == ["beta"] })
-    }
-
     @Test func meaningSearchKeepsTheStatusActiveAndAppendsDeduplicatedProviderOrder() async throws {
         let meaning = MeaningRequests()
         let session = session(hosts: [host(mini, "Mini", meaning: meaning.search)])

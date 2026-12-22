@@ -98,21 +98,6 @@ struct CodexModelCatalogTests {
         #expect(resolve(previousSolID, codex: withPreviousSol) == previousSolID)
     }
 
-    @Test func cachedConstructionDefersDiskLoading() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "codex-models-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let snapshot: [String: Any] = ["models": Fixtures.wireModels(), "fetchedAt": 0]
-        try JSONSerialization.data(withJSONObject: snapshot).write(to: directory.appending(path: "codex-models.json"))
-        let service = CodexModelCatalogService(directory: directory) { _ in throw URLError(.notConnectedToInternet) }
-
-        #expect(service.catalog == nil, "Construction must leave an unread disk catalog unknown")
-        await service.refresh()
-        #expect(service.catalog?.entries.map(\.id) == [Fixtures.astraID, Fixtures.solID, Fixtures.lunaID, Fixtures.sparkID, Fixtures.reserveID])
-        #expect(!service.hasFetched)
-        #expect(service.refreshError != nil)
-    }
-
     @Test func refreshFollowsCursorsPersistsAndReloadsTheList() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "codex-models-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

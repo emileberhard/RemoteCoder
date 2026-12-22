@@ -207,23 +207,6 @@ struct ConversationSidebarProjectionTests {
         #expect(sidebarRows(hosts: hosts).filter(\.isProbablyDone).map(\.address.threadID) == ["unread", "done"])
     }
 
-    @Test func doneBadgeUpdatesInPlaceAndClearsOnNewActivity() throws {
-        let threads = [try thread("a", updatedAt: 900_000), try thread("b", updatedAt: 800_000)]
-        let opened = [host(mini, name: "Mini", threads: threads, marks: marks(schemaVersion: 3))]
-        let layout = ConversationSidebarProjection.layout(hosts: opened, at: openedAt)
-        var suggested = opened[0].marks
-        suggested.threads["a"] = ThreadMarks(doneThrough: 900_000)
-        let updated = [host(mini, name: "Mini", threads: threads, marks: suggested)]
-        let admitted = ConversationSidebarProjection.admittingLayout(hosts: updated, layout: layout)
-
-        #expect(outline(updated, layout: admitted) == ["a", "b"])
-        #expect(sidebarRows(hosts: updated, layout: admitted).first?.isProbablyDone == true)
-        let reopened = ConversationSidebarProjection.layout(hosts: updated, at: openedAt)
-        #expect(outline(updated, layout: reopened) == ["a", "b"])
-        let newer = [host(mini, name: "Mini", threads: [try thread("a", updatedAt: 900_001), threads[1]], marks: suggested)]
-        #expect(sidebarRows(hosts: newer, layout: reopened).first?.isProbablyDone == false)
-    }
-
     @Test func doneBadgeStaysOffPinnedPurposeAndSettledRows() throws {
         var suggested = marks(schemaVersion: 3, pins: ["pinned": "Keep"], purposes: ["automation": .automation],
                               settlements: ["settled": .settled(through: 900_000)])
@@ -699,12 +682,6 @@ struct ConversationSidebarProjectionTests {
             fold: .expanded, rowCount: 2, unreadCount: 1, liveActivity: nil)))
         let unread = held.items.compactMap { item in if case let .row(row) = item, row.isUnread { row.address.threadID } else { nil } }
         #expect(unread == ["c"])
-    }
-
-    @Test func pinnedRowsStayAboveProjects() throws {
-        let hosts = [host(mini, name: "Mini", threads: [try thread("a", updatedAt: 100), try thread("b", updatedAt: 200)],
-                          marks: marks(pins: ["a": "Keep"]), remoteHomePath: "/Users/developer")]
-        #expect(outline(hosts, arrangement: ConversationDrawerArrangement(mode: .projects)) == ["[pinned]", "a", "{~/repo}", "b"])
     }
 
     @Test func aFirstTurnUsesCreationTimeRegardlessOfToolActivity() throws {

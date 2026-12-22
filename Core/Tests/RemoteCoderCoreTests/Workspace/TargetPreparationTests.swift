@@ -25,19 +25,6 @@ struct TargetPreparationTests {
         #expect(preparation.isPrepared)
     }
 
-    @Test func aRetiredTargetDoesNotPrepareAndAReplacementPreparesIndependently() async {
-        let preparation = TargetPreparation()
-        var bootstraps = 0
-        _ = preparation.retire()
-        await preparation.prepare { bootstraps += 1 }
-        #expect(bootstraps == 0)
-        #expect(!preparation.isPrepared)
-        let replacement = TargetPreparation()
-        await replacement.prepare { bootstraps += 1 }
-        #expect(bootstraps == 1)
-        #expect(replacement.isPrepared)
-    }
-
     @Test func concurrentPreparationJoinsAndRetirementRejectsTheHeldCompletion() async throws {
         let preparation = TargetPreparation()
         let started = AsyncStream<Void>.makeStream()

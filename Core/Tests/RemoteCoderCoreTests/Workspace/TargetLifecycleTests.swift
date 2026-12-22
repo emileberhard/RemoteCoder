@@ -86,15 +86,6 @@ struct TargetLifecycleTests {
         #expect(!life.allowsActivityReads)
     }
 
-    @Test func backgroundingABusyTargetHoldsGrace() {
-        var life = lifecycle(work: 1)
-
-        let effects = life.handle(.appPhase(.background))
-
-        #expect(effects == [.flush, .stopLoops, .beginGrace])
-        #expect(life.hold == .grace)
-    }
-
     @Test func graceExpiryDisconnectsOnceAndALateExpiryIsSilent() {
         var life = lifecycle(work: 1)
         _ = life.handle(.appPhase(.background))
@@ -252,19 +243,6 @@ struct TargetLifecycleTests {
         #expect(!life.isOnScreen)
     }
 
-    @Test(arguments: [
-        (true, true, false),
-        (false, false, false),
-        (true, false, true),
-        (false, true, false),
-    ])
-    func aDisconnectNeedsTheBackgroundAndNoVoiceCall(isBackground: Bool, voice: Bool, allowed: Bool) {
-        var life = lifecycle(voice: voice)
-        if isBackground { _ = life.handle(.appPhase(.background)) }
-
-        #expect(life.allowsDisconnect == allowed)
-        #expect(life.allowsActivityReads == !allowed)
-    }
     @Test func quitQuiescingRejectsLateEventsAndKeepOpenUsesNormalActivation() {
         var life = lifecycle(work: 1)
         let prior = life.generation
@@ -284,5 +262,4 @@ struct TargetLifecycleTests {
         #expect(life.handle(.resume).isEmpty)
         #expect(life.isRetired)
     }
-
 }

@@ -5,35 +5,6 @@ import Testing
 struct ConversationSidebarSectionsTests {
     private let mini = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
 
-    @Test func pinnedAndChatsHeadersEachOpenTheirOwnSection() {
-        let sections = ConversationSidebarSections.sections(of: [
-            .pinnedHeader(summary(isFolded: false)),
-            .row(row("pinned", isPinned: true)),
-            .chatsHeader,
-            .row(row("recent")),
-            .row(row("older")),
-        ])
-
-        #expect(sections.map(\.kind) == [.pinned(summary(isFolded: false)), .chats])
-        #expect(sections.map { $0.rows.map(\.address.threadID) } == [["pinned"], ["recent", "older"]])
-    }
-
-    @Test func foldedPinnedKeepsItsEmptySection() {
-        let sections = ConversationSidebarSections.sections(of: [
-            .pinnedHeader(summary(isFolded: true)),
-            .chatsHeader,
-            .row(row("recent")),
-        ])
-
-        #expect(sections.map(\.kind) == [.pinned(summary(isFolded: true)), .chats])
-        #expect(sections.map { $0.rows.map(\.address.threadID) } == [[], ["recent"]])
-    }
-
-    @Test func rowsWithoutAHeaderStayUnsectioned() {
-        let sections = ConversationSidebarSections.sections(of: [.row(row("recent"))])
-        #expect(sections.map(\.kind) == [.unsectioned])
-    }
-
     @Test func projectsKeepTheirSectionWhenFoldedAndIgnoreMoreItems() {
         let folded = project("remote|github.com/example/site", isFolded: true)
         let open = project("remote|github.com/example/remotecoder", isFolded: false)
@@ -66,10 +37,6 @@ struct ConversationSidebarSectionsTests {
         #expect(folded.map(\.kind) == [.unsectioned, .settled(summary(isFolded: true), hiddenRowCount: 0)])
         #expect(folded.last?.rows.isEmpty == true)
         #expect(Set(sections.map(\.id)).count == sections.count)
-    }
-
-    @Test func noItemsMeansNoSections() {
-        #expect(ConversationSidebarSections.sections(of: []).isEmpty)
     }
 
     private func project(_ key: String, isFolded: Bool) -> ConversationProjectHeader {

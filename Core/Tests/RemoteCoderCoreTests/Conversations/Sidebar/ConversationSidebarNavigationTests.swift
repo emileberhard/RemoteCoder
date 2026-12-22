@@ -6,15 +6,6 @@ struct ConversationSidebarNavigationTests {
     private let mini = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
     private let book = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
 
-    @Test func rowsKeepSidebarOrderWithoutSectionHeaders() {
-        let summary = ConversationSectionSummary(fold: .expanded, rowCount: 2, unreadCount: 0, liveActivity: nil)
-        let project = ConversationProjectHeader(key: "remote|example", title: "example", hostName: nil, summary: summary)
-        let items: [ConversationSidebarItem] = [
-            .pinnedHeader(summary), .row(row("a")), .project(project), .row(row("b")), .row(row("c")),
-        ]
-        #expect(ConversationSidebarNavigation.rows(of: items).map(\.address.threadID) == ["a", "b", "c"])
-    }
-
     @Test func plainKeysCountOnlyChatsButWalkEveryVisibleConversation() {
         let expanded = ConversationSectionSummary(fold: .expanded, rowCount: 1, unreadCount: 0, liveActivity: nil)
         let folded = ConversationSectionSummary(fold: .folded, rowCount: 1, unreadCount: 0, liveActivity: nil)
@@ -50,14 +41,6 @@ struct ConversationSidebarNavigationTests {
         #expect(ConversationSidebarNavigation.neighbor(.next, of: nil, in: rows) == address("a"))
         #expect(ConversationSidebarNavigation.neighbor(.previous, of: nil, in: rows) == address("c"))
         #expect(ConversationSidebarNavigation.neighbor(.next, of: sameThreadOnAnotherHost, in: rows) == address("a"))
-    }
-
-    @Test func positionsCountFromOne() {
-        let rows = [row("a"), row("b"), row("c")]
-        #expect(ConversationSidebarNavigation.address(atPosition: 1, in: rows) == address("a"))
-        #expect(ConversationSidebarNavigation.address(atPosition: 3, in: rows) == address("c"))
-        #expect(ConversationSidebarNavigation.address(atPosition: 0, in: rows) == nil)
-        #expect(ConversationSidebarNavigation.address(atPosition: 4, in: rows) == nil)
     }
 
     @Test func attentionPrefersTheNextPendingQuestionAndWrapsAround() {

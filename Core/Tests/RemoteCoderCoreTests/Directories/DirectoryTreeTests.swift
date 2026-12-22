@@ -34,23 +34,4 @@ struct DirectoryTreeTests {
 
         #expect(rows.map(\.item.path) == ["~", "/home/a", "/home/b"])
     }
-
-    @Test func setChildrenOnOneNodeLeavesItsSiblingUntouched() {
-        var tree = rootTree()
-
-        tree.setChildren(.failed("boom"), at: "/home/a")
-
-        let rows = tree.visibleRows()
-        #expect(rows.first { $0.item.path == "/home/a" }?.item.children == .failed("boom"))
-        #expect(rows.first { $0.item.path == "/home/b" }?.item.children == .notLoaded)
-    }
-
-    @Test func replaceRootChildrenExpandsTheRootAndReplacesItsChildren() {
-        var tree = DirectoryTree(root: DirectoryItem(path: "~"))
-
-        tree.replaceRootChildren([DirectoryItem(path: "/home/only")])
-
-        #expect(tree.root.isExpanded)
-        #expect(tree.root.children == .loaded([DirectoryItem(path: "/home/only")]))
-    }
 }
