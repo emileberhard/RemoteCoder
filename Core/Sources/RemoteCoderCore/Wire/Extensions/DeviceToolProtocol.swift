@@ -35,23 +35,12 @@ enum DeviceToolRefusalReason: String, Codable, Sendable {
     case deadlinePassed = "deadline_passed"
 }
 
-enum DeviceToolContent: Codable, Sendable, Equatable {
+enum DeviceToolContent: Encodable, Sendable, Equatable {
     case text(String)
     case image(mimeType: String, data: String)
 
     private enum CodingKeys: String, CodingKey {
         case type, text, mimeType, data
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        switch try container.decode(String.self, forKey: .type) {
-        case "text": self = .text(try container.decode(String.self, forKey: .text))
-        case "image": self = .image(mimeType: try container.decode(String.self, forKey: .mimeType),
-                                   data: try container.decode(String.self, forKey: .data))
-        default:
-            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "Unknown device tool content type.")
-        }
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -77,7 +66,7 @@ enum PhotoLens: String, Codable, Sendable, CaseIterable {
     case ultraWide = "ultra_wide"
 }
 
-struct DeviceToolOriginal: Codable, Sendable, Equatable {
+struct DeviceToolOriginal: Encodable, Sendable, Equatable {
     let path: String
     let sha256: String
     let bytes: Int64
@@ -87,7 +76,7 @@ struct DeviceToolOriginal: Codable, Sendable, Equatable {
     let height: Int
 }
 
-struct DeviceToolResult: Codable, Sendable, Equatable {
+struct DeviceToolResult: Encodable, Sendable, Equatable {
     let operationId: String
     let outcome: DeviceToolOutcome
     let reason: DeviceToolRefusalReason?

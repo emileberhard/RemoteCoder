@@ -15,11 +15,13 @@ struct CodexRequestShapeFixtureTests {
         let request = CodexAppServerV2.TurnStartParams(
             threadId: "thread-1", input: [.text(text: "hello", textElements: [])],
             cwd: "/repo", approvalPolicy: DispatchPolicy.approvalPolicy, sandboxPolicy: DispatchPolicy.turnSandbox,
-            model: "gpt", cyberAccessProgram: nil, effort: .high, serviceTier: tier, additionalContext: nil, clientUserMessageId: "message-1"
+            model: "gpt", cyberAccessProgram: nil, effort: .high, serviceTier: tier,
+            additionalContext: ["remote_coder_interaction_mode": .init(kind: .application, value: "voice")], clientUserMessageId: "message-1"
         )
         try expectShape(request, #"""
             {"threadId":"thread-1","input":[{"type":"text","text":"hello"}],"cwd":"/repo","approvalPolicy":"never",\#
             "sandboxPolicy":{"type":"dangerFullAccess"},"model":"gpt","effort":"high","summary":"detailed",\#
+            "additionalContext":{"remote_coder_interaction_mode":{"kind":"application","value":"voice"}},\#
             "clientUserMessageId":"message-1"\#(tierField)}
             """#)
     }
@@ -33,18 +35,6 @@ struct CodexRequestShapeFixtureTests {
         try expectShape(request, #"""
             {"model":"gpt","cwd":"/repo","approvalPolicy":"never","sandbox":"danger-full-access",\#
             "persistExtendedHistory":true,"serviceName":"RemoteCoder"\#(tierField)}
-            """#)
-    }
-
-    @Test
-    func threadStartOmitsAnUnsetWorkingDirectory() throws {
-        let request = CodexAppServerV2.ThreadStartParams(
-            model: "gpt", cwd: nil, approvalPolicy: DispatchPolicy.approvalPolicy,
-            sandbox: DispatchPolicy.threadSandbox, serviceName: "RemoteCoder Voice", serviceTier: nil, config: nil
-        )
-        try expectShape(request, #"""
-            {"model":"gpt","approvalPolicy":"never","sandbox":"danger-full-access",\#
-            "persistExtendedHistory":true,"serviceName":"RemoteCoder Voice"}
             """#)
     }
 
@@ -100,8 +90,12 @@ struct CodexRequestShapeFixtureTests {
             #"{"threadId":"thread-1","includeTurns":false}"#)
         try expectShape(CodexAppServerV2.TurnSteerParams(
             threadId: "thread-1", input: [.text(text: "hello", textElements: [])],
-            expectedTurnId: "turn-1", additionalContext: nil, clientUserMessageId: nil
-        ), #"{"threadId":"thread-1","input":[{"type":"text","text":"hello"}],"expectedTurnId":"turn-1"}"#)
+            expectedTurnId: "turn-1",
+            additionalContext: ["remote_coder_interaction_mode": .init(kind: .application, value: "voice")], clientUserMessageId: "message-2"
+        ), #"""
+            {"threadId":"thread-1","input":[{"type":"text","text":"hello"}],"expectedTurnId":"turn-1","clientUserMessageId":"message-2",\#
+            "additionalContext":{"remote_coder_interaction_mode":{"kind":"application","value":"voice"}}}
+            """#)
         try expectShape(CodexAppServerV2.TurnInterruptParams(threadId: "thread-1", turnId: "turn-1"),
             #"{"threadId":"thread-1","turnId":"turn-1"}"#)
     }

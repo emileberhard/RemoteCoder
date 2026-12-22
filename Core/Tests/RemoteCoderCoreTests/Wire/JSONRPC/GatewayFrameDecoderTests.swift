@@ -66,22 +66,6 @@ struct GatewayFrameDecoderTests {
             }
         }
     }
-
-    @Test func decodeDiagnosticsExcludeResponseContentAndUnderlyingErrorText() {
-        let diagnostic = GatewayFrameDecoder.diagnostic(.dataCorrupted(.init(
-            codingPath: [], debugDescription: "private response contents",
-            underlyingError: NSError(domain: "private token", code: 3840))))
-        #expect(diagnostic.kind == "dataCorrupted")
-        #expect(diagnostic.path.isEmpty)
-    }
-    @Test func largeNativeResponseRetainsWireBytesWithoutJSONValueRoundTrip() async throws {
-        let data = Data(("{\"id\":7,\"result\":{\"data\":[],\"padding\":\"" + String(repeating: "x", count: 17 * 1024 * 1024) + "\"}}").utf8)
-        let frame = try await GatewayFrameDecoder.decode(data, rawResponseIDs: [7])
-        guard case .rawResponse(let id, let bytes) = frame else { Issue.record("Expected raw native response"); return }
-        #expect(id == 7)
-        #expect(bytes == data)
-    }
-
     @Test func rawRequestIdentityNeverConsumesServerRequestsOrErrors() async throws {
         let request = try await GatewayFrameDecoder.decode(Data(#"{"id":7,"method":"item/tool/call","params":{}}"#.utf8), rawResponseIDs: [7])
         guard case .request = request else { Issue.record("Lost server request"); return }

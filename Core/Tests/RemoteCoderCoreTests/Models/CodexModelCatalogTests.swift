@@ -31,12 +31,13 @@ struct CodexModelCatalogTests {
 
     @Test func unknownInputModalitiesDoNotRejectTheModelList() throws {
         let wire = [
-            Fixtures.wireModel("gpt-video", name: "Video", efforts: ["low"], inputModalities: ["text", "video"]),
+            Fixtures.wireModel("gpt-video", name: "Video", efforts: ["low", "future"], inputModalities: ["text", "video"]),
             Fixtures.wireModel("gpt-hologram", name: "Hologram", efforts: ["low"], inputModalities: ["hologram", "image", "text"]),
         ]
         let catalog = CodexModelCatalog(models: try Fixtures.models(wire), fetchedAt: .now)
         #expect(catalog.entries.map(\.id) == ["gpt-video", "gpt-hologram"])
         #expect(catalog.entry(for: "gpt-video")?.option.acceptsImages == false)
+        #expect(catalog.entry(for: "gpt-video")?.option.reasoningEfforts == [.low])
         #expect(catalog.entry(for: "gpt-hologram")?.option.acceptsImages == true)
     }
 
