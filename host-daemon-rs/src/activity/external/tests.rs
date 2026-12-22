@@ -246,7 +246,7 @@ async fn a_failed_command_takes_its_descendants_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("lookup.pid");
     let script = format!(
-        "sleep 30 & echo $! > '{}'; head -c {} /dev/zero >&2; wait",
+        "sleep 300 & echo $! > '{}'; head -c {} /dev/zero >&2; wait",
         pid_file.display(),
         MAXIMUM_STDERR_BYTES + 1
     );
