@@ -1242,6 +1242,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
             } else { _ = try await store.load(id, threadID: "thread") }
             #expect(!FileManager.default.fileExists(atPath: database.path))
             #expect(try await store.load(id, threadID: "thread")?.submissions[message.id]?.message.text == message.text)
+            _ = try await store.conversationIDs()
             #expect(await store.retainedFenceCount == 0)
         }
     }
@@ -1578,6 +1579,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let previous = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         #expect(try await previous.load(id, threadID: "thread")?.order == ["turn"])
         try await previous.remove(id)
+        _ = try await previous.conversationIDs()
         #expect(await previous.retainedFenceCount == 0)
         let cold = ConversationCheckpointStore(hostID: host, storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         #expect(try await cold.load(id, threadID: "thread") == nil)
