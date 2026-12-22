@@ -2046,6 +2046,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             owner.adoptModelProvider(thread.modelProvider, threadID: thread.id)
             if let admittedSettings {
                 owner.adoptAdmission(admittedSettings, threadID: thread.id)
+            } else if let header = thread.rcConversation, header.switched {
+                owner.adoptSwitchHeader(header)
             } else {
                 owner.adoptReportedModel(thread.model, threadID: thread.id, selectionRevision: settingsRevision)
             }

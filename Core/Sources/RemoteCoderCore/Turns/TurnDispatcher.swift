@@ -572,10 +572,14 @@ final class TurnDispatcher {
                     do { thread.rcConversation = try await choose(settings, in: switched) } catch { refusedChoice = error }
                 }
                 await host.threadStarted(thread, session: session, settingsRevision: settings.selectionRevision,
-                                         requestedServiceTier: settings.serviceTier, admittedSettings: sessionID == nil ? settings : nil)
+                                         requestedServiceTier: settings.serviceTier,
+                                         admittedSettings: sessionID == nil && refusedChoice == nil ? settings : nil)
                 await sessionIndex.record(sessionID: threadID, conversationID: conversationID)
                 guard !isClosed else { return }
-                if let refusedChoice { throw refusedChoice }
+                if let refusedChoice {
+                    host.readHistory(ofCreatedThread: threadID)
+                    throw refusedChoice
+                }
                 dispatchAttempted = true
                 if switched != nil {
                     let receipt = try await submitToSwitchedChat(threadID: threadID, submission: submission, ifActive: .queue,

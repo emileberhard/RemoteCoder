@@ -80,6 +80,8 @@ struct EditAsForkDispatchTests {
         await fixture.dispatcher.drain()
 
         #expect(await fixture.socket.count("conversation/input/submit") == 0)
+        #expect(fixture.admittedSettings == nil)
+        #expect(fixture.createdThreadReads == ["claude_forked"])
         #expect(edit.draft.destination == ComposerDraftStore.Destination.thread("claude_forked").key)
         let row = await edit.session.snapshot().messages.first { $0.id == edit.submission.userMessageID }
         #expect(row?.delivery == .notSent)
