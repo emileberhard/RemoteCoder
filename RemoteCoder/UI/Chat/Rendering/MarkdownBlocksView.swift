@@ -1,18 +1,5 @@
 import SwiftUI
 
-#if DEBUG
-@MainActor
-final class MarkdownBlockBodyCounter {
-    private(set) var counts: [Int: Int] = [:]
-
-    func record(index: Int) { counts[index, default: 0] += 1 }
-}
-
-extension EnvironmentValues {
-    @Entry var markdownBlockBodyCounter: MarkdownBlockBodyCounter?
-}
-#endif
-
 /// Displays pre-rendered markdown blocks. All parsing and highlighting happens
 /// off the main actor in `MarkdownRendering`; these views only draw.
 struct MarkdownBlocksView: View {
@@ -60,17 +47,8 @@ struct MarkdownBlockView: View, Equatable {
     let isFirst: Bool
     let reveal: StreamingRevealBlock
     @Environment(\.interfaceScale) private var interfaceScale
-    #if DEBUG
-    @Environment(\.markdownBlockBodyCounter) private var bodyCounter
-    @Environment(\.transcriptBlockIndex) private var blockIndex
-    #endif
 
-    var body: some View {
-        #if DEBUG
-        let _ = bodyCounter?.record(index: blockIndex ?? -1)
-        #endif
-        blockContent
-    }
+    var body: some View { blockContent }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.block == rhs.block && lhs.isFirst == rhs.isFirst && lhs.reveal == rhs.reveal

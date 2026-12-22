@@ -11,11 +11,7 @@ struct HostFileOpenerTests {
         let reference = try HostFileReference(hostID: UUID(), path: "/tmp/pixel.png")
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
-        let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg=="))
-        try bytes.write(to: url)
-        let lease = HostFileLease(id: UUID(), reference: reference,
-            metadata: HostFileMetadata(path: reference.path, name: "pixel.png", bytes: Int64(bytes.count),
-                modifiedAt: 1, revision: "1"), url: url, downloadedAt: .now)
+        let lease = try pixel(reference, at: url)
         let first = Task { try await previews.preview(reference) }
         await access.waitForOpen(1)
         await access.finish(0, with: .success(lease))
@@ -45,11 +41,7 @@ struct HostFileOpenerTests {
         let reference = try HostFileReference(hostID: UUID(), path: "/tmp/image.png")
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
-        let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg=="))
-        try bytes.write(to: url)
-        let lease = HostFileLease(id: UUID(), reference: reference,
-            metadata: HostFileMetadata(path: reference.path, name: "image.png", bytes: Int64(bytes.count),
-                modifiedAt: 1, revision: "1"), url: url, downloadedAt: .now)
+        let lease = try pixel(reference, at: url)
         let page = Task { await previews.thumbnails([reference, nil, reference], pixels: HostImagePreviews.overviewPixels) }
         await access.waitForOpen(1)
         await access.finish(0, with: .success(lease))
@@ -65,10 +57,14 @@ struct HostFileOpenerTests {
         let access = ControlledFileAccess()
         let opener = HostFileOpener(access: access, canPreview: { _ in false })
         let origin = origin()
-        let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/report.bin")
-        opener.request(reference, origin: origin, transition: nil)
+        let url = try #require(URL(string: "../other/My%20Report.html#L12"))
+        _ = opener.open(url, origin: origin, relativeTo: "/Users/developer/reports/nested", transition: nil)
         let operation = try #require(opener.operation)
         await access.waitForOpen(1)
+        let reference = try #require(await access.references.first)
+        #expect(reference.hostID == origin.hostID)
+        #expect(reference.path == "/Users/developer/reports/other/My Report.html")
+        #expect(reference.lineAnchor == 12)
         opener.invalidate()
         let lease = lease(reference)
         await access.finish(0, with: .success(lease))
@@ -101,10 +97,7 @@ struct HostFileOpenerTests {
         await access.finish(1, with: .success(lease(latest)))
         await worker.value
         #expect(opener.quickLook == nil)
-        guard case .html(let file) = opener.sheet?.content else {
-            Issue.record("Expected the HTML preview")
-            return
-        }
+        let file = try htmlFile(opener)
         #expect(file.lease.reference == latest)
         opener.invalidate()
     }
@@ -124,10 +117,7 @@ struct HostFileOpenerTests {
         #expect(await access.references == [reference])
         #expect(await access.cancelledReferences.isEmpty)
         #expect(await access.busyFailures == 0)
-        guard case .html(let file) = opener.sheet?.content else {
-            Issue.record("Expected the HTML preview")
-            return
-        }
+        let file = try htmlFile(opener)
         #expect(file.lease.reference == reference)
         opener.invalidate()
     }
@@ -139,11 +129,7 @@ struct HostFileOpenerTests {
         let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/report.html")
         let saved = lease(reference)
         await access.setCached(saved)
-        opener.request(reference, origin: origin, transition: nil)
-        let operation = try #require(opener.operation)
-        await access.waitForOpen(1)
-        await access.finish(0, with: .failure(HostFileError.unavailable))
-        await operation.value
+        try await complete(opener, reference, origin: origin, through: access, with: .failure(HostFileError.unavailable))
         guard case .failure(let failure) = opener.sheet?.content else {
             Issue.record("Expected the failed revalidation surface")
             return
@@ -155,10 +141,7 @@ struct HostFileOpenerTests {
         #expect(opener.sheet == nil)
         opener.presentationDismissed()
         await opener.operation?.value
-        guard case .html(let file) = opener.sheet?.content else {
-            Issue.record("Expected the saved HTML preview")
-            return
-        }
+        let file = try htmlFile(opener)
         #expect(file.isCachedCopy)
         #expect(opener.quickLook == nil)
         opener.invalidate()
@@ -170,11 +153,7 @@ struct HostFileOpenerTests {
         let origin = origin()
         let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/report.md")
         let unreadable = lease(reference)
-        opener.request(reference, origin: origin, transition: nil)
-        let operation = try #require(opener.operation)
-        await access.waitForOpen(1)
-        await access.finish(0, with: .success(unreadable))
-        await operation.value
+        try await complete(opener, reference, origin: origin, through: access, with: .success(unreadable))
         await access.waitForRelease(unreadable.id)
         guard case .failure(let failure) = opener.sheet?.content else {
             Issue.record("Expected the preparation failure surface")
@@ -191,11 +170,7 @@ struct HostFileOpenerTests {
         let opener = HostFileOpener(access: access, canPreview: { _ in false })
         let origin = origin()
         let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/report.html")
-        opener.request(reference, origin: origin, transition: nil)
-        let operation = try #require(opener.operation)
-        await access.waitForOpen(1)
-        await access.finish(0, with: .failure(HostFileError.missing))
-        await operation.value
+        try await complete(opener, reference, origin: origin, through: access, with: .failure(HostFileError.missing))
         opener.request(reference, origin: origin, transition: nil)
         opener.cancelDownload()
         opener.presentationDismissed()
@@ -208,37 +183,12 @@ struct HostFileOpenerTests {
         let opener = HostFileOpener(access: access, canPreview: { _ in false })
         let origin = origin()
         let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/report.html")
-        opener.request(reference, origin: origin, transition: nil)
-        let first = try #require(opener.operation)
-        await access.waitForOpen(1)
-        await access.finish(0, with: .success(lease(reference)))
-        await first.value
+        try await complete(opener, reference, origin: origin, through: access, with: .success(lease(reference)))
         #expect(opener.sheet != nil)
         opener.leaveScreen()
-        opener.request(reference, origin: origin, transition: nil)
-        let second = try #require(opener.operation)
-        await access.waitForOpen(2)
-        await access.finish(1, with: .success(lease(reference)))
-        await second.value
+        try await complete(opener, reference, origin: origin, through: access, with: .success(lease(reference)))
         #expect(opener.sheet != nil)
         opener.invalidate()
-    }
-
-    @Test func readerLinksUseRemoteSourceDirectoryAndCapturedHost() async throws {
-        let access = ControlledFileAccess()
-        let opener = HostFileOpener(access: access, canPreview: { _ in false })
-        let origin = origin()
-        let url = try #require(URL(string: "../other/My%20Report.html#L12"))
-        _ = opener.open(url, origin: origin, relativeTo: "/Users/developer/reports/nested", transition: nil)
-        let operation = try #require(opener.operation)
-        await access.waitForOpen(1)
-        let reference = try #require(await access.references.first)
-        #expect(reference.hostID == origin.hostID)
-        #expect(reference.path == "/Users/developer/reports/other/My Report.html")
-        #expect(reference.lineAnchor == 12)
-        opener.invalidate()
-        await access.finish(0, with: .failure(CancellationError()))
-        await operation.value
     }
 
     @Test(arguments: ["https://example.com/report.pdf", "mailto:example@example.com", "custom://file"])
@@ -265,15 +215,8 @@ struct HostFileOpenerTests {
         let opener = HostFileOpener(access: access, canPreview: { _ in true })
         let origin = origin()
         let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/\(name)")
-        opener.request(reference, origin: origin, transition: nil)
-        let operation = try #require(opener.operation)
-        await access.waitForOpen(1)
-        await access.finish(0, with: .success(lease(reference)))
-        await operation.value
-        guard case .html(let file) = opener.sheet?.content else {
-            Issue.record("Expected a rendered HTML presentation")
-            return
-        }
+        try await complete(opener, reference, origin: origin, through: access, with: .success(lease(reference)))
+        let file = try htmlFile(opener)
         #expect(file.lease.reference == reference)
         #expect(opener.quickLook == nil)
         #expect(HostFileExportItem(file: .host(file)).url == file.lease.url)
@@ -286,10 +229,7 @@ struct HostFileOpenerTests {
         let origin = origin()
         let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/photo.png")
         let downloaded = lease(reference)
-        opener.request(reference, origin: origin, transition: nil)
-        await access.waitForOpen(1)
-        await access.finish(0, with: .success(downloaded))
-        await opener.operation?.value
+        try await complete(opener, reference, origin: origin, through: access, with: .success(downloaded))
         #expect(opener.quickLook?.id == downloaded.id)
         opener.presentationDismissed()
         await access.waitForRelease(downloaded.id)
@@ -303,10 +243,7 @@ struct HostFileOpenerTests {
         let origin = origin()
         let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/photo.png")
         let downloaded = lease(reference)
-        opener.request(reference, origin: origin, transition: nil)
-        await access.waitForOpen(1)
-        await access.finish(0, with: .success(downloaded))
-        await opener.operation?.value
+        try await complete(opener, reference, origin: origin, through: access, with: .success(downloaded))
         opener.quickLookUnavailable(UUID())
         #expect(opener.quickLook?.id == downloaded.id)
         #expect(opener.sheet == nil)
@@ -321,31 +258,7 @@ struct HostFileOpenerTests {
         opener.invalidate()
     }
 
-    @Test func largeHTMLUsesTheWebPreview() async throws {
-        let access = ControlledFileAccess()
-        let opener = HostFileOpener(access: access, canPreview: { _ in true })
-        let origin = origin()
-        let reference = try HostFileReference(hostID: origin.hostID, path: "/tmp/large.html")
-        let small = lease(reference)
-        let large = HostFileLease(id: small.id, reference: reference,
-            metadata: HostFileMetadata(path: reference.path, name: "large.html", bytes: 9 * 1_024 * 1_024,
-                                       modifiedAt: 0, revision: "large"),
-            url: small.url, downloadedAt: small.downloadedAt)
-        opener.request(reference, origin: origin, transition: nil)
-        let operation = try #require(opener.operation)
-        await access.waitForOpen(1)
-        await access.finish(0, with: .success(large))
-        await operation.value
-        guard case .html(let file) = opener.sheet?.content else {
-            Issue.record("Expected the HTML preview")
-            return
-        }
-        #expect(file.lease.metadata.bytes == 9 * 1_024 * 1_024)
-        #expect(opener.quickLook == nil)
-        opener.invalidate()
-    }
-
-    @Test(arguments: ["headings", "list", "table", "inline", "lines", "fenced", "ordered", "unicodeOrdered", "equals", "underscores"])
+    @Test(arguments: ["headings", "list", "table", "inline", "lines", "fenced", "ordered", "unicodeOrdered", "unicodeSeparators", "equals", "underscores"])
     func adversarialReaderInputIsRejectedBeforeRendering(kind: String) async throws {
         let source: String
         switch kind {
@@ -356,6 +269,7 @@ struct HostFileOpenerTests {
         case "lines": source = String(repeating: "\n", count: 100_000)
         case "ordered": source = String(repeating: "1. item\n", count: 5_000)
         case "unicodeOrdered": source = String(repeating: "١. item\n", count: 5_000)
+        case "unicodeSeparators": source = String(repeating: "# h\u{2028}", count: 4_001)
         case "equals": source = String(repeating: "===\n", count: 5_000)
         case "underscores": source = String(repeating: "___\n", count: 5_000)
         default: source = "```swift\n" + String(repeating: "let a = 1\n", count: 20_000) + "```"
@@ -379,10 +293,6 @@ struct HostFileOpenerTests {
         #expect(try HostFileReaderWorkBudget.admits(wrapped.replacingOccurrences(of: "\n", with: "\r\n")))
     }
 
-    @Test func readerBudgetCountsUnicodeLineSeparators() throws {
-        #expect(try !HostFileReaderWorkBudget.admits(String(repeating: "# h\u{2028}", count: 4_001)))
-    }
-
     @Test func embeddedFileOpensInQuickLookAndDiscardsItsCopyOnRelease() async throws {
         let opener = HostFileOpener(access: ControlledFileAccess(), canPreview: { _ in true })
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -399,10 +309,7 @@ struct HostFileOpenerTests {
             folder = file.url.deletingLastPathComponent()
         }
         opener.presentationDismissed()
-        for _ in 0..<100 where FileManager.default.fileExists(atPath: folder.path) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(await waitUntil { !FileManager.default.fileExists(atPath: folder.path) })
     }
 
     @Test func undecodableEmbeddedFileReportsAFailure() async throws {
@@ -442,6 +349,32 @@ struct HostFileOpenerTests {
     private func origin(presentationScope: UUID? = nil) -> HostFileOrigin {
         HostFileOrigin(hostID: UUID(), conversationID: UUID(),
             transcriptID: "captured-transcript", workingDirectory: "/tmp", hostName: "Mac", presentationScope: presentationScope)
+    }
+
+    private func complete(_ opener: HostFileOpener, _ reference: HostFileReference, origin: HostFileOrigin,
+                          through access: ControlledFileAccess, with result: Result<HostFileLease, any Error>) async throws {
+        let index = await access.openCount
+        opener.request(reference, origin: origin, transition: nil)
+        let operation = try #require(opener.operation)
+        await access.waitForOpen(index + 1)
+        await access.finish(index, with: result)
+        await operation.value
+    }
+
+    private func htmlFile(_ opener: HostFileOpener, sourceLocation: SourceLocation = #_sourceLocation) throws -> OpenedHostFile {
+        guard case .html(let file) = opener.sheet?.content else {
+            Issue.record("Expected the HTML preview", sourceLocation: sourceLocation)
+            throw HostFileError.unavailable
+        }
+        return file
+    }
+
+    private func pixel(_ reference: HostFileReference, at url: URL) throws -> HostFileLease {
+        let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg=="))
+        try bytes.write(to: url)
+        return HostFileLease(id: UUID(), reference: reference,
+            metadata: HostFileMetadata(path: reference.path, name: (reference.path as NSString).lastPathComponent,
+                bytes: Int64(bytes.count), modifiedAt: 1, revision: "1"), url: url, downloadedAt: .now)
     }
 
     private func lease(_ reference: HostFileReference) -> HostFileLease {

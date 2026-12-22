@@ -379,9 +379,6 @@ struct ChatBubbleContextMenu: ViewModifier {
             ChatBubbleOwnedPreview(owner: owner)
                 .environment(themeStore)
                 .environment(\.transcriptRowPresentation, nil)
-                #if DEBUG
-                .environment(\.markdownBlockBodyCounter, nil)
-                #endif
         }
     }
 }
