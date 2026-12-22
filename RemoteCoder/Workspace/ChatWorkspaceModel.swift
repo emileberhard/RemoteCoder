@@ -1541,6 +1541,11 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         conversationSwitch = Task { [weak self, weak window] in
             guard let self, let window, navigationIsCurrent(generation),
                   attachmentIsCurrent(requiredAttachment, for: window) else { return }
+            #if os(iOS)
+            let leaving = window.selectedScreen?.transcriptIdentity
+            window.crossfade.leave()
+            defer { if window.selectedScreen?.transcriptIdentity == leaving { window.crossfade.stay() } }
+            #endif
             window.drawer.handOffMotion()
             let span = PerfBuild.span("switch.commit"); defer { span.end() }
             conversationSwitch = nil

@@ -581,6 +581,7 @@ private struct ChatScreen: View {
         }
         .modifier(ConversationSwitchMotion(screen: screen))
         #if os(iOS)
+        .environment(\.transcriptCrossfade, window.crossfade)
         .onChange(of: screen.viewer.presented?.id) { _, visual in
             guard visual != nil else { return }
             dismissComposerFocus()
