@@ -22,16 +22,7 @@ struct DirectoryTreeTests {
 
         #expect(rows.map(\.item.path) == ["~", "/home/a", "/home/a/child", "/home/b"])
         #expect(rows.map(\.level) == [0, 0, 1, 0])
-    }
-
-    @Test func visibleRowsOmitsChildrenOfAnUnexpandedItemEvenWhenLoaded() {
-        var tree = rootTree()
-        var nested = DirectoryItem(path: "/home/a")
-        nested.children = .loaded([DirectoryItem(path: "/home/a/child")])
-        tree.setChildren(nested.children, at: "/home/a")
-
-        let rows = tree.visibleRows()
-
-        #expect(rows.map(\.item.path) == ["~", "/home/a", "/home/b"])
+        tree.setExpanded(false, at: "/home/a")
+        #expect(tree.visibleRows().map(\.item.path) == ["~", "/home/a", "/home/b"])
     }
 }

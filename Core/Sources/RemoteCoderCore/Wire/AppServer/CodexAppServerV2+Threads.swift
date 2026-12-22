@@ -19,7 +19,6 @@ extension CodexAppServerV2 {
         /// Sidebar recency, independent of the content revision. Claude supplies
         /// this in its header; the history service resolves Codex turn summaries.
         var lastTurnCompletedAt: Int64? = nil
-        var sidebarTimestamp: Int64 { lastTurnCompletedAt ?? createdAt }
         var recencyAt: Int64? = nil
         let path: String?
         let cwd: String

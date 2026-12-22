@@ -37,15 +37,14 @@ struct ConversationSettingsSelectionTests {
         selection.chooseForConversation(model: Self.codex, reasoning: .automatic, fastMode: .selection(.standard))
         #expect(selection.revision == 2)
         #expect(selection.isReady)
-    }
-
-    @Test func adoptingAndRestoringNeverBumpTheRevision() {
-        var selection = fresh()
         selection.adopt(model: Self.otherCodex, reasoning: .effort(.low), fastMode: .selection(.standard))
         selection.adoptModel(Self.codex)
         selection.restore(model: Self.otherCodex, reasoning: .automatic, fastMode: .selection(nil))
-        #expect(selection.revision == 0)
+        #expect(selection.revision == 2)
         #expect(selection.model == Self.otherCodex)
+        selection.remember(.effort(.high), for: Self.codex)
+        #expect(selection.rememberedReasoning(for: Self.codex) == .effort(.high))
+        #expect(selection.rememberedReasoning(for: Self.otherCodex) == nil)
     }
 
     @Test func observingBumpsTheRevisionOnlyWhenTheChoiceChanged() {
@@ -133,13 +132,6 @@ struct ConversationSettingsSelectionTests {
         #expect(selection.serviceTierOverride == .set(.fast))
         selection.choose(model: try claude(ClaudeModelCatalog.sonnetModelID), reasoning: .automatic, fastMode: .selection(.fast))
         #expect(selection.serviceTierOverride == .clear)
-    }
-
-    @Test func reasoningIsRememberedPerModel() {
-        var selection = fresh()
-        selection.remember(.effort(.high), for: Self.codex)
-        #expect(selection.rememberedReasoning(for: Self.codex) == .effort(.high))
-        #expect(selection.rememberedReasoning(for: Self.otherCodex) == nil)
     }
 
     @Test func aLoadedThreadRestoresWhatTheServerReports() throws {

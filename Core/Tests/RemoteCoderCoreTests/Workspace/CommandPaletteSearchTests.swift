@@ -8,7 +8,7 @@ struct CommandPaletteSearchTests {
     }
 
     @Test func prefixOutranksWordStartThenSubstringThenScatteredLetters() {
-        let candidates = ["A rerun job", "Stop", "Ruin now", "Dry run", "Run tests"].map { candidate($0) }
+        let candidates = ["A rerun job", "Nurse", "Ruin now", "Dry run", "Run tests"].map { candidate($0) }
         #expect(CommandPaletteSearch.results(for: "run", in: candidates, limit: 10)
             == ["Run tests", "Dry run", "A rerun job", "Ruin now"])
     }
@@ -27,11 +27,6 @@ struct CommandPaletteSearchTests {
         let candidates = [candidate("Café menu")]
         #expect(CommandPaletteSearch.results(for: "CAFE", in: candidates, limit: 10) == ["Café menu"])
         #expect(CommandPaletteSearch.results(for: "cafés", in: candidates, limit: 10).isEmpty)
-    }
-
-    @Test func scatteredLettersMatchOnlyInOrder() {
-        let candidates = [candidate("RemoteCoder"), candidate("Credentials")]
-        #expect(CommandPaletteSearch.results(for: "rmc", in: candidates, limit: 10) == ["RemoteCoder"])
     }
 
     @Test func theLimitBoundsEqualMatchesInTheGivenOrder() {
