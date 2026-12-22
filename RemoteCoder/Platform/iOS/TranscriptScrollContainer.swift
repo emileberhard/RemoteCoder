@@ -27,6 +27,7 @@ final class TranscriptScrollContainer: UIScrollView {
         static let loadedSeconds: CGFloat = 3
         static let keptBehind: CGFloat = 5
         static let hostLimit = 96
+        static let visibleBudget: CFTimeInterval = 0.008
         static let movingBudget: CFTimeInterval = 0.004
         static let restingBudget: CFTimeInterval = 0.006
     }
@@ -416,7 +417,7 @@ final class TranscriptScrollContainer: UIScrollView {
             let missing = index.rows(in: bounds).map(\.id).filter { hosts[$0] == nil && isReady($0) }
             guard !missing.isEmpty else { return }
             for id in follow.isFollowingLatest || travel < 0 ? missing.reversed() : missing {
-                guard isAtRest || frameSpent < Reach.movingBudget else {
+                guard isAtRest || frameSpent < Reach.visibleBudget else {
                     hasPendingRows = true
                     break
                 }

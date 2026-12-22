@@ -207,7 +207,7 @@ struct ChatHistoryReadTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func evictionDuringPagingRetainsTheFailedEdgeForRetry() async throws {
-        let gateway = try await servingUserHistory(entries: 120)
+        let gateway = try await servingUserHistory(entries: 400)
         let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
         defer { await gateway.releaseHeldPage(); await fixture.cleanUp(); await gateway.stop() }
         let chat = try await open(fixture)
@@ -311,7 +311,7 @@ struct ChatHistoryReadTests {
 
     private func open(_ fixture: WorkspaceFixture) async throws -> ChatScreenModel {
         let chat = try await beginOpening(fixture)
-        try #require(await waitUntil { chat.loadingTranscriptID == nil && chat.activeSessionID == threadID && !chat.messages.isEmpty },
+        try #require(await waitUntil { chat.loadingTranscriptID == nil && chat.activeSessionID == threadID && !chat.messages.isEmpty && chat.historyEdges.isIdle },
             "loading=\(chat.loadingTranscriptID ?? "none") messages=\(chat.messages.count) error=\(chat.alert?.message ?? "none")")
         return chat
     }

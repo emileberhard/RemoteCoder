@@ -13,6 +13,7 @@ struct PerfJourney: Decodable {
     let graphTraceLevel: UInt32?
     let lingerSeconds: Double?
     let flicks: Int?
+    let flickPauseMs: Int?
 
     static let requested: PerfJourney? = {
         let arguments = ProcessInfo.processInfo.arguments
@@ -123,7 +124,7 @@ final class PerfJourneyRun {
             probe.start()
             for _ in 0..<(journey.flicks ?? 14) {
                 await finger.drag(from: CGPoint(x: x, y: 260), to: CGPoint(x: x, y: 640), seconds: 0.11)
-                try await Task.sleep(for: .milliseconds(280))
+                try await Task.sleep(for: .milliseconds(journey.flickPauseMs ?? 280))
             }
             try await Task.sleep(for: .milliseconds(1_200))
             let elapsed = (ContinuousClock.now - started) / .seconds(1)
