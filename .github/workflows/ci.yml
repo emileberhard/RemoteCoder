@@ -41,15 +41,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GATEWAY_SOURCES: host-daemon-rs .cargo rust-toolchain.toml web-client agent-calls relay dev-tools docs AGENTS.md CLAUDE.md README.md CONTRIBUTING.md SECURITY.md PRIVACY.md
+          NOT_APP_SOURCES: host-daemon-rs .cargo rust-toolchain.toml web-client agent-calls relay dev-tools docs .agents .claude AGENTS.md CLAUDE.md README.md CONTRIBUTING.md SECURITY.md PRIVACY.md
         run: |
           set -euo pipefail
           app_inputs() {
-            git ls-tree -r HEAD | awk -F '\t' -v platform="$1" -v excluded="$GATEWAY_SOURCES" '
+            git ls-tree -r HEAD | awk -F '\t' -v platform="$1" -v excluded="$NOT_APP_SOURCES" '
               BEGIN { split(excluded, names, " "); for (i in names) skip[names[i]] = 1 }
               { split($2, path, "/") }
-              path[1] in skip { next }
-              path[1] == (platform == "mac" ? "RemoteCoderTests" : "RemoteCoderMacTests") { next }
+              path[1] in skip || $2 ~ /^scripts\/tests\// { next }
+              platform != "ios" && path[1] == "RemoteCoderTests" { next }
+              platform != "mac" && path[1] == "RemoteCoderMacTests" { next }
+              platform == "harness" && (path[1] == "RemoteCoderTestSupport" || $2 ~ /^Core\/Tests\//) { next }
               $2 ~ /^Core\/Tests\// && $2 !~ /^Core\/Tests\/RemoteCoderCoreTests\/SharedSupport\// { next }
               { print }
             ' | sha256sum | cut -c1-40
@@ -58,6 +60,7 @@ jobs:
           swift=$(git rev-parse 'HEAD^{tree}')
           ios=$(app_inputs ios)
           mac=$(app_inputs mac)
+          harness=$(app_inputs harness)
           check_lane() {
             local lane=$1 name=ci-lane-$1-$2 run
             if run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
@@ -75,7 +78,7 @@ jobs:
           check_lane swift "$swift"
           check_lane apps-ios "$ios"
           check_lane apps-mac "$mac"
-          check_lane apps-mac-harness "$mac"
+          check_lane apps-mac-harness "$harness"
 
   agent-calls:
     needs: reuse

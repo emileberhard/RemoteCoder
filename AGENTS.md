@@ -239,7 +239,7 @@ uses the shared Rust selector for `gateway` and `gateway-linux`; Clippy runs on
 Linux only, so `just gateway-check` owns lints in macOS-only gateway code.
 Swift tooling reads the whole tree. App keys omit standalone Core tests.
 Both app keys include SharedSupport, `RemoteCoderTestSupport` and their own test
-target. Update `app_inputs` when target membership changes. Each lane publishes its own
+target; the harness key includes no tests. Update `app_inputs` when target membership changes. Each lane publishes its own
 marker. Reuse requires a successful producing job. The `passed` job remains
 the single verdict for the exact main commit, required by the store track and
 maintainer delivery.
