@@ -77,11 +77,12 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
         }
         pages.removeAll { $0 !== page && !$0.isReturnable }
         pages.removeLast(max(0, pages.count - 1 - TranscriptPagerLimits.keptPages))
-        if page.host.parent == nil { embed(page) }
+        if !page.isShown { embed(page) }
     }
 
     func releaseKeptPages() {
-        pages.removeAll { $0.host.parent == nil && $0 !== turnedFrom }
+        let shown = pages.first
+        pages.removeAll { $0 !== shown && $0 !== turnedFrom }
     }
 
     func turn(to destination: TranscriptCrossfade.Destination) -> Bool {
@@ -114,15 +115,24 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
     }
 
     private func remove(_ page: TranscriptPage<Content>) {
-        page.releasePictures()
+        page.isShown = false
+        page.host.view.isHidden = true
+        Task { detach(page) }
+    }
+
+    private func detach(_ page: TranscriptPage<Content>) {
+        guard !page.isShown, page.host.parent != nil else { return }
+        page.settle()
         page.host.willMove(toParent: nil)
         page.host.view.removeFromSuperview()
         page.host.removeFromParent()
+        page.host.view.isHidden = false
     }
 
     private func embed(_ page: TranscriptPage<Content>) {
+        detach(page)
+        page.isShown = true
         let host = page.host
-        page.showPictures()
         addChild(host)
         host.view.backgroundColor = .clear
         host.view.frame = view.bounds
@@ -156,6 +166,7 @@ private final class TranscriptPage<Content: View> {
         inputs = TranscriptPageInputs(content: pager.content, insets: insets)
         host = UIHostingController(rootView: TranscriptPageRoot(inputs: inputs, position: position))
         host.safeAreaRegions = []
+        isShown = false
     }
 
     func isReady(for destination: TranscriptCrossfade.Destination) -> Bool {
@@ -163,10 +174,12 @@ private final class TranscriptPage<Content: View> {
             && destination.items.differsOnlyInStreamingText(from: items)
     }
 
-    func showPictures() { position.visibility.isAttached = true }
+    var isShown: Bool {
+        get { position.visibility.isAttached }
+        set { position.visibility.isAttached = newValue }
+    }
 
-    func releasePictures() {
-        position.visibility.isAttached = false
+    func settle() {
         for _ in 0..<2 {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
