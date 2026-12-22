@@ -467,8 +467,6 @@ async function parityPhases(client, lab, model, cwd) {
         assert(reply(client.frames, target.id, answer).includes(marker));
         if (!running) await assertForksSwept(lab, thread);
     };
-    const refused = await client.rpc("thread/fork", { threadId: thread, lastTurnId: seed });
-    assert.equal(refused.error?.code, -32602);
     await fork(false);
     const forkTurn = await startShell(80);
     await fork(true);

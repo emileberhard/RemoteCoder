@@ -67,7 +67,7 @@ export async function turn(client, thread, text) {
 export async function neonRow(client) {
     for (let attempt = 0; attempt < 60; attempt += 1) {
         const listing = ok(await client.rpc("model/list", { includeHidden: true }));
-        const row = listing.data.find(model => model.agentProvider === "antigravity");
+        const row = listing.data.find(model => model.id === "antigravity/gemini-4-neon");
         if (row) return row;
         await Bun.sleep(2000);
     }
