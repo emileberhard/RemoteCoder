@@ -36,7 +36,6 @@ type FixtureSelection = {
   provider: string;
   model: string;
   effort: string | null;
-  route: string | null;
   serviceTier: string | null;
   summary: string | null;
 };
@@ -45,7 +44,6 @@ const originSelection = (value: Record<string, unknown>): FixtureSelection => ({
   provider: value.modelProvider === "claude" ? "claude" : "codex",
   model: String(value.model),
   effort: typeof value.reasoningEffort === "string" ? value.reasoningEffort : null,
-  route: null,
   serviceTier: object(value.extra ?? {}).fastModeSelection === true ? "fast" : null,
   summary: null,
 });
@@ -254,7 +252,6 @@ function database(hostId: string) {
               provider: "claude",
               model: String(claudeCatalog[0]?.id),
               effort: "high",
-              route: null,
               serviceTier: null,
               summary: null,
             },

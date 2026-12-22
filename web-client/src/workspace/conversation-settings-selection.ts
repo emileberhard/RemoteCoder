@@ -437,7 +437,9 @@ export class ConversationSettingsSelection {
       : undefined;
     const route = threadRoute === undefined ? listedRoute : (threadRoute ?? undefined);
     const routed =
-      conversation !== undefined && (threadRoute !== undefined || listedRoute !== undefined || !!model);
+      conversation !== undefined &&
+      !allowsSwitching(conversation.header.switching) &&
+      (threadRoute !== undefined || listedRoute !== undefined || !!model);
     const families = this.claudeFamilies();
     const result: ModelChoice[] = catalog
       .filter((choice) => choice.visible)
@@ -480,7 +482,7 @@ export class ConversationSettingsSelection {
   }
   private conversationRoute(): string | null | undefined {
     const header = this.current().conversation?.header;
-    const route = header && threadModelRoute(header);
+    const route = header && !header.switching ? threadModelRoute(header) : undefined;
     return route === undefined ? undefined : route.kind === "external" ? route.id : null;
   }
   modelVisibilityChoices() {

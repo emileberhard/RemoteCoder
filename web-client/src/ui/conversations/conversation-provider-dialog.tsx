@@ -1,18 +1,23 @@
 import { Check } from "lucide-react";
 import { useState } from "react";
-import type { Address } from "../../protocol/boundary";
+import type { ConversationSidebarRow } from "../../workspace/conversation-sidebar-projection";
 import { failure } from "../../workspace/load-state";
 import {
   budgetReset,
   budgetUsage,
-  conversationRouteOptions,
   conversationRouteSelection,
   type RouteOption,
 } from "../../workspace/router-routes";
 import { Dialog } from "../design-system/dialog";
 import { useWorkspace } from "../workspace-context";
 
-export function ConversationProviderDialog({ address, close }: { address: Address; close(): void }) {
+export function ConversationProviderDialog({
+  row: { address, provider },
+  close,
+}: {
+  row: ConversationSidebarRow;
+  close(): void;
+}) {
   const workspace = useWorkspace();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -30,7 +35,7 @@ export function ConversationProviderDialog({ address, close }: { address: Addres
       setSaving(false);
     }
   };
-  const options = choices ? conversationRouteOptions(choices, address.threadId) : [];
+  const options = choices ? choices[provider] : [];
   const option = (title: string, route: string | null, metadata?: RouteOption) => (
     <button
       key={route ?? ""}

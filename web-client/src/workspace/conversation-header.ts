@@ -42,14 +42,14 @@ export function conversationHeader(value: unknown, provider: Provider): Conversa
   return switching ? withSwitchHeader(header, switching) : header;
 }
 export function withSwitchHeader(header: ConversationHeader, switching: SwitchHeader): ConversationHeader {
-  const { modelProvider: _native, ...rest } = header;
+  const { modelProvider, ...rest } = header;
   const selection = switching.selection;
   return {
     ...rest,
     provider: selection.provider,
     model: selection.model,
     reasoningEffort: selection.effort as ConversationHeader["reasoningEffort"],
-    ...(selection.route ? { modelProvider: selection.route } : {}),
+    ...(switching.switched || modelProvider === undefined ? {} : { modelProvider }),
     switching,
   };
 }

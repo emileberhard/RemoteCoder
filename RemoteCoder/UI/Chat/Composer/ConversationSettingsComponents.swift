@@ -100,12 +100,12 @@ extension EnvironmentValues {
 
 struct ModelSwitchingPresentation: Equatable {
     let provider: AgentProvider
-    let route: String?
+    let modelProvider: String?
     let disabledReason: String?
     let runningModel: String?
 
     func handsOff(to option: ModelOption) -> Bool {
-        option.provider != provider || option.modelProvider?.id != route
+        option.provider != provider || option.modelProvider?.id != modelProvider
     }
 }
 

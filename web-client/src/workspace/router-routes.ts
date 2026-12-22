@@ -1,7 +1,5 @@
-import { providerForThread } from "../protocol/agent-provider";
-import { array, identifier, object, type Provider, string } from "../protocol/boundary";
-import type { ConversationHeader } from "./conversation-header";
-
+import { array, identifier, object, string } from "../protocol/boundary";
+import { type ConversationHeader, threadModelRoute } from "./conversation-header";
 import { type UsageWindow, usageWindows } from "./usage-window";
 
 export type ClaudeChoice =
@@ -225,35 +223,17 @@ export function conversationRouteSelection(
       ? null
       : undefined;
 }
-export function conversationRouteOptions(choices: ConversationProviderChoices, threadId: string) {
-  return choices[providerForThread(threadId)];
+function followsRoute({ switching }: ConversationHeader) {
+  return !switching?.switched || switching.actions.has("route");
 }
 export function conversationRouteName(choices: ConversationProviderChoices, thread: ConversationHeader) {
-  if (thread.switching?.switched) {
-    const { provider, route } = thread.switching.selection;
-    return route ? (choices[provider].find((option) => option.id === route)?.name ?? route) : undefined;
-  }
-  const route = conversationRouteSelection(choices, thread.id);
-  return route
-    ? (conversationRouteOptions(choices, thread.id).find((option) => option.id === route)?.name ?? route)
-    : undefined;
+  const route = followsRoute(thread) ? conversationRouteSelection(choices, thread.id) : undefined;
+  return route ? (choices[thread.provider].find((option) => option.id === route)?.name ?? route) : undefined;
 }
-export function offersConversationRoute(
-  choices: ConversationProviderChoices,
-  threadId: string,
-  modelProvider: string | undefined,
-) {
-  if (conversationRouteSelection(choices, threadId) != null) return true;
-  const provider = providerForThread(threadId);
-  const native: Record<Provider, readonly string[]> = {
-    codex: ["openai"],
-    claude: ["claude", "anthropic"],
-    antigravity: ["antigravity"],
-  };
-  return (
-    (modelProvider === undefined || native[provider].includes(modelProvider)) &&
-    conversationRouteOptions(choices, threadId).length > 0
-  );
+export function offersConversationRoute(choices: ConversationProviderChoices, thread: ConversationHeader) {
+  if (!followsRoute(thread)) return false;
+  if (conversationRouteSelection(choices, thread.id) != null) return true;
+  return threadModelRoute(thread)?.kind !== "external" && choices[thread.provider].length > 0;
 }
 export function editableRouteBudgets(choices: ConversationProviderChoices | undefined) {
   if (!choices) return [];

@@ -34,7 +34,7 @@ export function ConversationRowMenu({
   row: ConversationSidebarRow;
   open(address: Address): void;
   moveUnder(address: Address): void;
-  chooseInferenceProvider(address: Address): void;
+  chooseInferenceProvider(row: ConversationSidebarRow): void;
   renameChat(rename: ChatRename): void;
   settle(row: ConversationSidebarRow): void;
 }) {
@@ -81,7 +81,7 @@ export function ConversationRowMenu({
         Move under…
       </MenuItem>
       {row.canChooseInferenceProvider && (
-        <MenuItem icon={<Waypoints size={16} />} onSelect={() => chooseInferenceProvider(address)}>
+        <MenuItem icon={<Waypoints size={16} />} onSelect={() => chooseInferenceProvider(row)}>
           Inference Provider…
         </MenuItem>
       )}

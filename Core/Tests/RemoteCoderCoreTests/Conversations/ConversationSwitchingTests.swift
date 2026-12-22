@@ -74,7 +74,7 @@ struct ConversationSwitchingTests {
         guard case .conversationChanged(let header) = try notification(#"{"method":"conversation/changed","params":"# + Self.header() + "}") else {
             Issue.record("Expected conversation/changed"); return
         }
-        #expect(header.selection == .init(provider: .claude, model: "sonnet", effort: "high", route: nil, serviceTier: nil, summary: nil))
+        #expect(header.selection == .init(provider: .claude, model: "sonnet", effort: "high", serviceTier: nil, summary: nil))
         #expect(header.actions == [.switchModel, .start, .steer])
         #expect(header.allowsSwitching)
         #expect(header.allows(.queue) == false)
@@ -93,16 +93,37 @@ struct ConversationSwitchingTests {
         #expect(try decodeHeader(Self.header()).coverageHarnesses == [.claude, .codex])
     }
 
-    @Test func aSaveSendsTheCompleteChoiceWithExplicitNulls() throws {
+    @Test func aSaveSendsTheCompleteChoiceAndLeavesTheInferenceRouteToTheGateway() throws {
         let save = ConversationSelectionSave(threadId: "chat-1", requestId: "pick-1", expectedRevision: 4,
-            selection: .init(provider: .codex, model: "rcjob-mock", effort: "medium", route: nil, serviceTier: nil, summary: nil))
+            selection: .init(provider: .codex, model: "rcjob-mock", effort: "medium", serviceTier: nil, summary: nil))
         let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(save)) as? [String: Any])
         let selection = try #require(encoded["selection"] as? [String: Any])
         #expect(encoded["expectedRevision"] as? Int == 4)
         #expect(selection["provider"] as? String == "codex")
-        #expect(selection["route"] is NSNull)
+        #expect(selection["route"] == nil)
         #expect(selection["serviceTier"] is NSNull)
         #expect(selection["summary"] is NSNull)
+    }
+
+    @MainActor @Test func aSavedCopilotChoiceIsReadBackFromTheModelListWithItsProvider() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "ConversationSwitchingTests.\(UUID())"))
+        var relay = CodexModelFixtures.wireModel("copilot/gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ["low", "medium", "high"])
+        relay["modelProvider"] = "copilot"
+        relay["modelProviderName"] = "Copilot"
+        let models = try CodexModelFixtures.models(CodexModelFixtures.wireModels() + [relay])
+        let service = CodexModelCatalogService(directory: .temporaryDirectory.appending(path: UUID().uuidString)) { _ in
+            CodexAppServerV2.ModelListResponse(data: models, nextCursor: nil)
+        }
+        await service.refresh()
+        let catalog = TargetModelCatalog(service: service, preferences: ModelPickerPreferences(defaults: defaults), defaults: defaults)
+        let picked = try #require(catalog.service.catalog?.entry(for: "copilot/gpt-6.2-sol")?.option)
+        let current = try decodeHeader(Self.header()).selection
+        let update = ConversationSettingsUpdate(threadID: "chat-1", model: picked, reasoning: .effort(.high), speedState: .selection(nil))
+        let saved = ConversationSwitchHeader.Selection(update, model: picked, replacing: current)
+        let readBack = catalog.option(id: saved.model, provider: saved.provider, modelProvider: nil, effort: saved.effort,
+                                      reportedSpeed: saved.speed)
+        #expect(readBack == picked)
+        #expect(readBack?.modelProvider?.id == "copilot")
     }
 
     @Test func aReadyFrameAdvertisesConversationSwitchingUnderCapabilities() throws {

@@ -93,10 +93,15 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
       providerNames[running.provider]);
   const runningName =
     runningModel && (running?.effort ? `${runningModel} · ${effortLabel(running.effort)}` : runningModel);
+  const savedModelProvider = workspace
+    .modelVisibilityChoices()
+    .find(
+      (choice) =>
+        choice.provider === switching?.selection.provider && choice.id === switching.selection.model,
+    )?.modelProvider;
   const handsOff = (choice: { provider: Provider; modelProvider?: string }) =>
     switching !== undefined &&
-    (choice.provider !== switching.selection.provider ||
-      (choice.modelProvider ?? null) !== switching.selection.route);
+    (choice.provider !== switching.selection.provider || choice.modelProvider !== savedModelProvider);
   const choice = available.find((choice) => choice.id === draft.model && choice.provider === draft.provider);
   const { state: dictation, owner, recentAudio } = useDictation();
   const supported =
