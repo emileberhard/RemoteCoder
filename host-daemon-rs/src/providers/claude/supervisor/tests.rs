@@ -1117,6 +1117,14 @@ async fn runtime_settings_snapshot_never_waits_for_a_lifecycle_exchange() {
 }
 
 fn wake_turn(turn_id: &str) -> RuntimeTurn {
+    let mut turn = silent_wake_turn(turn_id);
+    turn.translate_frame(&json!({"type":"assistant", "message":{"id":"msg_wake",
+        "content":[{"type":"text", "text":"A background task finished."}]}}));
+    assert!(turn.translator.has_published_item());
+    turn
+}
+
+fn silent_wake_turn(turn_id: &str) -> RuntimeTurn {
     RuntimeTurn::new(
         TurnTranslator::new(
             "claude_a".to_string(),
@@ -2693,6 +2701,54 @@ async fn dispatching_during_an_agent_initiated_turn_completes_it_before_starting
     assert_eq!(completed_turn["rcTurnDiagnostics"], diagnostics);
     assert!(completed_turn.get("model").is_none());
     assert!(completed_turn.get("reasoningEffort").is_none());
+    let _ = child.kill().await;
+}
+
+#[tokio::test]
+async fn dispatching_into_an_agent_initiated_turn_that_said_nothing_takes_it_over() {
+    let (tx, mut rx) = mpsc::channel(16);
+    let (_home, agent) = isolated_agent(tx);
+    let mut dispatch = request("claude_a", false);
+    dispatch.input.client_id = Some("message".into());
+    let (mut runtime, mut child) = placeholder_runtime(&dispatch).await;
+    runtime.active_turn = Some(silent_wake_turn("claude-turn-wake"));
+    agent
+        .runtimes
+        .lock()
+        .await
+        .insert("claude_a".to_string(), runtime);
+
+    let turn_id = agent
+        .start_turn(dispatch)
+        .await
+        .expect("a dispatch takes over the silent wake turn");
+    assert_eq!(turn_id, "claude-turn-wake");
+    assert!(rx.try_recv().is_err(), "no turn ended or started");
+
+    let process_group_id = {
+        let runtimes = agent.runtimes.lock().await;
+        let active = runtimes["claude_a"].running_turn().unwrap();
+        assert_eq!(active.translator.turn_id(), "claude-turn-wake");
+        assert!(!active.agent_initiated);
+        assert_eq!(active.awaiting_input.as_deref(), Some("message"));
+        runtimes["claude_a"].process_group_id
+    };
+    agent
+        .finish_turn(
+            "claude_a",
+            process_group_id,
+            TurnResult {
+                status: "completed".into(),
+                error_message: None,
+                error_info: None,
+                session_id: None,
+            },
+        )
+        .await;
+    let terminal = next_notification(&mut rx).await;
+    assert_eq!(terminal["method"], "turn/completed");
+    assert_eq!(terminal["params"]["turn"]["id"], "claude-turn-wake");
+    assert!(terminal["params"].get("agentInitiated").is_none());
     let _ = child.kill().await;
 }
 
