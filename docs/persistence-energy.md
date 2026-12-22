@@ -103,6 +103,14 @@ local bytes. Settled images missing from canonical history are shed oldest-first
 by message date before capacity refusal, retaining their attachment identity
 and an explicit unavailable-image state.
 
+A restore reads only its own conversation's files. The complete index, which
+decodes every stored conversation to account for the budgets, runs afterwards as
+one owned utility task; a failed run is logged and the next operation that needs
+the totals retries it. Saves, admission, inventory and identity listing still
+wait for the complete index, because their totals must be exact. The index also
+owns the set of conversations with submission folders, so a save does not check
+the disk once per stored conversation.
+
 The cache budget counts only rebuildable bytes (`DiskRecord.cacheBytes`, the
 record total minus its protected payload). Shedding or evicting a conversation's
 history marks it omitted, up to 64 marks. Later saves of an omitted
