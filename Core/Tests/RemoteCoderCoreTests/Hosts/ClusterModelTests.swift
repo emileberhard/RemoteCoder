@@ -14,10 +14,8 @@ struct ClusterModelTests {
         let hosts = [host(id, remote: remote)]
         let model = ClusterModel(defaults: defaults)
         let first = Task { await model.refresh(hosts: hosts) }
-        #expect(await waitUntil { await remote.listCalls == 1 })
-        var secondStarted = false
-        let second = Task { secondStarted = true; await model.refresh(hosts: hosts) }
-        while !secondStarted { await Task.yield() }
+        await remote.listArrived()
+        let second = Task.immediate { await model.refresh(hosts: hosts) }
         await remote.releaseLists()
         await first.value
         await second.value
@@ -36,7 +34,7 @@ struct ClusterModelTests {
         await old.holdLists()
         let model = ClusterModel(defaults: defaults)
         let first = Task { await model.refresh(hosts: [host(id, remote: old)]) }
-        #expect(await waitUntil { await old.listCalls == 1 })
+        await old.listArrived()
         var replacement = host(id, remote: current).configuration
         replacement.name = "Replacement"
         await model.refresh(hosts: [.init(configuration: replacement, remote: current)])
@@ -82,26 +80,6 @@ struct ClusterModelTests {
         let rejoined = try #require(restored.pairs.last)
         #expect(rejoined.membership != pending.membership)
         #expect(rejoined.complete)
-    }
-
-    @Test func installationCredentialsJoin() async throws {
-        let suite = "ClusterModelTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let first = UUID(), second = UUID()
-        let left = MemberRemote(host: first), right = MemberRemote(host: second)
-        let hosts = [(first, left), (second, right)].map { id, remote in
-            var configuration = host(id, remote: remote).configuration
-            configuration.authToken = "rc1.\(id)"
-            return ClusterModel.Host(configuration: configuration, remote: remote)
-        }
-        let model = ClusterModel(defaults: defaults)
-        await model.refresh(hosts: hosts)
-        await model.join(second, anchor: first, hosts: hosts)
-        let pair = try #require(model.pairs.first)
-        #expect(pair.complete)
-        #expect(await left.accepted == [pair.membership])
-        #expect(await right.accepted == [pair.membership])
     }
 
     @Test func missingMembersRemainVisibleAsPendingPairs() async throws {
@@ -179,7 +157,7 @@ struct ClusterModelTests {
     }
 
     private func host(_ id: UUID, remote: MemberRemote) -> ClusterModel.Host {
-        var host = GatewayHostConfiguration(id: id, name: id.uuidString, hostname: "fixture.example", port: 443, authToken: "operator-fixture")
+        var host = GatewayHostConfiguration(id: id, name: id.uuidString, hostname: "fixture.example", port: 443, authToken: "rc1.fixture")
         host.gatewayID = id
         return .init(configuration: host, remote: remote)
     }
@@ -188,7 +166,6 @@ struct ClusterModelTests {
 private actor MemberRemote: ClusterRemote {
     let host: UUID
     var accepted: [UUID] = []
-    var issued: [UUID] = []
     var removed: [UUID] = []
     private var members: [ClusterMember] = []
     private var acceptFailure = false
@@ -197,6 +174,7 @@ private actor MemberRemote: ClusterRemote {
     private(set) var listCalls = 0
     private var held = false
     private var lists: [CheckedContinuation<ClusterList, Never>] = []
+    private var arrival: CheckedContinuation<Void, Never>?
 
     init(host: UUID) { self.host = host }
     func setMembers(_ members: [ClusterMember]) { self.members = members }
@@ -205,6 +183,9 @@ private actor MemberRemote: ClusterRemote {
     func setRemovalPending(_ value: Bool) { removalPending = value }
 
     func holdLists() { held = true }
+    func listArrived() async {
+        if lists.isEmpty { await withCheckedContinuation { arrival = $0 } }
+    }
     func releaseLists() {
         held = false
         let pending = lists
@@ -213,14 +194,19 @@ private actor MemberRemote: ClusterRemote {
     }
     func clusterList() async -> ClusterList {
         listCalls += 1
-        if held { return await withCheckedContinuation { lists.append($0) } }
+        if held {
+            return await withCheckedContinuation {
+                lists.append($0)
+                arrival?.resume()
+                arrival = nil
+            }
+        }
         return listing()
     }
     private func listing() -> ClusterList {
         .init(local: .init(hostId: host, name: "Fixture", incarnation: UUID(), version: "1.0.0", protocol: 1), members: members)
     }
     func clusterIssue(for host: UUID, name: String, membership: UUID) -> ClusterIssuedCredential {
-        issued.append(membership)
         return .init(protocol: 1, host: self.host, incarnation: UUID(), membership: membership, pin: "fixture-pin", routes: [], credential: "fixture-credential")
     }
     func clusterAccept(_ issued: ClusterIssuedCredential, name: String, membership: UUID) throws {

@@ -163,10 +163,14 @@ struct AccountResetTests {
         }
         await cancelled.value
         #expect(redemptions.states["codex:recent"]?.isSubmitting == false)
+        let settled = AsyncStream<Void>.makeStream()
+        var settlements = settled.stream.makeAsyncIterator()
         for _ in 0..<3 {
+            redemptions.resume(now: now, fence: redemptions.admission, operation: operation, refresh: { settled.continuation.yield() })
+            try #require(redemptions.states["codex:recent"]?.isSubmitting == true)
             redemptions.resume(now: now, fence: redemptions.admission, operation: operation, refresh: {})
-            redemptions.resume(now: now, fence: redemptions.admission, operation: operation, refresh: {})
-            while redemptions.states.values.contains(where: \.isSubmitting) { await Task.yield() }
+            await settlements.next()
+            #expect(redemptions.states["codex:recent"]?.isSubmitting == false)
         }
         #expect(resumed == Array(repeating: "codex:recent", count: 3))
         #expect(redemptions.states["codex:recent"]?.canRetry == true)
