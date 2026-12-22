@@ -1246,7 +1246,7 @@ hold: frame-wait durations and the intervals between observed wait ends, per
 display, for the whole trace and for the scripted scroll. They are a subset of
 frames, not the frame rate.
 
-Release symbols live in `~/Library/Logs/remote-coder/deployments/testflight-<platform>-<version>-<build>/symbols`.
+Release symbols live in `~/Library/Logs/remote-coder/deployments/direct-<platform>-<version>-<build>/symbols`.
 The release lane writes them on the primary service host and the GUI test host
 catch-up mirrors them (`rsync -a` keeps the directory's modification time, which
 is the age used for retention). They are not Spotlight-indexed. `app-telemetry

@@ -367,7 +367,6 @@ the leased build mirror compares bytes and gives only changed files fresh mtimes
 identical files retain their mirror mtimes so Cargo and Xcode can reuse artifacts.
 The source fingerprint binds file contents rather than transfer timestamps.
 The committed JSON Xcode project and package lock are ordinary snapshot inputs.
-Only obsolete workspace/Derived outputs are excluded from mirror deletion.
 
 ### Signed iPhone iteration
 
@@ -445,31 +444,6 @@ share source leases, manifest `worktreeId`, mirrors and compilation records.
 Cargo and package seed keys describe compiler/package inputs rather than source
 path spelling.
 
-The initial canonical-identity cutover requires quiescence on both hosts. Drain
-jobs and keep new admissions paused, then run
-`python3 scripts/source-identity-preflight.py` on each host before merging and
-syncing the change. Require exit 0 with empty `heldLeases` and `unverifiedLeases`
-arrays; otherwise wait for owners or resolve unreadable paths. The helper only
-tries existing locks non-blockingly and never breaks a lease. Keep admissions
-paused through the sync so an old worker cannot start after the check. Legacy
-mirrors retain their old keys, worktree/legacy leases and completion history;
-existing cache retention retires them normally. Do not rename them or remove
-lock files during the cutover.
-
-Before acquiring probe locks, the preflight reserves descriptor capacity for the
-entire snapshot by raising only its process soft `RLIMIT_NOFILE`, up to the hard
-limit. It retains all probe descriptors until the snapshot completes. Insufficient
-capacity returns exit 2 with JSON `error.kind: descriptorLimit` and an actionable
-message; it never labels that resource failure as an unverified lease.
-
-Legacy compilation records remain associated by their stored path through the
-canonical path owner. Active, invalid, unreadable or ambiguous records cannot
-fall through to timestamp reconstruction. Completed records retain their last-use
-protection and normal retirement rules. New schema-2 records explicitly establish
-canonical identity and supersede legacy records for that cache. An unassignable
-legacy record fences caches without that new authoritative record; it is never
-treated as absent.
-
 The local device-install runner selects DerivedData from the selected Xcode build
 and the canonical source-lease key, then passes `RC_DERIVED_DATA` explicitly.
 The installer requires that owned choice; inherited logical `PWD` never selects
@@ -543,9 +517,7 @@ use `signal_process(identity, signal)` or `terminate_process(identity)`, never a
 PID-only lookup followed by signaling.
 
 Keep the separate app lease and the bench host's in-use checks. Do not wrap `mac-bench run`
-in an external compiler-slot holder: the CLI now acquires those slots itself.
-Adopt this protocol after older build workers and manual slot holders exit;
-workers predating the admission gate cannot participate in its drain guarantee.
+in an external compiler-slot holder: the CLI acquires those slots itself.
 
 Mac benchmark plans, stdout, checks and captures belong to the same cache's
 `runs/mac-bench-<run-id>/` directories, outside mutable source mirrors. Each run
@@ -587,33 +559,33 @@ executed/skipped counts and the xcresult path in `testExecution` stages. Automat
 sysdiagnose collection must not hold build leases for minutes after tests finish.
 
 One external worktree lease covers both iOS and gateway caches, including their
-shared private Cargo target. Both legacy group leases remain held for older
-workers. Local compiler recipes acquire the same source owner before generation
-or compilation and publish completion records outside the mutable caches.
+shared private Cargo target. Local compiler recipes acquire the same source owner
+before compilation and publish completion records outside the mutable caches.
 
 `build_cache.py` is the admission and eviction owner on both hosts.
 Without a private policy, it applies a 40 GiB total cap across RemoteCoder-Build,
 two-hour compiler protection, a 20 GiB free-space target and the newest two
 completed directories of live worktrees when the budget and free-space target
-permit. An optional maintainer policy overrides these limits; its provisioning
-and activation live in the private RemoteCoder-deploy repository's AGENTS.md.
+permit. An optional maintainer policy overrides these limits, and its
+`evictionEnabled` flag alone decides whether eviction runs; its provisioning
+lives in the private RemoteCoder-deploy repository's AGENTS.md.
 Under pressure, those directories join the oldest-first eviction candidates. Mirror source records bind the hash to its originating host and
 canonical checkout; a missing checkout retires its completed compiler payloads
 without requiring merged ancestry or the 24-hour retirement window. Compiler
 protection does not hold them, except for the most recently used Cargo target per
 seed key, which stays the next worktree's warm seed until it ages out. An unreachable source host remains unknown. After 48 hours
 without use, the removed checkout’s mirror payload (including stale products and
-downloaded packages) expires through mirror reclamation, with its external and
-legacy leases held and no open files. Run evidence, source ownership records and
+downloaded packages) expires through mirror reclamation, with its worktree
+lease held and no open files. Run evidence, source ownership records and
 stable lease files remain intact. Merged, clean worktrees idle for more than 24
 hours may retire all intermediates/incremental payloads. The owner rechecks
 source/cache leases, tracked cleanliness, main ancestry and open FDs. A mirror
 with a missing or active completion record may reclaim compiler payloads after
 the two-hour idle window, but only after obtaining its leases, excluding open
 files and rechecking the last-use evidence. This also retires interrupted
-builds. Abandonment and checkout-expiry proof require a source association;
-legacy unassociated mirrors retain their existing completion reconstruction and
-unknown-evidence protection. Unreadable, invalid, leased or incompletely
+builds. Abandonment and checkout-expiry proof require a source association; a
+mirror without one stays protected. Completion records carry `schemaVersion: 2`
+and any other version is invalid. Unreadable, invalid, leased or incompletely
 inventoried caches remain protected. Under pressure, completed Xcode Products
 also become candidates after the two-hour compiler window when their source
 record proves an unmodified commit still available in the owning repository.
@@ -627,8 +599,8 @@ runtime package seeds remain outside compiler eviction. Under pressure, idle Sou
 Codex targets, experiments, sources, runs, releases, packages, evidence and pinned
 entries. The two shared Codex compiler targets use their existing build locks
 and open-file checks; idle Cargo payloads can be reclaimed under pressure.
-Unclassified data is counted but protected. Outside roots are listed with
-outside-budget coverage and are neither measured nor evicted. Cargo dependency, build-script and
+Unclassified data is counted but protected. Caches outside RemoteCoder-Build are
+neither measured nor evicted. Cargo dependency, build-script and
 fingerprint caches are rebuildable payloads too. Filesystem traversal and
 deletion reject symlink escapes and foreign mounts.
 
@@ -650,9 +622,7 @@ priority, like other agent and CI work.
 Admission reports known folder allocation, unknown entries, candidates, actual
 evictions and protected overflow in `cache-admission.json` and the receipt. Its
 per-directory `inventory` separates allocation coverage from completion
-coverage: owned missing/active/invalid records, historical reconstruction and
-source retirement proof. A deadline or an unperformed check is not evidence of
-missing historical records. Unknown sizes remain null. Folder allocation can
+coverage: complete, missing, active, invalid or unreadable records. Unknown sizes remain null. Folder allocation can
 overcount APFS clones; total-root allocation uses bounded native `du -kx -d 4`,
 counts hard links once and does not traverse foreign mounts. Whole-root scans
 run only in maintenance/preview, under that pass's maintenance lease, with a
@@ -712,15 +682,11 @@ path; evidence retention and the fresh free-space floor remain active.
 
 `python3 scripts/remote-build.py cache-preview <policy-file>` produces a
 read-only manifest with the same eligibility checks.
-The public default activates compiler eviction and expired mirror reclamation.
-A private policy uses a separate activation file so stale workers cannot activate
-their broader legacy deletion behavior; missing activation disables eviction for
-that private policy, and malformed activation fails. Evidence retention stays
-active independently: by default 128 runs, three-day retention and at least 48
+The public default enables compiler eviction and expired mirror reclamation.
+Evidence retention stays active independently of `evictionEnabled`: by default 128 runs, three-day retention and at least 48
 hours of protection. Terminal receipts/outcomes permit old run
-eviction, while active and unknown runs stay protected. Stable external and
-legacy lock inodes are never retired. Legacy pinned runners keep their old
-six-key policy file; its retirement is in the compatibility register.
+eviction, while active and unknown runs stay protected. Lease files are never
+retired.
 
 Cold SourcePackages and Cargo targets can be APFS-cloned from an idle matching
 sibling. Resolution, compiler and Cargo configuration checks select compatible

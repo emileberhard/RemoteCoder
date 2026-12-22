@@ -15,7 +15,6 @@ import tempfile
 import time
 import uuid
 from contextlib import ExitStack, nullcontext
-from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,9 +31,7 @@ from build_cache import (
     load_policy,
     maintain_cache,
     preview_cache,
-    local_worktrees,
     prune_caches,
-    purge_xcode_environments,
     read_policy,
     record_compilation,
     record_mirror_source,
@@ -563,10 +560,6 @@ def worker(run: Path) -> dict:
             worktree_fd = ownership.enter_context(
                 file_lease(lease_path(root, "worktrees", manifest["worktreeId"]))
             )
-            legacy_fds = tuple(
-                ownership.enter_context(file_lease(cache.parent / group / "build.lock"))
-                for group in ("ios", "gateway")
-            )
             touch_usage(root, "worktrees", manifest["worktreeId"])
         record_mirror_source(root, manifest)
         policy = load_policy()
@@ -631,7 +624,7 @@ def worker(run: Path) -> dict:
             subprocess.run(
                 mirror_source_command(source, repository),
                 check=True,
-                pass_fds=(worktree_fd, *legacy_fds, capacity_fd),
+                pass_fds=(worktree_fd, capacity_fd),
             )
         shutil.rmtree(source)
         simulator = None
@@ -675,7 +668,7 @@ def worker(run: Path) -> dict:
                     repository,
                     recipe_environment(repository, environment),
                     output,
-                    (worktree_fd, *legacy_fds, capacity_fd),
+                    (worktree_fd, capacity_fd),
                 )
             record_compilation(
                 root, current_caches, manifest["buildId"], False, manifest
@@ -810,26 +803,9 @@ def recipe_environment(repository: Path, environment: dict[str, str]) -> dict[st
 
 
 def admit_compilation(root, policy, current, *, preview=False):
-    home = canonical_path(Path.home())
-    source = (
-        ROOT
-        if ROOT.is_relative_to(home) and (ROOT / ".git").exists()
-        else home / "RemoteCoder"
-    )
-    discovery_error = None
-    try:
-        worktrees = local_worktrees(source)
-    except (OSError, subprocess.SubprocessError) as error:
-        worktrees = []
-        discovery_error = str(error)
-    directories = compilation_directories(
-        root, worktrees, Path.home() / "Library/Developer/Xcode/DerivedData"
-    )
     result = compilation_admission(
-        root, policy, directories, set(current), preview=preview
+        root, policy, compilation_directories(root), set(current), preview=preview
     )
-    if discovery_error:
-        result["localDiscoveryError"] = discovery_error
     if result.get("warning"):
         print("WARNING: " + result["warning"], file=sys.stderr, flush=True)
     return result
@@ -958,15 +934,10 @@ def main() -> None:
             "local-build",
             "cache-preview",
             "cache-maintain",
-            "cache-purge-xcode-environments",
         ),
     )
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if args.kind == "cache-purge-xcode-environments":
-        root = Path.home() / "Library/Caches/RemoteCoder-Build"
-        print(json.dumps(purge_xcode_environments(root, local_worktrees(ROOT)), indent=2))
-        return
     if args.kind == "local-build":
         raise SystemExit(local_build(args.arguments[0], args.arguments[1:]))
     if args.kind in {"cache-preview", "cache-maintain"}:

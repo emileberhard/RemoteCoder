@@ -393,17 +393,15 @@ class CodexPackageReuseTests(unittest.TestCase):
             self.assertEqual(len(list(packages.glob("*/"))), 1)
 
     def test_cache_admission_preserves_warm_packages_when_retirement_cannot_fit(self):
-        for legacy_count, pinned_count in ((8, 0), (6, 2), (6, 0)):
+        for pinned_count in (8, 6):
             with (
-                self.subTest(legacy=legacy_count, pinned=pinned_count),
+                self.subTest(pinned=pinned_count),
                 tempfile.TemporaryDirectory() as temporary,
                 ExitStack() as leases,
             ):
                 root = Path(temporary)
                 packages = root / "packages"
                 packages.mkdir()
-                for number in range(legacy_count):
-                    (packages / f"{number:012x}").mkdir()
                 for number in range(pinned_count):
                     p = packages / f"{number:064x}"
                     p.mkdir()
@@ -420,14 +418,14 @@ class CodexPackageReuseTests(unittest.TestCase):
                     p.with_suffix(".json").write_text("receipt")
                     os.utime(p, (timestamp, timestamp))
                 admitted = module.make_cache_room(root, packages / ("c" * 64))
-                self.assertEqual(admitted, legacy_count + pinned_count < 8)
+                self.assertEqual(admitted, pinned_count < 8)
                 self.assertEqual(oldest.exists(), not admitted)
                 self.assertEqual(oldest.with_suffix(".json").exists(), not admitted)
                 self.assertEqual((newest / "binary").read_bytes(), b"warm package")
                 self.assertEqual(newest.with_suffix(".json").read_text(), "receipt")
                 self.assertEqual(
                     len(list(packages.glob("*/"))),
-                    legacy_count + pinned_count + (1 if admitted else 2),
+                    pinned_count + (1 if admitted else 2),
                 )
 
     def test_early_worker_failure_reaches_collector_and_durable_receipt(self):
@@ -442,7 +440,7 @@ from pathlib import Path
 spec=importlib.util.spec_from_file_location('controller',sys.argv[1])
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 def fail(run):
- raise ValueError('legacy package capacity requires reviewed retirement')
+ raise ValueError('package capacity exhausted')
 module.worker=fail
 raise SystemExit(module.serve_worker(Path(sys.argv[2])))
 """
@@ -457,7 +455,7 @@ raise SystemExit(module.serve_worker(Path(sys.argv[2])))
             ) as receipt:
                 self.assertEqual(receipt["exitCode"], 1)
                 self.assertEqual(receipt["sourceCommit"], "exact-source")
-                self.assertIn("legacy package capacity", receipt["error"])
+                self.assertIn("package capacity exhausted", receipt["error"])
                 self.assertEqual(receipt["phasesSeconds"], {"source": 0.2})
                 self.assertNotIn("package", receipt)
                 self.assertEqual(

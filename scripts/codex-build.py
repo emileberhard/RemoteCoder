@@ -98,12 +98,8 @@ def make_cache_room(root: Path, keep: Path) -> bool:
         (p for p in packages.iterdir() if p.is_dir() and p != keep),
         key=lambda p: p.stat().st_mtime,
     )
-    eligible = [
-        p
-        for p in entries
-        if str(p) not in pinned and re.fullmatch(r"[0-9a-f]{64}", p.name)
-    ]
-    # Refuse before deleting anything when readers/legacy entries alone fill
+    eligible = [p for p in entries if str(p) not in pinned]
+    # Refuse before deleting anything when readers alone fill
     # the cache. Otherwise retire only enough oldest packages to reserve one slot.
     if len(entries) - len(eligible) >= MAX_CACHED_PACKAGES:
         return False
@@ -370,8 +366,8 @@ def worker(run: Path):
         else:
             if not make_cache_room(root, package):
                 raise ValueError(
-                    f"Codex package cache {root / 'packages'} is full with active readers or legacy/unowned entries; "
-                    "wait for collection or review legacy cache ownership before retirement"
+                    f"Codex package cache {root / 'packages'} is full with active readers; "
+                    "wait for collection"
                 )
             with timings.phase("capacityWait"):
                 capacity = ownership.enter_context(build_capacity(background=True))

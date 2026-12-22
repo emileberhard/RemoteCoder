@@ -75,6 +75,8 @@ def test_later_remote_build_preserves_failed_bench_evidence(build_cache, monkeyp
         "arguments": [],
         "environment": {},
         "worktreeId": "fixture",
+        "sourceHost": "fixture-host",
+        "sourceRoot": "/fixture/checkout",
         "buildId": "later-build",
         "sourceCommit": "fixture",
         "sourceModified": False,

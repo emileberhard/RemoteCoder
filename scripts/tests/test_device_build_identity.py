@@ -67,15 +67,15 @@ class DeviceBuildIdentityTests(unittest.TestCase):
             self.assertEqual(identity.next_build_number(counter), "1.0.2")
             counter.write_text("9999")
             self.assertEqual(identity.next_build_number(counter), "2.0.0")
-            self.assertEqual(identity.next_build_number(counter, 10004), "2.0.5")
 
-    def test_remote_reservation_migrates_local_floor_and_uses_one_coordinator_counter(self):
+    def test_remote_reservation_uses_only_the_coordinator_counter(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             local = root / "builder-counter"
-            local.write_text("129")
             coordinator = root / "coordinator"
-            coordinator.mkdir()
+            shared = coordinator / "Library/Caches/RemoteCoder-Build/device-build-counter"
+            shared.parent.mkdir(parents=True)
+            shared.write_text("129")
 
             def remote(command, **_):
                 # Execute the exact SSH python payload in an isolated coordinator home.
@@ -84,22 +84,20 @@ class DeviceBuildIdentityTests(unittest.TestCase):
                     env=os.environ | {"HOME": str(coordinator)}, capture_output=True, text=True, check=True)
                 return completed.stdout
 
-            with patch.object(identity.socket, "gethostname", return_value="laptop"), \
+            with patch("socket.gethostname", return_value="laptop"), \
                  patch.object(identity, "maintainer_config", return_value={"buildNumberCoordinatorHost": "coordinator"}), \
                  patch.object(identity.subprocess, "check_output", side_effect=remote):
                 self.assertEqual(identity.reserve_build_number(local), "1.1.30")
                 self.assertEqual(identity.reserve_build_number(local), "1.1.31")
-            self.assertEqual(local.read_text(), "131")
-            self.assertEqual((coordinator / "Library/Caches/RemoteCoder-Build/device-build-counter").read_text(), "131")
+            self.assertFalse(local.exists())
+            self.assertEqual(shared.read_text(), "131")
 
     def test_coordinator_failure_never_consumes_a_local_fallback_number(self):
         with tempfile.TemporaryDirectory() as temporary:
             counter = Path(temporary) / "counter"
             counter.write_text("42")
             with (
-                patch.object(
-                    identity.socket, "gethostname", return_value="laptop"
-                ),
+                patch("socket.gethostname", return_value="laptop"),
                 patch.object(
                     identity, "maintainer_config",
                     return_value={"buildNumberCoordinatorHost": "coordinator"},
