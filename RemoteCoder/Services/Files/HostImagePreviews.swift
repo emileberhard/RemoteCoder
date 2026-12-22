@@ -25,6 +25,8 @@ actor HostImagePreviews {
     private static let previewLimit = 24
     private static let stripLimit = 64
     private nonisolated static let decodableTypes = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
+    private nonisolated static let rememberedExtensionLimit = 64
+    private nonisolated static let previewableExtensions = Mutex<[String: Bool]>([:])
 
     private struct Key: Hashable, Sendable {
         let reference: HostFileReference
@@ -78,8 +80,16 @@ actor HostImagePreviews {
     }
 
     nonisolated static func canPreview(name: String) -> Bool {
-        guard let type = UTType(filenameExtension: (name as NSString).pathExtension) else { return false }
-        return type.conforms(to: .pdf) || decodableTypes.contains(type.identifier)
+        let pathExtension = (name as NSString).pathExtension
+        if let known = previewableExtensions.withLock({ $0[pathExtension] }) { return known }
+        let isPreviewable = UTType(filenameExtension: pathExtension).map {
+            $0.conforms(to: .pdf) || decodableTypes.contains($0.identifier)
+        } ?? false
+        previewableExtensions.withLock {
+            if $0.count >= rememberedExtensionLimit { $0.removeAll() }
+            $0[pathExtension] = isPreviewable
+        }
+        return isPreviewable
     }
 
     nonisolated func cached(_ reference: HostFileReference) -> HostImagePreview? {
