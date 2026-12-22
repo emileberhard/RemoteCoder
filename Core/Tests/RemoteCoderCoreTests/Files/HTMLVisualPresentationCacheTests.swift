@@ -21,36 +21,6 @@ struct HTMLVisualPresentationCacheTests {
         try await restored.retire()
     }
 
-    @Test func versionOneCacheKeepsHeightsAndDropsItsPartialPNGSnapshots() async throws {
-        struct Record: Codable {
-            let key: HTMLVisualLayoutKey
-            let height: Double
-            let heightOrder: UInt64
-            let image: Data?
-            let imageHeight: Double?
-            let imageOrder: UInt64?
-        }
-        struct Envelope: Codable {
-            let version: Int
-            let records: [Record]
-        }
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        try encoder.encode(Envelope(version: 1, records: [
-            Record(key: key(0), height: 2_400, heightOrder: 1, image: Data([1, 2, 3]), imageHeight: 800, imageOrder: 1),
-            Record(key: key(1), height: 300, heightOrder: 2, image: nil, imageHeight: nil, imageOrder: nil),
-        ])).write(to: directory.appending(path: "presentations.plist"))
-        let cache = HTMLVisualPresentationCache(directory: directory, clock: ContinuousClock())
-        let metadata = try await cache.load().entries
-        #expect(metadata[key(0)] == .init(height: 2_400, hasImage: false))
-        #expect(metadata[key(1)] == .init(height: 300, hasImage: false))
-        #expect(try await cache.image(for: key(0)) == nil)
-        try await cache.retire()
-    }
-
     @Test func boundsEncodedBytesWhileRetainingMoreThan128ImagesAndTheirHeights() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

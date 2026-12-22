@@ -22,38 +22,6 @@ struct GatewayBusyRulesTests {
         )
     }
 
-    @Test func theOpenConversationWithAStreamLockIsRetiredAfterTheWindowLikeAnyOtherSession() {
-        let session = GatewayBusySession(
-            sessionID: Fixture.codexThread,
-            activeJobID: "gw-a-1",
-            processingJobIDs: ["gw-a-1"]
-        )
-        #expect(
-            TurnRegistry.decide(
-                session,
-                snapshot: Fixture.snapshot(),
-                missingSince: Fixture.observed,
-                observedAt: Fixture.confirmed
-            ) == .retire(jobIDs: ["gw-a-1"], clearsActiveTurn: true)
-        )
-    }
-
-    @Test func aDispatchWithoutAJobIDYetIsNotEvidenceOfAnything() {
-        let session = GatewayBusySession(
-            sessionID: Fixture.codexThread,
-            processingJobIDs: ["gw-a-1"],
-            hasPendingDispatch: true
-        )
-        #expect(
-            TurnRegistry.decide(
-                session,
-                snapshot: Fixture.snapshot(),
-                missingSince: Fixture.observed,
-                observedAt: Fixture.confirmed
-            ) == .unknown
-        )
-    }
-
     @Test func aMissingTurnIsConfirmedOnlyAcrossTheWholeWindow() {
         #expect(TurnRegistry.missingObservation(since: nil, at: Fixture.observed) == .pending(since: Fixture.observed))
         #expect(

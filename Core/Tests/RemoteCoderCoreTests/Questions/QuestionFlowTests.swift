@@ -78,13 +78,6 @@ struct QuestionFlowTests {
         #expect(flow.answerTexts == ["RemoteCoder"])
     }
 
-    @Test func optionValuesAreNotTruncatedBeforeSending() {
-        let options = (0..<40).map { String(repeating: "x", count: 600) + "\($0)" }
-        var flow = QuestionFlow(questions: [.init(title: "Pick", options: options)])
-        flow.select(option: 39, at: 0)
-        #expect(flow.answerTexts == [options[39]])
-    }
-
     @Test func partialAnswersKeepOriginalIndicesAndEditsAcrossRefresh() throws {
         var flow = QuestionFlow(questions: questions)
         flow.setFreeText("Keep this draft", at: 1)

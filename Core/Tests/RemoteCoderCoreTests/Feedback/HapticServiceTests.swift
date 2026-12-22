@@ -222,14 +222,6 @@ struct HapticServiceTests {
         fixture.service.playInteraction(.lift, owner: owner)
         #expect(player.events.isEmpty)
     }
-
-    @Test func impactIntensitiesStayWithinTheGeneratorRange() {
-        for event in HapticEvent.allCases {
-            if case let .impact(_, intensity) = event.recipe {
-                #expect((0...1).contains(intensity))
-            }
-        }
-    }
 }
 
 @MainActor

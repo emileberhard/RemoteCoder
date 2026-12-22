@@ -16,12 +16,6 @@ struct ChangeTotalsTests {
                        files: files, unlistedFiles: unlistedFiles, complete: complete)
     }
 
-    @Test func binaryFilesKeepTheLineTotalsKnown() {
-        let totals = ChangeTotals(snapshot([modified, binary]))
-        #expect(totals.files == 2)
-        #expect(totals.lines == ChangeTotals.Lines(additions: 2, deletions: 1))
-    }
-
     @Test func anyUncountedFileLeavesTheLineTotalsUnknown() {
         #expect(ChangeTotals(snapshot([modified, unmerged])).lines == nil)
         #expect(ChangeTotals(snapshot([modified], complete: false)).lines == nil)

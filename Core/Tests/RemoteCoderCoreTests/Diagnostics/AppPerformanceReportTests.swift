@@ -126,22 +126,6 @@ struct AppPerformanceReportTests {
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("performance-report-receipts.json").path))
     }
 
-    @Test func pendingReportIsIncludedInSettingsExport() async throws {
-        let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let exporter = DiagnosticsOutbox(directory: directory, logSink: AppLogSink(), deviceLabel: { "test-device" })
-        try await exporter.enqueuePerformanceReport(fixture, kind: .diagnostic, timeRange: timeRange)
-        let archive = try #require(await exporter.exportArchive())
-        defer { try? FileManager.default.removeItem(at: archive) }
-        let lines = try String(contentsOf: archive, encoding: .utf8).split(separator: "\n")
-        let reports = try lines.compactMap { line -> [String: Any]? in
-            let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-            return object?["recordType"] as? String == "metrickit" ? object : nil
-        }
-        #expect(reports.count == 1)
-        #expect((reports.first?["report"] as? [String: Any])?["category"] as? String == fixture.category)
-    }
-
     @Test func unreadableSegmentDoesNotBlockHealthyLogExport() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

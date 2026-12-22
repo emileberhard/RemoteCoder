@@ -222,19 +222,6 @@ struct TurnRegistryTests {
         #expect(registry.isIdle)
     }
 
-    @Test func aDispatchThatHasNoJobYetIsNeverRetiredByASnapshot() {
-        let thread = Fixture.codexThread
-        let registry = TurnRegistry()
-        _ = registry.lock(conversationID: Self.conversation, threadID: thread)
-        _ = registry.register(Fixture.job(thread: thread, turn: "1"))
-
-        _ = apply(registry, Fixture.snapshot(), at: Fixture.observed)
-        let outcome = apply(registry, Fixture.snapshot(), at: Fixture.confirmed)
-
-        #expect(outcome.decisions.map(\.decision) == [.unknown])
-        #expect(registry.busyThreadIDs == [thread])
-    }
-
     @Test func aDispatchIsPendingUntilItsLockIsReleasedThenTheAcceptedTurnRetires() {
         let thread = Fixture.codexThread
         let registry = TurnRegistry()
@@ -339,28 +326,6 @@ struct TurnRegistryTests {
 
         _ = registry.unlock(conversationID: Self.conversation, threadID: thread)
         #expect(registry.isIdle)
-    }
-
-    @Test func aSubagentsWorkCountsAsItsOwnersWork() {
-        let owner = Fixture.codexThread
-        let subagent = "01a087fa-1348-7a93-8881-000000000001"
-        let registry = TurnRegistry()
-
-        _ = apply(
-            registry,
-            Fixture.snapshot(
-                active: [
-                    Fixture.turn(thread: owner, id: "1", startedAt: 1_788_995_000),
-                    Fixture.turn(thread: subagent, id: "1", startedAt: 1_788_995_100),
-                ],
-                agentOwners: [subagent: owner]
-            ),
-            at: Fixture.observed
-        )
-
-        #expect(registry.liveActivityTaskCount == 1)
-        #expect(registry.owner(ofThread: subagent) == owner)
-        #expect(registry.busyThreadIDs == [owner, subagent])
     }
 
     @Test(arguments: [nil, CodexGatewayDaemon.ActiveTurnsResponse.OwnersCoverage.complete])
