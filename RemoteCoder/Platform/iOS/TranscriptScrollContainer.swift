@@ -189,6 +189,8 @@ final class TranscriptScrollContainer: UIScrollView {
         go(to: .row(rowID, anchor), animated: animated)
     }
 
+    func shows(_ frameInWindow: CGRect) -> Bool { convert(bounds, to: nil).intersects(frameInWindow) }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window == nil else {

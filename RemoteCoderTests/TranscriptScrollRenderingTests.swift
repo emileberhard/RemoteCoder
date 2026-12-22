@@ -444,6 +444,37 @@ struct TranscriptScrollRenderingTests {
         #expect(TranscriptLayout.isFarFromLatest(latestEnd: 800, visibleBottom: visibleBottom, viewportHeight: 400) == showsJump)
     }
 
+    @Test func aVisualInATallMessageCountsAsVisibleOnlyWhileItIsOnScreen() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let container = TranscriptScrollContainer()
+        let store = RenderedMessageStore()
+        let presentations = TranscriptRowPresentations()
+        let probe = OccurrenceProbe()
+        var environment = EnvironmentValues()
+        environment.transcriptScroll = container
+        let rows = TranscriptRow.make([.message(ChatMessage(role: .codex, text: "Report"))])
+        await store.prepare(rows.compactMap(\.message))
+        let controller = UIViewController()
+        controller.view.addSubview(container)
+        hosted.show(controller)
+        defer { hosted.close(); store.retire() }
+        container.frame = controller.view.bounds
+        container.setRows(rows.map { TranscriptRowInputs(row: $0, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil,
+                                                         canSendQueuedMessage: false) },
+                          items: [], presentations: presentations, renderedMessages: store, reservedBottom: 0, animatesChanges: false,
+                          environment: environment, environmentInputs: TranscriptHostEnvironment(environment, themeStore: AppThemeStore(), codeExportPresenter: nil)) { _ in AnyView(OccurrenceProbeRow(probe: probe)) }
+        try #require(await waitUntil { container.mountedRowIDs.count == 1 && loadedHeight(in: container) > 6_000 })
+        try await settle(container)
+        #expect(!probe.isVisible)
+        let first = try #require(container.index?.first)
+        for (offset, shown) in [(2_900.0, true), (3_400.0, false), (2_400.0, true), (0.0, false)] {
+            container.contentOffset.y = first.minY + offset
+            #expect(await waitUntil { probe.isVisible == shown })
+        }
+        #expect(container.visibility.visibleRowIDs == [first.id])
+    }
+
     private func container(_ scroll: UIScrollView) throws -> TranscriptScrollContainer {
         try #require(scroll as? TranscriptScrollContainer)
     }
@@ -517,6 +548,24 @@ struct TranscriptScrollRenderingTests {
     }
 
     private enum FixtureError: Error { case scrollNotMounted, didNotSettle, bubbleNotVisible }
+}
+
+@MainActor
+@Observable
+private final class OccurrenceProbe {
+    var isVisible = false
+}
+
+private struct OccurrenceProbeRow: View {
+    @Bindable var probe: OccurrenceProbe
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: 3_000)
+            Color.blue.frame(height: 300).modifier(HTMLVisualOccurrenceVisibility(isVisible: $probe.isVisible))
+            Color.clear.frame(height: 3_000)
+        }
+    }
 }
 
 @MainActor
