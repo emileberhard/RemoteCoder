@@ -147,7 +147,7 @@ struct ConversationHeaderStoreTests {
         #expect(reloaded.threads.first?.lastTurnCompletedAt == 75)
         #expect(reloaded.lastSuccessfulRefreshAt == Date(timeIntervalSince1970: 500))
 
-        for previousVersion in [1, 2, 3] {
+        for previousVersion in [3, 4] {
             var oldEnvelope = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
             oldEnvelope["version"] = previousVersion
             try JSONSerialization.data(withJSONObject: oldEnvelope).write(to: url)
@@ -220,8 +220,6 @@ private final class HeaderWriteClock: Clock {
     var now: ContinuousClock.Instant { state.withLock { $0.now } }
     let minimumResolution: Duration = .nanoseconds(1)
     private let state = Mutex(State())
-
-    var waitingCount: Int { state.withLock { $0.waiters.count } }
 
     func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration?) async throws {
         try Task.checkCancellation()
