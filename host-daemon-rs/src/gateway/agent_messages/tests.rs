@@ -14,51 +14,79 @@ fn request(target: MessageTarget, id: &str, text: &str) -> serde_json::Value {
 #[tokio::test]
 async fn missing_target_has_a_durable_failure_receipt_and_conflicting_retry_is_rejected() {
     let gateway = TestGateway::new();
-    let target = MessageTarget::Selector {
-        selector: "agent-claude-1793127141860775000-00000001".into(),
-    };
-    let params = request(target, "missing-delivery", "original message");
-    let first = gateway
-        .agent_jobs_rpc("agent/jobs/message", params.clone())
+    let mut control = crate::test_support::FakeControl::attach(&gateway, 1)
         .await
-        .unwrap();
-    assert_eq!(first["deliveryId"], "missing-delivery");
-    assert_eq!(first["deliveryState"]["kind"], "failed");
-    assert!(
-        first["deliveryState"]["reason"]
-            .as_str()
+        .requests;
+    let owner = gateway.clone();
+    let native_home = tokio::spawn(async move {
+        let request: serde_json::Value =
+            serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+        assert_eq!(request["method"], "thread/read");
+        owner
+            .control_requests
+            .lock()
             .unwrap()
-            .contains("does not exist")
-    );
-    let reason = first["deliveryState"]["reason"].as_str().unwrap();
-    assert!(reason.contains("host:id or --host"));
-    assert_eq!(
-        gateway
-            .agent_jobs_rpc(
-                "agent/messages/read",
-                json!({"deliveryId":"missing-delivery"})
-            )
-            .await
-            .unwrap(),
-        first
-    );
-    assert_eq!(
-        gateway
+            .remove(request["id"].as_str().unwrap())
+            .unwrap()
+            .send(Err(
+                json!({"code":-32600,"message":"thread is not present in this native home"}),
+            ))
+            .unwrap();
+        control
+    });
+    for (selector, reasons) in [
+        (
+            "agent-claude-1793127141860775000-00000001",
+            ["does not exist", "host:id or --host"],
+        ),
+        (
+            "not-a-native-thread",
+            ["provider is unknown", "canonical Codex UUID or claude_UUID"],
+        ),
+        (
+            "11111111-1111-4111-8111-111111111111",
+            [
+                "thread is not present in this native home",
+                "host:id or --host",
+            ],
+        ),
+    ] {
+        let target = MessageTarget::Selector {
+            selector: selector.into(),
+        };
+        let params = request(target, selector, "original message");
+        let first = gateway
             .agent_jobs_rpc("agent/jobs/message", params.clone())
             .await
-            .unwrap(),
-        first
-    );
-    let mut changed = params;
-    changed["text"] = json!("different message");
-    assert_eq!(
-        gateway
-            .agent_jobs_rpc("agent/jobs/message", changed)
-            .await
-            .unwrap_err()
-            .code,
-        RpcCode::Conflict
-    );
+            .unwrap();
+        assert_eq!(first["deliveryId"], selector);
+        assert_eq!(first["deliveryState"]["kind"], "failed");
+        assert!(first["resolved"].is_null());
+        let reason = first["deliveryState"]["reason"].as_str().unwrap();
+        for expected in reasons {
+            assert!(reason.contains(expected), "{selector}: {reason}");
+        }
+        for (method, params) in [
+            ("agent/messages/read", json!({"deliveryId": selector})),
+            ("agent/jobs/message", params.clone()),
+        ] {
+            assert_eq!(gateway.agent_jobs_rpc(method, params).await.unwrap(), first);
+        }
+        let mut changed = params;
+        changed["text"] = json!("different message");
+        assert_eq!(
+            gateway
+                .agent_jobs_rpc("agent/jobs/message", changed)
+                .await
+                .unwrap_err()
+                .code,
+            RpcCode::Conflict
+        );
+    }
+    assert!(matches!(
+        native_home.await.unwrap().try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
 }
 
 async fn terminal_job(gateway: &Gateway, outcome: JobOutcome, cwd: std::path::PathBuf) -> JobId {
@@ -489,106 +517,6 @@ async fn agent_identity_and_suffix_follow_continue_but_receipt_retry_stays_froze
 }
 
 #[tokio::test]
-async fn concurrent_different_messages_cannot_continue_a_newer_invocation() {
-    let gateway = TestGateway::new();
-    let previous = finished_job(&gateway).await;
-    let first = request(
-        MessageTarget::Job {
-            job_id: previous.clone(),
-        },
-        "racing-first",
-        "First follow-up",
-    );
-    let second = request(
-        MessageTarget::Job {
-            job_id: previous.clone(),
-        },
-        "racing-second",
-        "Second follow-up",
-    );
-    let (first, second) = tokio::join!(
-        gateway.agent_jobs_rpc("agent/jobs/message", first),
-        gateway.agent_jobs_rpc("agent/jobs/message", second)
-    );
-    let mut responses = Vec::new();
-    for (response, delivery_id) in [(first, "racing-first"), (second, "racing-second")] {
-        match response {
-            Ok(response) => responses.push(response),
-            Err(error) => {
-                assert_eq!(error.code, RpcCode::Conflict);
-                assert!(error.message.contains("superseded"), "{error:?}");
-                responses.push(
-                    gateway
-                        .agent_jobs_rpc("agent/messages/read", json!({"deliveryId": delivery_id}))
-                        .await
-                        .unwrap(),
-                );
-            }
-        }
-    }
-    assert_eq!(
-        responses
-            .iter()
-            .filter(|response| response["deliveryState"]["kind"] == "accepted")
-            .count(),
-        1
-    );
-    for response in responses
-        .iter()
-        .filter(|response| response["deliveryState"]["kind"] != "accepted")
-    {
-        assert!(matches!(
-            response["deliveryState"]["kind"].as_str(),
-            Some("failed" | "blocked")
-        ));
-        let reason = response["deliveryState"]["reason"].as_str().unwrap();
-        assert!(reason.contains("superseded") || reason.contains("unresolved runtime job"));
-    }
-    let jobs = gateway
-        .jobs
-        .store()
-        .await
-        .unwrap()
-        .list(crate::agents::jobs::store::Selection::Recent, 200, None)
-        .await
-        .unwrap();
-    assert_eq!(jobs.jobs.len(), 2);
-}
-
-#[tokio::test]
-async fn noncanonical_native_selector_keeps_provider_identity_unknown() {
-    let gateway = TestGateway::new();
-    let response = gateway
-        .agent_jobs_rpc(
-            "agent/jobs/message",
-            request(
-                MessageTarget::Selector {
-                    selector: "not-a-native-thread".into(),
-                },
-                "unknown-native-provider",
-                "Read-only fixture message",
-            ),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response["deliveryState"]["kind"], "failed");
-    let reason = response["deliveryState"]["reason"].as_str().unwrap();
-    assert!(reason.contains("provider is unknown"));
-    assert!(reason.contains("canonical Codex UUID or claude_UUID"));
-    assert!(response["resolved"].is_null());
-    assert_eq!(
-        gateway
-            .agent_jobs_rpc(
-                "agent/messages/read",
-                json!({"deliveryId":"unknown-native-provider"})
-            )
-            .await
-            .unwrap(),
-        response
-    );
-}
-
-#[tokio::test]
 async fn canceled_message_caller_cannot_release_execution_before_provider_admission() {
     use crate::test_support::FakeControl;
     for stop_requested in [false, true] {
@@ -835,59 +763,4 @@ async fn bare_codex_uuid_never_resolves_a_registered_claude_short_uuid() {
             .to_string()
             .contains("different native conversation")
     );
-}
-
-#[tokio::test]
-async fn missing_native_target_retains_peer_route_guidance_without_peer_discovery() {
-    use crate::test_support::FakeControl;
-    let gateway = TestGateway::new();
-    let mut control = FakeControl::attach(&gateway, 1).await.requests;
-    let owner = gateway.clone();
-    let caller = tokio::spawn(async move {
-        owner
-            .agent_jobs_rpc(
-                "agent/jobs/message",
-                request(
-                    MessageTarget::Selector {
-                        selector: "11111111-1111-4111-8111-111111111111".into(),
-                    },
-                    "missing-native-peer",
-                    "Fixture message",
-                ),
-            )
-            .await
-    });
-    let request: serde_json::Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
-    assert_eq!(request["method"], "thread/read");
-    gateway
-        .control_requests
-        .lock()
-        .unwrap()
-        .remove(request["id"].as_str().unwrap())
-        .unwrap()
-        .send(Err(
-            json!({"code":-32600,"message":"thread is not present in this native home"}),
-        ))
-        .unwrap();
-    let receipt = caller.await.unwrap().unwrap();
-    assert_eq!(receipt["deliveryId"], "missing-native-peer");
-    assert_eq!(receipt["deliveryState"]["kind"], "failed");
-    let reason = receipt["deliveryState"]["reason"].as_str().unwrap();
-    assert!(reason.contains("thread is not present in this native home"));
-    assert!(reason.contains("host:id or --host"));
-    assert!(receipt["resolved"].is_null());
-    assert_eq!(
-        gateway
-            .agent_jobs_rpc(
-                "agent/messages/read",
-                json!({"deliveryId":"missing-native-peer"})
-            )
-            .await
-            .unwrap(),
-        receipt
-    );
-    assert!(matches!(
-        control.try_recv(),
-        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-    ));
 }

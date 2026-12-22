@@ -476,38 +476,44 @@ async fn continuation_order_uses_identity_chain_instead_of_wall_clock() {
     let store = open_store(directory.path().into()).await.unwrap();
     let original = job(6);
     store.admit(original.clone()).await.unwrap();
-    store
-        .advance(
-            original.job_id.clone(),
-            0,
-            ExecutionState::Terminal {
-                terminal: Terminal {
-                    at_ms: Some(101),
-                    execution: None,
-                    git: GitSnapshot::Unknown {
-                        reason: "not a Git checkout".into(),
-                    },
-                    outcome: JobOutcome::Completed,
-                    result: ResultEvidence::Available {
-                        result: JobResult {
-                            text: "fixture".into(),
-                            truncated: false,
-                        },
-                    },
-                    completion: Completion::NotRequired,
-                    cleanup: crate::agents::jobs::model::CleanupState::Complete,
+    let finished = ExecutionState::Terminal {
+        terminal: Terminal {
+            at_ms: Some(101),
+            execution: None,
+            git: GitSnapshot::Unknown {
+                reason: "not a Git checkout".into(),
+            },
+            outcome: JobOutcome::Completed,
+            result: ResultEvidence::Available {
+                result: JobResult {
+                    text: "fixture".into(),
+                    truncated: false,
                 },
             },
-            101,
-        )
+            completion: Completion::NotRequired,
+            cleanup: crate::agents::jobs::model::CleanupState::Complete,
+        },
+    };
+    store
+        .advance(original.job_id.clone(), 0, finished.clone(), 101)
         .await
         .unwrap();
     let mut next = job(7);
     next.agent_id = original.agent_id.clone();
-    next.previous_job_id = Some(original.job_id);
+    next.previous_job_id = Some(original.job_id.clone());
     next.admission_origin = None;
     next.created_at_ms = Some(90);
     let (admitted, _) = store.admit(next).await.unwrap();
+    store
+        .advance(admitted.job_id.clone(), 0, finished, 102)
+        .await
+        .unwrap();
+    let mut stale = job(8);
+    stale.agent_id = original.agent_id.clone();
+    stale.previous_job_id = Some(original.job_id);
+    stale.admission_origin = None;
+    let error = store.admit(stale).await.unwrap_err();
+    assert!(error.to_string().contains("superseded job"), "{error:#}");
     assert_eq!(
         store.agent(original.agent_id).await.unwrap().latest_job_id,
         Some(admitted.job_id)
