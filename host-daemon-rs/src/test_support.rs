@@ -198,6 +198,7 @@ for line in sys.stdin:
         if MODE == 'restart':
             append(state / 'controls.jsonl', {'request': request, 'journalPersisted': (state / 'claude-restart-recovery.json').exists()})
             if request['subtype'] == 'interrupt':
+                emit({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': frame['request_id'], 'response': {}}})
                 emit({'type': 'result', 'subtype': 'error_during_execution', 'is_error': True, 'terminal_reason': 'aborted_streaming', 'session_id': session})
             elif request['subtype'] in ('apply_flag_settings', 'get_settings'):
                 settings.update(request.get('settings', {}))
