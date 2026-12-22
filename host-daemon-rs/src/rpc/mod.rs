@@ -251,6 +251,14 @@ mod tests {
             assert_eq!(error["id"], expected["id"]);
             assert_eq!(error["error"], expected["error"]);
         }
+        let call = serde_json::json!({"id": 23, "method": "item/tool/call", "result": {}});
+        for (frame, method) in [
+            (&response, None),
+            (&response, Some("command/exec")),
+            (&call, Some("thread/items/list")),
+        ] {
+            assert!(oversized_history_page_error(frame, 33_000_000, method).is_none());
+        }
     }
 
     #[test]

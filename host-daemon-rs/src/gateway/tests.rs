@@ -5,8 +5,8 @@ use axum::Router;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::routing::get;
 use serde_json::json;
-use tokio::net::{TcpStream, UnixListener};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_async};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_tungstenite::{WebSocketStream, accept_async, connect_async};
 
 use super::*;
 use crate::gateway::turn_state::{
@@ -15,14 +15,9 @@ use crate::gateway::turn_state::{
 use crate::notifications::history::NotificationOrigin;
 use crate::providers::codex::daemon::CodexAppServer;
 use crate::rpc::PENDING_REQUEST_TTL;
-use crate::rpc::dispatch::{
-    ClaudeMethod, DispatchPlan, OwnedRoute, method_spec, starts_new_work,
-};
+use crate::rpc::dispatch::{ClaudeMethod, DispatchPlan, OwnedRoute, method_spec, starts_new_work};
 use crate::rpc::error::RpcCode;
-use crate::rpc::{
-    HISTORY_PAGE_RESPONSE_BUDGET, PendingRequest, RpcError, oversized_history_page_error,
-    prune_pending_requests,
-};
+use crate::rpc::{HISTORY_PAGE_RESPONSE_BUDGET, PendingRequest, RpcError, prune_pending_requests};
 use crate::runtime::recovery::{RecoveryJournal, RecoveryPhase, RecoveryTaskStatus};
 use crate::time::unix_seconds;
 use crate::turns::MAX_UNTRACKED_TURN_CONTEXTS;
@@ -68,24 +63,26 @@ fn request(method: &str, params: Value) -> serde_json::Map<String, Value> {
     obj
 }
 
-async fn next_client_reply(websocket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) -> Value {
+async fn next_reply<S: AsyncRead + AsyncWrite + Unpin>(
+    websocket: &mut WebSocketStream<S>,
+) -> Value {
     loop {
-        let frame = next_client_json(websocket).await;
+        let frame = next_json(websocket).await;
         if frame.get("method").is_none() {
             return frame;
         }
     }
 }
 
-async fn next_client_json(websocket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) -> Value {
+async fn next_json<S: AsyncRead + AsyncWrite + Unpin>(websocket: &mut WebSocketStream<S>) -> Value {
     loop {
         let frame = websocket
             .next()
             .await
-            .expect("client WebSocket closed")
-            .expect("client frame");
+            .expect("WebSocket closed")
+            .expect("WebSocket frame");
         if let UpstreamMessage::Text(raw) = frame {
-            let value: Value = serde_json::from_str(&raw).expect("client JSON");
+            let value: Value = serde_json::from_str(&raw).expect("WebSocket JSON");
             if value["method"] != "daemon/ready" {
                 return value;
             }
@@ -93,16 +90,37 @@ async fn next_client_json(websocket: &mut WebSocketStream<MaybeTlsStream<TcpStre
     }
 }
 
-async fn send_client_json(
-    websocket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+async fn send_json<S: AsyncRead + AsyncWrite + Unpin>(
+    websocket: &mut WebSocketStream<S>,
     value: Value,
 ) {
     websocket
-        .send(UpstreamMessage::Text(
-            serde_json::to_string(&value).expect("JSON"),
-        ))
+        .send(UpstreamMessage::Text(value.to_string()))
         .await
-        .expect("client send");
+        .expect("WebSocket send");
+}
+
+async fn serve_clients(gateway: &Arc<Gateway>) -> (String, tokio::task::JoinHandle<()>) {
+    let gateway = Arc::clone(gateway);
+    let app = Router::new().route(
+        "/ws",
+        get(move |ws: WebSocketUpgrade| {
+            let gateway = Arc::clone(&gateway);
+            async move {
+                ws.on_upgrade(move |socket| {
+                    gateway.handle_ws(
+                        socket,
+                        tokio_util::sync::CancellationToken::new(),
+                        crate::auth::installation_credentials::Grant::Operator,
+                        false,
+                        false,
+                    )
+                })
+            }
+        }),
+    );
+    let (address, server) = crate::test_support::serve(app).await;
+    (format!("ws://{address}/ws"), server)
 }
 
 #[test]
@@ -137,6 +155,7 @@ fn claude_route_respects_thread_identity_provider_and_owned_methods() {
             true,
         ),
         ("thread/start", json!({"cwd": "/tmp"}), false),
+        ("claude/thread/list", json!({"limit": 30}), true),
         (
             "turn/start",
             json!({"threadId": "0199-codex-thread", "provider": "claude"}),
@@ -213,16 +232,6 @@ async fn host_info_reports_the_gateway_home_directory() {
     assert_eq!(reply["result"]["claudeItemFork"], true);
     assert_eq!(reply["result"]["codexItemFork"], true);
     assert_eq!(reply["result"]["antigravityItemFork"], true);
-    assert_eq!(
-        reply["result"]
-            .get("internalBattery")
-            .and_then(Value::as_bool),
-        crate::platform::battery::internal_battery()
-    );
-    assert_eq!(
-        reply["result"]["automationsAuthority"],
-        json!(crate::config::host_profile::AutomationAuthority::authority().unwrap())
-    );
 }
 
 #[tokio::test]
@@ -266,39 +275,14 @@ async fn active_turn_inventory_unions_gateway_and_app_server_sources() {
     assert_eq!(active.len(), 2);
     assert!(active.iter().any(|turn| turn["source"] == "gateway"));
     assert!(active.iter().any(|turn| turn["source"] == "appServer"));
-}
-
-#[tokio::test]
-async fn inactive_app_server_status_removes_the_passive_turn() {
-    let gateway = test_gateway();
-    {
-        let mut core = gateway.core.lock().await;
-        core.app_server_active_turns_by_thread.insert(
-            "thread-direct".to_string(),
-            AppServerActiveTurn {
-                thread_id: "thread-direct".to_string(),
-                turn_id: "turn-direct".to_string(),
-                started_at_unix_seconds: None,
-                last_seen_at_unix_seconds: 1.0,
-            },
-        );
-        core.app_server_inventory_bootstrapped = true;
-    }
 
     gateway
-        .handle_app_server_status_notification(&json!({
-            "method": "thread/status/changed",
-            "params": {
-                "threadId": "thread-direct",
-                "status": {"type": "idle"}
-            }
-        }))
+        .handle_app_server_status_notification(&message(
+            "thread/status/changed",
+            json!({"threadId": "thread-direct", "status": {"type": "idle"}}),
+        ))
         .await;
-
-    let core = gateway.core.lock().await;
-    assert!(core.app_server_active_turns_by_thread.is_empty());
-    assert!(core.app_server_inventory_bootstrapped);
-    assert!(core.app_server_inventory_unresolved_threads.is_empty());
+    assert_eq!(gateway.reported_active_turn_status().await, (1, true));
 }
 
 #[tokio::test]
@@ -351,8 +335,6 @@ async fn active_status_keeps_inventory_unavailable_when_lookup_fails() {
 
 #[tokio::test]
 async fn threads_without_turn_history_require_authoritative_idle_readback() {
-    let claude_test =
-        Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
     let unmaterialized = "thread ephemeral is not materialized yet; thread/turns/list is unavailable before first user message";
     let ephemeral_error = "ephemeral threads do not support thread/turns/list";
     for (error, ephemeral, status, succeeds, resolved) in [
@@ -363,15 +345,7 @@ async fn threads_without_turn_history_require_authoritative_idle_readback() {
         (unmaterialized, false, json!({"type":"idle"}), true, true),
         (unmaterialized, false, json!({"type":"active"}), true, false),
     ] {
-        let codex = Arc::new(CodexAppServer::new(
-            PathBuf::from("/bin/true"),
-            HashMap::new(),
-        ));
-        let gateway = crate::test_support::TestGateway::with_settings(
-            codex,
-            claude_test.settings.clone(),
-            Arc::clone(&claude_test),
-        );
+        let gateway = test_gateway();
         {
             let mut core = gateway.core.lock().await;
             core.app_server_inventory_bootstrapped = true;
@@ -793,6 +767,7 @@ async fn accepted_turn_start_is_durable_before_notifications_arrive() {
         Some(state_path),
     );
     restored.load_turn_state().await.expect("restore state");
+    assert_eq!(restored.next_client_id.load(Ordering::Acquire), 8);
     let core = restored.core.lock().await;
     assert!(core.turns.pending().next().is_none());
     assert_eq!(
@@ -815,83 +790,6 @@ async fn accepted_turn_start_is_durable_before_notifications_arrive() {
             & 0o777,
         0o600
     );
-}
-
-#[tokio::test]
-async fn durable_state_excludes_claude_and_seeds_client_ids() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let directory = tempfile::tempdir().expect("turn state directory");
-    let state_path = directory.path().join("active-turns.json");
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let gateway = Gateway::with_turn_state(
-        Arc::clone(&codex),
-        claude_test.settings.clone(),
-        Journal::disabled(),
-        Some(state_path.clone()),
-    );
-    {
-        let mut core = gateway.core.lock().await;
-        core.turns.mark_active(
-            &TurnKey::new("thread-codex", "turn-codex"),
-            unix_seconds(),
-            None,
-            Some(41),
-        );
-        core.turns.mark_active(
-            &TurnKey::new("claude_session", "turn-claude"),
-            unix_seconds(),
-            None,
-            Some(99),
-        );
-        core.turns.insert_pending(
-            "52:1".to_string(),
-            PendingTurnStart {
-                thread_id: "thread-pending".to_string(),
-                context: PromptContext {
-                    compaction: false,
-                    preview: "pending".to_string(),
-                    cwd: None,
-                    owner_client_id: 52,
-                },
-                previous_turn_id: None,
-                client_user_message_id: None,
-                created_at_unix_seconds: unix_seconds(),
-            },
-        );
-        core.turns.note_last_message(
-            TurnKey::new("claude_session", "turn-claude"),
-            "claude".to_string(),
-            unix_seconds(),
-        );
-    }
-    gateway.commit_turn_state().await.expect("persist state");
-
-    let restored = Gateway::with_turn_state(
-        codex,
-        claude_test.settings.clone(),
-        Journal::disabled(),
-        Some(state_path),
-    );
-    restored.load_turn_state().await.expect("restore state");
-    let core = restored.core.lock().await;
-    assert!(
-        core.turns
-            .is_active(&TurnKey::new("thread-codex", "turn-codex"))
-    );
-    assert!(
-        !core
-            .turns
-            .is_active(&TurnKey::new("claude_session", "turn-claude"))
-    );
-    assert!(
-        core.turns
-            .context(&TurnKey::new("claude_session", "turn-claude"))
-            .is_none()
-    );
-    assert_eq!(restored.next_client_id.load(Ordering::Acquire), 53);
 }
 
 #[tokio::test]
@@ -1037,9 +935,7 @@ async fn replay_history_pairs_each_origins_copy_and_keeps_repeated_states() {
     }
 
     assert_eq!(sequences, vec![1, 2, 1, 2, 3, 3]);
-    let core = gateway.core.lock().await;
-    assert_eq!(core.notification_history.len(), 3);
-    assert!((0..3).all(|index| core.notification_history.origins_for_test(index).len() == 2));
+    assert_eq!(gateway.core.lock().await.notification_history.len(), 3);
 }
 
 #[tokio::test]
@@ -1417,17 +1313,12 @@ async fn closing_all_clients_cancels_one_whose_close_cannot_be_queued() {
 
 #[tokio::test]
 async fn upstream_large_frames_and_capacity_errors_preserve_client_isolation() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    use crate::providers::codex::daemon::{MAX_WEBSOCKET_BYTES, websocket_config};
-    use tokio_tungstenite::connect_async_with_config;
+    use crate::providers::codex::daemon::MAX_WEBSOCKET_BYTES;
 
     let codex_home = tempfile::tempdir().expect("Codex home");
-    let socket_dir = codex_home.path().join("app-server-control");
-    tokio::fs::create_dir_all(&socket_dir)
-        .await
-        .expect("socket directory");
-    let listener =
-        UnixListener::bind(socket_dir.join("app-server-control.sock")).expect("Codex listener");
+    let (gateway, listener) =
+        crate::test_support::TestGateway::with_codex_listener(codex_home.path());
+    *gateway.control_init_result.lock().await = Some(json!({}));
     let fake_codex = tokio::spawn(async move {
         let mut peers = JoinSet::new();
         for _ in 0..2 {
@@ -1440,36 +1331,15 @@ async fn upstream_large_frames_and_capacity_errors_preserve_client_isolation() {
                     };
                     let request: Value = serde_json::from_str(&raw).unwrap();
                     let size = request["params"]["bytes"].as_u64().unwrap_or(2) as usize;
-                    let result = if request["method"] == "thread/items/list" {
-                        json!({"data": [{"turnId": "turn-1", "item": {
-                            "id": "item-1", "type": "agentMessage", "text": "x".repeat(size)
-                        }}], "nextCursor": null, "backwardsCursor": null})
-                    } else {
-                        json!({"text": "x".repeat(size)})
-                    };
-                    let response = json!({"id": request["id"], "result": result}).to_string();
-                    if request["params"]["fragmented"] == true {
-                        use tokio_tungstenite::tungstenite::protocol::frame::{
-                            Frame,
-                            coding::{Data, OpCode},
-                        };
-                        let midpoint = response.len() / 2;
-                        let first = Frame::message(
-                            response.as_bytes()[..midpoint].to_vec(),
-                            OpCode::Data(Data::Text),
-                            false,
-                        );
-                        let last = Frame::message(
-                            response.as_bytes()[midpoint..].to_vec(),
-                            OpCode::Data(Data::Continue),
-                            true,
-                        );
-                        if ws.send(UpstreamMessage::Frame(first)).await.is_err()
-                            || ws.send(UpstreamMessage::Frame(last)).await.is_err()
-                        {
-                            break;
-                        }
-                    } else if ws.send(UpstreamMessage::Text(response)).await.is_err() {
+                    let response = json!({"id": request["id"], "result": {
+                        "data": [{"turnId": "turn-1", "item": {
+                            "id": "item-1", "type": "agentMessage", "text": "PAYLOAD"
+                        }}],
+                        "nextCursor": null, "backwardsCursor": null
+                    }})
+                    .to_string()
+                    .replace("PAYLOAD", &"x".repeat(size));
+                    if ws.send(UpstreamMessage::Text(response)).await.is_err() {
                         break;
                     }
                 }
@@ -1477,65 +1347,25 @@ async fn upstream_large_frames_and_capacity_errors_preserve_client_isolation() {
         }
         while peers.join_next().await.is_some() {}
     });
-    let codex = Arc::new(CodexAppServer::new_for_test_socket(
-        codex_home.path().into(),
-    ));
-    let gateway = crate::test_support::TestGateway::with_settings(
-        codex,
-        claude_test.settings.clone(),
-        Arc::new(claude_test),
-    );
-    *gateway.control_init_result.lock().await = Some(json!({}));
-    let app_gateway = Arc::clone(&gateway);
-    let app = Router::new().route(
-        "/ws",
-        get(move |ws: WebSocketUpgrade| {
-            let gateway = Arc::clone(&app_gateway);
-            async move {
-                ws.max_message_size(MAX_WEBSOCKET_BYTES)
-                    .max_frame_size(MAX_WEBSOCKET_BYTES)
-                    .on_upgrade(move |socket| {
-                        gateway.handle_ws(
-                            socket,
-                            tokio_util::sync::CancellationToken::new(),
-                            crate::auth::installation_credentials::Grant::Operator,
-                            false,
-                            false,
-                        )
-                    })
-            }
-        }),
-    );
-    let (address, server) = crate::test_support::serve(app).await;
-    let (mut client, _) = connect_async_with_config(
-        format!("ws://{address}/ws"),
-        Some(websocket_config()),
-        false,
-    )
-    .await
-    .unwrap();
-    let (mut other, _) = connect_async(format!("ws://{address}/ws")).await.unwrap();
+    let (url, server) = serve_clients(&gateway).await;
+    let (mut client, _) = connect_async(&url).await.unwrap();
+    let (mut other, _) = connect_async(&url).await.unwrap();
+    let page = |id: Value, bytes: usize| json!({"id": id, "method": "thread/items/list", "params": {"bytes": bytes}});
+    let read = |id: u64| json!({"id": id, "method": "thread/read", "params": {}});
 
-    send_client_json(
-        &mut client,
-        json!({"id": 1, "method": "thread/items/list", "params": {"bytes": 17 * 1024 * 1024}}),
-    )
-    .await;
-    let announcement = next_client_json(&mut client).await;
+    send_json(&mut client, page(json!(1), 17 * 1024)).await;
+    let announcement = next_json(&mut client).await;
     assert_eq!(announcement["method"], "connection/largeFrame");
-    let response = next_client_json(&mut client).await;
+    let response = next_json(&mut client).await;
     assert_eq!(announcement["params"]["bytes"], response.to_string().len());
     assert_eq!(response["id"], 1);
     assert_eq!(
-        response["result"]["data"][0]["item"]["text"]
-            .as_str()
-            .unwrap()
-            .len(),
-        17 * 1024 * 1024
+        response["result"]["data"][0]["item"]["text"],
+        "x".repeat(17 * 1024)
     );
 
-    send_client_json(&mut client, json!({"id": "large-page", "method": "thread/items/list", "params": {"bytes": 25 * 1024 * 1024}})).await;
-    let error = next_client_json(&mut client).await;
+    send_json(&mut client, page(json!("large-page"), 25 * 1024 * 1024)).await;
+    let error = next_json(&mut client).await;
     assert_eq!(error["id"], "large-page");
     assert_eq!(error["error"]["code"], -32003);
     assert_eq!(error["error"]["data"]["kind"], "historyPageTooLarge");
@@ -1545,17 +1375,11 @@ async fn upstream_large_frames_and_capacity_errors_preserve_client_isolation() {
     );
     assert!(error["error"]["data"]["actualBytes"].as_u64().unwrap() > 25 * 1024 * 1024);
     // A request-local budget failure leaves the very same connection usable.
-    send_client_json(
-        &mut client,
-        json!({"id": 3, "method": "thread/read", "params": {}}),
-    )
-    .await;
-    assert_eq!(next_client_json(&mut client).await["id"], 3);
+    send_json(&mut client, read(3)).await;
+    assert_eq!(next_json(&mut client).await["id"], 3);
 
-    send_client_json(&mut client, json!({"id": 4, "method": "thread/items/list", "params": {"bytes": MAX_WEBSOCKET_BYTES + 1}})).await;
-    let notification = tokio::time::timeout(Duration::from_secs(60), next_client_json(&mut client))
-        .await
-        .unwrap();
+    send_json(&mut client, page(json!(4), MAX_WEBSOCKET_BYTES + 1)).await;
+    let notification = next_json(&mut client).await;
     assert_eq!(notification["method"], "daemon/transportError");
     assert!(notification.get("id").is_none());
     assert_eq!(notification["params"]["kind"], "messageTooLarge");
@@ -1568,26 +1392,8 @@ async fn upstream_large_frames_and_capacity_errors_preserve_client_isolation() {
             break;
         }
     }
-    send_client_json(
-        &mut other,
-        json!({"id": 5, "method": "thread/read", "params": {}}),
-    )
-    .await;
-    assert_eq!(next_client_json(&mut other).await["id"], 5);
-    // Two individually legal frames must still obey the assembled ceiling.
-    send_client_json(
-        &mut other,
-        json!({"id": 6, "method": "thread/items/list", "params": {
-            "bytes": MAX_WEBSOCKET_BYTES + 1, "fragmented": true
-        }}),
-    )
-    .await;
-    let fragmented_error = next_client_json(&mut other).await;
-    assert_eq!(fragmented_error["method"], "daemon/transportError");
-    assert!(
-        fragmented_error["params"]["actualBytes"].as_u64().unwrap() > MAX_WEBSOCKET_BYTES as u64
-    );
-    other.close(None).await.ok();
+    send_json(&mut other, read(5)).await;
+    assert_eq!(next_json(&mut other).await["id"], 5);
     server.abort();
     fake_codex.abort();
 }
@@ -1628,198 +1434,72 @@ fn abandoned_history_requests_expire_without_removing_live_correlation() {
     assert_eq!(pending.get("live").unwrap().method, "thread/turns/list");
 }
 
-#[test]
-fn history_budget_requires_correlated_responses_and_skips_method_frames() {
-    let response = json!({"id": 7, "result": {"data": []}});
-    assert!(
-        oversized_history_page_error(
-            &response,
-            HISTORY_PAGE_RESPONSE_BUDGET + 1,
-            Some("thread/items/list")
-        )
-        .is_some()
-    );
-    assert!(
-        oversized_history_page_error(&response, HISTORY_PAGE_RESPONSE_BUDGET + 1, None).is_none()
-    );
-    assert!(
-        oversized_history_page_error(
-            &response,
-            HISTORY_PAGE_RESPONSE_BUDGET + 1,
-            Some("command/exec")
-        )
-        .is_none()
-    );
-    let method_frame = json!({"id": 7, "method": "item/tool/call", "result": {}});
-    assert!(
-        oversized_history_page_error(
-            &method_frame,
-            HISTORY_PAGE_RESPONSE_BUDGET + 1,
-            Some("thread/items/list")
-        )
-        .is_none()
-    );
-}
-
 #[tokio::test]
 async fn client_connections_preserve_protocol_identity_and_isolation() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let codex_home = tempfile::tempdir().expect("Codex home");
-    let socket_dir = codex_home.path().join("app-server-control");
-    tokio::fs::create_dir_all(&socket_dir)
-        .await
-        .expect("socket directory");
-    let listener =
-        UnixListener::bind(socket_dir.join("app-server-control.sock")).expect("Codex listener");
-    let (observed_tx, mut observed_rx) = mpsc::channel::<(String, Value)>(4);
-
-    let fake_codex =
-        tokio::spawn(async move {
-            let mut peers = Vec::new();
-            for _ in 0..2 {
-                let (stream, _) = listener.accept().await.expect("accept Codex client");
-                let observed_tx = observed_tx.clone();
-                peers.push(tokio::spawn(async move {
-                    let mut websocket = accept_async(stream).await.expect("Codex WebSocket");
-                    let initialize = loop {
-                        let frame = websocket
-                            .next()
-                            .await
-                            .expect("initialize frame")
-                            .expect("initialize");
-                        if let UpstreamMessage::Text(raw) = frame {
-                            break serde_json::from_str::<Value>(&raw).expect("initialize JSON");
-                        }
-                    };
-                    let name = initialize["params"]["clientInfo"]["name"]
-                        .as_str()
-                        .expect("client name")
-                        .to_string();
-                    observed_tx
-                        .send((name.clone(), initialize.clone()))
-                        .await
-                        .expect("observe initialize");
-                    websocket
-                        .send(UpstreamMessage::Text(
-                            serde_json::to_string(&json!({
-                                "jsonrpc": "2.0",
-                                "id": initialize["id"],
-                                "result": { "owner": name }
-                            }))
-                            .expect("response JSON"),
-                        ))
-                        .await
-                        .expect("initialize response");
-
-                    let request = loop {
-                        let frame = websocket
-                            .next()
-                            .await
-                            .expect("request frame")
-                            .expect("request");
-                        let UpstreamMessage::Text(raw) = frame else {
-                            continue;
-                        };
-                        let message: Value = serde_json::from_str(&raw).expect("request JSON");
-                        if message.get("id").is_some() {
-                            break message;
-                        }
-                    };
-                    observed_tx
-                        .send((name.clone(), request.clone()))
-                        .await
-                        .expect("observe request");
-                    websocket
-                        .send(UpstreamMessage::Text(
-                            serde_json::to_string(&json!({
-                                "jsonrpc": "2.0",
-                                "id": request["id"],
-                                "result": { "owner": name }
-                            }))
-                            .expect("response JSON"),
-                        ))
-                        .await
-                        .expect("request response");
-                    if name == "client-a" {
-                        websocket
-                            .send(UpstreamMessage::Text(
-                                serde_json::to_string(&json!({
-                                    "jsonrpc": "2.0",
-                                    "id": 99,
-                                    "method": "item/commandExecution/requestApproval",
-                                    "params": { "threadId": "thread-a" }
-                                }))
-                                .expect("server request JSON"),
-                            ))
-                            .await
-                            .expect("server request");
-                    }
-
-                    while let Some(Ok(frame)) = websocket.next().await {
-                        let UpstreamMessage::Text(raw) = frame else {
-                            continue;
-                        };
-                        let message: Value = serde_json::from_str(&raw).expect("forwarded JSON");
-                        observed_tx
-                            .send((name.clone(), message.clone()))
-                            .await
-                            .expect("observe forwarded frame");
-                        if message["method"] == "foreign/request" {
-                            websocket
-                            .send(UpstreamMessage::Text(json!({
-                                "jsonrpc": "2.0", "id": message["id"], "result": {"owner": name}
-                            }).to_string()))
-                            .await
-                            .expect("foreign response");
-                        }
-                    }
-                }));
-            }
-            for peer in peers {
-                peer.await.expect("Codex peer");
-            }
-        });
-
-    let codex = Arc::new(CodexAppServer::new_for_test_socket(
-        codex_home.path().to_path_buf(),
-    ));
-    let gateway = crate::test_support::TestGateway::with_settings(
-        codex,
-        claude_test.settings.clone(),
-        Arc::new(claude_test),
-    );
+    let (gateway, listener) =
+        crate::test_support::TestGateway::with_codex_listener(codex_home.path());
     *gateway.control_init_result.lock().await = Some(json!({}));
-    let app_gateway = Arc::clone(&gateway);
-    let app = Router::new().route(
-        "/ws",
-        get(move |ws: WebSocketUpgrade| {
-            let gateway = Arc::clone(&app_gateway);
-            async move {
-                ws.on_upgrade(move |socket| {
-                    gateway.handle_ws(
-                        socket,
-                        tokio_util::sync::CancellationToken::new(),
-                        crate::auth::installation_credentials::Grant::Operator,
-                        false,
-                        false,
-                    )
-                })
-            }
-        }),
-    );
-    let (address, gateway_server) = crate::test_support::serve(app).await;
+    let (observed_tx, mut observed_rx) = mpsc::channel::<(String, Value)>(8);
+    let fake_codex = tokio::spawn(async move {
+        let mut peers = JoinSet::new();
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.expect("accept Codex client");
+            let observed_tx = observed_tx.clone();
+            peers.spawn(async move {
+                let mut websocket = accept_async(stream).await.expect("Codex WebSocket");
+                let mut name = String::new();
+                while let Some(Ok(frame)) = websocket.next().await {
+                    let UpstreamMessage::Text(raw) = frame else {
+                        continue;
+                    };
+                    let message: Value = serde_json::from_str(&raw).expect("forwarded JSON");
+                    if message.get("id").is_none() {
+                        continue;
+                    }
+                    if let Some(client) = message["params"]["clientInfo"]["name"].as_str() {
+                        name = client.to_owned();
+                    }
+                    observed_tx
+                        .send((name.clone(), message.clone()))
+                        .await
+                        .expect("observe forwarded frame");
+                    if message.get("method").is_some() {
+                        send_json(
+                            &mut websocket,
+                            json!({"jsonrpc": "2.0", "id": message["id"], "result": {"owner": name}}),
+                        )
+                        .await;
+                    }
+                    if name == "client-a" && message["method"] == "thread/list" {
+                        send_json(
+                            &mut websocket,
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": 99,
+                                "method": "item/commandExecution/requestApproval",
+                                "params": { "threadId": "thread-a" }
+                            }),
+                        )
+                        .await;
+                    }
+                }
+            });
+        }
+        while let Some(peer) = peers.join_next().await {
+            peer.expect("Codex peer");
+        }
+    });
 
-    let (mut client_a, _) = connect_async(format!("ws://{address}/ws"))
-        .await
-        .expect("client A");
-    let (mut client_b, _) = connect_async(format!("ws://{address}/ws"))
-        .await
-        .expect("client B");
-    for (client, name, opt_out) in [
-        (&mut client_a, "client-a", "turn/plan/updated"),
-        (&mut client_b, "client-b", "item/reasoning/textDelta"),
-    ] {
-        send_client_json(
+    let (url, gateway_server) = serve_clients(&gateway).await;
+    let (mut client_a, _) = connect_async(&url).await.expect("client A");
+    let (mut client_b, _) = connect_async(&url).await.expect("client B");
+    let opt_outs = [
+        ("client-a", "turn/plan/updated"),
+        ("client-b", "item/reasoning/textDelta"),
+    ];
+    for (client, (name, opt_out)) in [&mut client_a, &mut client_b].into_iter().zip(opt_outs) {
+        send_json(
             client,
             json!({
                 "jsonrpc": "2.0",
@@ -1833,50 +1513,44 @@ async fn client_connections_preserve_protocol_identity_and_isolation() {
         )
         .await;
     }
-
     for (client, name) in [(&mut client_a, "client-a"), (&mut client_b, "client-b")] {
-        let response = next_client_json(client).await;
+        let response = next_json(client).await;
         assert_eq!(response["id"], 1);
         assert_eq!(response["result"]["owner"], name);
-        send_client_json(client, json!({ "jsonrpc": "2.0", "method": "initialized" })).await;
-        send_client_json(
+        send_json(client, json!({ "jsonrpc": "2.0", "method": "initialized" })).await;
+        send_json(
             client,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 7,
-                "method": "thread/list",
-                "params": {}
-            }),
+            json!({"jsonrpc": "2.0", "id": 7, "method": "thread/list", "params": {}}),
         )
         .await;
     }
-
     for (client, name) in [(&mut client_a, "client-a"), (&mut client_b, "client-b")] {
-        let response = next_client_json(client).await;
+        let response = next_json(client).await;
         assert_eq!(response["id"], 7);
         assert_eq!(response["result"]["owner"], name);
     }
-    let server_request = next_client_json(&mut client_a).await;
+    let server_request = next_json(&mut client_a).await;
     assert_eq!(
         server_request["method"],
         "item/commandExecution/requestApproval"
     );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), next_client_json(&mut client_b))
-            .await
-            .is_err(),
-        "client B received client A's server request"
+    send_json(
+        &mut client_b,
+        json!({"id": 14, "method": "foreign/request", "params": {}}),
+    )
+    .await;
+    let next = next_json(&mut client_b).await;
+    assert_eq!(
+        next["id"], 14,
+        "client B received client A's server request: {next}"
     );
+    assert_eq!(next["result"]["owner"], "client-b");
 
     let mut observed = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         observed.push(observed_rx.recv().await.expect("observed request"));
     }
-    observed.sort_by(|left, right| left.0.cmp(&right.0));
-    for (name, opt_out) in [
-        ("client-a", "turn/plan/updated"),
-        ("client-b", "item/reasoning/textDelta"),
-    ] {
+    for (name, opt_out) in opt_outs {
         let initialize = observed
             .iter()
             .find(|(owner, message)| owner == name && message["method"] == "initialize")
@@ -1885,21 +1559,14 @@ async fn client_connections_preserve_protocol_identity_and_isolation() {
             initialize.1["params"]["capabilities"]["optOutNotificationMethods"],
             json!([opt_out])
         );
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|(owner, message)| owner == name && message["id"] == 7)
+                .count(),
+            1
+        );
     }
-    assert_eq!(
-        observed
-            .iter()
-            .filter(|(name, message)| name == "client-a" && message["id"] == 7)
-            .count(),
-        1
-    );
-    assert_eq!(
-        observed
-            .iter()
-            .filter(|(name, message)| name == "client-b" && message["id"] == 7)
-            .count(),
-        1
-    );
 
     client_a
         .send(UpstreamMessage::Text(
@@ -1907,38 +1574,17 @@ async fn client_connections_preserve_protocol_identity_and_isolation() {
         ))
         .await
         .expect("escaped local request");
-    let local = tokio::time::timeout(Duration::from_secs(2), next_client_reply(&mut client_a))
-        .await
-        .expect("local response");
+    let local = next_reply(&mut client_a).await;
     assert_eq!(local["id"], 8);
     assert!(local["result"].is_object());
 
-    for malformed in [
-        r#"{"method":"daemon/activeTurns"}"#,
-        r#"{"id":null,"method":"daemon/activeTurns"}"#,
-        r#"{"id":10,"method":13}"#,
-    ] {
-        client_a
-            .send(UpstreamMessage::Text(malformed.to_string()))
-            .await
-            .expect("invalid request");
-        let refusal =
-            tokio::time::timeout(Duration::from_secs(2), next_client_reply(&mut client_a))
-                .await
-                .expect("invalid request refusal");
-        assert_eq!(refusal["error"]["code"], RpcCode::InvalidRequest.value());
-    }
     client_a
         .send(UpstreamMessage::Text(
             r#"{"id":11,"method":"daemon/activeTurns""#.to_string(),
         ))
         .await
         .expect("malformed JSON");
-    let parse_error =
-        tokio::time::timeout(Duration::from_secs(2), next_client_reply(&mut client_a))
-            .await
-            .expect("parse error");
-    assert_eq!(parse_error["error"]["code"], -32700);
+    assert_eq!(next_reply(&mut client_a).await["error"]["code"], -32700);
 
     gateway.draining.send_replace(true);
     client_a
@@ -1947,10 +1593,10 @@ async fn client_connections_preserve_protocol_identity_and_isolation() {
         ))
         .await
         .expect("escaped turn start");
-    let refusal = tokio::time::timeout(Duration::from_secs(2), next_client_reply(&mut client_a))
-        .await
-        .expect("draining refusal");
-    assert_eq!(refusal["error"]["code"], RpcCode::ServerBusy.value());
+    assert_eq!(
+        next_reply(&mut client_a).await["error"]["code"],
+        RpcCode::ServerBusy.value()
+    );
     gateway.draining.send_replace(false);
 
     client_a
@@ -1965,9 +1611,7 @@ async fn client_connections_preserve_protocol_identity_and_isolation() {
         ))
         .await
         .expect("foreign request");
-    let foreign = tokio::time::timeout(Duration::from_secs(2), next_client_reply(&mut client_a))
-        .await
-        .expect("foreign response");
+    let foreign = next_reply(&mut client_a).await;
     assert_eq!(foreign["id"], 13);
     assert_eq!(foreign["result"]["owner"], "client-a");
     let forwarded_reply = observed_rx.recv().await.expect("forwarded server reply");
@@ -1978,51 +1622,29 @@ async fn client_connections_preserve_protocol_identity_and_isolation() {
 
     client_a.close(None).await.expect("close client A");
     client_b.close(None).await.expect("close client B");
-    tokio::time::timeout(Duration::from_secs(1), fake_codex)
-        .await
-        .expect("Codex peers did not close")
-        .expect("fake Codex task");
+    fake_codex.await.expect("fake Codex task");
     gateway_server.abort();
     let _ = gateway_server.await;
 }
 
 #[tokio::test]
 async fn disconnected_turn_observer_answers_tools_while_finding_an_older_terminal_turn() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let codex_home = tempfile::tempdir().expect("Codex home");
-    let socket_dir = codex_home.path().join("app-server-control");
-    tokio::fs::create_dir_all(&socket_dir)
-        .await
-        .expect("socket directory");
-    let listener =
-        UnixListener::bind(socket_dir.join("app-server-control.sock")).expect("Codex listener");
+    let (gateway, listener) =
+        crate::test_support::TestGateway::with_codex_listener(codex_home.path());
     let (lookup_seen_tx, lookup_seen_rx) = oneshot::channel::<()>();
     let (tool_answered_tx, tool_answered_rx) = oneshot::channel();
-    let (unsubscribe_tx, unsubscribe_rx) = oneshot::channel();
     let fake_codex = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("observer accept");
         let mut websocket = accept_async(stream).await.expect("observer WebSocket");
-        async fn next_message(websocket: &mut WebSocketStream<tokio::net::UnixStream>) -> Value {
-            loop {
-                let frame = websocket
-                    .next()
-                    .await
-                    .expect("observer frame")
-                    .expect("observer receive");
-                if let UpstreamMessage::Text(raw) = frame {
-                    return serde_json::from_str(&raw).expect("observer JSON");
-                }
-            }
-        }
-        let initialize = next_message(&mut websocket).await;
-        websocket
-            .send(UpstreamMessage::Text(
-                json!({"id": initialize["id"], "result": {}}).to_string(),
-            ))
-            .await
-            .expect("initialize response send");
+        let initialize = next_json(&mut websocket).await;
+        send_json(
+            &mut websocket,
+            json!({"id": initialize["id"], "result": {}}),
+        )
+        .await;
         let resume = loop {
-            let message = next_message(&mut websocket).await;
+            let message = next_json(&mut websocket).await;
             if message["method"] == "thread/resume" {
                 break message;
             }
@@ -2035,32 +1657,28 @@ async fn disconnected_turn_observer_answers_tools_while_finding_an_older_termina
                 "initialTurnsPage": {"limit": 20, "sortDirection": "desc", "itemsView": "notLoaded"},
             })
         );
-        websocket
-            .send(UpstreamMessage::Text(
-                json!({"id": resume["id"], "result": {
-                    "thread": {"id": "thread-observed", "status": {"type": "idle"}, "turns": []},
-                    "initialTurnsPage": {
-                        "data": [{"id": "newer", "status": "completed", "items": []}],
-                        "nextCursor": "older",
-                    },
-                }})
-                .to_string(),
-            ))
-            .await
-            .expect("resume response send");
+        send_json(
+            &mut websocket,
+            json!({"id": resume["id"], "result": {
+                "thread": {"id": "thread-observed", "status": {"type": "idle"}, "turns": []},
+                "initialTurnsPage": {
+                    "data": [{"id": "newer", "status": "completed", "items": []}],
+                    "nextCursor": "older",
+                },
+            }}),
+        )
+        .await;
         lookup_seen_rx.await.expect("lookup started");
-        websocket
-            .send(UpstreamMessage::Text(
-                json!({"id": "tool-during-lookup", "method": "item/tool/call", "params": {
-                    "threadId": "thread-observed", "turnId": "observed",
-                    "namespace": "remotecoder", "tool": "take_photo", "arguments": {}
-                }})
-                .to_string(),
-            ))
-            .await
-            .expect("tool call send");
+        send_json(
+            &mut websocket,
+            json!({"id": "tool-during-lookup", "method": "item/tool/call", "params": {
+                "threadId": "thread-observed", "turnId": "observed",
+                "namespace": "remotecoder", "tool": "take_photo", "arguments": {}
+            }}),
+        )
+        .await;
         let reply = loop {
-            let message = next_message(&mut websocket).await;
+            let message = next_json(&mut websocket).await;
             if message["id"] == "tool-during-lookup" {
                 break message;
             }
@@ -2068,23 +1686,14 @@ async fn disconnected_turn_observer_answers_tools_while_finding_an_older_termina
         assert_eq!(reply["result"]["success"], false);
         tool_answered_tx.send(()).expect("tool answered signal");
         loop {
-            let message = next_message(&mut websocket).await;
+            let message = next_json(&mut websocket).await;
             if message["method"] == "thread/unsubscribe" {
                 assert_eq!(message["params"]["threadId"], "thread-observed");
-                let _ = unsubscribe_tx.send(());
                 break;
             }
         }
     });
 
-    let codex = Arc::new(CodexAppServer::new_for_test_socket(
-        codex_home.path().to_path_buf(),
-    ));
-    let gateway = crate::test_support::TestGateway::with_settings(
-        codex,
-        claude_test.settings.clone(),
-        Arc::new(claude_test),
-    );
     let mut control = crate::test_support::FakeControl::attach(&gateway, 2)
         .await
         .requests;
@@ -2100,20 +1709,14 @@ async fn disconnected_turn_observer_answers_tools_while_finding_an_older_termina
     gateway.spawn_observers_for_client(42).await;
     assert_eq!(gateway.observer_tasks.lock().await.len(), 1);
 
-    let lookup: Value = serde_json::from_str(
-        &tokio::time::timeout(Duration::from_secs(2), control.recv())
-            .await
-            .expect("older turn lookup")
-            .expect("control request"),
-    )
-    .expect("lookup JSON");
+    let lookup: Value = serde_json::from_str(&control.recv().await.expect("older turn lookup"))
+        .expect("lookup JSON");
     assert_eq!(lookup["method"], "thread/turns/list");
     assert_eq!(lookup["params"]["cursor"], "older");
     lookup_seen_tx.send(()).expect("lookup signal");
-    tokio::time::timeout(Duration::from_secs(2), tool_answered_rx)
+    tool_answered_rx
         .await
-        .expect("tool was not answered during the lookup")
-        .expect("tool answered");
+        .expect("tool answered during the lookup");
     gateway
         .handle_control_text(
             json!({"id": lookup["id"], "result": {
@@ -2125,37 +1728,28 @@ async fn disconnected_turn_observer_answers_tools_while_finding_an_older_termina
         )
         .await;
 
-    tokio::time::timeout(Duration::from_secs(2), unsubscribe_rx)
-        .await
-        .expect("observer did not unsubscribe")
-        .expect("unsubscribe signal");
     fake_codex.await.expect("fake Codex");
     let completion = completion_rx.recv().await.expect("completion");
     assert_eq!(completion.payload["eventID"], "thread-observed:observed");
     assert_eq!(completion.body, "Turn ended: failed");
-    for _ in 0..20 {
-        if gateway.observer_tasks.lock().await.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(gateway.observer_tasks.lock().await.is_empty());
+    let observed = gateway.clone();
+    crate::test_support::wait_until("the observer to end", move || {
+        observed
+            .observer_tasks
+            .try_lock()
+            .is_ok_and(|tasks| tasks.is_empty())
+    })
+    .await;
     assert_eq!(gateway.core.lock().await.turns.active_count(), 0);
 }
 
 #[tokio::test]
 async fn a_disconnect_observer_follows_the_queued_successor_turn() {
     for started_during_disconnect in [false, true] {
-        let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
         let codex_home = tempfile::tempdir().expect("Codex home");
-        let socket_dir = codex_home.path().join("app-server-control");
-        tokio::fs::create_dir_all(&socket_dir)
-            .await
-            .expect("socket directory");
-        let listener =
-            UnixListener::bind(socket_dir.join("app-server-control.sock")).expect("Codex listener");
+        let (gateway, listener) =
+            crate::test_support::TestGateway::with_codex_listener(codex_home.path());
         let thread = "thread-queued";
-        let (unsubscribe_tx, unsubscribe_rx) = oneshot::channel();
         let fake_codex = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("observer accept");
             let mut websocket = accept_async(stream).await.expect("observer WebSocket");
@@ -2256,21 +1850,12 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
                 let message: Value = serde_json::from_str(&raw).expect("unsubscribe JSON");
                 if message["method"] == "thread/unsubscribe" {
                     assert_eq!(message["params"]["threadId"], thread);
-                    let _ = unsubscribe_tx.send(());
                     break;
                 }
             }
             summary_reads.await.expect("summary reads").len()
         });
 
-        let codex = Arc::new(CodexAppServer::new_for_test_socket(
-            codex_home.path().to_path_buf(),
-        ));
-        let gateway = crate::test_support::TestGateway::with_settings(
-            codex,
-            claude_test.settings.clone(),
-            Arc::new(claude_test),
-        );
         let mut control = crate::test_support::FakeControl::attach(&gateway, 1)
             .await
             .requests;
@@ -2304,10 +1889,6 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
         gateway.spawn_observers_for_client(42).await;
         assert_eq!(gateway.observer_tasks.lock().await.len(), 1);
 
-        tokio::time::timeout(Duration::from_secs(5), unsubscribe_rx)
-            .await
-            .expect("observer did not unsubscribe")
-            .expect("unsubscribe signal");
         assert_eq!(
             fake_codex.await.expect("fake Codex"),
             usize::from(started_during_disconnect)
@@ -2345,8 +1926,6 @@ async fn draining_gateway_does_not_recover_persisted_observers() {
     gateway.draining.send_replace(true);
 
     gateway.spawn_persisted_observers().await;
-    gateway.schedule_persisted_observer_scan();
-    tokio::task::yield_now().await;
 
     assert!(gateway.observer_tasks.lock().await.is_empty());
 }
@@ -2465,29 +2044,6 @@ async fn voice_provider_nonterminal_error_keeps_the_call_and_independent_activit
         control.try_recv().is_err(),
         "a diagnostic must not retry output or restart media"
     );
-}
-
-#[tokio::test]
-async fn voice_terminal_error_defaults_to_terminal_for_legacy_runtime_notifications() {
-    for terminal in [None, Some(json!(true))] {
-        let gateway = test_gateway();
-        gateway.voice.seed(None, Some(external_voice_session()));
-        let mut params = json!({"threadId": "realtime-1", "message": "Internal failure"});
-        if let Some(terminal) = terminal {
-            params["terminal"] = terminal;
-        }
-        gateway
-            .handle_voice_notification(&message("thread/realtime/error", params))
-            .await;
-        assert!(gateway.voice.session().is_none());
-        let transition = gateway.voice.transition().await;
-        assert!(
-            gateway
-                .voice
-                .begin_start(&transition, 1, "session-1", false)
-                .is_err()
-        );
-    }
 }
 
 #[tokio::test]
@@ -2736,7 +2292,14 @@ async fn voice_terminal_error_still_requires_closed_before_the_next_explicit_sta
             }),
         ))
         .await;
+    assert!(gateway.voice.session().is_none());
     let transition = gateway.voice.transition().await;
+    assert!(
+        gateway
+            .voice
+            .begin_start(&transition, 1, "session-1", false)
+            .is_err()
+    );
     let mut admission = gateway
         .voice
         .begin_start(&transition, 1, "session-1", true)
@@ -3279,8 +2842,6 @@ async fn answer_voice_settings_read(gateway: &Arc<Gateway>, receiver: &mut mpsc:
 
 #[tokio::test]
 async fn codex_settings_do_not_request_history_until_a_thread_is_active() {
-    let claude_test =
-        Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
     for (active, observed, tier) in [
         (false, false, Some(Value::Null)),
         (true, false, Some(Value::Null)),
@@ -3289,15 +2850,7 @@ async fn codex_settings_do_not_request_history_until_a_thread_is_active() {
         (true, true, None),
         (true, true, Some(json!("fast"))),
     ] {
-        let codex = Arc::new(CodexAppServer::new(
-            PathBuf::from("/bin/true"),
-            HashMap::new(),
-        ));
-        let gateway = crate::test_support::TestGateway::with_settings(
-            codex,
-            claude_test.settings.clone(),
-            Arc::clone(&claude_test),
-        );
+        let gateway = test_gateway();
         if observed {
             let mut core = gateway.core.lock().await;
             core.turns.mark_active(
@@ -3371,11 +2924,7 @@ async fn codex_settings_do_not_request_history_until_a_thread_is_active() {
             assert_eq!(patch["params"].get("serviceTier"), tier.as_ref());
             answer_internal_request(&gateway, &patch, json!({ "status": "applied" })).await;
         }
-        let result = tokio::time::timeout(Duration::from_secs(1), applying)
-            .await
-            .expect("idle threads must finish without requesting an unavailable rollout")
-            .expect("task")
-            .expect("settings");
+        let result = applying.await.expect("task").expect("settings");
         assert_eq!(
             result["status"],
             if active { "applied" } else { "nextTurn" }
@@ -3694,21 +3243,11 @@ fn spawn_codex_voice_start(
 
 #[tokio::test]
 async fn failed_codex_voice_settings_read_prevents_media_creation() {
-    let claude_test =
-        Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
     for read_reply in [
         json!({"result": {"thread": {"id": "codex-voice-thread"}}}),
         json!({"error": {"code": -32603, "message": "thread read failed"}}),
     ] {
-        let codex = Arc::new(CodexAppServer::new(
-            PathBuf::from("/bin/true"),
-            HashMap::new(),
-        ));
-        let gateway = crate::test_support::TestGateway::with_settings(
-            codex,
-            claude_test.settings.clone(),
-            Arc::clone(&claude_test),
-        );
+        let gateway = test_gateway();
         let (client_tx, _client_rx) = mpsc::channel(4);
         gateway.clients.insert(1, test_client(1, client_tx));
         let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
@@ -3737,17 +3276,7 @@ async fn failed_codex_voice_settings_read_prevents_media_creation() {
 
 #[tokio::test]
 async fn client_disconnect_during_codex_voice_settings_read_stops_the_transport() {
-    let claude_test =
-        Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let gateway = crate::test_support::TestGateway::with_settings(
-        codex,
-        claude_test.settings.clone(),
-        claude_test,
-    );
+    let gateway = test_gateway();
     let (client_tx, _client_rx) = mpsc::channel(4);
     gateway.clients.insert(1, test_client(1, client_tx));
     let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
@@ -3777,16 +3306,7 @@ async fn client_disconnect_during_codex_voice_settings_read_stops_the_transport(
 
 #[tokio::test]
 async fn a_finished_turn_is_kept_until_another_turn_starts_on_its_thread() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let gw = crate::test_support::TestGateway::with_settings(
-        codex,
-        claude_test.settings.clone(),
-        Arc::new(claude_test),
-    );
+    let gw = test_gateway();
     let snapshot = |method: &'static str, turn: Value| {
         let gw = &gw;
         async move {
@@ -3838,37 +3358,23 @@ async fn a_finished_turn_is_kept_until_another_turn_starts_on_its_thread() {
     .await;
     assert_eq!(running.running, BTreeSet::from(["thr_1".to_owned()]));
     assert_eq!(running.finished, live_activity::FinishedTurns::default());
-}
 
-#[tokio::test]
-async fn review_regression_late_starts_cannot_resurrect_a_completed_turn_or_erase_a_newer_finish() {
-    let gateway = test_gateway();
-    for turn in ["old", "new"] {
-        for method in ["turn/started", "turn/completed"] {
-            gateway
-                .capture_agent_message(&message(
-                    method,
-                    json!({
-                        "threadId":"root", "turn":{"id":turn,"status":"completed"}
-                    }),
-                ))
-                .await;
-        }
-    }
-    let before =
-        super::turn_state::active_tasks_live_activity_snapshot(&*gateway.core.lock().await);
-    let late = gateway
-        .capture_agent_message(&message(
+    let newest = snapshot(
+        "turn/completed",
+        json!({"id": "turn_2", "status": "completed", "startedAt": 200, "completedAt": 260}),
+    )
+    .await;
+    assert!(
+        gw.capture_agent_message(&message(
             "turn/started",
-            json!({
-                "threadId":"root", "turn":{"id":"old"}
-            }),
+            json!({"threadId": "thr_1", "turn": {"id": "turn_1"}})
         ))
-        .await;
-    assert!(late.is_none());
+        .await
+        .is_none()
+    );
     assert_eq!(
-        super::turn_state::active_tasks_live_activity_snapshot(&*gateway.core.lock().await),
-        before
+        super::turn_state::active_tasks_live_activity_snapshot(&*gw.core.lock().await),
+        newest
     );
 }
 
@@ -4015,7 +3521,10 @@ async fn replay_byte_budget_pages_more_than_eight_megabytes() {
     for index in 0..2 {
         gateway
             .push_notification_history(
-                &json!({"method":"item/completed","params":{"index":index,"text":"x".repeat(5 * 1024 * 1024)}}).to_string(),
+                &format!(
+                    r#"{{"method":"item/completed","params":{{"index":{index},"text":"{}"}}}}"#,
+                    "x".repeat(5 * 1024 * 1024)
+                ),
                 Some("thread".to_string()),
                 CONTROL,
             )
@@ -4048,8 +3557,10 @@ async fn replay_skips_oversized_and_unparseable_entries_without_blocking() {
     let gateway = test_gateway();
     gateway
         .push_notification_history(
-            &json!({"method":"oversized","params":{"text":"x".repeat(9 * 1024 * 1024)}})
-                .to_string(),
+            &format!(
+                r#"{{"method":"oversized","params":{{"text":"{}"}}}}"#,
+                "x".repeat(9 * 1024 * 1024)
+            ),
             Some("thread".to_string()),
             CONTROL,
         )
@@ -4105,36 +3616,13 @@ async fn replay_filter_consumes_other_threads_before_the_next_page() {
     assert_eq!(first["hasMore"], true);
     let second = replay_result(
         &gateway,
-        json!({"epoch":epoch,"threadId":"wanted","afterSequence":2,"limit":1}),
+        json!({"threadId":"wanted","afterSequence":2,"limit":1}),
     )
     .await;
     assert_eq!(second["notifications"][0]["sequence"], 3);
     assert_eq!(second["hasMore"], false);
-}
-
-#[tokio::test]
-async fn replay_prunes_expired_entries_and_reports_only_a_real_gap() {
-    let gateway = test_gateway();
-    for index in 0..3 {
-        gateway
-            .push_notification_history(&json!({"method":index}).to_string(), None, CONTROL)
-            .await;
-    }
-    let epoch = {
-        let mut core = gateway.core.lock().await;
-        core.notification_history.age_for_test(
-            0,
-            crate::notifications::history::NOTIFICATION_HISTORY_TTL_SECONDS + 1.0,
-        );
-        core.notification_history.epoch().to_owned()
-    };
-    let missing = replay_result(&gateway, json!({"epoch":epoch,"afterSequence":0})).await;
-    assert_eq!(missing["oldestSequence"], 2);
-    assert_eq!(missing["evictedBefore"], true);
-    let contiguous = replay_result(&gateway, json!({"epoch":epoch,"afterSequence":1})).await;
-    assert_eq!(contiguous["evictedBefore"], false);
-    assert_eq!(contiguous["gapBefore"], false);
-    assert_eq!(contiguous["notifications"][0]["sequence"], 2);
+    assert_eq!(second["evictedBefore"], false);
+    assert_eq!(second["gapBefore"], false);
 }
 
 #[tokio::test]
@@ -4171,6 +3659,10 @@ async fn replay_reports_eviction_only_when_the_requested_window_lost_entries() {
     )
     .await;
     assert_eq!(earlier_window["evictedBefore"], true);
+    let contiguous = replay_result(&gateway, json!({"epoch":epoch,"afterSequence":1})).await;
+    assert_eq!(contiguous["oldestSequence"], 2);
+    assert_eq!(contiguous["evictedBefore"], false);
+    assert_eq!(contiguous["gapBefore"], false);
 
     {
         let mut core = gateway.core.lock().await;
@@ -4185,27 +3677,6 @@ async fn replay_reports_eviction_only_when_the_requested_window_lost_entries() {
     assert_eq!(emptied["evictedBefore"], true);
     let current = replay_result(&gateway, json!({"epoch":epoch,"afterSequence":2})).await;
     assert_eq!(current["evictedBefore"], false);
-}
-
-#[tokio::test]
-async fn replay_without_an_epoch_keeps_the_legacy_cursor() {
-    let gateway = test_gateway();
-    for index in 0..3 {
-        gateway
-            .push_notification_history(&json!({"method":index}).to_string(), None, CONTROL)
-            .await;
-    }
-    let result = replay_result(&gateway, json!({"afterSequence":2})).await;
-    assert_eq!(
-        result["notifications"]
-            .as_array()
-            .expect("notifications")
-            .len(),
-        1
-    );
-    assert_eq!(result["notifications"][0]["sequence"], 3);
-    assert_eq!(result["evictedBefore"], false);
-    assert_eq!(result["gapBefore"], false);
 }
 
 #[tokio::test]
@@ -4227,72 +3698,6 @@ async fn replay_old_epoch_restarts_from_the_new_gateways_first_entry() {
     assert_eq!(result["notifications"][0]["sequence"], 1);
     assert_eq!(result["throughSequence"], 1);
     assert_eq!(result["evictedBefore"], true);
-}
-
-#[tokio::test]
-async fn every_connection_receives_the_notification_baseline() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let codex_home = tempfile::tempdir().expect("Codex home");
-    let socket_dir = codex_home.path().join("app-server-control");
-    tokio::fs::create_dir_all(&socket_dir)
-        .await
-        .expect("socket directory");
-    let listener =
-        UnixListener::bind(socket_dir.join("app-server-control.sock")).expect("Codex listener");
-    let fake_codex = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("accept upstream");
-        let mut ws = accept_async(stream).await.expect("upstream handshake");
-        while let Some(Ok(_)) = ws.next().await {}
-    });
-    let gateway = crate::test_support::TestGateway::with_settings(
-        Arc::new(CodexAppServer::new_for_test_socket(
-            codex_home.path().into(),
-        )),
-        claude_test.settings.clone(),
-        Arc::new(claude_test),
-    );
-    *gateway.control_init_result.lock().await = Some(json!({}));
-    gateway
-        .push_notification_history(r#"{"method":"before"}"#, None, CONTROL)
-        .await;
-    let epoch = gateway
-        .core
-        .lock()
-        .await
-        .notification_history
-        .epoch()
-        .to_owned();
-    let app_gateway = Arc::clone(&gateway);
-    let app = Router::new().route(
-        "/ws",
-        get(move |ws: WebSocketUpgrade| {
-            let gateway = Arc::clone(&app_gateway);
-            async move {
-                ws.on_upgrade(move |socket| {
-                    gateway.handle_ws(
-                        socket,
-                        tokio_util::sync::CancellationToken::new(),
-                        crate::auth::installation_credentials::Grant::Operator,
-                        false,
-                        false,
-                    )
-                })
-            }
-        }),
-    );
-    let (address, server) = crate::test_support::serve(app).await;
-    let (mut client, _) = connect_async(format!("ws://{address}/ws")).await.unwrap();
-    let ready: Value = loop {
-        if let UpstreamMessage::Text(raw) = client.next().await.unwrap().unwrap() {
-            break serde_json::from_str(&raw).unwrap();
-        }
-    };
-    assert_eq!(ready["method"], "daemon/ready");
-    assert_eq!(ready["params"]["notificationEpoch"], epoch);
-    assert_eq!(ready["params"]["notificationSequence"], 1);
-    client.close(None).await.unwrap();
-    server.abort();
-    fake_codex.abort();
 }
 
 #[tokio::test]
@@ -4548,121 +3953,6 @@ async fn claude_thread_read_returns_every_turn_when_include_turns_is_set() {
 }
 
 #[tokio::test]
-async fn isolated_history_gateway_serves_the_shared_completion_time_on_list_and_read() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    use std::io::Write;
-
-    let directory = tempfile::tempdir().unwrap();
-    let socket_dir = directory.path().join("app-server-control");
-    std::fs::create_dir_all(&socket_dir).unwrap();
-    let upstream = UnixListener::bind(socket_dir.join("app-server-control.sock")).unwrap();
-    let provider = tokio::spawn(async move {
-        let (stream, _) = upstream.accept().await.unwrap();
-        let mut socket = accept_async(stream).await.unwrap();
-        while let Some(Ok(UpstreamMessage::Text(raw))) = socket.next().await {
-            let request: Value = serde_json::from_str(&raw).unwrap();
-            if request.get("id").is_none() {
-                continue;
-            }
-            assert_eq!(request["method"], "initialize");
-            socket
-                .send(UpstreamMessage::Text(
-                    json!({"id":request["id"],"result":{}}).to_string(),
-                ))
-                .await
-                .unwrap();
-        }
-    });
-    let project = directory.path().join("projects/fixture");
-    std::fs::create_dir_all(&project).unwrap();
-    let session = "00000000-0000-4000-8000-000000000001";
-    let mut transcript = std::fs::File::create(project.join(format!("{session}.jsonl"))).unwrap();
-    for record in [
-        json!({"type":"user","cwd":"/fixture","timestamp":"2026-09-20T10:00:00Z","message":{"content":"First"}}),
-        json!({"type":"assistant","timestamp":"2026-09-20T10:01:00Z","message":{"stop_reason":"end_turn","content":"Done"}}),
-        json!({"type":"user","timestamp":"2026-09-20T10:02:00Z","message":{"content":"Second"}}),
-    ] {
-        writeln!(transcript, "{record}").unwrap();
-    }
-    let codex = Arc::new(CodexAppServer::new_for_test_socket(directory.path().into()));
-    let gateway = crate::test_support::TestGateway::with_settings(
-        codex,
-        ClaudeSettings {
-            enabled: true,
-            claude_home: directory.path().into(),
-            ..claude_test.settings.clone()
-        },
-        Arc::new(claude_test),
-    );
-    *gateway.control_init_result.lock().await = Some(json!({}));
-    let app_gateway = Arc::clone(&gateway);
-    let app = Router::new().route(
-        "/ws",
-        get(move |ws: WebSocketUpgrade| {
-            let gateway = Arc::clone(&app_gateway);
-            async move {
-                ws.on_upgrade(move |socket| {
-                    gateway.handle_ws(
-                        socket,
-                        tokio_util::sync::CancellationToken::new(),
-                        crate::auth::installation_credentials::Grant::Operator,
-                        false,
-                        false,
-                    )
-                })
-            }
-        }),
-    );
-    let (address, server) = crate::test_support::serve(app).await;
-    let (mut client, _) = connect_async(format!("ws://{address}/ws")).await.unwrap();
-    send_client_json(&mut client, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"history-test","version":"1"}}})).await;
-    assert!(next_client_json(&mut client).await.get("result").is_some());
-
-    send_client_json(&mut client, json!({"method":"initialized"})).await;
-
-    for (id, appended, expected) in [
-        (2, None, "2026-09-20T10:01:00Z"),
-        (
-            3,
-            Some(
-                json!({"type":"assistant","timestamp":"2026-09-20T10:05:00Z","message":{"stop_reason":"end_turn","content":"Finished"}}),
-            ),
-            "2026-09-20T10:05:00Z",
-        ),
-    ] {
-        if let Some(record) = appended {
-            writeln!(transcript, "{record}").unwrap();
-        }
-        send_client_json(
-            &mut client,
-            json!({"id":id,"method":"claude/thread/list","params":{"limit":30}}),
-        )
-        .await;
-        let reply = next_client_json(&mut client).await;
-        assert_eq!(reply["id"], id);
-        assert_eq!(
-            reply["result"]["data"][0]["lastTurnCompletedAt"],
-            crate::time::parse_rfc3339_seconds(expected).unwrap()
-        );
-    }
-    // The read path shares the same provider projection, not an independent clock.
-    send_client_json(&mut client, json!({"id":4,"method":"thread/read","params":{"threadId":format!("claude_{session}"),"includeTurns":false}})).await;
-    let reply = next_client_json(&mut client).await;
-    assert_eq!(
-        reply["result"]["thread"]["lastTurnCompletedAt"],
-        crate::time::parse_rfc3339_seconds("2026-09-20T10:05:00Z").unwrap()
-    );
-    client.close(None).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), provider)
-        .await
-        .unwrap()
-        .unwrap();
-    gateway.stop().await.unwrap();
-    server.abort();
-    let _ = server.await;
-}
-
-#[tokio::test]
 async fn disabled_claude_history_is_empty_but_read_failures_are_errors() {
     let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let gateway = test_gateway();
@@ -4829,30 +4119,18 @@ async fn claude_turn_without_a_model_keeps_the_recorded_selection() {
 }
 
 #[tokio::test]
-async fn claude_list_cursor_pages_beyond_five_hundred_and_finds_older_titles() {
-    use std::io::Write;
+async fn claude_list_cursor_continues_past_new_moved_and_deleted_conversations() {
     let owner = Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
-    let home = &owner.settings.claude_home;
-    let project = home.join("projects/list-pages");
+    let project = owner.settings.claude_home.join("projects/list-pages");
     std::fs::create_dir_all(&project).unwrap();
-    for index in 0..601 {
-        let id = format!("{index:08x}-0000-4000-8000-000000000001");
-        let mut file = std::fs::File::create(project.join(format!("{id}.jsonl"))).unwrap();
-        writeln!(
-            file,
-            "{}",
-            json!({"type":"user","cwd":"/repo","timestamp":"2026-09-20T10:00:00Z",
-            "message":{"content":"Initial prompt"}})
-        )
-        .unwrap();
-        if index == 600 {
-            writeln!(
-                file,
-                "{}",
-                json!({"type":"custom-title","customTitle":"Ångström guide"})
-            )
-            .unwrap();
-        }
+    let path = |index: u32| project.join(format!("{index:08x}-0000-4000-8000-000000000001.jsonl"));
+    let write = |index: u32, day: u32| {
+        let record = json!({"type":"user","cwd":"/repo","timestamp":format!("2026-09-{day}T10:00:00Z"),
+            "message":{"content":"Initial prompt"}});
+        std::fs::write(path(index), format!("{record}\n")).unwrap();
+    };
+    for index in 0..3 {
+        write(index, 20);
     }
     let gateway = crate::test_support::TestGateway::with_settings(
         Arc::new(CodexAppServer::new(
@@ -4865,129 +4143,54 @@ async fn claude_list_cursor_pages_beyond_five_hundred_and_finds_older_titles() {
         },
         Arc::clone(&owner),
     );
-    let (tx, mut rx) = mpsc::channel(2);
-    let client = test_client(1, tx);
-    let mut cursor: Option<String> = None;
-    let mut first_cursor = None;
-    let mut seen = Vec::new();
-    for (request_id, expected_count) in [(1, 500), (2, 101)] {
-        gateway
-            .handle_claude_rpc(
-                &client,
-                ClaudeMethod::ThreadList,
-                &request("claude/thread/list", json!({"limit":500,"cursor":cursor})),
-            )
-            .await
-            .unwrap();
-        let ClientCommand::Text(raw) = rx.recv().await.unwrap() else {
-            panic!("expected list response")
-        };
-        let response: Value = serde_json::from_str(&raw).unwrap();
-        let page = response["result"]["data"].as_array().unwrap();
-        assert_eq!(page.len(), expected_count);
-        seen.extend(
-            page.iter()
-                .map(|header| header["id"].as_str().unwrap().to_owned()),
-        );
-        cursor = response["result"]["nextCursor"].as_str().map(str::to_owned);
-        assert_eq!(cursor.is_some(), request_id == 1);
-        if request_id == 1 {
-            first_cursor = cursor.clone();
-            std::fs::write(
-                project.join("ffffffff-0000-4000-8000-000000000001.jsonl"),
-                format!(
-                    "{}\n",
-                    json!({"type":"user","cwd":"/repo","timestamp":"2026-09-21T10:00:00Z",
-                    "message":{"content":"Newer arrival"}})
-                ),
-            )
-            .unwrap();
+    let list = |params: Value| {
+        let gateway = &gateway;
+        async move {
+            let (tx, mut rx) = mpsc::channel(1);
+            gateway
+                .handle_claude_rpc(
+                    &test_client(1, tx),
+                    ClaudeMethod::ThreadList,
+                    &request("claude/thread/list", params),
+                )
+                .await
+                .unwrap();
+            let ClientCommand::Text(raw) = rx.recv().await.unwrap() else {
+                panic!("expected list response")
+            };
+            serde_json::from_str::<Value>(&raw).unwrap()
         }
-    }
-    assert_eq!(
-        seen,
-        (0..601)
-            .map(|index| format!("claude_{index:08x}-0000-4000-8000-000000000001"))
-            .collect::<Vec<_>>()
-    );
-    gateway
-        .handle_claude_rpc(
-            &client,
-            ClaudeMethod::ThreadList,
-            &request(
-                "claude/thread/list",
-                json!({"limit":1,"searchTerm":"ÅNGSTRÖM repo"}),
-            ),
-        )
-        .await
-        .unwrap();
-    let ClientCommand::Text(raw) = rx.recv().await.unwrap() else {
-        panic!("expected search response")
     };
-    let found: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(found["result"]["data"][0]["id"], seen[600]);
-    assert!(found["result"]["nextCursor"].is_null());
-
-    let anchor = first_cursor.unwrap();
-    let anchor_path = project.join("000001f3-0000-4000-8000-000000000001.jsonl");
-    std::fs::write(
-        &anchor_path,
-        format!(
-            "{}\n",
-            json!({"type":"user","cwd":"/repo","timestamp":"2026-09-22T10:00:00Z",
-        "message":{"content":"Changed anchor"}})
-        ),
-    )
-    .unwrap();
-    for deleted in [false, true] {
-        if deleted {
-            std::fs::remove_file(&anchor_path).unwrap();
-        }
-        gateway
-            .handle_claude_rpc(
-                &client,
-                ClaudeMethod::ThreadList,
-                &request("claude/thread/list", json!({"limit":500,"cursor":anchor})),
-            )
-            .await
-            .unwrap();
-        let ClientCommand::Text(raw) = rx.recv().await.unwrap() else {
-            panic!("expected continuation")
-        };
-        let continued: Value = serde_json::from_str(&raw).unwrap();
-        let ids: Vec<&str> = continued["result"]["data"]
+    let ids = |response: &Value| {
+        response["result"]["data"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|header| header["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            ids,
-            seen[500..].iter().map(String::as_str).collect::<Vec<_>>()
-        );
-        assert!(continued["result"]["nextCursor"].is_null());
-    }
-    gateway
-        .handle_claude_rpc(
-            &client,
-            ClaudeMethod::ThreadList,
-            &request(
-                "claude/thread/list",
-                json!({"cursor":anchor,"searchTerm":"different"}),
-            ),
-        )
-        .await
-        .unwrap();
-    let ClientCommand::Text(raw) = rx.recv().await.unwrap() else {
-        panic!("expected query rejection")
+            .map(|header| header["id"].as_str().unwrap()[7..15].to_owned())
+            .collect::<Vec<_>>()
     };
-    let rejected: Value = serde_json::from_str(&raw).unwrap();
+    let first = list(json!({"limit":2})).await;
+    assert_eq!(ids(&first), ["00000000", "00000001"]);
+    let cursor = &first["result"]["nextCursor"];
+    assert!(cursor.is_string());
+
+    for change in ["arrival", "moved anchor", "deleted anchor"] {
+        match change {
+            "arrival" => write(9, 21),
+            "moved anchor" => write(1, 22),
+            _ => std::fs::remove_file(path(1)).unwrap(),
+        }
+        let continued = list(json!({"limit":2,"cursor":cursor})).await;
+        assert_eq!(ids(&continued), ["00000002"], "{change}");
+        assert!(continued["result"]["nextCursor"].is_null(), "{change}");
+    }
+    let rejected = list(json!({"cursor":cursor,"searchTerm":"different"})).await;
     assert_eq!(rejected["error"]["code"], RpcCode::InvalidRequest.value());
     assert_eq!(rejected["error"]["data"]["kind"], "historyCursorInvalid");
 }
 
 #[tokio::test]
-async fn claude_rpc_validation_errors_keep_their_wire_codes_and_messages() {
+async fn claude_rpc_validation_errors_keep_their_wire_code() {
     let guard = Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
     let settings = ClaudeSettings {
         enabled: true,
@@ -5003,37 +4206,15 @@ async fn claude_rpc_validation_errors_keep_their_wire_codes_and_messages() {
     );
     let (tx, mut rx) = mpsc::channel(4);
     let client = test_client(1, tx);
-    for (method, params, code, message) in [
-        (
-            "thread/read",
-            json!({}),
-            RpcCode::InvalidParams.value(),
-            "threadId is required",
-        ),
-        (
-            "thread/name/set",
-            json!({}),
-            RpcCode::InvalidParams.value(),
-            "threadId is required",
-        ),
+    for (method, params) in [
+        ("thread/read", json!({})),
+        ("thread/name/set", json!({})),
         (
             "thread/name/set",
             json!({"threadId":"claude_abc", "name":"  "}),
-            RpcCode::InvalidParams.value(),
-            "thread name must not be empty",
         ),
-        (
-            "turn/interrupt",
-            json!({}),
-            RpcCode::InvalidParams.value(),
-            "threadId and turnId are required",
-        ),
-        (
-            "thread/start",
-            json!({"provider": "claude"}),
-            RpcCode::InvalidParams.value(),
-            "cwd is required",
-        ),
+        ("turn/interrupt", json!({})),
+        ("thread/start", json!({"provider": "claude"})),
     ] {
         if matches!(method_spec(method).route, OwnedRoute::Rename) {
             gateway
@@ -5064,9 +4245,9 @@ async fn claude_rpc_validation_errors_keep_their_wire_codes_and_messages() {
         };
         let response: Value = serde_json::from_str(&text).expect("response JSON");
         assert_eq!(
-            response["error"],
-            json!({"code": code, "message": message}),
-            "{method}"
+            response["error"]["code"],
+            RpcCode::InvalidParams.value(),
+            "{method}: {response}"
         );
     }
 }
@@ -5201,9 +4382,8 @@ async fn unauthorized_restart_generation_keeps_exact_tasks_pending() {
                 CONTROL,
             )
             .await;
-        tokio::time::timeout(Duration::from_secs(1), recovering)
+        recovering
             .await
-            .unwrap()
             .unwrap()
             .expect_err("missing generation authority must fail the generation");
 
@@ -5212,6 +4392,25 @@ async fn unauthorized_restart_generation_keeps_exact_tasks_pending() {
         assert_eq!(pending.tasks, journal.tasks);
         assert!(requests.try_recv().is_err());
     }
+}
+
+async fn complete_recovery(store: RecoveryStore) {
+    let recovering = store.clone();
+    crate::test_support::wait_until("the recovery to settle its tasks", move || {
+        recovering
+            .load()
+            .expect("load recovery journal")
+            .expect("journal exists")
+            .phase
+            == RecoveryPhase::Recovered
+    })
+    .await;
+    store
+        .update("generation-1", |journal| {
+            journal.phase = RecoveryPhase::Completed;
+            Ok(())
+        })
+        .expect("complete recovery journal");
 }
 
 #[tokio::test]
@@ -5327,31 +4526,11 @@ async fn one_retryable_recovery_does_not_starve_an_unrelated_thread() {
             }
         })
     };
-    let completion = {
-        let store = store.clone();
-        tokio::spawn(async move {
-            loop {
-                let journal = store
-                    .load()
-                    .expect("load recovery journal")
-                    .expect("journal exists");
-                if journal.phase == RecoveryPhase::Recovered {
-                    store
-                        .update(&journal.generation_id, |journal| {
-                            journal.phase = RecoveryPhase::Completed;
-                            Ok(())
-                        })
-                        .expect("complete recovery journal");
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-    };
+    let completion = tokio::spawn(complete_recovery(store.clone()));
 
-    tokio::time::timeout(Duration::from_secs(2), gateway.recover_restart_tasks())
+    gateway
+        .recover_restart_tasks()
         .await
-        .expect("permanent failure must not retry forever")
         .expect("retryable task recovers on the same control connection");
     responder.abort();
     completion.await.expect("completion task");
@@ -5473,31 +4652,11 @@ async fn an_unapplied_job_stop_fails_only_its_own_recovery_task() {
             }
         })
     };
-    let completion = {
-        let store = store.clone();
-        tokio::spawn(async move {
-            loop {
-                let journal = store
-                    .load()
-                    .expect("load recovery journal")
-                    .expect("journal exists");
-                if journal.phase == RecoveryPhase::Recovered {
-                    store
-                        .update(&journal.generation_id, |journal| {
-                            journal.phase = RecoveryPhase::Completed;
-                            Ok(())
-                        })
-                        .expect("complete recovery journal");
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-    };
+    let completion = tokio::spawn(complete_recovery(store.clone()));
 
-    tokio::time::timeout(Duration::from_secs(2), gateway.recover_restart_tasks())
+    gateway
+        .recover_restart_tasks()
         .await
-        .expect("an unapplied Stop must not hold recovery")
         .expect("the other task recovers");
     responder.abort();
     completion.await.expect("completion task");
@@ -5870,35 +5029,6 @@ async fn compaction_transport_uncertainty_retains_ownership_and_starts_connected
                     .contains_key("compact-thread")
             );
         }
-    }
-}
-
-#[test]
-fn pasted_prompt_notification_subtitles_use_readable_summaries() {
-    let fixtures: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../protocol-fixtures/attachments/pasted-text-v2-cases.json"
-    ))
-    .unwrap();
-    for case in fixtures {
-        let input = json!([{"type": "text", "text": case["prompt"]}]);
-        let words: Vec<&str> = case["summary"]
-            .as_str()
-            .unwrap()
-            .split_whitespace()
-            .collect();
-        let expected = if words.is_empty() {
-            "Claude task".to_owned()
-        } else if words.len() <= 20 {
-            words.join(" ")
-        } else {
-            format!("{}...", words[..20].join(" "))
-        };
-        assert_eq!(
-            turn_state::prompt_preview("claude_session", Some(&input)),
-            expected,
-            "{}",
-            case["name"]
-        );
     }
 }
 

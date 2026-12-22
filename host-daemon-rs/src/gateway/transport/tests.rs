@@ -598,11 +598,24 @@ async fn send_json(socket: &mut TestSocket, message: Value) {
 #[tokio::test]
 async fn a_client_without_codex_is_served_and_moved_to_codex_once_it_is_ready() {
     let gateway = TestGateway::new();
+    let origin = crate::notifications::history::NotificationOrigin::Control { opened_after: 0 };
+    gateway
+        .push_notification_history(r#"{"method":"before"}"#, None, origin)
+        .await;
+    let epoch = gateway
+        .core
+        .lock()
+        .await
+        .notification_history
+        .epoch()
+        .to_owned();
     let (mut socket, server) = connect_client(&gateway).await;
     let not_running = json!({"state": "unavailable", "reason": "Codex app-server is not running"});
 
     let ready = next_json(&mut socket).await;
     assert_eq!(ready["method"], "daemon/ready");
+    assert_eq!(ready["params"]["notificationEpoch"], epoch);
+    assert_eq!(ready["params"]["notificationSequence"], 1);
     assert_eq!(ready["params"]["providers"]["codex"], not_running);
     assert_eq!(ready["params"]["capabilities"]["claudeAccount"], true);
 
@@ -648,7 +661,7 @@ async fn a_client_without_codex_is_served_and_moved_to_codex_once_it_is_ready() 
             .handle_control_text(
                 json!({"id":request["id"], "result":{"requiresOpenaiAuth":false,"account":null}})
                     .to_string(),
-                crate::notifications::history::NotificationOrigin::Control { opened_after: 0 },
+                origin,
             )
             .await;
     };
