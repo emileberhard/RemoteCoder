@@ -205,35 +205,23 @@ struct AccountResetTests {
         #expect(state.message?.contains("still unknown") == true)
         let retriedAfterRefusal = state.retry()
         #expect(retriedAfterRefusal == attempt)
-        state.resolve(.init(outcome: .reset, reason: nil), key: key)
-        #expect(!state.isUnresolved)
-    }
-
-    @Test func definitePreSubmissionFailureAllowsANewAttempt() throws {
-        var state = ResetRedemptionState.idle
-        let started = state.begin(offer: offer("one"), key: UUID(), hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
-        let attempt = try #require(started)
-        state.fail("Credential unavailable", key: attempt.idempotencyKey, unconfirmed: false)
-        #expect(!state.isUnresolved)
-        let restarted = state.begin(offer: offer("one"), key: UUID(), hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
-        let next = try #require(restarted)
-        #expect(next.idempotencyKey != attempt.idempotencyKey)
-    }
-
-    @Test func providerRefusalDuringRetryPreservesTheOriginalUnknownOutcome() throws {
-        var state = ResetRedemptionState.idle
-        let started = state.begin(offer: offer("one"), key: UUID(), hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
-        let attempt = try #require(started)
-        state.fail("Lost reply", key: attempt.idempotencyKey, unconfirmed: true)
-        _ = state.retry()
-        state.resolve(.init(outcome: .refused, reason: "already_used"), key: attempt.idempotencyKey)
+        state.resolve(.init(outcome: .refused, reason: "already_used"), key: key)
         #expect(state.canForget)
+        #expect(state.canRetry)
         #expect(state.attempt == attempt)
         #expect(state.message?.contains("already used") == true)
         #expect(state.message?.contains("still unknown") == true)
-        #expect(state.canRetry)
-        let retried = state.retry()
-        #expect(retried == attempt)
+        let retriedAfterProviderRefusal = state.retry()
+        #expect(retriedAfterProviderRefusal == attempt)
+        state.resolve(.init(outcome: .reset, reason: nil), key: key)
+        #expect(!state.isUnresolved)
+        let nextKey = UUID()
+        let next = state.begin(offer: offer("two"), key: nextKey, hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
+        #expect(next?.idempotencyKey == nextKey)
+        state.fail("Credential unavailable", key: nextKey, unconfirmed: false)
+        #expect(!state.isUnresolved)
+        let restarted = state.begin(offer: offer("two"), key: UUID(), hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
+        #expect(restarted != nil && restarted?.idempotencyKey != nextKey)
     }
 
     @Test @MainActor func lostResponseSurvivesRelaunchAndRefreshesAfterEachOutcome() async throws {

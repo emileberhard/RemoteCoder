@@ -70,6 +70,8 @@ struct GatewayCredentialTests {
         #expect(try HostStore.load(defaults: defaults, credentials: credentials).hosts.isEmpty)
         #expect(try HostStore.load(defaults: defaults, credentials: credentials, seedHosts: [seed]).hosts.map(\.configuration) == [seed])
         #expect(try credentials.read() == nil)
+        try HostStore.save(hosts: [], activeHostID: nil, directory: HostDirectory(), defaults: defaults, credentials: credentials)
+        #expect(try HostStore.load(defaults: defaults, credentials: credentials, seedHosts: [seed]).configurations.isEmpty)
     }
 
     @Test func transportIsExplicitAndInvalidEndpointsAreRejected() throws {

@@ -25,23 +25,16 @@ struct FleetLiveActivityPlanTests {
         #expect(FleetLiveActivityPlan.coordinator(capable: [], preferred: mini) == nil)
     }
 
-    @Test func attentionRowsFromDifferentHostsKeepDistinctIdentities() {
-        typealias Attention = ActiveTasksLiveActivityContent.Attention
-        let rows = [mini, book].map { host in
-            Attention(hostID: host, threadID: "same-thread", title: "Result", reason: .finishedUnread,
-                      completedAtUnixSeconds: 20)
-        }
-        #expect(Set(rows.map(\.id)).count == 2)
-    }
-
     @Test func fleetSnapshotsDecodeHostExactRowsAndCoverage() throws {
         let snapshot = try JSONDecoder().decode(ActiveTasksLiveActivitySnapshot.self, from: Data(#"""
             {"epoch":"e","revision":3,"relevanceScore":100,"updatedAtUnixSeconds":1300,
              "content":{"activeTaskCount":2,"attentionCount":1,"unavailableHostIDs":["dddddddd-0000-4000-8000-000000000002"],
                "attention":[{"hostID":"cccccccc-0000-4000-8000-000000000001","threadID":"done",
-                             "reason":"finishedUnread","completedAtUnixSeconds":1300}]}}
+                             "reason":"finishedUnread","completedAtUnixSeconds":1300},
+                            {"hostID":"dddddddd-0000-4000-8000-000000000002","threadID":"done","reason":"question"}]}}
             """#.utf8))
-        #expect(snapshot.content.attention.map(\.hostID) == [mini])
+        #expect(snapshot.content.attention.map(\.hostID) == [mini, book])
+        #expect(Set(snapshot.content.attention.map(\.id)).count == 2)
         #expect(snapshot.content.unavailableHostIDs == [book])
         #expect(!snapshot.content.isEmpty)
     }

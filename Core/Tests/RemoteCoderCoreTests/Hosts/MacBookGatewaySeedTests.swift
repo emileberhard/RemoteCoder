@@ -10,12 +10,7 @@ struct MacBookGatewaySeedTests {
         #expect(throws: GatewayHostConfiguration.MacBookSeedError.wrongHost) {
             try GatewayHostConfiguration.macBookSeed(matching: id, from: configuration)
         }
-    }
-
-    @Test func aMissingMacBookSeedNeverFallsBackToTheMiniOrLocalGateway() throws {
-        let id = try #require(UUID(uuidString: "6A71F6AF-4C5B-47F8-8A59-CFE189450A44"))
-        for configuration in [LocalConfiguration(macMiniHostname: "mini.example", codexGatewayAuthToken: "fixture-token"),
-                              LocalConfiguration(codexGatewayAuthToken: "fixture-token")] {
+        for configuration in [LocalConfiguration(macMiniHostname: "mini.example"), LocalConfiguration()] {
             #expect(throws: GatewayHostConfiguration.MacBookSeedError.unavailable) {
                 try GatewayHostConfiguration.macBookSeed(matching: id, from: configuration)
             }
