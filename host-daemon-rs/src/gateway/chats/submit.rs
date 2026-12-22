@@ -795,7 +795,7 @@ impl Gateway {
                 )
                 .await;
         }
-        if let Err(error) = self.attribute_wait(&record, &member.native, request).await {
+        if let Err(error) = self.attribute_wait(&record, request).await {
             return self
                 .settle(
                     record,
@@ -960,7 +960,7 @@ impl Gateway {
                 .as_ref()
                 .map_or(Coverage::Native, |handoff| handoff.coverage)
         });
-        if let Err(error) = self.attribute_wait(&record, &member.native, request).await {
+        if let Err(error) = self.attribute_wait(&record, request).await {
             return self
                 .settle(
                     record,
