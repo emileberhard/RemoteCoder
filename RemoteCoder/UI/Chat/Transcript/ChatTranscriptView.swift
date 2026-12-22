@@ -7,13 +7,13 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
     #else
     private let conversation: ConversationAddress?
     private let visit: TranscriptReadingPosition
-    private let items: [ChatStreamItem]
+    private let stream: TranscriptStream
     private let renderedMessages: RenderedMessageStore
     #endif
     @State private var sheets = TranscriptSheets()
     private let content: (TranscriptSheets) -> TranscriptContentView<QuestionContent, BottomBar>
 
-    init(conversation: ConversationAddress?, items: [ChatStreamItem], readingPosition: TranscriptReadingPosition, rowPresentations: TranscriptRowPresentations, readingScope: UUID, retainedSurfaces: TranscriptSurfaceRetention.Scope?, renderedMessages: RenderedMessageStore,
+    init(conversation: ConversationAddress?, stream: TranscriptStream, readingPosition: TranscriptReadingPosition, rowPresentations: TranscriptRowPresentations, readingScope: UUID, retainedSurfaces: TranscriptSurfaceRetention.Scope?, renderedMessages: RenderedMessageStore,
          forkBoundaries: [UUID: ForkBoundary], editBases: [UUID: MessageEditBase], scrollToRow: TranscriptRowRequest?,
          onFork: @escaping (ChatMessage) -> Void, onEditAsFork: @escaping (ChatMessage) -> Void,
          countChanges: ChangesStartAction?, deliveryActions: MessageDeliveryActions, onToggleTimeline: @escaping (String) -> Void,
@@ -23,15 +23,15 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
          onLoadHistory: @escaping @MainActor (HistoryEdge.Kind) -> Task<Void, Never>?,
          onShowLatest: @escaping @MainActor () -> Void, onFirstContent: @escaping () -> Void, bottomBar: BottomBar?) {
         #if os(macOS)
-        isEmpty = items.isEmpty
+        isEmpty = stream.items.isEmpty
         #else
         self.conversation = conversation
         visit = readingPosition
-        self.items = items
+        self.stream = stream
         self.renderedMessages = renderedMessages
         #endif
         content = { sheets in
-            TranscriptContentView(items: items, readingPosition: readingPosition, rowPresentations: rowPresentations,
+            TranscriptContentView(stream: stream, readingPosition: readingPosition, rowPresentations: rowPresentations,
                 readingScope: readingScope, retainedSurfaces: retainedSurfaces, renderedMessages: renderedMessages,
                 forkBoundaries: forkBoundaries, editBases: editBases, scrollToRow: scrollToRow, onFork: onFork,
                 onEditAsFork: onEditAsFork, countChanges: countChanges, deliveryActions: deliveryActions, onToggleTimeline: onToggleTimeline, questionCard: questionCard,
@@ -46,7 +46,7 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
         ZStack {
             #if os(iOS)
             TranscriptColumnWidthReporter()
-            TranscriptPager(conversation: conversation, visit: visit, items: items, renderedMessages: renderedMessages,
+            TranscriptPager(conversation: conversation, visit: visit, stream: stream, renderedMessages: renderedMessages,
                             content: TranscriptPageContent { [sheets, content] in content(sheets) })
             #else
             if isEmpty {
@@ -139,7 +139,7 @@ private struct TranscriptColumnWidthReporter: View {
 #endif
 
 private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: View {
-    let items: [ChatStreamItem]
+    let stream: TranscriptStream
     let readingPosition: TranscriptReadingPosition
     let rowPresentations: TranscriptRowPresentations
     let readingScope: UUID
@@ -191,7 +191,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     #endif
     let sheets: TranscriptSheets
 
-    init(items: [ChatStreamItem], readingPosition: TranscriptReadingPosition, rowPresentations: TranscriptRowPresentations, readingScope: UUID, retainedSurfaces: TranscriptSurfaceRetention.Scope?, renderedMessages: RenderedMessageStore,
+    init(stream: TranscriptStream, readingPosition: TranscriptReadingPosition, rowPresentations: TranscriptRowPresentations, readingScope: UUID, retainedSurfaces: TranscriptSurfaceRetention.Scope?, renderedMessages: RenderedMessageStore,
          forkBoundaries: [UUID: ForkBoundary], editBases: [UUID: MessageEditBase], scrollToRow: TranscriptRowRequest?,
          onFork: @escaping (ChatMessage) -> Void, onEditAsFork: @escaping (ChatMessage) -> Void,
          countChanges: ChangesStartAction?, deliveryActions: MessageDeliveryActions, onToggleTimeline: @escaping (String) -> Void,
@@ -201,7 +201,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
          onLoadHistory: @escaping @MainActor (HistoryEdge.Kind) -> Task<Void, Never>?,
          onShowLatest: @escaping @MainActor () -> Void, onFirstContent: @escaping () -> Void, bottomBar: BottomBar?,
          sheets: TranscriptSheets) {
-        self.items = items
+        self.stream = stream
         self.readingPosition = readingPosition
         self.rowPresentations = rowPresentations
         self.readingScope = readingScope
@@ -240,7 +240,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             TranscriptViewport() { TranscriptPolicyContent { transcript } }
                 .transition(.opacity)
             #else
-            if items.isEmpty {
+            if stream.items.isEmpty {
                 Color.clear.contentShape(Rectangle()).onTapGesture(perform: onBackgroundTap)
             } else if let container {
                 transcript(in: container)
@@ -254,8 +254,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 
     #if os(iOS)
     private func transcript(in container: TranscriptScrollContainer) -> some View {
-        let rows = container.rowProjection.rows(for: items)
-        return TranscriptScrollSurface(container: container, rows: rows.map(rowInputs), items: items, presentations: rowPresentations,
+        let rows = container.rowProjection.rows(for: stream)
+        return TranscriptScrollSurface(container: container, rows: rows.map(rowInputs), items: stream.items, presentations: rowPresentations,
             renderedMessages: renderedMessages, reservedBottom: bottomBarHeight, hasHistoryRoom: canPrefetchOlderHistory, events: events(of: container)) { inputs in
                 AnyView(rowView(inputs.row))
             }
@@ -313,7 +313,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
     #else
     private var transcript: some View {
-        let allRows = rowProjection.rows(for: items)
+        let allRows = rowProjection.rows(for: stream)
         #if RC_PERF_HARNESS
         let rows = PerfBuild.mountCap.map { Array(allRows.suffix($0)) } ?? allRows
         #else
@@ -443,7 +443,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         case .decelerating:
             follow.beginUserScroll()
         case .idle:
-            if follow.endUserScroll(at: atBottom ? .latest : .reading, of: items) {
+            if follow.endUserScroll(at: atBottom ? .latest : .reading, of: stream.items) {
                 native.latest(animated: false)
             }
         default: break
@@ -979,26 +979,18 @@ struct TranscriptRow: Identifiable, Equatable {
         turns < HistoryEdgeReader.turnBatch / 2 && cost < batchBudget / 2
     }
 
-    static func make(_ items: [ChatStreamItem]) -> [Self] {
-        var rows: [Self] = []
-        rows.reserveCapacity(items.count)
-        for item in items {
-            rows.append(.content(item))
-            guard case .timeline(let timeline) = item, timeline.isExpanded else { continue }
-            for (index, event) in timeline.events.enumerated() {
-                rows.append(.activity(event, isLast: index == timeline.events.count - 1))
-            }
+    static func make(_ item: ChatStreamItem) -> [Self] {
+        guard case .timeline(let timeline) = item, timeline.isExpanded else { return [.content(item)] }
+        return [.content(item)] + timeline.events.enumerated().map { index, event in
+            .activity(event, isLast: index == timeline.events.count - 1)
         }
-        return rows
     }
 }
 
 @MainActor
 final class TranscriptRowProjection {
     private static let logger = AppLogger(category: "Transcript")
-    private static var latestRevision: UInt64 = 0
-    private var items: [ChatStreamItem] = []
-    private var itemRevisions: [UInt64] = []
+    private var stream = TranscriptStream.empty
     private(set) var currentRows: [TranscriptRow] = []
     private var positions: [String: Int] = [:]
 
@@ -1006,48 +998,45 @@ final class TranscriptRowProjection {
         positions[id].map { currentRows[$0] }
     }
 
-    func rows(for items: [ChatStreamItem]) -> [TranscriptRow] {
-        guard !items.span.isIdentical(to: self.items.span) else { return currentRows }
-        let revisions = revisions(of: items)
-        if revisions != itemRevisions {
-            self.items = items
-            itemRevisions = revisions
-            PerfBuild.count("transcriptRowProjections")
-            var rows = TranscriptRow.make(items)
+    func rows(for stream: TranscriptStream) -> [TranscriptRow] {
+        guard stream != self.stream else { return currentRows }
+        self.stream = stream
+        PerfBuild.count("transcriptRowProjections")
+        let rows = projected(stream)
+        let isRearranged = rows.count != currentRows.count || rows.indices.contains {
+            rows[$0].revision != currentRows[$0].revision && rows[$0].id != currentRows[$0].id
+        }
+        if isRearranged {
             var positions: [String: Int] = [:]
-            var item = -1
-            for position in rows.indices {
-                if case .content = rows[position].kind { item += 1 }
-                rows[position].revision = revisions[item]
-                guard positions.updateValue(position, forKey: rows[position].id) == nil else {
+            for (position, row) in rows.enumerated() {
+                guard positions.updateValue(position, forKey: row.id) == nil else {
                     PerfBuild.count("transcriptProjectionRejected")
                     Self.logger.error("Rejected transcript projection with duplicate row identities")
                     return currentRows
                 }
             }
-            currentRows = rows
             self.positions = positions
-        } else {
-            self.items = items
         }
-        return currentRows
+        currentRows = rows
+        return rows
     }
 
-    private func revisions(of items: [ChatStreamItem]) -> [UInt64] {
-        var previousPositions: [String: Int]?
-        return items.indices.map { position in
-            let item = items[position]
-            var previous = self.items.indices.contains(position) && self.items[position].id == item.id ? position : nil
-            if previous == nil {
-                let lookup = previousPositions ?? Dictionary(
-                    self.items.indices.map { (self.items[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
-                previousPositions = lookup
-                previous = lookup[item.id]
+    private func projected(_ stream: TranscriptStream) -> [TranscriptRow] {
+        let starts = Dictionary(currentRows.enumerated().map { ($1.revision, $0) }, uniquingKeysWith: { first, _ in first })
+        var rows: [TranscriptRow] = []
+        rows.reserveCapacity(currentRows.count + stream.items.count)
+        for (item, revision) in zip(stream.items, stream.revisions) {
+            if let start = starts[revision] {
+                rows.append(contentsOf: currentRows[start...].prefix { $0.revision == revision })
+            } else {
+                rows.append(contentsOf: TranscriptRow.make(item).map { row in
+                    var row = row
+                    row.revision = revision
+                    return row
+                })
             }
-            if let previous, self.items[previous] == item { return itemRevisions[previous] }
-            Self.latestRevision += 1
-            return Self.latestRevision
         }
+        return rows
     }
 }
 

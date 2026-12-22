@@ -17,13 +17,13 @@ struct TranscriptScrollRenderingTests {
             .timeline(JobTimeline(id: id, startedAt: nil, anchorDate: .distantPast, completedAt: nil,
                                   isLive: false, isExpanded: expanded, events: events))
         }
-        let rows = TranscriptRow.make([
+        let rows = [
             .message(ChatMessage(role: .user, text: "Look")),
             thought("collapsed", expanded: false),
             .viewedImages(id: "photos", images: [photo]),
             thought("expanded", expanded: true),
             .message(ChatMessage(role: .codex, text: "Done"))
-        ])
+        ].flatMap(TranscriptRow.make)
         let gaps = zip(rows, rows.dropFirst()).map { previous, next in
             previous.contentInsets.bottom + TranscriptLayout.spacing + next.contentInsets.top
         }
@@ -478,7 +478,7 @@ struct TranscriptScrollRenderingTests {
         let probe = OccurrenceProbe()
         var environment = EnvironmentValues()
         environment.transcriptScroll = container
-        let rows = TranscriptRow.make([.message(ChatMessage(role: .codex, text: "Report"))])
+        let rows = TranscriptRow.make(.message(ChatMessage(role: .codex, text: "Report")))
         await store.prepare(rows.compactMap(\.message))
         let controller = UIViewController()
         controller.view.addSubview(container)
@@ -600,7 +600,11 @@ private final class TranscriptScrollFixture {
     let rowPresentations = TranscriptRowPresentations()
     let readingScope = UUID()
     let store: RenderedMessageStore
-    var items: [ChatStreamItem] = []
+    private(set) var stream = TranscriptStream.empty
+    var items: [ChatStreamItem] {
+        get { stream.items }
+        set { stream = TranscriptStream(newValue, following: stream) }
+    }
     var request: TranscriptRowRequest?
     var showsBottomBar = false
     var conversation: ConversationAddress?
@@ -626,7 +630,7 @@ private struct TranscriptScrollFixtureView: View {
     let fixture: TranscriptScrollFixture
 
     var body: some View {
-        ChatTranscriptView(conversation: fixture.conversation, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: fixture.conversation, stream: fixture.stream, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request,
             onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
@@ -687,7 +691,11 @@ private final class HistoryPagingRenderFixture {
     let readingScope = UUID()
     var state = ConversationState(conversationID: UUID(), threadID: "thread")
     let store = RenderedMessageStore()
-    var items: [ChatStreamItem] = []
+    private(set) var stream = TranscriptStream.empty
+    var items: [ChatStreamItem] {
+        get { stream.items }
+        set { stream = TranscriptStream(newValue, following: stream) }
+    }
     var request: TranscriptRowRequest?
     var historyEdgeStatus: [HistoryEdge.Kind: HistoryEdge.Status] = [.older: .failed]
     var loadCount = 0
@@ -739,7 +747,7 @@ private final class HistoryPagingRenderFixture {
 private struct HistoryPagingRenderView: View {
     let fixture: HistoryPagingRenderFixture
     var body: some View {
-        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, stream: fixture.stream, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: fixture.historyEdgeStatus, canPrefetchOlderHistory: true, canLoadHistory: true, onLoadHistory: fixture.load, onShowLatest: {},
@@ -794,7 +802,11 @@ private final class UnreadyHistoryRenderFixture {
     let rowPresentations = TranscriptRowPresentations()
     let readingScope = UUID()
     let store = RenderedMessageStore()
-    var items: [ChatStreamItem] = []
+    private(set) var stream = TranscriptStream.empty
+    var items: [ChatStreamItem] {
+        get { stream.items }
+        set { stream = TranscriptStream(newValue, following: stream) }
+    }
     var canLoadHistory = false
     var attempts = 0
     var started = 0
@@ -822,7 +834,7 @@ private final class UnreadyHistoryRenderFixture {
 private struct UnreadyHistoryRenderView: View {
     let fixture: UnreadyHistoryRenderFixture
     var body: some View {
-        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, stream: fixture.stream, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: nil, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: [:], canPrefetchOlderHistory: true, canLoadHistory: fixture.canLoadHistory,
@@ -838,7 +850,11 @@ private final class NewerEdgeRenderFixture {
     let rowPresentations = TranscriptRowPresentations()
     let readingScope = UUID()
     let store = RenderedMessageStore()
-    var items: [ChatStreamItem] = []
+    private(set) var stream = TranscriptStream.empty
+    var items: [ChatStreamItem] {
+        get { stream.items }
+        set { stream = TranscriptStream(newValue, following: stream) }
+    }
     var loads: [HistoryEdge.Kind] = []
     var latestResets = 0
 
@@ -858,7 +874,7 @@ private final class NewerEdgeRenderFixture {
 private struct NewerEdgeRenderView: View {
     let fixture: NewerEdgeRenderFixture
     var body: some View {
-        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, stream: fixture.stream, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: nil, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: [:], canPrefetchOlderHistory: true, canLoadHistory: true,
@@ -1045,7 +1061,11 @@ private final class ChainedPagesRenderFixture {
     let store = RenderedMessageStore()
     let pages = (0..<4).map { page in (0..<6).map { longReply(100 + page * 6 + $0, paragraphs: 2) } }
     var replies = (0..<12).map { longReply($0, paragraphs: 2) }
-    var items: [ChatStreamItem] = []
+    private(set) var stream = TranscriptStream.empty
+    var items: [ChatStreamItem] {
+        get { stream.items }
+        set { stream = TranscriptStream(newValue, following: stream) }
+    }
     var request: TranscriptRowRequest?
     var historyEdgeStatus: [HistoryEdge.Kind: HistoryEdge.Status] = [.older: .failed]
     var canPrefetchOlderHistory = true
@@ -1079,7 +1099,7 @@ private final class ChainedPagesRenderFixture {
 private struct ChainedPagesRenderView: View {
     let fixture: ChainedPagesRenderFixture
     var body: some View {
-        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, stream: fixture.stream, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: fixture.historyEdgeStatus, canPrefetchOlderHistory: fixture.canPrefetchOlderHistory, canLoadHistory: true, onLoadHistory: fixture.load, onShowLatest: {},
@@ -1101,7 +1121,11 @@ private final class OlderPageRenderFixture {
     let store: RenderedMessageStore
     let window = (4..<7).map { longReply($0, paragraphs: 24) }
     let page = (0..<4).map { longReply($0, paragraphs: 24) }
-    var items: [ChatStreamItem] = []
+    private(set) var stream = TranscriptStream.empty
+    var items: [ChatStreamItem] {
+        get { stream.items }
+        set { stream = TranscriptStream(newValue, following: stream) }
+    }
     var request: TranscriptRowRequest?
     let historyEdgeStatus: [HistoryEdge.Kind: HistoryEdge.Status] = [.older: .failed]
     var loadCount = 0
@@ -1137,7 +1161,7 @@ private final class OlderPageRenderFixture {
 private struct OlderPageRenderView: View {
     let fixture: OlderPageRenderFixture
     var body: some View {
-        ChatTranscriptView(conversation: nil, items: fixture.items, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
+        ChatTranscriptView(conversation: nil, stream: fixture.stream, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: fixture.historyEdgeStatus, canPrefetchOlderHistory: true, canLoadHistory: true, onLoadHistory: fixture.load, onShowLatest: {},

@@ -8,7 +8,7 @@ struct ConversationSnapshot: Sendable {
     let revision: UInt64
     let messages: [ChatMessage]
     let timelines: [JobTimeline]
-    let items: [ChatStreamItem]
+    let stream: TranscriptStream
     let lastTurnCompletedAt: Int64?
     var forkBoundaries: [UUID: ForkBoundary] = [:]
     var editBases: [UUID: MessageEditBase] = [:]
@@ -20,6 +20,8 @@ struct ConversationSnapshot: Sendable {
     var visuals = VisualCatalog.empty
     var canPrefetchOlder = false
     var presentationRows = TranscriptPresentationRows(rowIDs: [])
+
+    var items: [ChatStreamItem] { stream.items }
 }
 
 enum MessageEditBase: Hashable, Sendable {
@@ -99,6 +101,7 @@ enum ConversationProjection {
         fileprivate var entries: [String: Entry] = [:]
         fileprivate(set) var projectedTurnCount = 0
         fileprivate var presentationRows = TranscriptPresentationRows(rowIDs: [])
+        fileprivate var stream = TranscriptStream.empty
 
         mutating func replace(with prepared: Memo, currentRevision: UInt64) {
             guard prepared.revision == currentRevision else { return }
@@ -109,11 +112,13 @@ enum ConversationProjection {
     struct Publication: Sendable {
         private var memo = Memo()
         private var publishedRows = TranscriptPresentationRows(rowIDs: [])
+        private var publishedStream = TranscriptStream.empty
         private var publishedRevision: UInt64?
 
         var preparationMemo: Memo {
             var prepared = memo
             prepared.presentationRows = publishedRows
+            prepared.stream = publishedStream
             return prepared
         }
 
@@ -126,6 +131,7 @@ enum ConversationProjection {
                 publishedRows = snapshot.presentationRows
             }
             snapshot.presentationRows = publishedRows
+            publishedStream = snapshot.stream
             publishedRevision = snapshot.revision
             return snapshot
         }
@@ -250,6 +256,7 @@ enum ConversationProjection {
             row.placement = .earlier
             rows[index].item = .visual(row)
         }
+        let previousStream = memo.stream
         memo = Memo(revision: state.revision, userContents: userContents.filter { retainedUserIDs.contains($0.key) },
                     visualPublications: publications, visualCatalog: catalog, inputs: inputs, entries: entries,
                     projectedTurnCount: projectedTurnCount, presentationRows: presentationRows)
@@ -269,8 +276,10 @@ enum ConversationProjection {
             rows.remove(at: index)
             rows.insert(end, at: insertion)
         }
+        let stream = TranscriptStream(rows.map(\.item), following: previousStream)
+        memo.stream = stream
         return ConversationSnapshot(conversationID: state.conversationID, ownerID: state.ownerID, threadID: state.threadID,
-                                    revision: state.revision, messages: messages, timelines: timelines, items: rows.map(\.item),
+                                    revision: state.revision, messages: messages, timelines: timelines, stream: stream,
                                     lastTurnCompletedAt: state.lastTurnCompletedAt,
                                     forkBoundaries: forkBoundaries, editBases: editBases, questionPrompts: prompts, questionCoverage: state.questions?.coverage ?? .unavailable, pendingQuestion: pendingQuestion, compaction: state.compaction,
                                     visuals: catalog,

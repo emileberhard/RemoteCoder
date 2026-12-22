@@ -183,7 +183,7 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         }
         weak let position = original?.readingPosition
         weak let rowStates = original?.rowPresentations
-        let rowID = cache.presentation(threadID: "evicted")?.items.first?.id
+        let rowID = cache.presentation(threadID: "evicted")?.stream.items.first?.id
         weak let expandedState = rowID.flatMap { original?.rowPresentations.state(for: $0) }
         expandedState?.setCodeExpanded(0, expanded: true, isStreaming: false)
         original = nil

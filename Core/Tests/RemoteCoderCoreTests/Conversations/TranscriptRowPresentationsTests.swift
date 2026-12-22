@@ -39,6 +39,7 @@ struct TranscriptRowPresentationsTests: ConversationHistoryFixtures {
             state.apply(try GatewayEventFixture.delta(" \(index)", threadID: "thread", turnID: "live", itemID: "answer"))
             let snapshotCandidate = publication.apply(next, currentRevision: state.revision)
             let snapshot = try #require(snapshotCandidate)
+            #expect(snapshot.stream == concurrentPublication.stream)
             store.prepareSource(snapshot, readingPosition: position)
             #expect(store.sourceIdentity == membership)
             #expect(store.state(for: settledID) === flags)
@@ -179,7 +180,7 @@ struct TranscriptRowPresentationsTests: ConversationHistoryFixtures {
 
     private func snapshot(revision: UInt64, rows: Set<String>) -> ConversationSnapshot {
         ConversationSnapshot(conversationID: UUID(), ownerID: UUID(), threadID: "reading", revision: revision,
-            messages: [], timelines: [], items: [], lastTurnCompletedAt: nil, presentationRows: TranscriptPresentationRows(rowIDs: rows))
+            messages: [], timelines: [], stream: .empty, lastTurnCompletedAt: nil, presentationRows: TranscriptPresentationRows(rowIDs: rows))
     }
 
     private final class Surface: RetainedTranscriptSurface {

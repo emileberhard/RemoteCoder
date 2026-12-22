@@ -4,7 +4,7 @@ import UIKit
 struct TranscriptPager<Content: View>: View {
     let conversation: ConversationAddress?
     let visit: TranscriptReadingPosition
-    let items: [ChatStreamItem]
+    let stream: TranscriptStream
     let renderedMessages: RenderedMessageStore
     let content: TranscriptPageContent<Content>
 
@@ -138,7 +138,7 @@ private enum TranscriptPagerLimits {
 private final class TranscriptPage<Content: View> {
     private(set) var visit: TranscriptReadingPosition
     private var conversation: ConversationAddress?
-    private var items: [ChatStreamItem]
+    private var stream: TranscriptStream
     private let renderedMessages: RenderedMessageStore
     private let container = TranscriptScrollContainer()
     private let inputs: TranscriptPageInputs<Content>
@@ -149,7 +149,7 @@ private final class TranscriptPage<Content: View> {
     init(showing pager: TranscriptPager<Content>, insets: EdgeInsets) {
         visit = pager.visit
         conversation = pager.conversation
-        items = pager.items
+        stream = pager.stream
         renderedMessages = pager.renderedMessages
         inputs = TranscriptPageInputs(content: pager.content, insets: insets)
         container.setInsets(UIEdgeInsets(insets), animation: nil)
@@ -160,8 +160,8 @@ private final class TranscriptPage<Content: View> {
     isolated deinit { container.retire() }
 
     func isReady(for destination: TranscriptCrossfade.Destination) -> Bool {
-        isReturnable && conversation == destination.conversation && container.restsAtLatest && !items.isEmpty
-            && destination.items.differsOnlyInStreamingText(from: items)
+        isReturnable && conversation == destination.conversation && container.restsAtLatest && !stream.items.isEmpty
+            && destination.stream == stream
     }
 
     func takeInsets(of page: TranscriptPage) {
@@ -192,14 +192,14 @@ private final class TranscriptPage<Content: View> {
 
     func update(to pager: TranscriptPager<Content>, insets: EdgeInsets, animation: Animation?) {
         conversation = pager.conversation
-        items = pager.items
+        stream = pager.stream
         container.setInsets(UIEdgeInsets(insets), animation: animation)
         inputs.show(pager.content, insets: insets)
     }
 
     func beginVisit(to pager: TranscriptPager<Content>, insets: EdgeInsets) {
         visit = pager.visit
-        items = pager.items
+        stream = pager.stream
         container.setInsets(UIEdgeInsets(insets), animation: nil)
         container.beginVisit()
         inputs.show(pager.content, insets: insets)

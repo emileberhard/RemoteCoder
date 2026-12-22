@@ -7,7 +7,7 @@ struct RecentConversationCacheTests {
     private func snapshot(_ threadID: String?, text: String = "Reply") -> ConversationSnapshot {
         let message = ChatMessage(role: .codex, text: text)
         return ConversationSnapshot(conversationID: UUID(), ownerID: UUID(), threadID: threadID, revision: 1,
-            messages: [message], timelines: [], items: [.message(message)], lastTurnCompletedAt: nil)
+            messages: [message], timelines: [], stream: TranscriptStream([.message(message)]), lastTurnCompletedAt: nil)
     }
 
     @Test func theLeastRecentlyUsedConversationLeavesFirst() {
@@ -43,7 +43,7 @@ struct RecentConversationCacheTests {
         cache.record(snapshot("kept"), session: nil)
         cache.record(snapshot(nil), session: nil)
         cache.record(ConversationSnapshot(conversationID: UUID(), ownerID: UUID(), threadID: "empty", revision: 1,
-            messages: [], timelines: [], items: [], lastTurnCompletedAt: nil), session: nil)
+            messages: [], timelines: [], stream: .empty, lastTurnCompletedAt: nil), session: nil)
         #expect(cache.presentation(threadID: "kept") != nil)
         #expect(cache.presentation(threadID: "empty") == nil)
     }

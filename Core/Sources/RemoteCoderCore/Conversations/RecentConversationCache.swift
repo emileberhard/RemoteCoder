@@ -4,7 +4,7 @@ import Foundation
 struct RecentConversationCache {
     struct Presentation {
         let messages: [ChatMessage]
-        let items: [ChatStreamItem]
+        let stream: TranscriptStream
         let visuals: VisualCatalog
         let forkBoundaries: [UUID: ForkBoundary]
         let editBases: [UUID: MessageEditBase]
@@ -12,7 +12,7 @@ struct RecentConversationCache {
 
         init(_ snapshot: ConversationSnapshot, session: ConversationSession?) {
             messages = snapshot.messages
-            items = snapshot.items
+            stream = snapshot.stream
             visuals = snapshot.visuals
             forkBoundaries = snapshot.forkBoundaries
             editBases = snapshot.editBases

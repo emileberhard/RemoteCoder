@@ -1292,7 +1292,7 @@ struct HTMLVisualRendererTests {
                 : [ChatStreamItem.message(message)]
             let conversationID = UUID()
             let snapshot = ConversationSnapshot(conversationID: conversationID, ownerID: conversationID,
-                threadID: "compact-visual", revision: 1, messages: published ? [] : [message], timelines: [], items: items,
+                threadID: "compact-visual", revision: 1, messages: published ? [] : [message], timelines: [], stream: TranscriptStream(items),
                 lastTurnCompletedAt: nil, presentationRows: TranscriptPresentationRows(rowIDs: Set(items.map(\.id))))
             let transcript = CompactVisualTranscriptFixture(snapshot: snapshot)
             await transcript.renderedMessages.prepare(snapshot.messages)
@@ -1817,7 +1817,7 @@ private struct CompactVisualTranscriptView: View {
     let fixture: CompactVisualTranscriptFixture
 
     var body: some View {
-        ChatTranscriptView(conversation: nil, items: fixture.showsContent ? fixture.snapshot.items : [],
+        ChatTranscriptView(conversation: nil, stream: fixture.showsContent ? fixture.snapshot.stream : .empty,
             readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations,
             readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.renderedMessages,
             forkBoundaries: [:], editBases: [:], scrollToRow: fixture.request, onFork: { _ in },

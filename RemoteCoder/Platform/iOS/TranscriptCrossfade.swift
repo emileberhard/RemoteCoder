@@ -16,7 +16,7 @@ protocol TranscriptPageTurning: AnyObject {
 final class TranscriptCrossfade {
     struct Destination {
         let conversation: ConversationAddress
-        let items: [ChatStreamItem]
+        let stream: TranscriptStream
     }
 
     private static let key = "conversation-crossfade"
