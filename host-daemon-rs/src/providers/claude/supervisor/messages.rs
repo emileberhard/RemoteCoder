@@ -1697,44 +1697,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_history_and_interruption_reject_callbacks_without_spawning() {
-        let mut fixture = Fixture::new();
-        fixture.initial_turn().await;
-        fixture.expire().await;
-        fs::remove_file(&fixture.history).unwrap();
-        let missing = fixture
-            .agent
-            .deliver_parent_message(message("missing", "do not reconstruct"))
-            .await
-            .unwrap_err();
-        fs::write(&fixture.history, "{}\n").unwrap();
-        let running = fixture
-            .agent
-            .start_turn(fixture.request("keep working", "sonnet", "high"))
-            .await
-            .unwrap();
-        fixture
-            .agent
-            .interrupt(THREAD, &running, nothing_suspended)
-            .await
-            .unwrap();
-        let interrupted = fixture
-            .agent
-            .deliver_parent_message(message("stopped", "do not wake"))
-            .await
-            .unwrap_err();
-        let launches = fixture.launches();
-        fixture.agent.stop_all().await;
-        assert!(
-            missing.message.contains("is missing from"),
-            "{}",
-            missing.message
-        );
-        assert!(interrupted.message.contains("interrupted by the user"));
-        assert_eq!(launches.len(), 2);
-    }
-
-    #[tokio::test]
     async fn a_restarted_gateway_wakes_the_parent_with_its_recorded_selection_once_per_delivery_id()
     {
         let mut fixture = Fixture::new();

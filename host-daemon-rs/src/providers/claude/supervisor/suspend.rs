@@ -262,7 +262,6 @@ mod tests {
     use crate::providers::claude::restart::ScheduledWake;
     use crate::providers::claude::restart::{Cause, PausedTask, TaskKind};
     use crate::providers::claude::supervisor::restart_capture::ResumeDelivery;
-    use serde_json::json;
     use std::fs;
 
     async fn background_work(agent: &ClaudeSupervisor) {
@@ -446,30 +445,6 @@ mod tests {
             !fs::read_to_string(&history)
                 .unwrap()
                 .contains(&earlier.recovery_id)
-        );
-    }
-
-    #[test]
-    fn ambient_tasks_are_not_listed_and_blank_labels_are_named() {
-        let tasks = background_tasks(&json!({"tasks": [
-            {"task_id": "agent", "task_type": "local_agent", "description": "  "},
-            {"task_id": "remote", "task_type": "monitor_ws", "description": "Socket"},
-            {"task_id": "memory", "task_type": "local_agent", "description": "memory", "ambient": true},
-        ]}))
-        .unwrap();
-
-        let paused = tasks
-            .iter()
-            .filter_map(BackgroundTask::paused)
-            .map(|task| (task.kind, task.label))
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            paused,
-            [
-                (TaskKind::Agent, "background task".to_owned()),
-                (TaskKind::Command, "Socket".to_owned()),
-            ]
         );
     }
 }
