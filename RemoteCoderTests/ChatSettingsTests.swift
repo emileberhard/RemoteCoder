@@ -457,7 +457,7 @@ struct ChatSettingsTests {
         var thread = try fixture.thread("switched-changes", updatedAt: 100)
         func header(revision: UInt64, actions: Set<ConversationSwitchHeader.Action>) -> ConversationSwitchHeader {
             .init(threadId: thread.id, cwd: thread.cwd, revision: revision,
-                selection: .init(provider: .claude, model: "opus", effort: nil, route: nil, serviceTier: nil, summary: nil),
+                selection: .init(provider: .claude, model: "opus", effort: nil, serviceTier: nil, summary: nil),
                 observationMode: .gateway, switched: true, actions: actions, active: nil, switchDisabledReason: nil, inputHold: nil)
         }
 
