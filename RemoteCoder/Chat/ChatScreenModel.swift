@@ -474,13 +474,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         messages = snapshot.messages
         projectedForkBoundaries = snapshot.forkBoundaries
         projectedEditBases = snapshot.editBases
-        let previous = currentStreamItems
-        let shared = zip(previous, snapshot.items).prefix { $0.id == $1.id }.count
-        if previous.map(\.id) != snapshot.items.map(\.id) {
-            logger.notice("LT rows shared=\(shared) removed=\(previous.count - shared) added=\(snapshot.items.count - shared) loading=\(self.loadingTranscriptID != nil) live=\(snapshot.items.continues(previous))")
-        }
         var arrival = Transaction()
-        arrival.disablesAnimations = loadingTranscriptID != nil || !snapshot.items.continues(previous)
+        arrival.disablesAnimations = loadingTranscriptID != nil || !snapshot.items.continues(currentStreamItems)
         withTransaction(arrival) { streamItems = snapshot.items }
         if visuals != snapshot.visuals {
             visuals = snapshot.visuals
