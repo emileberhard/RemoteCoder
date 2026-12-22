@@ -473,16 +473,18 @@ async fn only_a_missing_native_thread_releases_a_held_first_start() {
                     .unwrap();
             }
         }
-        let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
-        assert_eq!(request["method"], "thread/turns/list");
-        gateway
-            .control_requests
-            .lock()
-            .unwrap()
-            .remove(request["id"].as_str().unwrap())
-            .unwrap()
-            .send(Ok(json!({"data":[]})))
-            .unwrap();
+        for method in ["thread/delete", "thread/turns/list"] {
+            let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+            assert_eq!(request["method"], method);
+            gateway
+                .control_requests
+                .lock()
+                .unwrap()
+                .remove(request["id"].as_str().unwrap())
+                .unwrap()
+                .send(Ok(json!({"data":[]})))
+                .unwrap();
+        }
     };
     let check = async {
         assert!(gateway.recheck_hold(CHAT).await.unwrap());

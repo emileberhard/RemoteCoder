@@ -966,12 +966,12 @@ fn a_compaction_preamble_opens_a_turn_without_a_user_message() {
     for record in &records {
         writeln!(scanned.as_file(), "{record}").unwrap();
     }
-    let length = scanned.as_file().metadata().unwrap().len();
+    let scanned = scanned.reopen().unwrap();
+    let length = scanned.metadata().unwrap().len();
     let projection =
-        Projection::build_checked(scanned.as_file(), length, &Index::default(), None, None)
-            .unwrap();
+        Projection::build_checked(&scanned, length, &Index::default(), None, None).unwrap();
     assert_eq!(
-        projection.compaction_summary(scanned.as_file()).unwrap(),
+        projection.compaction_summary(&scanned).unwrap(),
         Some((
             parse_rfc3339_millis("2026-08-16T13:35:17.605Z").unwrap(),
             "This session is being continued from a previous conversation…".into()

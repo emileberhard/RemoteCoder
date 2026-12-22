@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Coverage, Harness};
 
@@ -16,6 +16,9 @@ const FULL_TOOL_BYTES: usize = 100_000;
 const LONGEST_FULL_SIDE_BYTES: usize = 32_000;
 const CLIPPED_SIDE_BYTES: usize = 1_200;
 const CLIP_MARK_BYTES: usize = 200;
+const LABEL_BYTES: usize = 80;
+const OPENING_BYTES: usize = 200;
+const VISUAL_TEXT: &str = "<visual_text>";
 const QUIET_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +65,13 @@ pub(crate) struct Tool {
     pub input: String,
     pub output: String,
     pub cwd: Option<String>,
-    pub clipped_input: bool,
+}
+
+impl Tool {
+    fn clip(&mut self, side: usize, id: &str) {
+        clip(&mut self.input, side, id);
+        clip(&mut self.output, side, id);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,7 +83,6 @@ pub(crate) enum Part {
     Compacted,
     Stopped,
     Own { opening: String },
-    Full,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,33 +115,29 @@ impl Meter {
         match &mut entry.part {
             Part::User { text, .. } | Part::Assistant { text, .. } | Part::Summary(text) => {
                 clip(text, LONGEST_MESSAGE_BYTES.min(self.limit / 2), id);
-                if self.messages + text.len() > self.limit {
-                    return false;
-                }
-                self.messages += text.len();
+                self.messages += text.len() + LABEL_BYTES;
+                return self.messages <= self.limit;
             }
             Part::Tool(tool) => {
-                let full = |side: &str| side.len().min(LONGEST_FULL_SIDE_BYTES);
-                self.clipping |=
-                    self.tools + full(&tool.input) + full(&tool.output) > FULL_TOOL_BYTES;
-                let side = if self.clipping {
-                    CLIPPED_SIDE_BYTES
-                } else {
-                    LONGEST_FULL_SIDE_BYTES
+                let size = |tool: &Tool| {
+                    tool.input.len().min(LONGEST_FULL_SIDE_BYTES)
+                        + tool.output.len().min(LONGEST_FULL_SIDE_BYTES)
                 };
-                tool.clipped_input |= clip(&mut tool.input, side, id);
-                clip(&mut tool.output, side, id);
-                self.tools += tool.input.len() + tool.output.len();
+                self.clipping |= self.tools + size(tool) > FULL_TOOL_BYTES;
+                if self.clipping {
+                    tool.clip(CLIPPED_SIDE_BYTES, id);
+                }
+                self.tools += size(tool) + LABEL_BYTES;
             }
-            Part::Compacted | Part::Stopped | Part::Own { .. } | Part::Full => {}
+            Part::Compacted | Part::Stopped | Part::Own { .. } => {}
         }
         true
     }
 }
 
-fn clip(text: &mut String, limit: usize, id: &str) -> bool {
+fn clip(text: &mut String, limit: usize, id: &str) {
     if text.len() <= limit + CLIP_MARK_BYTES {
-        return false;
+        return;
     }
     let head = text.floor_char_boundary(limit / 4);
     let tail = text.ceil_char_boundary(text.len() - (limit - limit / 4));
@@ -143,7 +147,6 @@ fn clip(text: &mut String, limit: usize, id: &str) -> bool {
         tail - head,
         &text[tail..]
     );
-    true
 }
 
 #[derive(Debug, Default)]
@@ -151,7 +154,6 @@ pub(crate) struct Carried {
     entries: Vec<Entry>,
     left_out_messages: bool,
     left_out_tools: bool,
-    visuals: bool,
 }
 
 pub(crate) fn select(
@@ -162,37 +164,29 @@ pub(crate) fn select(
     let mut meter = Meter::new(budget);
     let mut carried = Carried::default();
     let mut compacted = false;
-    let mut summarized = false;
     let mut titles = HashSet::new();
     for mut entry in newest_first {
         match &mut entry.part {
-            Part::Full => {
-                carried.left_out_messages = true;
-                break;
-            }
             Part::Compacted => {
                 compacted = true;
                 continue;
             }
-            Part::Summary(_) => {
-                compacted = true;
-                if std::mem::replace(&mut summarized, true) {
-                    continue;
-                }
-            }
+            Part::Summary(_) => compacted = true,
             Part::Tool(_) if compacted && meter.clipping => {
                 carried.left_out_tools = true;
                 continue;
             }
             Part::Assistant { text, .. } if text.contains("](rc-visual:") => {
                 *text = with_visuals(text, &mut titles, visual_text);
-                carried.visuals = true;
             }
             _ => {}
         }
         if !meter.admit(&mut entry) {
             carried.left_out_messages = true;
             break;
+        }
+        if let Part::Tool(tool) = &mut entry.part {
+            tool.clip(LONGEST_FULL_SIDE_BYTES, &entry.id);
         }
         carried.entries.push(entry);
     }
@@ -204,7 +198,7 @@ pub(crate) fn select(
             .rposition(|entry| matches!(entry.part, Part::Tool(_)))
     {
         if let Part::Tool(tool) = carried.entries.remove(oldest).part {
-            excess = excess.saturating_sub(tool.input.len() + tool.output.len());
+            excess = excess.saturating_sub(tool.input.len() + tool.output.len() + LABEL_BYTES);
             carried.left_out_tools = true;
         }
     }
@@ -226,7 +220,7 @@ fn with_visuals(
         lines.push(if !titles.insert(title.to_owned()) {
             format!("{line} [an earlier version of this visual]")
         } else if let Some(shown) = visual_text(digest) {
-            format!("{line}\n<visual_text>\n{shown}\n</visual_text>")
+            format!("{line}\n{VISUAL_TEXT}\n{shown}\n</visual_text>")
         } else {
             format!("{line} [its text is not available]")
         });
@@ -239,6 +233,7 @@ pub(crate) struct Takeover<'a> {
     pub chat: &'a str,
     pub model: Author,
     pub returning: bool,
+    pub earlier: Vec<Author>,
     pub now: i64,
     pub cwd: &'a str,
     pub unreadable: bool,
@@ -318,34 +313,38 @@ impl Carried {
         note.push_str(match (place, takeover.returning) {
             (Place::Above, false) => "Everything above this message is that conversation",
             (Place::Above, true) => {
-                "Everything since your own last reply above is that conversation"
+                "This session already holds the earlier part of it. What happened after that is above, between the two RemoteCoder markers"
             }
             (Place::Below, false) => "That conversation is quoted below",
             (Place::Below, true) => {
-                "What happened in it since your own last reply is quoted below"
+                "This session already holds the earlier part of it. What happened after that is quoted below"
             }
             (Place::SessionContext, false) => {
                 "That conversation is quoted in your session context, under \"The conversation before you\""
             }
             (Place::SessionContext, true) => {
-                "The whole conversation is quoted in your session context, under \"The conversation before you\", including what happened after your own last turn, so it continues past your native history. Your own turns are marked there"
+                "The whole conversation is quoted in your session context, under \"The conversation before you\", including what happened after this session's last turn, so it continues past your native history. Turns this session already holds are marked there"
             }
         });
         note.push_str(", in its original order: the user's messages");
         if !authors.is_empty() {
-            let names: Vec<String> = authors.iter().map(ToString::to_string).collect();
             let _ = write!(
                 note,
                 ", and the replies and tool calls by {}",
-                names.join(", ")
+                names(authors)
             );
         }
-        note.push_str(if takeover.returning {
-            ". That part was not written by you"
-        } else {
-            ". You did not write those yourself"
-        });
-        note.push_str(", but the work and its commitments are now yours to continue. The user knows they switched, so you can acknowledge it.\n\nWhat you have: ");
+        note.push_str(". You did not write those yourself, but the work and its commitments are now yours to continue.");
+        if !takeover.earlier.is_empty() {
+            let _ = write!(
+                note,
+                " Earlier replies in this session include some by {}.",
+                names(&takeover.earlier)
+            );
+        }
+        note.push_str(
+            " The user knows they switched, so you can acknowledge it.\n\nWhat you have: ",
+        );
         self.describe_contents(&mut note, takeover, place);
         self.describe_situation(&mut note, takeover, branch);
         let _ = write!(
@@ -371,7 +370,7 @@ impl Carried {
                 since(self.foreign().next())
             );
         } else if takeover.returning && place != Place::SessionContext {
-            note.push_str("every message since your last reply");
+            note.push_str("every message since this session's last turn");
         } else {
             note.push_str("every message in the chat");
         }
@@ -411,7 +410,9 @@ impl Carried {
                 names.join(", ")
             );
         }
-        if self.visuals {
+        if self.foreign().any(|entry| {
+            matches!(&entry.part, Part::Assistant { text, .. } if text.contains(VISUAL_TEXT))
+        }) {
             note.push_str(
                 " Visuals shown to the user appear as the text they contained, in <visual_text>.",
             );
@@ -465,7 +466,7 @@ impl Carried {
         }
     }
 
-    pub(crate) fn codex_items(&self, batch: u64, note: &str) -> Vec<Value> {
+    pub(crate) fn codex_items(&self, batch: &str, note: &str) -> Vec<Value> {
         let message = |role: &str, kind: &str, text: &str| json!({"type":"message","role":role,"content":[{"type":kind,"text":text}]});
         let mut items = vec![message("developer", "input_text", ITEMS_OPENING)];
         let mut author = None;
@@ -511,10 +512,12 @@ impl Carried {
                 }
                 Part::Tool(tool) => {
                     let call = format!("rc_h_{batch}_{index}");
-                    let arguments = match (tool.field, tool.clipped_input) {
-                        (Some(field), _) => json!({field: tool.input}).to_string(),
-                        (None, true) => json!({"shortened": tool.input}).to_string(),
-                        (None, false) => tool.input.clone(),
+                    let arguments = match tool.field {
+                        Some(field) => json!({field: tool.input}).to_string(),
+                        None if serde_json::from_str::<Map<String, Value>>(&tool.input).is_ok() => {
+                            tool.input.clone()
+                        }
+                        None => json!({"input": tool.input}).to_string(),
                     };
                     items.push(json!({"type":"function_call","name":native_name(&tool.name),"arguments":arguments,"call_id":call}));
                     items.push(
@@ -531,7 +534,7 @@ impl Carried {
                     "input_text",
                     &format!("[{STOPPED_LABEL}]"),
                 )),
-                Part::Compacted | Part::Own { .. } | Part::Full => {}
+                Part::Compacted | Part::Own { .. } => {}
             }
         }
         items.push(message(
@@ -565,7 +568,7 @@ impl Carried {
                     let _ = writeln!(text, "[{STOPPED_LABEL}]\n");
                     continue;
                 }
-                Part::Compacted | Part::Own { .. } | Part::Full => continue,
+                Part::Compacted | Part::Own { .. } => continue,
             };
             let at = entry.at.map_or_else(String::new, |at| {
                 format!("[{}] ", crate::time::local_minutes(at))
@@ -581,7 +584,7 @@ impl Carried {
 
     pub(crate) fn session_context(&self, chat: &str) -> String {
         format!(
-            "# The conversation before you\n\nThis chat ran on other models before the user switched it to you. Below is that conversation, quoted in its original order. Its tool calls already ran. Your own earlier turns, if any, are marked and are in your native history. Items left out or shortened can be read with `agent items {chat} --item ITEM_ID`.\n\n{}",
+            "# The conversation before you\n\nThis chat ran on other models before the user switched it to you. Below is that conversation, quoted in its original order. Its tool calls already ran. Turns this session already holds are marked, and are in your native history. Items left out or shortened can be read with `agent items {chat} --item ITEM_ID`.\n\n{}",
             self.quoted()
         )
     }
@@ -598,14 +601,22 @@ fn quote_own(text: &mut String, (first, count): (&Entry, usize)) {
         format!("[{}] ", crate::time::local_minutes(at))
     });
     let turns = if count == 1 {
-        "Your own turn".to_owned()
+        "A turn this session already holds".to_owned()
     } else {
-        format!("{count} of your own turns")
+        format!("{count} turns this session already holds")
     };
     let _ = writeln!(
         text,
         "{at}[{turns} happened here, starting with the user's message \"{opening}\".]\n"
     );
+}
+
+fn names<'a>(authors: impl IntoIterator<Item = &'a Author>) -> String {
+    authors
+        .into_iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn native_name(name: &str) -> String {
@@ -624,7 +635,9 @@ fn native_name(name: &str) -> String {
 pub(crate) fn opening(text: &str) -> String {
     let mut words = text.split_whitespace();
     let mut opening = words.by_ref().take(12).collect::<Vec<_>>().join(" ");
-    if words.next().is_some() {
+    let kept = opening.floor_char_boundary(OPENING_BYTES);
+    if words.next().is_some() || kept < opening.len() {
+        opening.truncate(kept);
         opening.push('…');
     }
     opening
@@ -687,12 +700,6 @@ pub(crate) fn part(item: &Value) -> Option<Part> {
             String::new(),
         ),
         "mcpToolCall" => {
-            let mut arguments = item["arguments"].clone();
-            if item["rcVisual"].is_object()
-                && let Some(arguments) = arguments.as_object_mut()
-            {
-                arguments.remove("html");
-            }
             let output = if item["error"].is_null() {
                 content_text(&item["result"]["content"])
             } else {
@@ -703,14 +710,14 @@ pub(crate) fn part(item: &Value) -> Option<Part> {
             (
                 format!("{}__{}", text("server"), text("tool")),
                 None,
-                arguments.to_string(),
+                call_arguments(item),
                 output,
             )
         }
         "dynamicToolCall" => (
             text("tool"),
             None,
-            item["arguments"].to_string(),
+            call_arguments(item),
             content_text(&item["contentItems"]),
         ),
         "webSearch" => (
@@ -750,8 +757,20 @@ pub(crate) fn part(item: &Value) -> Option<Part> {
         input,
         output: outcome(item, output),
         cwd: item["cwd"].as_str().map(str::to_owned),
-        clipped_input: false,
     }))
+}
+
+fn call_arguments(item: &Value) -> String {
+    let mut arguments = item["arguments"].clone();
+    if item["rcVisual"].is_object()
+        && let Some(arguments) = arguments.as_object_mut()
+    {
+        arguments.remove("html");
+    }
+    if arguments.is_null() {
+        arguments = json!({});
+    }
+    arguments.to_string()
 }
 
 fn user_content(part: &Value) -> Option<String> {
@@ -850,6 +869,7 @@ mod tests {
             chat: "thread-a",
             model: author("claude-opus-5-6", harness),
             returning: false,
+            earlier: Vec::new(),
             now: START + 60_000,
             cwd: "/work",
             unreadable: false,
@@ -913,7 +933,7 @@ mod tests {
             ],
             CARRIED_BYTES,
         );
-        let items = carried.codex_items(7, "The note");
+        let items = carried.codex_items("7", "The note");
         assert_eq!(items[0]["content"][0]["text"], ITEMS_OPENING);
         let closing = items.last().unwrap();
         assert_eq!(closing["role"], "developer");
@@ -1008,7 +1028,7 @@ mod tests {
         let note = carried.note(&takeover(Harness::Claude), Place::Below, None);
         assert!(note.contains("Earlier tool calls are left out"), "{note}");
 
-        let mut entries: Vec<_> = (0..60)
+        let entries: Vec<_> = (0..60)
             .map(|turn| {
                 entry(
                     &format!("u{turn}"),
@@ -1025,15 +1045,40 @@ mod tests {
                 .note(&takeover(Harness::Claude), Place::Below, None)
                 .contains("Older messages are left out")
         );
-        entries.insert(
-            0,
-            Entry {
-                part: Part::Full,
-                ..entries[0].clone()
-            },
+    }
+
+    #[test]
+    fn a_result_read_from_one_member_is_shortened_once() {
+        let mut older = entry("c1", START, command(&"x".repeat(40_000)));
+        assert!(Meter::new(CARRIED_BYTES).admit(&mut older));
+        let mut entries = vec![older];
+        entries.extend((0..4).map(|_| entry("c", START, command(&"y".repeat(30_000)))));
+        let carried = carry(entries, CARRIED_BYTES);
+        let Part::Tool(tool) = &carried.entries[0].part else {
+            panic!("the oldest call is kept");
+        };
+        assert_eq!(tool.output.matches("bytes left out here").count(), 1);
+        assert!(
+            tool.output
+                .contains("[… 38800 bytes left out here, item c1 …]")
         );
-        entries.truncate(2);
-        assert_eq!(carry(entries, budget).coverage(false), Coverage::Partial);
+    }
+
+    #[test]
+    fn a_visuals_source_stays_out_and_absent_arguments_are_an_empty_object() {
+        let call = |arguments: Value| {
+            let Some(Part::Tool(tool)) = part(
+                &json!({"type":"dynamicToolCall","tool":"publish_visual","arguments":arguments,"rcVisual":{}}),
+            ) else {
+                panic!("a dynamic call is a tool");
+            };
+            tool.input
+        };
+        assert_eq!(
+            call(json!({"title":"Plan","html":"<p>"})),
+            r#"{"title":"Plan"}"#
+        );
+        assert_eq!(call(Value::Null), "{}");
     }
 
     #[test]
@@ -1045,8 +1090,7 @@ mod tests {
         let mut entries = vec![
             entry("u1", START, user("first")),
             entry("c1", START, command("old result")),
-            summary("older summary"),
-            summary("newest summary"),
+            summary("the summary"),
         ];
         let small = carry(entries.clone(), CARRIED_BYTES);
         assert_eq!(small.entries.len(), 3);
@@ -1057,8 +1101,8 @@ mod tests {
         let large = carry(entries, CARRIED_BYTES);
         assert!(large.left_out_tools);
         let quoted = large.quoted();
-        assert!(quoted.contains("newest summary") && quoted.contains("first"));
-        assert!(!quoted.contains("older summary") && !quoted.contains("old result"));
+        assert!(quoted.contains("the summary") && quoted.contains("first"));
+        assert!(!quoted.contains("old result"));
     }
 
     #[test]
@@ -1083,6 +1127,7 @@ mod tests {
     fn a_returning_model_is_told_which_part_is_not_its_own() {
         let mut takeover = takeover(Harness::Antigravity);
         takeover.returning = true;
+        takeover.earlier = vec![author("gpt-6.2-sol", Harness::Codex)];
         takeover.now = START + 5 * HOUR;
         let own = |text: &str| Entry {
             part: Part::Own {
@@ -1103,10 +1148,11 @@ mod tests {
             SESSION_CONTEXT_BYTES,
         );
         let context = carried.session_context("thread-a");
-        assert!(context.contains("[2 of your own turns happened here, starting with the user's message \"Draw the plan\".]"), "{context}");
+        assert!(context.contains("[2 turns this session already holds happened here, starting with the user's message \"Draw the plan\".]"), "{context}");
         let note = carried.note(&takeover, Place::SessionContext, None);
         for fact in [
-            "Your own turns are marked there",
+            "Turns this session already holds are marked there",
+            "Earlier replies in this session include some by gpt-6.2-sol (in Codex).",
             "stopped before it finished",
             "about 5 hours ago",
         ] {
@@ -1116,7 +1162,7 @@ mod tests {
         assert!(
             carried
                 .note(&takeover, Place::Above, None)
-                .contains("Everything since your own last reply above")
+                .contains("What happened after that is above")
         );
     }
 

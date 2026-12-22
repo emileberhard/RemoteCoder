@@ -176,15 +176,15 @@ pub(crate) struct ItemFilter {
         conflicts_with = "item",
         help = "Return only the newest COUNT items (default: 20 with --search, otherwise all)"
     )]
-    limit: Option<usize>,
+    limit: Option<std::num::NonZeroUsize>,
 }
 
 impl ItemFilter {
     fn wanted(&self) -> Option<usize> {
         match (&self.item, &self.search) {
             (Some(_), _) => Some(1),
-            (None, Some(_)) => Some(self.limit.unwrap_or(20)),
-            (None, None) => self.limit,
+            (None, Some(_)) => Some(self.limit.map_or(20, usize::from)),
+            (None, None) => self.limit.map(usize::from),
         }
     }
 

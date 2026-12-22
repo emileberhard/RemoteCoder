@@ -524,6 +524,13 @@ impl Record<'_> {
         result: Option<&Value>,
     ) -> Result<()> {
         self.session(state)?;
+        if kind == "user" {
+            let typed = crate::prompt_summary::without_remote_coder_note(&text).len();
+            if typed == 0 && !text.is_empty() {
+                return Ok(());
+            }
+            text.truncate(typed);
+        }
         let key =
             super::super::session_key(self.origin, state.thread.as_deref().context("No session")?);
         let item = super::super::item_key(&key, self.offset, part);

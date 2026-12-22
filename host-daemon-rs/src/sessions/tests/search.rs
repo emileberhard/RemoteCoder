@@ -746,6 +746,15 @@ fn sessions_conversations_skip_history_carried_from_another_model() -> Result<()
             message("user", "NativeAnchor"),
         ],
     );
+    let mut file = OpenOptions::new().append(true).open(&f.claude)?;
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"user","uuid":"switched","message":{"content":[
+            {"type":"text","text":"ClaudeNativeAnchor"},
+            {"type":"text","text":"<remotecoder_note>\nCarriedAnchor\n</remotecoder_note>"},
+        ]}})
+    )?;
     scan(&f);
     let texts: Vec<String> = f
         .store
@@ -753,7 +762,9 @@ fn sessions_conversations_skip_history_carried_from_another_model() -> Result<()
         .prepare("SELECT text FROM item ORDER BY seq")?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    assert!(texts.iter().any(|text| text == "NativeAnchor"), "{texts:?}");
+    for native in ["NativeAnchor", "ClaudeNativeAnchor"] {
+        assert!(texts.iter().any(|text| text == native), "{texts:?}");
+    }
     assert!(
         texts.iter().all(|text| !text.contains("CarriedAnchor")),
         "{texts:?}"

@@ -2405,6 +2405,8 @@ mod tests {
 
     #[tokio::test]
     async fn each_target_gets_exactly_what_it_missed() {
+        const ORIGIN: &str = "11111111-2222-4333-8444-555555555555";
+        const OTHER: &str = "22222222-2222-4333-8444-555555555555";
         let directory = tempfile::tempdir().unwrap();
         let gateway = crate::test_support::TestGateway::with_native_runtime(directory.path());
         let mut control = crate::test_support::FakeControl::attach(&gateway, 64)
@@ -2428,7 +2430,7 @@ mod tests {
                     let result = match request["method"].as_str().unwrap() {
                         "thread/items/list" => {
                             let mut data = Vec::new();
-                            let turns: &[(&str, &str)] = if params["threadId"] == "thread-a" {
+                            let turns: &[(&str, &str)] = if params["threadId"] == ORIGIN {
                                 &[("t3", "third"), ("t0", "before the first switch")]
                             } else {
                                 &[("t2", "second"), ("stray", "never indexed")]
@@ -2466,7 +2468,7 @@ mod tests {
         let store = &gateway.chats.store;
         store
             .save_selection(crate::chats::store::SaveRequest {
-                chat: "thread-a".into(),
+                chat: ORIGIN.into(),
                 cwd: "/work".into(),
                 origin: Harness::Codex,
                 origin_model_provider: Some("codex:openai".into()),
@@ -2480,23 +2482,17 @@ mod tests {
             .await
             .unwrap();
         let other = Member {
-            native: "thread-b".into(),
-            chat: "thread-a".into(),
+            native: OTHER.into(),
+            chat: ORIGIN.into(),
             harness: Harness::Codex,
             model_provider: Some("codex:other".into()),
             state: MemberState::Resumable,
             coverage: 0,
         };
         store.add_member(other).await.unwrap();
-        store
-            .observe_turn("thread-a", "thread-b", "t2")
-            .await
-            .unwrap();
-        store
-            .observe_turn("thread-a", "thread-a", "t3")
-            .await
-            .unwrap();
-        let chat = store.chat("thread-a").await.unwrap().unwrap();
+        store.observe_turn(ORIGIN, OTHER, "t2").await.unwrap();
+        store.observe_turn(ORIGIN, ORIGIN, "t3").await.unwrap();
+        let chat = store.chat(ORIGIN).await.unwrap().unwrap();
         let target = async |harness, model: &str, native: Option<&str>| Target {
             harness,
             origin: Harness::Codex,
@@ -2504,7 +2500,7 @@ mod tests {
             selection: Some(selection(harness, model)),
             legacy: false,
             member: gateway
-                .chat_members("thread-a")
+                .chat_members(ORIGIN)
                 .await
                 .unwrap()
                 .into_iter()
@@ -2531,16 +2527,18 @@ mod tests {
         assert!(places.is_sorted(), "{note}");
         assert!(!note.contains("never indexed"));
 
-        let back = target(Harness::Codex, "gpt-b", Some("thread-b")).await;
+        let back = target(Harness::Codex, "gpt-b", Some(OTHER)).await;
         let handoff = gateway.gather_handoff(&chat, &back).await.unwrap().unwrap();
         let member = back.member.clone().unwrap();
         assert_eq!(gateway.place_handoff(&member, handoff).await.unwrap(), None);
         let sent = injected.lock().unwrap().pop().unwrap();
-        assert_eq!(sent["threadId"], "thread-b");
+        assert_eq!(sent["threadId"], OTHER);
         let sent = sent["items"].to_string();
-        assert!(sent.contains("third answered") && sent.contains("since your own last reply"));
+        assert!(
+            sent.contains("third answered") && sent.contains("What happened after that is above")
+        );
         assert!(!sent.contains("second") && !sent.contains("before the first switch"));
-        let again = target(Harness::Codex, "gpt-b", Some("thread-b")).await;
+        let again = target(Harness::Codex, "gpt-b", Some(OTHER)).await;
         assert!(
             gateway
                 .gather_handoff(&chat, &again)

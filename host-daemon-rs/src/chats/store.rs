@@ -677,28 +677,39 @@ impl ChatStore {
         let (chat, native) = (chat.to_owned(), native.to_owned());
         self.run(move |db| {
             let mut statement = db.prepare(
-                "SELECT t.position,i.input,i.attempt FROM timeline t
+                "SELECT t.position,t.member=?2,i.input,i.attempt,i.coverage<>'\"native\"' FROM timeline t
                  LEFT JOIN inputs i ON i.chat=t.chat AND i.turn=t.turn AND i.member=t.member
-                   AND i.mode='start' AND i.coverage<>'\"native\"'
-                 WHERE t.chat=? AND t.member=? ORDER BY t.position DESC",
+                   AND i.mode='start'
+                 WHERE t.chat=?1 ORDER BY t.position",
             )?;
             let mut rows = statement.query(params![chat, native])?;
             let mut carrying: Vec<CarryingTurn> = Vec::new();
+            let mut covered = 0;
+            let mut missed = false;
             while let Some(row) = rows.next()? {
-                let position = row.get::<_, i64>(0)? as u64;
-                if let Some(newer) = carrying.last_mut() {
-                    newer.previous_position = position;
+                if !row.get::<_, bool>(1)? {
+                    missed = true;
+                    continue;
                 }
-                let Some(input) = row.get::<_, Option<String>>(1)? else {
-                    break;
-                };
-                let attempt =
-                    u32::try_from(row.get::<_, i64>(2)?).context("stored attempt is invalid")?;
-                carrying.push(CarryingTurn {
-                    client_id: super::native_client_id(&input, attempt),
-                    previous_position: 0,
-                });
+                let input = row.get::<_, Option<String>>(2)?;
+                if let Some(input) = &input {
+                    if row.get::<_, Option<bool>>(4)? == Some(true) {
+                        let attempt = u32::try_from(row.get::<_, i64>(3)?)
+                            .context("stored attempt is invalid")?;
+                        carrying.push(CarryingTurn {
+                            client_id: super::native_client_id(input, attempt),
+                            previous_position: covered,
+                        });
+                    } else {
+                        carrying.clear();
+                    }
+                }
+                if input.is_some() || !missed {
+                    covered = row.get::<_, i64>(0)? as u64;
+                    missed = false;
+                }
             }
+            carrying.reverse();
             Ok(carrying)
         })
         .await
@@ -828,48 +839,54 @@ fn bind_turn(
 ) -> Result<Option<Value>> {
     let existing = db
         .query_row(
-            "SELECT switch FROM timeline WHERE chat=? AND member=? AND turn=?",
+            "SELECT position,switch FROM timeline WHERE chat=? AND member=? AND turn=?",
             params![chat, member, turn],
-            |r| r.get::<_, Option<String>>(0),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
         )
         .optional()?;
-    if let Some(Some(marker)) = existing.as_ref() {
+    if let Some((_, Some(marker))) = &existing {
         return Ok(Some(serde_json::from_str(marker)?));
     }
-    if existing.is_none() {
-        let position: i64 = db.query_row(
-            "UPDATE chats SET position=position+1 WHERE id=? RETURNING position",
-            [chat],
-            |r| r.get(0),
-        )?;
-        db.execute(
-            "INSERT INTO timeline(chat,position,member,turn) VALUES(?,?,?,?)",
-            params![chat, position, member, turn],
-        )?;
-        let count = db.execute(
-            "UPDATE members SET coverage=max(coverage,?3),state='resumable'
-             WHERE chat=?1 AND native=?2",
-            params![chat, member, position],
-        )?;
-        ensure!(count == 1, "the conversation member is absent");
+    if existing.is_some() && accepted.is_none() {
+        return Ok(None);
     }
-    let pending;
-    let claim = if let Some(claim) = accepted {
-        claim
-    } else if existing.is_none() {
+    let sending = if accepted.is_none() {
         let sql = format!(
             "SELECT {INPUT_COLUMNS} FROM inputs
              WHERE chat=? AND member=? AND mode='start' AND disposition='sending'"
         );
-        pending = db
-            .query_row(&sql, params![chat, member], input_row)
+        db.query_row(&sql, params![chat, member], input_row)
             .optional()?
-            .transpose()?;
-        let Some(claim) = pending.as_ref() else {
-            return Ok(None);
-        };
-        claim
+            .transpose()?
     } else {
+        None
+    };
+    let claim = accepted.or(sending.as_ref());
+    let position = match existing {
+        Some((position, _)) => position,
+        None => {
+            let position = db.query_row(
+                "UPDATE chats SET position=position+1 WHERE id=? RETURNING position",
+                [chat],
+                |r| r.get(0),
+            )?;
+            db.execute(
+                "INSERT INTO timeline(chat,position,member,turn) VALUES(?,?,?,?)",
+                params![chat, position, member, turn],
+            )?;
+            position
+        }
+    };
+    let count = db.execute(
+        "UPDATE members SET state='resumable',coverage=CASE
+           WHEN ?4 OR NOT EXISTS(SELECT 1 FROM timeline t
+             WHERE t.chat=?1 AND t.member<>?2 AND t.position>members.coverage AND t.position<?3)
+           THEN max(coverage,?3) ELSE coverage END
+         WHERE chat=?1 AND native=?2",
+        params![chat, member, position, claim.is_some()],
+    )?;
+    ensure!(count == 1, "the conversation member is absent");
+    let Some(claim) = claim else {
         return Ok(None);
     };
     let (Some(selection), Some(revision)) = (&claim.selection, claim.revision) else {
@@ -1484,6 +1501,56 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_a_model_starts_itself_never_covers_what_it_missed() {
+        use super::super::Coverage;
+        let store = ChatStore::new(None);
+        store.save_selection(save("c", "r", 0, true)).await.unwrap();
+        store
+            .add_member(Member {
+                native: "other".into(),
+                chat: "c".into(),
+                harness: Harness::Claude,
+                model_provider: None,
+                state: MemberState::Minted,
+                coverage: 0,
+            })
+            .await
+            .unwrap();
+        let coverage = async || {
+            let members = store.members("c").await.unwrap();
+            members
+                .iter()
+                .find(|member| member.native == "c")
+                .unwrap()
+                .coverage
+        };
+        store.observe_turn("c", "c", "t1").await.unwrap();
+        store.observe_turn("c", "c", "wake1").await.unwrap();
+        assert_eq!(coverage().await, 2);
+        store.observe_turn("c", "other", "t3").await.unwrap();
+        store.observe_turn("c", "c", "wake2").await.unwrap();
+        assert_eq!(coverage().await, 2);
+        store.observe_turn("c", "c", "t5").await.unwrap();
+        assert_eq!(coverage().await, 2);
+        let mut start = record("c", "i5", Disposition::Accepted);
+        start.member = Some("c".into());
+        start.mode = Some(InputMode::Start);
+        start.turn_id = Some("t5".into());
+        start.coverage = Some(Coverage::Complete);
+        store.update_input(&start).await.unwrap();
+        assert_eq!(coverage().await, 5);
+        store.observe_turn("c", "c", "wake3").await.unwrap();
+        assert_eq!(coverage().await, 6);
+        assert_eq!(
+            store.newest_carrying_turns("c", "c").await.unwrap(),
+            [CarryingTurn {
+                client_id: "i5".into(),
+                previous_position: 2,
+            }]
         );
     }
 

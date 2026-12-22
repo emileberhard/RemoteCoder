@@ -148,20 +148,36 @@ impl Gateway {
             return Ok(None);
         }
         let budget = range.budget;
-        let carried = tokio::task::spawn_blocking(move || {
+        let (carried, branch) = tokio::task::spawn_blocking(move || {
             let paths = crate::config::HostPaths::from_env();
             let entries = reads.into_iter().map(|read| read.entry).collect();
-            select(entries, budget, &|digest| {
+            let carried = select(entries, budget, &|digest| {
                 crate::storage::visual_text::read(paths.as_ref().ok()?, digest)
-            })
+            });
+            let branch = carried
+                .last_cwd()
+                .and_then(|cwd| git_branch(Path::new(cwd)));
+            (carried, branch)
         })
         .await?;
+        let model = Author {
+            model,
+            harness: target.harness,
+        };
+        let mut earlier: Vec<Author> = Vec::new();
+        for row in rows
+            .iter()
+            .filter(|row| Some(row.member.as_str()) == native)
+        {
+            let author = range.author(&row.member, &row.turn);
+            if author.model.is_some() && author != model && !earlier.contains(&author) {
+                earlier.push(author);
+            }
+        }
         let takeover = Takeover {
             chat: &chat.id,
-            model: Author {
-                model,
-                harness: target.harness,
-            },
+            model,
+            earlier,
             returning: is_origin
                 || covered > 0
                 || (whole && rows.iter().any(|row| Some(row.member.as_str()) == native)),
@@ -170,14 +186,11 @@ impl Gateway {
             unreadable,
             running: self.running_agents(&members).await,
         };
-        let branch = carried
-            .last_cwd()
-            .and_then(|cwd| git_branch(Path::new(cwd)));
         let through = rows.last().map_or(0, |row| row.position);
         Ok(Some(Handoff {
             coverage: carried.coverage(unreadable),
             through,
-            delivery: deliver(&carried, &takeover, branch.as_deref(), through),
+            delivery: deliver(&carried, &takeover, branch.as_deref()),
         }))
     }
 
@@ -220,10 +233,17 @@ impl Gateway {
             return Ok(member.coverage);
         }
         let ids = carried.iter().map(|turn| turn.client_id.clone()).collect();
-        let recorded = self
+        let recorded = match self
             .claude_history
             .recorded_inputs(&member.native, ids)
-            .await?;
+            .await
+        {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(%error, native = %member.native, "a Claude transcript could not prove what was carried into it");
+                return Ok(member.coverage);
+            }
+        };
         Ok(carried
             .iter()
             .take_while(|turn| !recorded.contains(&turn.client_id))
@@ -351,9 +371,6 @@ impl Gateway {
                     part,
                 };
                 let full = !meter.admit(&mut entry);
-                if full {
-                    entry.part = Part::Full;
-                }
                 history.newest_first.push(Read {
                     turn: turn.to_owned(),
                     position,
@@ -438,12 +455,7 @@ impl Gateway {
     }
 }
 
-fn deliver(
-    carried: &Carried,
-    takeover: &Takeover<'_>,
-    branch: Option<&str>,
-    batch: u64,
-) -> Delivery {
+fn deliver(carried: &Carried, takeover: &Takeover<'_>, branch: Option<&str>) -> Delivery {
     let harness = takeover.model.harness;
     let note = if carried.is_empty() {
         takeover.without_history()
@@ -456,7 +468,9 @@ fn deliver(
         carried.note(takeover, place, branch)
     };
     match harness {
-        Harness::Codex => Delivery::Items(carried.codex_items(batch, &note)),
+        Harness::Codex => {
+            Delivery::Items(carried.codex_items(&crate::ids::random_identifier(9), &note))
+        }
         _ if carried.is_empty() => Delivery::Note(note),
         Harness::Claude => Delivery::Note(format!("{note}\n\n{}", carried.quoted())),
         Harness::Antigravity => Delivery::SessionContext {
@@ -470,17 +484,15 @@ fn authors<'a>(rows: &'a [TimelineTurn], origin: &Author) -> HashMap<(&'a str, &
     let mut model = origin.model.clone();
     rows.iter()
         .map(|row| {
+            let harness = Harness::for_thread(&row.member);
             if let Some(switch) = &row.switch {
-                model = switch["model"].as_str().map(|model| {
-                    model
-                        .strip_prefix("antigravity/")
-                        .unwrap_or(model)
-                        .to_owned()
-                });
+                model = switch["model"]
+                    .as_str()
+                    .map(|model| harness.native_model(model).to_owned());
             }
             let author = Author {
                 model: model.clone(),
-                harness: Harness::for_thread(&row.member),
+                harness,
             };
             ((row.member.as_str(), row.turn.as_str()), author)
         })

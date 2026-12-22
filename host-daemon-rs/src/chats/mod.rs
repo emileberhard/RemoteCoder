@@ -53,13 +53,7 @@ impl Selection {
     }
 
     pub(crate) fn native_model(&self) -> &str {
-        match self.provider {
-            Harness::Antigravity => self
-                .model
-                .strip_prefix("antigravity/")
-                .unwrap_or(&self.model),
-            Harness::Codex | Harness::Claude => &self.model,
-        }
+        self.provider.native_model(&self.model)
     }
 }
 

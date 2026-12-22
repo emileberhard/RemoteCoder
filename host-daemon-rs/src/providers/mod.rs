@@ -61,6 +61,13 @@ impl ConversationProvider {
         }
     }
 
+    pub(crate) fn native_model(self, model: &str) -> &str {
+        match self {
+            Self::Antigravity => model.strip_prefix("antigravity/").unwrap_or(model),
+            Self::Codex | Self::Claude => model,
+        }
+    }
+
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Codex => "codex",

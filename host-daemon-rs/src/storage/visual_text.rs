@@ -29,7 +29,8 @@ fn visible_text(html: &[u8]) -> Option<String> {
             }))
             .append_document_content_handler(doc_text!(|chunk| {
                 if chunk.text_type() == TextType::Data {
-                    text.borrow_mut().push_str(chunk.as_str());
+                    text.borrow_mut()
+                        .push_str(&chunk.as_str().replace('\n', " "));
                 }
                 Ok(())
             })),
