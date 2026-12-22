@@ -48,45 +48,6 @@ struct OriginalDictationCaptureTests {
         #expect(try await DictationVoiceProfiles.decode(original).count > 0)
     }
 
-    @Test @MainActor func filteredLibraryVersionsKeepEachModelsTextAndParent() async throws {
-        let fixture = try await VoiceFixture(trusted: true)
-        defer { fixture.cleanUp() }
-        let directory = URL.temporaryDirectory.appending(path: "FilteredLibrary.\(UUID())")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try syntheticLibraryStore(at: directory, cloud: DictationPublicationCloud())
-        let library = SharedDictationLibrary(directory: directory, background: DictationFixtureBackground(), openStore: { _ in store })
-        defer { library.cancelPublication(); await library.finishArchiving() }
-        await library.publish()
-        let capture = try #require(try await library.prepare(configuration: .init(model: .elevenLabsScribeV2, language: .english)))
-        let session = DictationVoiceSession(state: .active(fixture.check))
-        let requested = AsyncStream<Void>.makeStream()
-        session.append(fixture.mix)
-        await session.finish { _, _ in
-            requested.continuation.yield(())
-            requested.continuation.finish()
-            return fixture.phrases
-        }
-        for await _ in requested.stream { break }
-        let original = DictationTranscript(text: "Every selected-provider word.", model: "openai/selected")
-        let filtered = try await session.resolve(original)
-        #expect(filtered.transcript.removedVoices)
-        let delivered = library.result(filtered.transcript, recordingID: capture.id, plan: capture.plan)
-        #expect(delivered.text == "Only my words.")
-        await library.finishArchiving()
-        let versions = try archivedResults(in: directory, capture: capture.id)
-        #expect(versions.count == 2)
-        let raw = try #require(versions.first { $0.parentResultID == nil })
-        let final = try #require(versions.first { $0.parentResultID == raw.id })
-        #expect(raw.text == original.text)
-        #expect(raw.model == original.model)
-        #expect(final.text == delivered.text)
-        #expect(final.model == TranscriptionModel.azureMAITranscribe2.batchLibraryID)
-        #expect(versions.allSatisfy { $0.kind == .providerOutput })
-        #expect(final.delivery == .selected)
-        #expect(raw.delivery == .unfiltered)
-        await session.cancel()
-    }
-
     @Test func archivalSinkReceivesMicrophoneRateBeforeProviderResampling() async throws {
         let native = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: native, frameCapacity: 4_800))

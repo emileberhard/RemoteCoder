@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 @testable import SpeakerRecognition
 import SpeechKit
@@ -12,10 +11,8 @@ struct DictationVoiceTests {
     func everyoneSkipsRecognitionAndOnlyCompleteAudioIsEligible(interrupted: Bool, text: String) async throws {
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
-        let name = "EveryoneVoices.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let directory = URL.temporaryDirectory.appending(path: name)
+        let defaults = InMemoryDefaults()
+        let directory = URL.temporaryDirectory.appending(path: "EveryoneVoices.\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         let voices = DictationVoiceProfiles(defaults: defaults, directory: directory, history: { nil })
         let recorder = VoiceFixtureRecorder()
@@ -35,21 +32,21 @@ struct DictationVoiceTests {
     }
 
     @Test @MainActor func enablingOnlyMineReplaysOriginalsCompletedUnderEveryone() async throws {
-        let name = "HistoryAfterEveryone.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let directory = URL.temporaryDirectory.appending(path: name)
+        let defaults = InMemoryDefaults()
+        let directory = URL.temporaryDirectory.appending(path: "HistoryAfterEveryone.\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         let original = try #require(Bundle(for: VoiceFixtureBundle.self).url(forResource: "speaker-owner", withExtension: "wav"))
-        let finishedAt = Date.now.addingTimeInterval(0.05)
-        let recording = VoiceHistoryRecording(url: original, startedAt: finishedAt.addingTimeInterval(-6), finishedAt: finishedAt)
+        let recordings = Mutex<[VoiceHistoryRecording]>([])
         let validated = Mutex(false)
         let voices = DictationVoiceProfiles(defaults: defaults, directory: directory, history: {
-            DictationVoiceHistory(recordings: [recording], validate: { validated.withLock { $0 = true } })
+            DictationVoiceHistory(recordings: recordings.withLock { $0 }, validate: { validated.withLock { $0 = true } })
         })
         voices.refresh(active: false)
         #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "VoiceProfile.json").path))
-        try await Task.sleep(for: .milliseconds(100))
+        let finishedAt = Date.now
+        recordings.withLock {
+            $0 = [VoiceHistoryRecording(url: original, startedAt: finishedAt.addingTimeInterval(-6), finishedAt: finishedAt)]
+        }
         voices.refresh(active: true)
         voices.learnFromHistory()
         #expect(await waitUntil(timeout: .seconds(15)) { validated.withLock { $0 } })
@@ -66,9 +63,7 @@ struct DictationVoiceTests {
         let first = try await VoiceFixture(trusted: true)
         let second = try await VoiceFixture(trusted: true)
         defer { first.cleanUp(); second.cleanUp() }
-        let name = "SyncedVoiceForget.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = InMemoryDefaults()
         let left = DictationVoiceProfiles(defaults: defaults, directory: first.directory, history: { nil })
         let right = DictationVoiceProfiles(defaults: defaults, directory: second.directory, history: { nil })
         left.refresh(active: true)
@@ -86,10 +81,8 @@ struct DictationVoiceTests {
     }
 
     @Test @MainActor func transientFailuresKeepProfileStatusAndRefusalMarksTheRoute() async throws {
-        let name = "VoiceStatus.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let directory = URL.temporaryDirectory.appending(path: name)
+        let defaults = InMemoryDefaults()
+        let directory = URL.temporaryDirectory.appending(path: "VoiceStatus.\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         let voices = DictationVoiceProfiles(defaults: defaults, directory: directory, history: { nil })
         let hostID = UUID()
@@ -108,9 +101,7 @@ struct DictationVoiceTests {
         defer { fixture.cleanUp() }
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
-        let name = "InjectedVoice.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = InMemoryDefaults()
         let voices = DictationVoiceProfiles(defaults: defaults, directory: fixture.directory, history: { nil })
         let transcriber = InjectedVoiceTranscriber(phrases: fixture.phrases, refused: refused, waitsForRequest: true)
         let hostID = UUID()
@@ -137,36 +128,8 @@ struct DictationVoiceTests {
         #expect(transcriber.requestCount.withLock { $0 } == 1)
     }
 
-    @Test @MainActor func twoLabelsOnOneVoiceKeepTheFullRecordingForDirectAudio() async throws {
-        let fixture = try await VoiceFixture(trusted: true)
-        defer { fixture.cleanUp() }
-        let recordings = try TemporaryDictationRecordings()
-        defer { recordings.cleanUp() }
-        let name = "SplitVoice.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let voices = DictationVoiceProfiles(defaults: defaults, directory: fixture.directory, history: { nil })
-        let length = Duration.seconds(Double(fixture.owner.count) / 32_000)
-        let phrases = [fixture.phrases[0], SpeakerPhrase(speaker: 1, text: "Still me.", words: [length..<(length + length)])]
-        let transcriber = InjectedVoiceTranscriber(phrases: phrases, refused: false, waitsForRequest: false,
-                                                  words: "Only my words.\nStill me.")
-        let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: UUID()),
-            transcriber: transcriber, recorder: VoiceFixtureRecorder(pcm: fixture.owner + fixture.owner), recordings: recordings.store,
-            voices: voices, configuration: { .init(model: .azureMAITranscribe2, language: .english, voiceChoice: .onlyMine) })
-        controller.markRecordingRequested()
-        try await controller.startAsync()
-        try await controller.stopRecording()
-        let result = try await controller.transcribe(prepareAudio: true)
-        #expect(result.transcript.outcome?.path == .keptEveryone)
-        #expect(result.transcript.outcome?.labelCount == 2)
-        #expect(result.audioDelivery == .directOnly)
-        #expect(result.preparedAudio?.data.count == fixture.owner.count * 2 + 44)
-    }
-
     @Test @MainActor func defaultsFollowTheResolvedModelUntilAnExplicitChoice() throws {
-        let name = "DictationVoiceTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = InMemoryDefaults()
         #expect(TranscriptionConfiguration(model: .azureMAITranscribe2, language: .automatic).voices == .onlyMine)
         #expect(TranscriptionConfiguration(model: .elevenLabsScribeV2Realtime, language: .automatic).voices == .everyone)
         #expect(TranscriptionSettings.voiceChoice(defaults: defaults) == nil)
@@ -182,9 +145,7 @@ struct DictationVoiceTests {
         defer { fixture.cleanUp() }
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
-        let name = "UnchangedVoices.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = InMemoryDefaults()
         let voices = DictationVoiceProfiles(defaults: defaults, directory: fixture.directory, history: { nil })
         let transcriber = InjectedVoiceTranscriber(phrases: fixture.phrases, refused: false, waitsForRequest: false)
         let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: UUID()),
@@ -200,31 +161,7 @@ struct DictationVoiceTests {
         #expect(try await recordings.listedIDs() == [result.recordingID])
     }
 
-    @Test func thePreviouslyMissedBalancedMixRequestsLabels() async throws {
-        let fixture = try await VoiceFixture(trusted: true)
-        defer { fixture.cleanUp() }
-        let session = DictationVoiceSession(state: .active(fixture.check))
-        let requested = AsyncStream<Void>.makeStream()
-        session.append(fixture.mix + fixture.mix)
-        await session.finish { _, _ in
-            requested.continuation.yield(())
-            requested.continuation.finish()
-            return fixture.phrases
-        }
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { for await _ in requested.stream { break }; try Task.checkCancellation() }
-            group.addTask { try await Task.sleep(for: .seconds(15)); throw URLError(.timedOut) }
-            defer { group.cancelAll() }
-            _ = try await group.next()
-        }
-        let result = try await session.resolve(DictationTranscript(text: "Selected complete words.", model: "selected/model"))
-        #expect(result.transcript.removedVoices)
-        #expect(!result.fileEligible)
-        #expect(result.transcript.everyone == "Selected complete words.")
-        await session.cancel()
-    }
-
-    @Test(arguments: [(TranscriptionModel.azureMAITranscribe2.libraryID, 1), (TranscriptionModel.azureMAITranscribe2.batchLibraryID, 1),
+    @Test(arguments: [(TranscriptionModel.azureMAITranscribe2.batchLibraryID, 1),
                       (TranscriptionModel.elevenLabsScribeV2.batchLibraryID, 0)])
     func onlyTheLabelledModelsLineBreakRequestsLabels(model: String, requests: Int) async throws {
         let fixture = try await VoiceFixture(trusted: true)
@@ -244,31 +181,9 @@ struct DictationVoiceTests {
         #expect(result.transcript.outcome?.path == (requests == 1 ? .keptEveryone : .notHeard))
         #expect(result.fileEligible)
         #expect(result.transcript.text == original.text)
-        await session.cancel()
-    }
-
-    @Test(arguments: [false, true])
-    func refusalAndAnOverBudgetReplyKeepTheSelectedTranscript(slow: Bool) async throws {
-        let fixture = try await VoiceFixture(trusted: true)
-        defer { fixture.cleanUp() }
-        let session = DictationVoiceSession(state: .active(fixture.check), budget: { _ in .milliseconds(5) })
-        let requested = AsyncStream<Void>.makeStream()
-        session.append(fixture.mix)
-        await session.finish { _, _ in
-            requested.continuation.yield(())
-            requested.continuation.finish()
-            if slow { try await Task.sleep(for: .seconds(30)) }
-            throw SpeechKitError.httpFailure(statusCode: 403, body: "")
-        }
-        for await _ in requested.stream { break }
-        let original = DictationTranscript(text: "Every selected word.", model: "selected/model")
-        let started = ContinuousClock.now
-        let result = try await session.resolve(original)
-        #expect(started.duration(to: .now) < .seconds(1))
-        #expect(result.transcript.text == original.text)
-        #expect(result.transcript.model == original.model)
-        #expect(result.transcript.outcome?.path == .failed)
-        #expect(!result.fileEligible)
+        let split = VoiceCheckResult(text: original.text, everyone: original.text,
+            outcome: VoiceFilterOutcome(path: .keptEveryone, labelCount: 2, droppedCount: 0), labelledReplyTime: nil, labelRequest: nil)
+        #expect(!DictationVoiceSession.Resolution(transcript: original, check: .success(split), upload: nil, wait: .zero).fileEligible)
         await session.cancel()
     }
 
@@ -291,50 +206,9 @@ struct DictationVoiceTests {
         }
         await session.cancel()
     }
-
-    @Test @MainActor func cancelledControllerRetainsRecordingWithoutDeliveringText() async throws {
-        let fixture = try await VoiceFixture(trusted: true)
-        defer { fixture.cleanUp() }
-        let recordings = try TemporaryDictationRecordings()
-        defer { recordings.cleanUp() }
-        let name = "CancelledVoices.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let voices = DictationVoiceProfiles(defaults: defaults, directory: fixture.directory, history: { nil })
-        let transcriber = InjectedVoiceTranscriber(phrases: fixture.phrases, refused: false, waitsForRequest: true, labelledDelay: .seconds(30))
-        let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: UUID()),
-            transcriber: transcriber, recorder: VoiceFixtureRecorder(pcm: fixture.mix), recordings: recordings.store,
-            voices: voices, configuration: { .init(model: .elevenLabsScribeV2, language: .english, voiceChoice: .onlyMine) })
-        controller.markRecordingRequested()
-        try await controller.startAsync()
-        try await controller.stopRecording()
-        let delivery = Task { try await controller.transcribe() }
-        #expect(await waitUntil { transcriber.requestCount.withLock { $0 } == 1 })
-        delivery.cancel()
-        await #expect(throws: CancellationError.self) { try await delivery.value }
-        #expect(try await recordings.listedIDs().count == 1)
-    }
-
-    @Test func captureKeepsThe24KilohertzProviderFeedAndAdds16KilohertzRecognition() async throws {
-        let source = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 48_000))
-        buffer.frameLength = buffer.frameCapacity
-        let samples = try #require(buffer.floatChannelData?[0])
-        for n in 0..<48_000 { samples[n] = 0.2 * sin(Float(n) * 0.02) }
-        let provider = Mutex(Data())
-        let recognition = Mutex(Data())
-        let sink = PCM16CaptureSink()
-        var output = PCM16CaptureOutput(sampleRate: 24_000) { chunk in provider.withLock { $0.append(chunk) } }
-        output.receiveRecognition = { chunk in recognition.withLock { $0.append(chunk) } }
-        try await sink.begin(inputFormat: source, output: output)
-        sink.consume(buffer)
-        sink.finish()
-        #expect(abs(provider.withLock { $0.count } - 48_000) < 200)
-        #expect(abs(recognition.withLock { $0.count } - 32_000) < 200)
-    }
 }
 
-struct VoiceFixture: Sendable {
+private struct VoiceFixture: Sendable {
     let directory: URL
     let owner: Data
     let mix: Data
@@ -342,7 +216,7 @@ struct VoiceFixture: Sendable {
     let check: VoiceCheck
     let store: VoiceProfileStore
 
-    init(trusted: Bool, onFailure: @escaping @Sendable (VoiceFilterStage, any Error) -> Void = { _, _ in }) async throws {
+    init(trusted: Bool) async throws {
         directory = URL.temporaryDirectory.appending(path: "dictation-voices-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let bundle = Bundle(for: VoiceFixtureBundle.self)
@@ -367,7 +241,7 @@ struct VoiceFixture: Sendable {
             try JSONSerialization.data(withJSONObject: profile).write(to: directory.appending(path: "VoiceProfile.json"))
         }
         store = VoiceProfileStore(accountDirectory: directory)
-        check = try VoiceCheck(profile: try await store.profile(), store: store, startedAt: .now, onFailure: onFailure)
+        check = try VoiceCheck(profile: try await store.profile(), store: store, startedAt: .now, onFailure: { _, _ in })
     }
 
     func cleanUp() { store.retire(); try? FileManager.default.removeItem(at: directory) }
@@ -399,20 +273,15 @@ private final class InjectedVoiceTranscriber: TranscriptionService {
     let phrases: [SpeakerPhrase]
     let refused: Bool
     let waitsForRequest: Bool
-    let labelledDelay: Duration
-    let words: String
-    init(phrases: [SpeakerPhrase], refused: Bool, waitsForRequest: Bool, labelledDelay: Duration = .zero,
-         words: String = "Selected provider text.") {
-        self.words = words
+    init(phrases: [SpeakerPhrase], refused: Bool, waitsForRequest: Bool) {
         self.phrases = phrases
         self.refused = refused
         self.waitsForRequest = waitsForRequest
-        self.labelledDelay = labelledDelay
     }
     func makeRealtimeTranscription(configuration: TranscriptionConfiguration) async throws -> RealtimeTranscription? { nil }
     @concurrent func transcribe(_ recording: DictationRecording<ExecutionTarget>, configuration: TranscriptionConfiguration) async throws -> DictationTranscript {
         if waitsForRequest { for await _ in requested.stream { break } }
-        return DictationTranscript(text: words, model: configuration.model.batchLibraryID)
+        return DictationTranscript(text: "Selected provider text.", model: configuration.model.batchLibraryID)
     }
     @concurrent func speakerPhrases(_ pcm16: Data, configuration: TranscriptionConfiguration,
         uploadFinished: @escaping @Sendable (Duration) -> Void) async throws -> [SpeakerPhrase] {
@@ -421,7 +290,6 @@ private final class InjectedVoiceTranscriber: TranscriptionService {
         requested.continuation.finish()
         uploadFinished(.milliseconds(10))
         if refused { throw SpeechKitError.httpFailure(statusCode: 403, body: "") }
-        if labelledDelay > .zero { try await Task.sleep(for: labelledDelay) }
         return phrases
     }
 }

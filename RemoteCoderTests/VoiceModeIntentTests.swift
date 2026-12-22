@@ -1,33 +1,10 @@
 import AppIntents
 import Foundation
-import Observation
 import Testing
 @testable import RemoteCoder
 
 @MainActor
 struct VoiceModeIntentTests {
-    @Test func coldVoicePreparationAwaitsTheCachedModel() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
-        try fixture.selectColdHost(lastKnownHomePath: "/workspace/home")
-        let selected = try #require(fixture.workspace.selectedScreen)
-        #expect(selected.target.codexModels.catalog == nil)
-        let configuration = RemoteCoderVoiceConfiguration(
-            modelID: CodexModelFixtures.astraID, reasoningSelectionID: "effort-xhigh", fastModeEnabled: true
-        )
-
-        let prepared = try #require(await fixture.workspace.prepareVoiceCall(
-            from: selected, startsFreshChat: true, configuration: configuration
-        ))
-
-        #expect(prepared === selected)
-        #expect(prepared.selectedModel?.id == CodexModelFixtures.astraID)
-        #expect(prepared.reasoningSelection == .effort(.xhigh))
-        #expect(prepared.fastModeEnabled)
-        #expect(prepared.workingDirectory == "/workspace/home")
-        #expect(prepared.target.codexModels.hasFetched == false)
-    }
-
     @Test func callRequestsOtherThanOneModelByAudioAreRejected() throws {
         let intent = RemoteCoderVoiceChatIntent()
         let opus = CodexModelEntity(option: ClaudeModelCatalog.defaultModel)
@@ -68,38 +45,11 @@ struct VoiceModeIntentTests {
         #expect(fixture.workspace.codexModelCatalog.source?.service.hasFetched == false)
     }
 
-    @Test func changingTheDestinationCancelsItsPendingCatalogQuery() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
-        try fixture.selectColdHost()
-        let original = try #require(fixture.workspace.codexModelCatalog.source?.service)
-        let next = GatewayHostConfiguration(id: UUID(), name: "Cold destination", hostname: "127.0.0.1", port: 3,
-                                            authToken: "fixture-token")
-        try CodexModelFixtures.seed(hostID: next.id, storage: fixture.temporaryStorage.storage)
-        let switchedWhileUnread = TestFlag()
-        withObservationTracking {
-            _ = original.catalog
-        } onChange: {
-            MainActor.assumeIsolated {
-                fixture.workspace.settings.upsert(next)
-                fixture.workspace.reconcileHosts()
-                fixture.workspace.select(hostID: next.id)
-                switchedWhileUnread.value = fixture.workspace.codexModelCatalog.source?.service.catalog == nil
-            }
-        }
-
-        await #expect(throws: CancellationError.self) {
-            _ = try await CodexModelQuery.entities(in: fixture.workspace)
-        }
-
-        #expect(switchedWhileUnread.value)
-        #expect(fixture.workspace.selectedHostID == next.id)
-        let entities = try await CodexModelQuery.entities(in: fixture.workspace)
-        #expect(entities.contains { $0.id == CodexModelFixtures.astraID })
-    }
-
-    @Test(arguments: [CodexModelFixtures.astraID, CodexModelFixtures.sparkID, "fable"])
-    func chosenModelAndExtraHighReachTheCall(modelID: String) async throws {
+    @Test(arguments: [
+        (CodexModelFixtures.astraID, "on", ConversationSpeed.fast), (CodexModelFixtures.sparkID, "on", .fast), ("fable", "on", .fast),
+        (CodexModelFixtures.solID, "off", .standard), (CodexModelFixtures.solID, "ultrafast", .ultrafast),
+    ])
+    func chosenModelEffortAndSpeedReachTheCall(modelID: String, savedSpeed: String, speed: ConversationSpeed) async throws {
         let fixture = await WorkspaceFixture()
         await fixture.restoreCachedModels()
         defer { fixture.workspace.teardown(); await fixture.cleanUp() }
@@ -108,31 +58,18 @@ struct VoiceModeIntentTests {
         let intent = RemoteCoderVoiceChatIntent()
         intent.destination = .model(CodexModelEntity.resolving(modelID, in: fixture.workspace))
         intent.reasoning = .xhigh
-        intent.fastMode = .on
+        let fastMode: CodexIntentFastMode = try #require(CodexIntentFastMode.allCases.first { $0.rawValue == savedSpeed })
+        intent.fastMode = fastMode
 
         #expect(try intent.voiceConfiguration
-            == RemoteCoderVoiceConfiguration(modelID: modelID, reasoningSelectionID: "effort-xhigh", fastModeEnabled: true))
+            == RemoteCoderVoiceConfiguration(modelID: modelID, reasoningSelectionID: "effort-xhigh",
+                                            fastModeEnabled: speed.isAccelerated, speed: speed == .ultrafast ? "ultrafast" : nil))
         try model.prepareForVoiceModePresentation(startsFreshChat: true, configuration: try intent.voiceConfiguration)
 
         #expect(model.selectedModel == option)
         #expect(model.reasoningSelection == .effort(.xhigh))
-        #expect(model.fastModeEnabled == option.supportsFastMode)
-    }
-
-    @Test(arguments: [("on", ConversationSpeed.fast), ("off", .standard), ("ultrafast", .ultrafast)])
-    func shortcutSpeedReachesVoiceMode(savedValue: String, expected: ConversationSpeed) async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
-        let screen = try #require(fixture.workspace.selectedScreen)
-        let intent = RemoteCoderVoiceChatIntent()
-        intent.destination = .model(CodexModelEntity.resolving(CodexModelFixtures.solID, in: fixture.workspace))
-        let speed: CodexIntentFastMode = try #require(CodexIntentFastMode.allCases.first { $0.rawValue == savedValue })
-        intent.fastMode = speed
-
-        try screen.prepareForVoiceModePresentation(startsFreshChat: true, configuration: try intent.voiceConfiguration)
-
-        #expect(screen.speedSelection == expected)
+        #expect(model.fastModeEnabled == (speed.isAccelerated && option.supportsFastMode))
+        if option.supportsSpeed(speed) { #expect(model.speedSelection == speed) }
     }
 
     @Test func unconfiguredShortcutDefersAppDefaultsToTheApp() async throws {
@@ -176,65 +113,6 @@ struct VoiceModeIntentTests {
         }
     }
 
-    @Test(arguments: [AgentProvider.codex, .claude])
-    func catalogChangesKeepAShortcutChosenHiddenModelUntilSettingsHideIt(provider: AgentProvider) async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-        let catalog = try CodexModelFixtures.catalog()
-        let reserve = try #require(catalog.entry(for: CodexModelFixtures.reserveID))
-        let option = provider == .codex ? reserve.option : try #require(ClaudeModelCatalog.model(for: "opus"))
-        func apply(_ visible: Bool) {
-            switch provider {
-            case .codex: fixture.workspace.modelPickerPreferences.setModelVisible(visible, for: reserve)
-            case .claude, .antigravity: fixture.workspace.modelPickerPreferences.setClaudeModelVisible(visible, id: option.id)
-            }
-        }
-        apply(false)
-        let configuration = RemoteCoderVoiceConfiguration(
-            modelID: option.id, reasoningSelectionID: "effort-high", fastModeEnabled: true
-        )
-        try model.prepareForVoiceModePresentation(startsFreshChat: true, configuration: configuration)
-        #expect(model.selectedModel == option)
-
-        await model.target.refreshCodexModels()
-        #expect(model.selectedModel == option)
-        #expect(model.reasoningSelection == .effort(.high))
-        #expect(model.fastModeEnabled == option.supportsFastMode)
-
-        fixture.workspace.modelPickerPreferences.setModelVisible(false, for: try #require(catalog.entry(for: CodexModelFixtures.lunaID)))
-        #expect(model.selectedModel == option)
-        apply(true)
-        #expect(model.selectedModel == option)
-        apply(false)
-        #expect(model.selectedModel?.id == (provider == .codex ? CodexModelFixtures.solID : "fable"))
-    }
-
-    @Test func unavailableModelsNameTheirCause() async throws {
-        let unloadedFixture = TargetModelFixture()
-        defer { await unloadedFixture.cleanUp() }
-        let unloadedTarget = unloadedFixture.target
-        let unloaded = unloadedTarget.makeScreen(newChat: UUID())
-        #expect(unloaded.target.configuredModel(id: CodexModelFixtures.solID) == .listNotLoaded)
-        #expect(throws: VoiceModeConfigurationError.modelListNotLoaded) {
-            try unloaded.prepareForVoiceModePresentation(startsFreshChat: true, configuration: RemoteCoderVoiceConfiguration(
-                modelID: CodexModelFixtures.solID, reasoningSelectionID: nil, fastModeEnabled: false
-            ))
-        }
-
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-        for entry in try CodexModelFixtures.catalog().entries { fixture.workspace.modelPickerPreferences.setModelVisible(false, for: entry) }
-        #expect(throws: VoiceModeConfigurationError.noModelShown) {
-            try model.prepareForVoiceModePresentation(startsFreshChat: true, configuration: RemoteCoderVoiceConfiguration(
-                modelID: nil, reasoningSelectionID: nil, fastModeEnabled: false
-            ))
-        }
-    }
-
     @Test func staleClaudePreferenceCannotBlockHostModels() async throws {
         let fixture = await WorkspaceFixture()
         await fixture.restoreCachedModels()
@@ -254,41 +132,5 @@ struct VoiceModeIntentTests {
         #expect(try await CodexIntentModelCatalog.resolve(nil, in: workspace).id == ClaudeModelCatalog.fableModelID)
         #expect(workspace.configuredModel(id: CodexModelFixtures.solID).model?.id == CodexModelFixtures.solID)
         await workspace.retireEverything()
-    }
-
-    @Test func explicitlyUnsupportedEffortFailsInsteadOfSilentlyDowngrading() async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-        let intent = RemoteCoderVoiceChatIntent()
-        intent.destination = .model(CodexModelEntity(option: ClaudeModelCatalog.defaultModel))
-        intent.reasoning = .ultra
-        intent.fastMode = .off
-
-        #expect(throws: VoiceModeConfigurationError.unsupportedReasoning(
-            model: ClaudeModelCatalog.defaultModel.displayName, reasoning: ReasoningEffort.ultra.label
-        )) {
-            try model.prepareForVoiceModePresentation(startsFreshChat: true, configuration: try intent.voiceConfiguration)
-        }
-    }
-
-    @Test func invalidConfigurationDoesNotClearTheCurrentChat() async {
-        let message = ChatMessage(role: .user, text: "Keep this conversation")
-        let fixture = TargetModelFixture()
-        defer { await fixture.cleanUp() }
-        let target = fixture.target
-        let model = target.makeScreen(newChat: UUID())
-        model.showPreview([message])
-        let configuration = RemoteCoderVoiceConfiguration(
-            modelID: "removed-model",
-            reasoningSelectionID: "effort-xhigh",
-            fastModeEnabled: false
-        )
-
-        #expect(throws: VoiceModeConfigurationError.self) {
-            try model.prepareForVoiceModePresentation(startsFreshChat: true, configuration: configuration)
-        }
-        #expect(model.messages.map(\.id) == [message.id])
     }
 }

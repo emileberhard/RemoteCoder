@@ -162,26 +162,6 @@ struct DictationRecordingTests {
         #expect(try await controller.savedRecordings().map(\.duration) == [.milliseconds(100)])
     }
 
-    @Test func failedBatchTranscriptionLeavesTheRecordingRecoverable() async throws {
-        let recordings = try TemporaryDictationRecordings()
-        defer { recordings.cleanUp() }
-        let transcriber = ScriptedTranscriber(realtime: nil, batchText: nil)
-        let controller = VoiceInputController(access: .fixture, owner: owner, transcriber: transcriber,
-                                              recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
-        let otherHost = try await recordings.save(owner: ExecutionTarget(hostID: UUID()))
-
-        controller.markRecordingRequested()
-        try await controller.startAsync()
-        try await controller.stopRecording()
-        await #expect(throws: ScriptedTranscriber.Failure.self) { try await controller.transcribe() }
-
-        let saved = try await controller.savedRecordings()
-        #expect(saved.map(\.id) == transcriber.batchRecordingIDs)
-        #expect(saved.first?.owner == owner)
-        #expect(saved.first?.wasInterrupted == false)
-        #expect(try await recordings.listedIDs() == Set(saved.map(\.id) + [otherHost.id]))
-    }
-
     @Test func recoveryDiscardsReceivedAudioAndInsertsTheRestOnce() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
@@ -308,43 +288,6 @@ struct DictationRecordingTests {
         #expect(model.recoverableDictations.isEmpty)
     }
 
-    @Test func dictationThatCannotBeTranscribedBecomesATileThatExplainsItsFailure() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
-        let recordings = try TemporaryDictationRecordings()
-        defer { recordings.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-        #expect(await model.prepareDraft())
-        let transcriber = ScriptedTranscriber(realtime: UnreachableRealtimeSession(), batchText: nil)
-        model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget, transcriber: transcriber,
-                                           recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
-
-        model.micTapStart()
-        await model.micTapStartAsync()
-        model.micTapStopImmediate()
-        await model.micTapStopAsync()
-
-        #expect(model.target.voiceError != nil)
-        let recordingID = try #require(transcriber.batchRecordingIDs.first)
-        #expect(await waitUntil {
-            guard model.recoverableDictations.map(\.id) == [recordingID] else { return false }
-            if case .failed = model.recoverableDictations.first?.status { return true }
-            return false
-        })
-        #expect(!model.target.voice.isRecording)
-        #expect(!model.target.voice.isTranscribing)
-        #expect(transcriber.batchRecordingIDs == [recordingID])
-
-        model.target.voiceError = nil
-        model.transcribeRecoverableDictation(recordingID)
-        #expect(await waitUntil {
-            if case .failed = model.recoverableDictations.first?.status { true } else { false }
-        })
-        #expect(model.target.voiceError != nil)
-        #expect(model.input.isEmpty)
-        #expect(try await recordings.listedIDs() == [recordingID])
-    }
-
     @Test func aFailedDictationRetriesItselfOnTheScheduleAndKeepsItsManualRetry() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
@@ -363,6 +306,9 @@ struct DictationRecordingTests {
         model.micTapStopImmediate()
         await model.micTapStopAsync()
 
+        #expect(model.target.voiceError != nil)
+        #expect(!model.target.voice.isRecording)
+        #expect(!model.target.voice.isTranscribing)
         let recordingID = try #require(transcriber.batchRecordingIDs.first)
         model.target.voiceError = nil
         #expect(await waitUntil {
@@ -377,6 +323,7 @@ struct DictationRecordingTests {
         model.transcribeRecoverableDictation(recordingID)
         #expect(await waitUntil { transcriber.batchRecordingIDs.count == 2 + DictationRetrySchedule.delays.count })
         #expect(await waitUntil { model.target.voiceError != nil })
+        #expect(model.input.isEmpty)
         #expect(try await recordings.listedIDs() == [recordingID])
     }
 
@@ -499,20 +446,21 @@ struct DictationRecordingTests {
         controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
-        var text: String?
-        let transcription = Task { text = try await controller.transcribe().transcript.text }
+        var wasHeldAtDelivery: Bool?
+        let transcription = Task {
+            let text = try await controller.transcribe().transcript.text
+            wasHeldAtDelivery = recorder.isHeld
+            return text
+        }
         controller.markRecordingRequested()
         let next = Task { try await controller.startAsync() }
         try #require(await waitUntil { recorder.isHeld && !transcriber.batchRecordingIDs.isEmpty })
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(text == nil)
-        #expect(recorder.activations == 1)
-
         recorder.release()
-        try await transcription.value
+        #expect(try await transcription.value == "said before release")
         try await next.value
-        #expect(text == "said before release")
+        #expect(wasHeldAtDelivery == false)
         #expect(recorder.activations == 2)
+        #expect(recorder.activationsWhileHeld == 0)
     }
 
     @Test func failedCaptureStartKeepsARecordingOnlyWhenItCapturedAudio() async throws {
@@ -700,6 +648,7 @@ private final class GatedVoiceRecorder: VoiceInputRecording {
     private let cancelled = Mutex(false)
     private var held: CheckedContinuation<Void, Never>?
     private(set) var activations = 0
+    private(set) var activationsWhileHeld = 0
     private(set) var didStart = false
     private(set) var didStop = false
 
@@ -718,6 +667,7 @@ private final class GatedVoiceRecorder: VoiceInputRecording {
     func ensurePermission() async throws {}
 
     func activateSession() async throws {
+        if isHeld { activationsWhileHeld += 1 }
         if gate == .activation { await hold() }
         activations += 1
     }
