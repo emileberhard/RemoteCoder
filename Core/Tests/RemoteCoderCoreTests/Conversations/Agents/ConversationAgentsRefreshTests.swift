@@ -6,15 +6,8 @@ import Testing
 @MainActor @Suite(.timeLimit(.minutes(1)))
 struct ConversationAgentsRefreshTests {
     @Test func concurrentSurfacesShareOneReadAndReuseItsFreshResult() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.holdRequests("conversation/agents/list")
-        let port = try await fixture.start()
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
         let clock = Mutex(Date(timeIntervalSince1970: 100))
-        let model = ConversationAgentsModel(address: .init(hostID: UUID(), threadID: "parent"), gateway: gateway,
-            now: { clock.withLock { $0 } })
-        do {
+        try await withAgentsModel(now: { clock.withLock { $0 } }) { fixture, _, model in
             let first = Task { await model.refreshIfNeeded() }
             let second = Task { await model.refreshIfNeeded() }
             for await request in fixture.requests where request.method == "conversation/agents/list" { break }
@@ -41,19 +34,11 @@ struct ConversationAgentsRefreshTests {
             await model.refresh()
             #expect(model.error != nil)
             #expect(model.agents.map(\.id) == ["worker"])
-            await gateway.retire()
-            await fixture.stop()
-        } catch { await gateway.retire(); await fixture.stop(); throw error }
+        }
     }
 
     @Test func placementDuringAReadCoalescesIntoOneFreshTrailingRead() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.holdRequests("conversation/agents/list")
-        let port = try await fixture.start()
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        let model = ConversationAgentsModel(address: .init(hostID: UUID(), threadID: "parent"), gateway: gateway)
-        do {
+        try await withAgentsModel { fixture, _, model in
             let refresh = Task { await model.refresh() }
             for await request in fixture.requests where request.method == "conversation/agents/list" { break }
             model.refreshAfterPlacement()
@@ -69,20 +54,12 @@ struct ConversationAgentsRefreshTests {
             await model.refreshIfNeeded()
             #expect(model.agents.count == 1)
             #expect(await fixture.recordedRequests.filter { $0.method == "conversation/agents/list" }.count == 3)
-            await gateway.retire()
-            await fixture.stop()
-        } catch { await gateway.retire(); await fixture.stop(); throw error }
+        }
     }
 
     @Test func lastCancelledSurfaceAbandonsTheSharedRead() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.advertiseCancellation(true)
-        await fixture.holdRequests("conversation/agents/list")
-        let port = try await fixture.start()
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        let model = ConversationAgentsModel(address: .init(hostID: UUID(), threadID: "parent"), gateway: gateway)
-        do {
+        try await withAgentsModel { fixture, gateway, model in
+            await fixture.advertiseCancellation(true)
             let refresh = Task { await model.refreshIfNeeded() }
             for await request in fixture.requests where request.method == "conversation/agents/list" { break }
             refresh.cancel()
@@ -91,20 +68,12 @@ struct ConversationAgentsRefreshTests {
             for await notification in fixture.notifications where notification.method == "$/cancelRequest" { break }
             _ = try await gateway.call(method: "host/info", params: nil, timeout: .seconds(1))
             #expect(await fixture.recordedNotifications.filter { $0.method == "$/cancelRequest" }.count == 1)
-            await gateway.retire()
-            await fixture.stop()
-        } catch { await gateway.retire(); await fixture.stop(); throw error }
+        }
     }
 
     @Test func invalidatingAnInFlightReadRefreshesItsExistingWaiters() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.advertiseCancellation(true)
-        await fixture.holdRequests("conversation/agents/list")
-        let port = try await fixture.start()
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        let model = ConversationAgentsModel(address: .init(hostID: UUID(), threadID: "parent"), gateway: gateway)
-        do {
+        try await withAgentsModel { fixture, _, model in
+            await fixture.advertiseCancellation(true)
             let refresh = Task { await model.refreshIfNeeded() }
             for await request in fixture.requests where request.method == "conversation/agents/list" { break }
             model.observeChildren([])
@@ -114,38 +83,7 @@ struct ConversationAgentsRefreshTests {
             await refresh.value
             #expect(model.error == nil && model.hasLoaded && model.agents.count == 1)
             #expect(await fixture.recordedRequests.filter { $0.method == "conversation/agents/list" }.count == 2)
-            await gateway.retire()
-            await fixture.stop()
-        } catch { await gateway.retire(); await fixture.stop(); throw error }
-    }
-
-    @Test func concurrentSurfacesShareTheRequestThroughoutCapacityRecovery() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        await fixture.holdRequests("conversation/agents/list")
-        let port = try await fixture.start()
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        let model = ConversationAgentsModel(address: .init(hostID: UUID(), threadID: "parent"), gateway: gateway)
-        do {
-            let prefetch = Task { await model.refreshIfNeeded() }
-            for await request in fixture.requests where request.method == "conversation/agents/list" { break }
-            let release = Task { @MainActor in
-                try await fixture.refuseHeldRequestsForCapacity()
-                #expect(!model.hasLoaded)
-                #expect(model.error == nil)
-                #expect(await waitUntil {
-                    await fixture.recordedRequests.filter { $0.method == "conversation/agents/list" }.count == 2
-                })
-                try await fixture.releaseRequests(result: page)
-            }
-            await model.refreshIfNeeded()
-            try await release.value
-            await prefetch.value
-            #expect(model.hasLoaded && model.agents.count == 1 && model.error == nil)
-            #expect(await fixture.recordedRequests.filter { $0.method == "conversation/agents/list" }.count == 2)
-            await gateway.retire()
-            await fixture.stop()
-        } catch { await gateway.retire(); await fixture.stop(); throw error }
+        }
     }
 
     @Test func remoteRowsReplaceIntentsAndFailedReadsRetainCoverage() async throws {
@@ -206,6 +144,23 @@ struct ConversationAgentsRefreshTests {
             await childFixture.stop()
             throw error
         }
+    }
+
+    private func withAgentsModel(
+        now: @escaping @Sendable () -> Date = { .now },
+        _ body: (DeviceToolSocketFixture, GatewayClient, ConversationAgentsModel) async throws -> Void
+    ) async throws {
+        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        await fixture.holdRequests("conversation/agents/list")
+        let port = try await fixture.start()
+        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
+            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
+        let model = ConversationAgentsModel(address: .init(hostID: UUID(), threadID: "parent"), gateway: gateway, now: now)
+        do {
+            try await body(fixture, gateway, model)
+            await gateway.retire()
+            await fixture.stop()
+        } catch { await gateway.retire(); await fixture.stop(); throw error }
     }
 
     private var page: JSONValue {

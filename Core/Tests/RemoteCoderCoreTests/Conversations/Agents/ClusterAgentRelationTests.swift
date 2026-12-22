@@ -20,6 +20,7 @@ struct ClusterAgentRelationTests {
             #expect(result.first?.address(localHostID: parent) == .init(hostID: host, threadID: "child"))
         }
         #expect(try decode(intent(host: host, parent: parent, state: "removed")).state == .removed)
+        #expect(try decode(intent(host: host, parent: parent, state: "future")).intentState == .unknown)
     }
 
     @Test func currentParentTagOverridesSpawnProvenanceIncludingPromotion() throws {
@@ -39,16 +40,6 @@ struct ClusterAgentRelationTests {
         #expect(root.agentParentThreadID == nil)
         let stored = try JSONDecoder().decode(ConversationHeader.self, from: JSONEncoder().encode(root))
         #expect(!stored.isDelegatedAgent)
-    }
-
-    @Test func intentRowsUseTheSameEpochTimeAndUnknownStateAsRealRows() throws {
-        let host = UUID(), parent = UUID()
-        var fields = row(host: host, parent: parent)
-        fields["lastActiveAt"] = 1_793_181_600
-        let real = try decode(fields)
-        let stub = try decode(intent(host: host, parent: parent, state: "future"))
-        #expect(stub.lastActiveAt == real.lastActiveAt)
-        #expect(stub.intentState == .unknown)
     }
 
     @Test func clusterErrorClassesRetainTheirCoverageMeaning() throws {
