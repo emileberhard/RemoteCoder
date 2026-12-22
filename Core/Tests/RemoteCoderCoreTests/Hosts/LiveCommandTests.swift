@@ -51,8 +51,14 @@ import Testing
         _ = try await command.next()
         try await Task.sleep(for: .milliseconds(150))
         #expect(try await command.next() == .output(.stdout, Data("x".utf8)))
-        let failure = await #expect(throws: LiveCommandFailure.self) { try await command.next() }
-        #expect(failure?.errorDescription == "The connection to the host was lost.")
+        let unanswered = LiveCommand(silenceLimit: .milliseconds(50), connect: {
+            try await Task.sleep(for: .seconds(60))
+            throw URLError(.timedOut)
+        }) { _ in }
+        for silent in [command, unanswered] {
+            let failure = await #expect(throws: LiveCommandFailure.self) { try await silent.next() }
+            #expect(failure?.errorDescription == "The connection to the host was lost.")
+        }
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [

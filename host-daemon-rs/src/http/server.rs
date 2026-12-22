@@ -56,6 +56,7 @@ const BUFFERED_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Open TLS connections on the LAN listener, handshakes included.
 const MAX_LAN_CONNECTIONS: usize = 64;
+const CLOSING_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(crate) struct HttpState {
@@ -180,7 +181,7 @@ pub(crate) async fn run_http_server(
         .with_context(|| format!("failed to bind {bind_host}:{port}"))?;
     shutdown_gateway.mark_listening();
 
-    let lan_shutdown = CancellationToken::new();
+    let closing = CancellationToken::new();
     let lan_server = lan.map(|lan| {
         info!(
             port = lan.endpoint.port,
@@ -192,22 +193,22 @@ pub(crate) async fn run_http_server(
             lan.listener,
             lan.acceptor,
             app.clone(),
-            lan_shutdown.clone(),
+            closing.clone(),
             MAX_LAN_CONNECTIONS,
         )
     });
     let signal = {
-        let lan_shutdown = lan_shutdown.clone();
+        let closing = closing.clone();
         async move {
             shutdown_signal(shutdown_state).await;
-            lan_shutdown.cancel();
+            closing.cancel();
         }
     };
     let plaintext = async {
         let served = axum::serve(listener, app)
             .with_graceful_shutdown(signal)
             .await;
-        lan_shutdown.cancel();
+        closing.cancel();
         served
     };
     let lan = async {
@@ -220,7 +221,19 @@ pub(crate) async fn run_http_server(
             tracing::warn!(%error, "Session history is unavailable");
         }
     };
-    let (served, (), ()) = tokio::join!(plaintext, lan, sessions);
+    let connections = async {
+        tokio::select! {
+            (served, ()) = async { tokio::join!(plaintext, lan) } => served,
+            () = async {
+                closing.cancelled().await;
+                tokio::time::sleep(CLOSING_GRACE).await;
+            } => {
+                tracing::warn!("Dropped connections whose clients stopped reading");
+                Ok(())
+            }
+        }
+    };
+    let (served, ()) = tokio::join!(connections, sessions);
     served.context("http server exited")?;
 
     Ok(())

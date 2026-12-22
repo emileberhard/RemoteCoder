@@ -1550,7 +1550,8 @@ steers into an already running turn joins that turn's routing.
   - **Antigravity:** the provider saves the exact accepted turn and native
     session in its conversation store. The replacement continues it after the
     listener opens, as described in *Antigravity provider*.
-  - Launchd's 60 s stop deadline is the outer ceiling.
+  - Launchd's 60 s stop deadline is the outer ceiling. Once capture is done, a
+    client that stopped reading its response holds the exit for at most 5 s.
   - While shutting down, the gateway sends no completion push for an
     `interrupted` turn, because the replacement resumes it. A dynamic-tool or
     approval request issued during the gap has no client to answer it.

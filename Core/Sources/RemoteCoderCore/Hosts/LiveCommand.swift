@@ -90,7 +90,7 @@ actor LiveCommand {
 
     private func read() async throws -> LiveCommandEvent {
         if connection == nil {
-            let (bytes, response) = try await connect()
+            let (bytes, response) = try await heard { try await connect() }
             guard !isOver else {
                 bytes.task.cancel()
                 throw CancellationError()
@@ -101,7 +101,10 @@ actor LiveCommand {
             guard status == 200 else { throw try await Self.refusal(status: status, body: bytes) }
         }
         while true {
-            let (kind, payload) = try await frame()
+            let (kind, payload) = try await heard {
+                let header = try await take(5)
+                return (header[0], try await take(header[1...].reduce(0) { $0 << 8 | Int($1) }))
+            }
             switch kind {
             case 0: continue
             case 1: return .output(.stdout, payload)
@@ -114,15 +117,15 @@ actor LiveCommand {
         }
     }
 
-    private func frame() async throws -> (kind: UInt8, payload: Data) {
+    private func heard<Answer>(_ answer: () async throws -> Answer) async throws -> Answer {
         let silence = Task {
             try await Task.sleep(for: silenceLimit)
             isSilent = true
             connection?.task.cancel()
+            reading?.cancel()
         }
         defer { silence.cancel() }
-        let header = try await take(5)
-        return (header[0], try await take(header[1...].reduce(0) { $0 << 8 | Int($1) }))
+        return try await answer()
     }
 
     private func take(_ count: Int) async throws -> Data {

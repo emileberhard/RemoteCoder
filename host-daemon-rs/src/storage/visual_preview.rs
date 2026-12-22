@@ -19,6 +19,7 @@ const TRY_WAIT: Duration = Duration::from_secs(20);
 const TRY_TIMEOUT: Duration = Duration::from_secs(75);
 const MAX_JPEG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LOG_BYTES: usize = 6000;
+const LOG_CUT: &str = "\n- (some later lines are left out)";
 static RENDERS: Semaphore = Semaphore::const_new(2);
 static TRIES: Semaphore = Semaphore::const_new(2);
 
@@ -274,6 +275,8 @@ pub(crate) async fn attempt(
                     if attempt.log.len() + line.len() < MAX_LOG_BYTES {
                         attempt.log.push_str("\n- ");
                         attempt.log.push_str(&line);
+                    } else if !attempt.log.ends_with(LOG_CUT) {
+                        attempt.log.push_str(LOG_CUT);
                     }
                 }
                 TryMessage::Shot { image } => {

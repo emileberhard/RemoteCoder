@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
 import { installPackage, writeProviderConfig } from "./delegated-model.mjs";
@@ -99,6 +100,19 @@ class Live {
     }
 }
 
+async function stalledReader(lab, command) {
+    const { hostname, port } = new URL(lab.base);
+    const body = JSON.stringify({ command, cwd: lab.root });
+    const socket = connect(Number(port), hostname);
+    socket.on("error", () => {});
+    socket.write(`POST /commands/live HTTP/1.1\r\nHost: ${hostname}\r\nAuthorization: Bearer ${lab.token}\r\n`
+        + `Content-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
+    await new Promise(resolve => socket.once("data", resolve));
+    socket.pause();
+    await Bun.sleep(1000);
+    return socket;
+}
+
 const alive = pid => {
     try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; }
 };
@@ -143,9 +157,9 @@ async function liveCommands(lab) {
     assert.deepEqual([large.exitCode, large.bytes], [0, size]);
     receipt.large = { bytes: size, ms: Math.round(performance.now() - started) };
 
-    const flood = new Live(lab, ["sh", "-c", "echo $$; exec yes flood"]);
-    const floodPid = Number((await flood.next()).payload.toString().split("\n")[0]);
-    await Bun.sleep(3000);
+    const pidFile = lab.path("flood.pid");
+    const flood = await stalledReader(lab, ["sh", "-c", 'echo $$ > "$0"; exec yes flood', pidFile]);
+    const floodPid = Number(await readFile(pidFile, "utf8"));
     const client = await lab.connect();
     const chat = [];
     for (let read = 0; read < 10; read++) {
@@ -154,7 +168,7 @@ async function liveCommands(lab) {
         chat.push(Math.round(performance.now() - before));
     }
     assert(Math.max(...chat) < 1500, `A stalled live command delayed chat reads: ${chat}`);
-    flood.controller.abort();
+    flood.destroy();
     receipt.stalledFlood = { slowestChatReadMs: Math.max(...chat), stoppedAfterMs: await gone(floodPid) };
 
     const quiet = new Live(lab, ["sh", "-c", "sleep 300 & echo $!; wait"]);
@@ -251,9 +265,14 @@ try {
     const interrupted = new Live(lab, ["sh", "-c", "echo $$; exec sleep 300"]);
     const pid = Number((await interrupted.next()).payload.toString());
     const ended = interrupted.finish();
+    const unread = await stalledReader(lab, ["yes", "unread"]);
+    const stopping = performance.now();
     await lab.stop();
+    unread.destroy();
+    const gatewayMs = Math.round(performance.now() - stopping);
+    assert(gatewayMs < 15_000, `A client that stopped reading held the restart for ${gatewayMs} ms`);
     assert.equal((await ended).failure, "The host is restarting.");
-    receipt.restart = { stoppedAfterMs: await gone(pid) };
+    receipt.restart = { stoppedAfterMs: await gone(pid), gatewayMs };
     console.log(JSON.stringify(receipt, null, 1));
 } catch (error) {
     failure = error;
