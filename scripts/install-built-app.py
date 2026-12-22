@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DEPLOYMENTS = Path.home() / "Library/Logs/remote-coder/deployments"
-DEPLOYMENT_RUNS_PER_KIND = 5
+DEPLOYMENT_RUNS_PER_KIND = 3
 DEPLOYMENT_BYTE_CAP = 4 * 1024**3
 PER_RUN_ENTRY = re.compile(
     r"[a-z0-9-]+-([0-9a-f]{32}|\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.log)"

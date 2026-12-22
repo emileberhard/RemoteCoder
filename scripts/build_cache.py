@@ -811,7 +811,7 @@ def _open_files(path: Path, snapshot: tuple[list[str], str | None]) -> bool:
 def _open_file_snapshot() -> tuple[list[str], str | None]:
     try:
         result = subprocess.run(
-            ["lsof", "-nP", "-Fn"], capture_output=True, timeout=15, check=False,
+            ["lsof", "-w", "-nP", "-Fn"], capture_output=True, timeout=15, check=False,
         )
     except subprocess.TimeoutExpired:
         return [], "open-file-probe-timeout"

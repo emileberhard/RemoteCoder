@@ -33,7 +33,7 @@ mod writer;
 /// prompts, deltas, diffs and tool output through whole while catching
 /// base64-encoded images in `turn/start` inputs.
 const MAX_STRING_BYTES: usize = 16 * 1024;
-const JOURNAL_CAP_BYTES: u64 = 4 << 30;
+const JOURNAL_CAP_BYTES: u64 = 1 << 30;
 
 /// Records buffered between the hot path and the writer task. Deep enough to
 /// absorb a full delta burst; past this the record is dropped, not awaited.
