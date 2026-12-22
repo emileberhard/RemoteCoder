@@ -1795,10 +1795,10 @@ entrypoint linked above.
     frame, is computed off the main actor and never animates, so rows that
     changed while the drawer was closed are in place as it appears. Its rank and
     live observation start with `isOpen`, one main-actor turn behind the slide.
-    It animates
-    its surface only once the drawer rests open. Then `HistoryCoverEffects` covers the chat (its
-    `SurfaceVisibility` and composer block) and marks the
-    window's drawer open for refresh, warming and the transcript-cover
+    It animates its surface only once the drawer rests open. Then
+    `HistoryCoverEffects` covers the chat (its `SurfaceVisibility` and composer
+    block) and marks the window's drawer open for refresh, warming and the
+    transcript-cover
     policy. Closing uncovers it at once. Only the transcript's idle reveal task
     observes the overlay's settled-closed flag to pause older rows during motion
     and coverage. Its initial tail always mounts. Keep gesture-begin work to motion

@@ -1092,20 +1092,19 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     }
 
     private func sidebarInput(for model: ChatTargetModel, in window: ChatWindowModel) -> ConversationSidebarHostInput {
-        let activity = model.historyActivityStates
-        return ConversationSidebarHostInput(
+        ConversationSidebarHostInput(
             hostID: model.hostID,
             hostName: model.hostDisplayName,
             threads: model.conversationList.threads,
             marks: model.conversationList.marks,
             remoteHomePath: model.remoteHomePath,
-            activityByThreadID: activity,
+            activity: model.activityLookup,
             activeThreadID: window.screen(for: model.target)?.openThreadID,
             loadingThreadID: window.screen(for: model.target)?.loadingTranscriptID,
             isLoading: model.conversationList.isRestoring || model.conversationList.isLoading || model.conversationList.isLoadingOlder,
             presentation: model.presentation,
             questionAskTimesByThreadID: model.questionAskTimesByThreadID,
-            waitingSinceByThreadID: model.waitingSinceByThreadID(in: activity),
+            waitingSince: model.conversationActivity.waitingSince,
             projects: model.conversationList.projects,
             settlementEdits: model.conversationList.settlementEdits,
             canLoadMore: model.conversationList.canLoadOlder,
@@ -1118,14 +1117,13 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
 
     func attentionInputs() -> [ConversationSidebarHostInput] {
         models.map { model in
-            let activity = model.historyActivityStates
-            return ConversationSidebarHostInput(
+            ConversationSidebarHostInput(
                 hostID: model.hostID, hostName: model.hostDisplayName,
                 threads: model.conversationList.threads, marks: model.conversationList.marks,
-                remoteHomePath: nil, activityByThreadID: activity,
+                remoteHomePath: nil, activity: model.activityLookup,
                 activeThreadID: nil, loadingThreadID: nil, isLoading: false,
                 questionAskTimesByThreadID: model.questionAskTimesByThreadID,
-                waitingSinceByThreadID: model.waitingSinceByThreadID(in: activity)
+                waitingSince: model.conversationActivity.waitingSince
             )
         }
     }

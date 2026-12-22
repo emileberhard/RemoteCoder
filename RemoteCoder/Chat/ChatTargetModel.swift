@@ -143,6 +143,12 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         return states
     }
 
+    var activityLookup: @Sendable (String) -> CodexGatewayDaemon.ActivityState? {
+        let activity = conversationActivity
+        let managed = historyBusySessionIDs
+        return { activity.state(for: $0, hasManagedTurn: managed.contains($0)) }
+    }
+
     func historyActivityState(of threadID: String) -> CodexGatewayDaemon.ActivityState {
         conversationActivity.state(for: threadID, hasManagedTurn: historyBusySessionIDs.contains(threadID))
     }

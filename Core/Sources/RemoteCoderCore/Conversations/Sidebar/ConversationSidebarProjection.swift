@@ -182,13 +182,13 @@ struct ConversationSidebarHostInput {
     let threads: [ConversationHeader]
     let marks: ConversationMarks
     let remoteHomePath: String?
-    let activityByThreadID: [String: CodexGatewayDaemon.ActivityState]
+    let activity: @Sendable (String) -> CodexGatewayDaemon.ActivityState?
     let activeThreadID: String?
     let loadingThreadID: String?
     let isLoading: Bool
     var presentation: HostPresentation? = nil
     var questionAskTimesByThreadID: [String: [Int64]] = [:]
-    var waitingSinceByThreadID: [String: Int64] = [:]
+    let waitingSince: @Sendable (String) -> Int64?
     var projects: [String: ProjectIdentity] = [:]
     var settlementEdits: [String: Int] = [:]
     var canLoadMore = false
@@ -243,9 +243,14 @@ enum ConversationSidebarProjection {
 
     private static func drawerRank(of thread: ConversationHeader, on host: ConversationSidebarHostInput,
                                    at now: Int64) -> ConversationDrawerRank {
-        ConversationDrawerRank(thread, activity: host.activityByThreadID[thread.id],
+        drawerRank(of: thread, activity: host.activity(thread.id), on: host, at: now)
+    }
+
+    private static func drawerRank(of thread: ConversationHeader, activity: CodexGatewayDaemon.ActivityState?,
+                                   on host: ConversationSidebarHostInput, at now: Int64) -> ConversationDrawerRank {
+        ConversationDrawerRank(thread, activity: activity,
                                questionAskTimes: host.questionAskTimesByThreadID[thread.id] ?? [],
-                               waitingSince: host.waitingSinceByThreadID[thread.id], marks: host.marks,
+                               waitingSince: activity == .waiting ? host.waitingSince(thread.id) : nil, marks: host.marks,
                                settlementEdit: host.settlementEdits[thread.id] ?? 0, at: now)
     }
 
@@ -283,7 +288,8 @@ enum ConversationSidebarProjection {
                 // a hidden host's selection is its own business.
                 let isSelected = host.hostID == selectedHostID
                     && host.activeThreadID == thread.id
-                let live = drawerRank(of: thread, on: host, at: layout.capturedAt)
+                let activity = host.activity(thread.id)
+                let live = drawerRank(of: thread, activity: activity, on: host, at: layout.capturedAt)
                 let rank = held(live, captured[thread.id])
                 let purpose = host.marks.purpose(of: thread.id)
                 if purpose == .probe, !live.isLive, !isSelected { continue }
@@ -298,7 +304,7 @@ enum ConversationSidebarProjection {
                     pinnedTitle: isPinned ? title(for: thread, pinnedName: host.marks.pinName(for: thread.id)) : nil,
                     live: live,
                     rank: rank,
-                    activity: host.activityByThreadID[thread.id],
+                    activity: activity,
                     isSelected: isSelected,
                     isAutomation: isAutomation,
                     isSettled: isSettled,
