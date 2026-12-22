@@ -4,6 +4,7 @@ export type LiveCommandEvent = Readonly<
 >;
 
 const headerBytes = 5;
+const silenceLimit = 30_000;
 const maximumRunning = 4;
 const running = new Set<LiveCommand>();
 
@@ -11,6 +12,7 @@ export class LiveCommand {
   private readonly controller = new AbortController();
   private reader?: ReadableStreamDefaultReader<Uint8Array>;
   private buffered: Uint8Array = new Uint8Array();
+  private silent = false;
 
   constructor(
     private readonly hostId: string,
@@ -23,11 +25,8 @@ export class LiveCommand {
   async next(): Promise<LiveCommandEvent> {
     try {
       if (this.controller.signal.aborted) return { stopped: true };
-      this.reader ??= await this.open();
       for (;;) {
-        const header = await this.take(headerBytes);
-        const kind = header[0];
-        const payload = await this.take(new DataView(header.buffer).getUint32(1));
+        const { kind, payload } = await this.frame();
         if (kind === 0) continue;
         if (kind === 1 || kind === 2) return { stream: kind === 1 ? "stdout" : "stderr", data: payload };
         this.stop();
@@ -37,6 +36,7 @@ export class LiveCommand {
         );
       }
     } catch (error) {
+      if (this.silent) throw new Error("The connection to the host was lost.");
       if (this.controller.signal.aborted && error instanceof Error && error.name === "AbortError")
         return { stopped: true };
       this.stop();
@@ -47,6 +47,20 @@ export class LiveCommand {
   stop(): void {
     running.delete(this);
     this.controller.abort();
+  }
+
+  private async frame() {
+    const silence = setTimeout(() => {
+      this.silent = true;
+      this.stop();
+    }, silenceLimit);
+    try {
+      this.reader ??= await this.open();
+      const header = await this.take(headerBytes);
+      return { kind: header[0], payload: await this.take(new DataView(header.buffer).getUint32(1)) };
+    } finally {
+      clearTimeout(silence);
+    }
   }
 
   private async open() {

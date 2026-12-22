@@ -84,7 +84,7 @@ final class VisualTry: NSObject, WKScriptMessageHandlerWithReply {
             return LiveCommand(connect: { try await URLSession.shared.bytes(for: request) }) { [weak self] end in
                 let outcome = end.exitCode.map { "exited \($0)" } ?? "stopped"
                 let errors = end.errorTail.isEmpty ? "" : ", stderr: \(end.errorTail)"
-                let line = "ran \(name): \(outcome) after \(end.duration.formatted(.units(allowed: [.seconds], fractionalPart: .show(length: 1))))\(errors)"
+                let line = "ran \(name): \(outcome) after \(String(format: "%.1f", end.duration / .seconds(1))) s\(errors)"
                 Task { @MainActor in self?.log(line) }
             }
         }

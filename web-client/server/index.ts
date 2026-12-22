@@ -690,6 +690,7 @@ const server = Bun.serve<BridgeData>({
           upstreamHeaders.set("Content-Type", "application/json");
         const releaseSpeech = speech ? claimSpeech() : undefined;
         if (speech && !releaseSpeech) return json({ error: "Too many active speech relays" }, 429);
+        if (action === "commands/live") current.timeout(request, 0);
         return await proxyHttp(
           request,
           sessionId,

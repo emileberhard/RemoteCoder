@@ -358,7 +358,7 @@ impl ToolCall {
                     detail: Some(json!({})),
                 },
                 format!(
-                    "Not published, because the try failed: {failure}{}\nThe user sees no change. Commands listed above really ran. Fix the page or the script and publish again.",
+                    "Not published, because the try failed: {failure}{}\nThe user sees no change. Commands logged as ran took effect. Fix the page or the script and publish again.",
                     attempt.log
                 ),
             ),

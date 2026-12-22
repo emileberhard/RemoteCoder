@@ -214,7 +214,10 @@ predates live commands.
 The connection is the command's lifetime. Closing it kills the process group.
 Each command has its own Codex connection, so a page that reads slowly holds back
 its own command and nothing else; no layer buffers without a bound or drops
-output. Codex discards output still queued two seconds after a process exits, so
+output. A reader that waits 30 seconds without even a keepalive has lost the host
+and fails; a page that pauses reading does not. A client that vanishes without
+closing, such as a phone that leaves the Wi-Fi, ends its command when TCP gives
+up on it. Codex discards output still queued two seconds after a process exits, so
 the gateway runs the command under a small shell wrapper that ends both streams
 with a random marker and waits for the gateway to have read it. A host runs at
 most 32 live commands and journals each as `live_command` with its program,

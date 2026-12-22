@@ -569,6 +569,11 @@ gateway-e2e-files-live *args:
 gateway-e2e-large-history-observer-isolated candidate package:
     bun dev-tools/probes/large-history-observer.mjs "{{ candidate }}" "{{ package }}"
 
+# Live commands and trying a visual before publishing, against a built gateway.
+# Trying needs its rc-visual-preview beside it.
+gateway-e2e-live-visuals-isolated candidate package *evidence:
+    bun dev-tools/probes/live-visuals.mjs "{{ candidate }}" "{{ package }}" {{ evidence }}
+
 # Delegated jobs against a built gateway and its matched runtime package.
 gateway-e2e-delegated-jobs-isolated candidate package:
     bun dev-tools/probes/delegated-jobs.mjs "{{ candidate }}" "{{ package }}"

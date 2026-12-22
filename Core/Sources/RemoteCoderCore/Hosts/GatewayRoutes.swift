@@ -433,6 +433,7 @@ actor GatewayRoutes {
 
     private static func streaming(_ base: URLSessionConfiguration) -> URLSessionConfiguration {
         let configuration = downloading(base)
+        configuration.timeoutIntervalForRequest = 86_400
         configuration.httpMaximumConnectionsPerHost = 16
         return configuration
     }

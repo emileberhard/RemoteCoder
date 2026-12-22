@@ -117,7 +117,7 @@ describe("live browser bridge socket transport", () => {
   let origin: string;
   let closedUpstream = 0;
   let onUpstreamClosed: (() => void) | undefined;
-  let onSpeechCancelled: (() => void) | undefined;
+  let onStreamCancelled: (() => void) | undefined;
   const upstreamRequests: {
     method: string;
     path: string;
@@ -157,13 +157,16 @@ describe("live browser bridge socket transport", () => {
               "Retry-After": "3",
             },
           });
-        if (url.pathname === "/speech/gemini/v1beta/models/test:streamGenerateContent") {
+        if (
+          url.pathname === "/commands/live" ||
+          url.pathname === "/speech/gemini/v1beta/models/test:streamGenerateContent"
+        ) {
           let ended = false;
           const finish = () => {
             if (ended) return;
             ended = true;
-            onSpeechCancelled?.();
-            onSpeechCancelled = undefined;
+            onStreamCancelled?.();
+            onStreamCancelled = undefined;
           };
           request.signal.addEventListener("abort", finish, { once: true });
           return new Response(
@@ -302,6 +305,25 @@ describe("live browser bridge socket transport", () => {
     } finally {
       socket.terminate();
     }
+  });
+
+  test("leaving a page closes the live command behind it", async () => {
+    const cookie = await createSession();
+    const closed = new Promise<void>((resolve) => {
+      onStreamCancelled = resolve;
+    });
+    const page = new AbortController();
+    const response = await fetch(`${origin}/api/hosts/test-host/commands/live`, {
+      method: "POST",
+      headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ command: ["log"], cwd: "/tmp" }),
+      signal: page.signal,
+    });
+    expect(response.status).toBe(200);
+    const first = await response.body?.getReader().read();
+    expect(new TextDecoder().decode(first?.value)).toBe("stream-started\n");
+    page.abort();
+    await closed;
   });
 
   test("a no-key session recovers after a real bridge restart and reuses the recovered cookie", async () => {
@@ -544,7 +566,7 @@ describe("live browser bridge socket transport", () => {
   test("logout cancels an active speech response and its gateway request", async () => {
     const cookie = await createSession();
     const cancelled = new Promise<void>((resolve) => {
-      onSpeechCancelled = resolve;
+      onStreamCancelled = resolve;
     });
     const response = await fetch(
       `${origin}/api/hosts/test-host/speech/gemini/v1beta/models/test:streamGenerateContent`,

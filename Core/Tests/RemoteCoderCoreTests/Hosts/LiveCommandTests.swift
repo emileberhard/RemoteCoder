@@ -9,6 +9,7 @@ import Testing
     }
 
     private static func command(_ host: String, status: Int = 200, chunks: [Data], ends: Bool = true,
+                                silenceLimit: Duration = LiveCommand.silenceLimit,
                                 ended: @escaping @Sendable (LiveCommand.End) -> Void = { _ in }) throws -> LiveCommand {
         StreamProtocol.responses.withLock { $0[host] = StreamProtocol.Response(status: status, chunks: chunks, ends: ends) }
         let configuration = URLSessionConfiguration.ephemeral
@@ -16,7 +17,7 @@ import Testing
         let session = URLSession(configuration: configuration)
         let url = try #require(URL(string: "http://\(host)/commands/live"))
         let request = try LiveCommand.request(LiveCommandRequest(command: ["true"], cwd: "/", timeoutMs: nil), url: url, token: "t")
-        return LiveCommand(connect: { try await session.bytes(for: request) }, ended: ended)
+        return LiveCommand(silenceLimit: silenceLimit, connect: { try await session.bytes(for: request) }, ended: ended)
     }
 
     @Test(.timeLimit(.minutes(1))) func readsFramesSplitAcrossChunksUntilTheExitCode() async throws {
@@ -42,6 +43,16 @@ import Testing
         await command.stop()
         await #expect(throws: CancellationError.self) { try await pending.value }
         while !StreamProtocol.stopped.withLock({ $0.contains("stop.test") }) { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSilentHostEndsTheCommandButAPausedReaderDoesNot() async throws {
+        let frame = Self.frame(1, Data("x".utf8))
+        let command = try Self.command("silent.test", chunks: [frame + frame], ends: false, silenceLimit: .milliseconds(50))
+        _ = try await command.next()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(try await command.next() == .output(.stdout, Data("x".utf8)))
+        let failure = await #expect(throws: LiveCommandFailure.self) { try await command.next() }
+        #expect(failure?.errorDescription == "The connection to the host was lost.")
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [
@@ -71,7 +82,8 @@ private final class StreamProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url, let host = url.host(), let stub = Self.responses.withLock({ $0[host] }),
-              let response = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: nil, headerFields: nil) else {
+              let response = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: nil,
+                                             headerFields: ["Content-Type": "application/octet-stream"]) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }

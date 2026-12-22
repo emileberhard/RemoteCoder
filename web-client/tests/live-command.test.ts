@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { LiveCommand } from "../src/platform/live-command";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  jest.useRealTimers();
 });
 
 const request = { command: ["log"], cwd: "/work" };
@@ -68,6 +69,27 @@ test("stopping ends a pending read, closes the request and frees its place", asy
   expect(await pending).toEqual({ stopped: true });
   expect(calls[0]?.init.signal?.aborted).toBe(true);
   new LiveCommand("host", request).stop();
+});
+
+test("a silent host ends the command, but a page that pauses reading does not", async () => {
+  jest.useFakeTimers();
+  answer(
+    ({ signal }) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(frame(1, [104])));
+            signal?.addEventListener("abort", () => controller.error(signal.reason));
+          },
+        }),
+      ),
+  );
+  const command = new LiveCommand("host", request);
+  expect(await command.next()).toEqual({ stream: "stdout", data: new Uint8Array([104]) });
+  jest.advanceTimersByTime(120_000);
+  const pending = command.next();
+  jest.advanceTimersByTime(30_000);
+  await expect(pending).rejects.toThrow("The connection to the host was lost.");
 });
 
 test("an older gateway and a refused command explain themselves", async () => {

@@ -155,6 +155,22 @@ persists no dynamic tool items, so there the dispatch and model evidence carry
 the proof. The receipt holds identities, sizes and statuses only.
 Success removes the lab root; failure retains it as evidence.
 
+## Live visuals probe
+
+`just gateway-e2e-live-visuals-isolated <candidate> <matched-runtime-package> [evidence-dir]`
+runs `probes/live-visuals.mjs` against its own gateway, runtime and loopback
+Responses model. It streams commands through `POST /commands/live` and checks
+every byte for a reader that starts 5 s late, exit codes, closed stdin, the time
+limit, chat reads beside a flood nobody reads, that closing the connection ends
+the whole process group, and the message a planned restart leaves. When
+`rc-visual-preview` sits beside the candidate, as in the Mac bundle, it also has
+the model publish pages with `try`: a passing one is published once with its
+real command run once and its save not kept, and a failing page, a throwing page
+and a read-only chat's page are not published. The optional directory receives
+the screenshots the model saw. It drives the wire and the Mac helper, not the
+apps' or the browser's page bridge. Success removes the lab root; failure
+retains it as evidence.
+
 ## Fleet Live Activity probe
 
 `bun dev-tools/probes/fleet-live-activity.mjs <candidate> <matched-runtime-package>`

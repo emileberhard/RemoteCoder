@@ -26,7 +26,10 @@ actor LiveCommand {
 
     typealias Connection = @Sendable () async throws -> (URLSession.AsyncBytes, URLResponse)
 
+    static let silenceLimit = Duration.seconds(30)
+
     private let connect: Connection
+    private let silenceLimit: Duration
     private let ended: @Sendable (End) -> Void
     private let started = ContinuousClock.now
     private var connection: URLSession.AsyncBytes?
@@ -34,8 +37,10 @@ actor LiveCommand {
     private var reading: Task<LiveCommandEvent, any Error>?
     private var errorTail = Data()
     private var isOver = false
+    private var isSilent = false
 
-    init(connect: @escaping Connection, ended: @escaping @Sendable (End) -> Void) {
+    init(silenceLimit: Duration = silenceLimit, connect: @escaping Connection, ended: @escaping @Sendable (End) -> Void) {
+        self.silenceLimit = silenceLimit
         self.connect = connect
         self.ended = ended
     }
@@ -66,7 +71,7 @@ actor LiveCommand {
         } catch {
             guard !isOver else { throw CancellationError() }
             finish(exitCode: nil)
-            throw error
+            throw isSilent ? LiveCommandFailure(errorDescription: "The connection to the host was lost.") : error
         }
     }
 
@@ -96,9 +101,8 @@ actor LiveCommand {
             guard status == 200 else { throw try await Self.refusal(status: status, body: bytes) }
         }
         while true {
-            let header = try await take(5)
-            let payload = try await take(header[1...].reduce(0) { $0 << 8 | Int($1) })
-            switch header[0] {
+            let (kind, payload) = try await frame()
+            switch kind {
             case 0: continue
             case 1: return .output(.stdout, payload)
             case 2: return .output(.stderr, payload)
@@ -108,6 +112,17 @@ actor LiveCommand {
             default: throw LiveCommandFailure(errorDescription: "The host sent an unreadable command stream.")
             }
         }
+    }
+
+    private func frame() async throws -> (kind: UInt8, payload: Data) {
+        let silence = Task {
+            try await Task.sleep(for: silenceLimit)
+            isSilent = true
+            connection?.task.cancel()
+        }
+        defer { silence.cancel() }
+        let header = try await take(5)
+        return (header[0], try await take(header[1...].reduce(0) { $0 << 8 | Int($1) }))
     }
 
     private func take(_ count: Int) async throws -> Data {
