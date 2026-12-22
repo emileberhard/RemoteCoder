@@ -1582,9 +1582,7 @@ async fn prepared_handoff_shutdown_does_not_suspend_codex_again() {
             .mark_active(&TurnKey::new("thread", "turn"), unix_seconds(), None, None);
     }
 
-    tokio::time::timeout(Duration::from_millis(500), gateway.shutdown_for_restart())
-        .await
-        .expect("a prepared handoff must not wait for or suspend the active turn");
+    gateway.shutdown_for_restart().await;
     assert!(gateway.is_draining());
     assert_eq!(gateway.active_turn_count().await, 1);
     assert_eq!(

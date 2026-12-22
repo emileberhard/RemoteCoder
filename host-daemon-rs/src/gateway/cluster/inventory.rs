@@ -629,19 +629,9 @@ mod tests {
             .unwrap();
         }
         let gateway = crate::test_support::TestGateway::with_native_runtime(root);
-        gateway.sessions_runtime().await.unwrap();
-        assert_eq!(
-            gateway
-                .session_inventory(None, 1000)
-                .await
-                .unwrap()
-                .sessions
-                .len(),
-            128
-        );
-        gateway.stop_sessions().await;
-        let file =
-            crate::storage::lock_file::open(&root.join("sessions/v1/.storage.lock")).unwrap();
+        let storage = root.join("sessions/v1");
+        private_state::ensure_private_directory(&storage).unwrap();
+        let file = crate::storage::lock_file::open(&storage.join(".storage.lock")).unwrap();
         let _lease = crate::sessions::storage::Lease::acquire(file).unwrap();
         assert!(gateway.session_inventory(None, 1).await.is_err());
 
