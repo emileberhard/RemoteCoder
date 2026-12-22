@@ -144,6 +144,43 @@ fn await_full_pass(store: &Store) {
     std::fs::remove_file(&status).unwrap();
 }
 
+fn rescan(f: &Fixture, paths: &[PathBuf]) -> Value {
+    ingest::scan_scope(
+        &f.store,
+        &f.origins,
+        ingest::Scope::Changed(paths),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+}
+
+fn append(path: &Path, text: &str) {
+    let mut file = OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{}", json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}})).unwrap();
+}
+
+fn read(store: &Store, target: &str, offset: u64, length: usize) -> Result<Value> {
+    query::read(
+        &store.reader().unwrap(),
+        query::ReadRequest {
+            target: target.into(),
+            offset,
+            length: Some(length),
+            dependency: None,
+            local: true,
+        },
+    )
+}
+
+fn hits(store: &Store, term: &str) -> usize {
+    search(store, term)["hits"].as_array().unwrap().len()
+}
+
+fn item_key(store: &Store, term: &str) -> String {
+    let found = search(store, term);
+    found["hits"][0]["itemKey"].as_str().unwrap().into()
+}
+
 fn search(store: &Store, term: &str) -> Value {
     query::search(
         &store.reader().unwrap(),
@@ -195,17 +232,7 @@ fn sessions_evidence_survives_append_rewrite_and_exact_paging() {
         let mut actual = Vec::new();
         let mut offset = 0;
         loop {
-            let page = query::read(
-                &f.store.reader().unwrap(),
-                query::ReadRequest {
-                    target: key.into(),
-                    offset,
-                    length: Some(65_521),
-                    dependency: None,
-                    local: true,
-                },
-            )
-            .unwrap();
+            let page = read(&f.store, key, offset, 65_521).unwrap();
             actual.extend(
                 base64::engine::general_purpose::STANDARD
                     .decode(page["base64"].as_str().unwrap())
@@ -245,65 +272,22 @@ fn sessions_evidence_survives_append_rewrite_and_exact_paging() {
     )
     .unwrap();
     scan(&f);
-    assert_eq!(
-        search(&f.store, "appendneedle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let old_key = search(&f.store, "codexmiddle")["hits"][0]["itemKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    assert_eq!(hits(&f.store, "appendneedle"), 1);
+    let old_key = item_key(&f.store, "codexmiddle");
     let rewritten = std::fs::read_to_string(&f.codex)
         .unwrap()
         .replace("codexmiddle", "rewritemid!");
     std::fs::write(&f.codex, rewritten).unwrap();
-    assert!(
-        query::read(
-            &f.store.reader().unwrap(),
-            query::ReadRequest {
-                target: old_key,
-                offset: 0,
-                length: None,
-                dependency: None,
-                local: true,
-            }
-        )
-        .is_err()
-    );
+    assert!(read(&f.store, &old_key, 0, 64).is_err());
     scan(&f);
-    assert!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        search(&f.store, "rewritemid!")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 0);
+    assert_eq!(hits(&f.store, "rewritemid!"), 1);
     std::fs::write(&f.sidecar, "sidecarrewritten").unwrap();
     scan(&f);
-    assert_eq!(
-        search(&f.store, "sidecarrewritten")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "sidecarrewritten"), 1);
     std::fs::remove_file(&f.claude).unwrap();
     scan(&f);
-    assert!(
-        search(&f.store, "sidecarrewritten")["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(hits(&f.store, "sidecarrewritten"), 0);
 }
 
 #[test]
@@ -336,13 +320,7 @@ fn sessions_feed_records_only_evidence_and_keeps_its_newest_rows() {
     )
     .unwrap();
     assert_eq!(scan(&f)["parseFailures"], 1);
-    assert_eq!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 1);
     let after: i64 = cursor.rsplit_once(':').unwrap().1.parse().unwrap();
     let evidence: Vec<String> = reopened
         .reader()
@@ -506,13 +484,7 @@ fn sessions_spawn_then_resolve_catches_up_before_worker_scan() {
     assert!(page.sessions.iter().any(|h| h.thread_id == "newly-spawned"));
     worker.stop().unwrap();
     scan(&f);
-    assert_eq!(
-        search(&f.store, "afteridentityneedle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "afteridentityneedle"), 1);
     let next = fixture_store(f.store.path.clone()).unwrap();
     let worker = start_worker(&next, &f.origins);
     std::fs::write(f.codex.with_file_name("pending-identity.jsonl"), b"{").unwrap();
@@ -615,13 +587,7 @@ async fn sessions_mirror_preserves_sidecars_and_reports_missing_ones() {
     let call = mirror_peer(&f, Default::default(), Default::default());
     let first = sync_mirror(&target, call.clone()).await.unwrap();
     assert!(first.complete);
-    assert_eq!(
-        search(&target, "sidecarmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&target, "sidecarmiddle"), 1);
     let sidecar_cached = || {
         target
             .reader()
@@ -942,27 +908,10 @@ fn sessions_scoped_reconcile_reclaims_deleted_sources_and_updates_sidecars() {
     std::fs::remove_file(&f.codex).unwrap();
     std::fs::write(&f.sidecar, "changedsidecarevidence").unwrap();
     let paths = [f.codex.clone(), f.sidecar.parent().unwrap().to_owned()];
-    let result = ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(&paths),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    let result = rescan(&f, &paths);
     assert_eq!(result["parseFailures"], 0);
-    assert!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        search(&f.store, "changedsidecarevidence")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 0);
+    assert_eq!(hits(&f.store, "changedsidecarevidence"), 1);
     let db = f.store.reader().unwrap();
     let remaining: i64 = db
         .query_row("SELECT count(*) FROM session", [], |r| r.get(0))
@@ -990,20 +939,8 @@ fn sessions_scoped_reconcile_reclaims_deleted_sources_and_updates_sidecars() {
     drop(db);
     std::fs::write(&f.codex, "malformed outside the scoped subtree\n").unwrap();
     std::fs::write(&f.sidecar, "anotherchangedsidecar").unwrap();
-    ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(&[f.claude.parent().unwrap().to_owned()]),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    assert_eq!(
-        search(&f.store, "anotherchangedsidecar")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    rescan(&f, &[f.claude.parent().unwrap().to_owned()]);
+    assert_eq!(hits(&f.store, "anotherchangedsidecar"), 1);
     let count: i64 = f
         .store
         .reader()
@@ -1032,13 +969,7 @@ fn sessions_missing_provider_root_preserves_rows_without_tombstones() {
     std::fs::remove_dir_all(f.origins[0].path()).unwrap();
     scan(&f);
     assert_eq!(counts(), before);
-    ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(&[f.origins[0].path()]),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    rescan(&f, &[f.origins[0].path()]);
     assert_eq!(counts(), before);
     let reason: String = f
         .store
@@ -1145,44 +1076,32 @@ fn sessions_read_seeks_all_address_forms_and_rejects_ambiguous_ids() {
             |row| row.get(0),
         )
         .unwrap();
-    let read = |target: &str, length: usize| {
-        query::read(
-            &f.store.reader().unwrap(),
-            query::ReadRequest {
-                target: target.into(),
-                offset: 0,
-                length: Some(length),
-                dependency: None,
-                local: true,
-            },
-        )
-    };
     let expected = std::fs::read(&f.codex).unwrap();
     for (address, length) in [
         (canonical.as_str(), 4 << 20),
         ("codex-root", 64),
         ("fixture:codex-root", 64),
     ] {
-        let result = read(address, length).unwrap();
+        let result = read(&f.store, address, 0, length).unwrap();
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(result["base64"].as_str().unwrap())
             .unwrap();
         assert_eq!(bytes, expected[..length.min(expected.len())]);
     }
-    let absent = read("absent-session", 64).unwrap_err();
+    let absent = read(&f.store, "absent-session", 0, 64).unwrap_err();
     assert!(absent.to_string().starts_with("not_found:"));
     assert_eq!(super::exit_code(&super::error_data(&absent)), 3);
     let mut other = f.origins[0].clone();
     other.host = "other".into();
     ingest::scan(&f.store, &[other], &AtomicBool::new(false)).unwrap();
     assert!(
-        read("codex-root", 64)
+        read(&f.store, "codex-root", 0, 64)
             .unwrap_err()
             .to_string()
             .starts_with("usage: ambiguous")
     );
     for address in [&canonical, "fixture:codex-root", "other:codex-root"] {
-        assert!(read(address, 64).is_ok());
+        assert!(read(&f.store, address, 0, 64).is_ok());
     }
 }
 
@@ -1263,10 +1182,7 @@ fn sessions_thread_suffix_seeks_unique_ambiguous_and_missing_keys() {
 fn sessions_incremental_append_preserves_items_and_reconcile_verifies_the_chain() {
     let f = fixture();
     scan(&f);
-    let old_key = search(&f.store, "codexmiddle")["hits"][0]["itemKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let old_key = item_key(&f.store, "codexmiddle");
     let old_revision: i64 = f
         .store
         .reader()
@@ -1278,14 +1194,8 @@ fn sessions_incremental_append_preserves_items_and_reconcile_verifies_the_chain(
         )
         .unwrap();
     for text in ["firstchainappend", "secondchainappend"] {
-        writeln!(OpenOptions::new().append(true).open(&f.codex).unwrap(), "{}", json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}})).unwrap();
-        let result = ingest::scan_scope(
-            &f.store,
-            &f.origins,
-            ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        append(&f.codex, text);
+        let result = rescan(&f, std::slice::from_ref(&f.codex));
         assert_eq!(result["parseFailures"], 0);
     }
     let db = f.store.reader().unwrap();
@@ -1352,13 +1262,7 @@ fn sessions_metadata_only_changes_keep_items_in_place() {
     let (_, revision) = source_stamp(&f.store, &f.codex);
     std::fs::set_permissions(&f.codex, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::set_permissions(&f.codex, std::fs::Permissions::from_mode(0o644)).unwrap();
-    ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    rescan(&f, std::slice::from_ref(&f.codex));
     assert_eq!(item_rows(&f.store), items);
     assert_eq!(
         source_stamp(&f.store, &f.codex),
@@ -1412,25 +1316,13 @@ fn sessions_verified_copy_replacing_a_source_appends_in_place() {
     let (first, last, count) = item_rows(&f.store);
     let copy = f.codex.with_extension("copy");
     std::fs::copy(&f.codex, &copy).unwrap();
-    writeln!(OpenOptions::new().append(true).open(&copy).unwrap(), "{}", json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"replacedcopyappend"}]}})).unwrap();
+    append(&copy, "replacedcopyappend");
     std::fs::rename(&copy, &f.codex).unwrap();
-    ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    rescan(&f, std::slice::from_ref(&f.codex));
     assert_eq!(item_rows(&f.store), (first, last + 1, count + 1));
     assert_eq!(scan(&f)["ingested"], 0);
     assert_eq!(item_rows(&f.store), (first, last + 1, count + 1));
-    assert_eq!(
-        search(&f.store, "replacedcopyappend")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "replacedcopyappend"), 1);
 }
 
 #[test]
@@ -1461,94 +1353,36 @@ fn sessions_reconcile_repairs_a_growing_rewrite_that_preserves_both_windows() {
         .unwrap();
     assert!(middle > 64 << 10);
     assert!(raw.len() - middle > 64 << 10);
-    let old_key = search(&f.store, "codexmiddle")["hits"][0]["itemKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let old_key = item_key(&f.store, "codexmiddle");
     let mut file = OpenOptions::new().write(true).open(&f.codex).unwrap();
     file.seek(SeekFrom::Start(middle as u64)).unwrap();
     file.write_all(b"rewritemid!").unwrap();
     drop(file);
-    writeln!(OpenOptions::new().append(true).open(&f.codex).unwrap(),"{}",json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"afterhiddenrewrite"}]}})).unwrap();
-    let result = ingest::scan_scope(
-        &f.store,
-        &f.origins,
-        ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    append(&f.codex, "afterhiddenrewrite");
+    let result = rescan(&f, std::slice::from_ref(&f.codex));
     assert_eq!(result["parseFailures"], 0);
-    assert_eq!(
-        search(&f.store, "afterhiddenrewrite")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(
-        query::read(
-            &f.store.reader().unwrap(),
-            query::ReadRequest {
-                target: old_key,
-                offset: 0,
-                length: None,
-                dependency: None,
-                local: true,
-            }
-        )
-        .is_err()
-    );
+    assert_eq!(hits(&f.store, "afterhiddenrewrite"), 1);
+    assert_eq!(hits(&f.store, "codexmiddle"), 1);
+    assert!(read(&f.store, &old_key, 0, 64).is_err());
     assert_eq!(scan(&f)["parseFailures"], 0);
-    assert!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        search(&f.store, "rewritemid!")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 0);
+    assert_eq!(hits(&f.store, "rewritemid!"), 1);
 }
 
 #[test]
 fn sessions_active_malformed_record_keeps_a_gap_and_indexes_following_appends() {
     let f = fixture();
     scan(&f);
-    let append = |text: &str| {
-        writeln!(OpenOptions::new().append(true).open(&f.codex).unwrap(),"{}",json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}})).unwrap();
-    };
-    let incremental = || {
-        ingest::scan_scope(
-            &f.store,
-            &f.origins,
-            ingest::Scope::Changed(std::slice::from_ref(&f.codex)),
-            &AtomicBool::new(false),
-        )
-        .unwrap()
-    };
+    let incremental = || rescan(&f, std::slice::from_ref(&f.codex));
     let gap_start = f.codex.metadata().unwrap().len();
     writeln!(
         OpenOptions::new().append(true).open(&f.codex).unwrap(),
         "{{malformed}}"
     )
     .unwrap();
-    append("aftergapfirst");
+    append(&f.codex, "aftergapfirst");
     assert_eq!(incremental()["parseFailures"], 1);
-    let first = search(&f.store, "aftergapfirst")["hits"][0]["itemKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let first = item_key(&f.store, "aftergapfirst");
     let revision = || {
         f.store
             .reader()
@@ -1561,16 +1395,10 @@ fn sessions_active_malformed_record_keeps_a_gap_and_indexes_following_appends() 
             .unwrap()
     };
     let before = revision();
-    append("aftergapsecond");
+    append(&f.codex, "aftergapsecond");
     assert_eq!(incremental()["parseFailures"], 1);
     assert_eq!(revision(), before);
-    assert_eq!(
-        search(&f.store, "aftergapsecond")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "aftergapsecond"), 1);
     let db = f.store.reader().unwrap();
     let (offset, failure, state): (i64, String, String) = db
         .query_row(
@@ -1719,13 +1547,7 @@ fn sessions_rotation_retires_only_proven_missing_identity_owners() {
     worker.stop().unwrap();
     let outcome = ingest::scan(&f.store, &f.origins, &AtomicBool::new(false)).unwrap();
     assert_eq!(outcome["parseFailures"], 0);
-    assert_eq!(
-        search(&f.store, "codexmiddle")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&f.store, "codexmiddle"), 1);
     let owner: String = f.store.reader().unwrap().query_row("SELECT src.local_path FROM session s JOIN source src USING(source_id) WHERE s.thread_id='codex-root'",[],|r|r.get(0)).unwrap();
     assert_eq!(
         std::fs::canonicalize(owner).unwrap(),
@@ -2098,13 +1920,7 @@ async fn sessions_mirror_skips_failed_transfers_until_full_reconciliation_and_pr
     let repaired = sync_mirror(&target, call.clone()).await?;
     assert!(repaired.full);
     assert_eq!(repaired.state, mirror::SyncState::Synced);
-    assert_eq!(
-        search(&target, "deltauniquetext")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&target, "deltauniquetext"), 1);
     std::fs::remove_file(&new)?;
     scan(&f);
     sync_mirror(&target, call.clone()).await?;
@@ -2155,13 +1971,7 @@ async fn sessions_mirror_replays_changes_that_race_the_initial_listing() -> Resu
     });
     sync_mirror(&target, call.clone()).await?;
     sync_mirror(&target, call).await?;
-    assert_eq!(
-        search(&target, "racinguniquetext")["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(hits(&target, "racinguniquetext"), 1);
     Ok(())
 }
 
@@ -2255,11 +2065,7 @@ async fn sessions_mirror_appends_verified_growth_and_replaces_a_changed_prefix()
         |row| row.get(0),
     )?;
     let inode = std::fs::metadata(&path)?.ino();
-    writeln!(
-        OpenOptions::new().append(true).open(&f.codex)?,
-        "{}",
-        json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"appendedmirrorneedle"}]}})
-    )?;
+    append(&f.codex, "appendedmirrorneedle");
     scan(&f);
     sync_mirror(&target, peer.clone()).await?;
     assert_eq!(std::fs::metadata(&path)?.ino(), inode);

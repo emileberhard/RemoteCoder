@@ -222,16 +222,21 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    fn codex_origin(home: &Path) -> Origin {
+        Origin {
+            host: "fixture".into(),
+            provider: "codex".into(),
+            provider_home: home.into(),
+            local_home: home.into(),
+        }
+    }
 
     #[test]
     fn sessions_discovery_classifies_invalid_header_evidence() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let origin = Origin {
-            host: "fixture".into(),
-            provider: "codex".into(),
-            provider_home: directory.path().into(),
-            local_home: directory.path().into(),
-        };
+        let origin = codex_origin(directory.path());
         let path = origin.path().join("invalid.jsonl");
         std::fs::create_dir_all(path.parent().unwrap())?;
         let mut db = Connection::open_in_memory()?;
@@ -253,12 +258,7 @@ mod tests {
     fn sessions_discovery_retries_unreadable_headers_without_a_file_change() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir()?;
-        let origin = Origin {
-            host: "fixture".into(),
-            provider: "codex".into(),
-            provider_home: directory.path().into(),
-            local_home: directory.path().into(),
-        };
+        let origin = codex_origin(directory.path());
         let path = origin.path().join("valid.jsonl");
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(
@@ -294,12 +294,7 @@ mod tests {
     #[test]
     fn sessions_discovery_recurses_new_dates_and_forgets_removed_directories() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let origin = Origin {
-            host: "fixture".into(),
-            provider: "codex".into(),
-            provider_home: directory.path().into(),
-            local_home: directory.path().into(),
-        };
+        let origin = codex_origin(directory.path());
         std::fs::create_dir_all(origin.path())?;
         let mut discovery = Discovery::default();
         discovery.refresh(std::slice::from_ref(&origin), None)?;
