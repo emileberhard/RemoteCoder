@@ -33,6 +33,7 @@ final class PerfFinger {
     private let setSender: SetSender
     private let setDigitizer: SetDigitizer
     private let window: UIWindow
+    private var motion: UIUpdateLink?
 
     init(window: UIWindow) {
         self.window = window
@@ -67,8 +68,10 @@ final class PerfFinger {
                 guard progress >= 1 else { return }
                 finished = true
                 link.isEnabled = false
+                motion = nil
                 continuation.resume()
             }
+            motion = link
             link.requiresContinuousUpdates = true
             link.isEnabled = true
         }
