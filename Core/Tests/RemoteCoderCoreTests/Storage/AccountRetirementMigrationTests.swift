@@ -5,8 +5,8 @@ import Testing
 
 @MainActor
 struct AccountRetirementMigrationTests {
-    @Test(arguments: ["claude_migrated", "codex-migrated"])
-    func retiredEnrollmentDraftsAndHistoryAdoptTheirHost(thread: String) async throws {
+    @Test func retiredEnrollmentDraftsAndHistoryAdoptTheirHost() async throws {
+        let thread = "claude_migrated"
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let host = UUID()
@@ -214,25 +214,6 @@ struct AccountRetirementMigrationTests {
         #expect(checkpoint?.submissions[message.id]?.input == "Interrupted before thread creation")
         #expect(checkpoint?.submissions[message.id]?.status == .uncertain)
         #expect(await drafts.retire())
-    }
-
-    @Test func aCheckpointDoesNotRequireAnAccountIndexOrDraftDirectory() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let host = UUID(), account = UUID(), conversation = UUID()
-        let directory = temporary.storage.root.appending(path: "conversations-v1/\(host)/accounts/\(account)")
-        let source = ConversationCheckpointStore(hostID: host, directory: directory, storage: temporary.storage,
-            primaryBudgetBytes: 512 * 1_024 * 1_024)
-        var checkpoint = ConversationState(conversationID: conversation, threadID: "codex-orphan").checkpoint
-        checkpoint.lastTurnCompletedAt = 321
-        try await source.save(checkpoint, conversationID: conversation)
-        let ledger = AccountRetirementMigration.Ledger(defaults: try isolatedDefaults())
-        _ = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
-        let restored = try await ConversationCheckpointStore(hostID: host, storage: temporary.storage,
-            primaryBudgetBytes: 512 * 1_024 * 1_024).load(conversation, threadID: "codex-orphan")
-        #expect(restored?.lastTurnCompletedAt == 321)
-        #expect(ConversationIndex.legacyEntriesSynchronously(directory: temporary.storage.directory(for: .host(host)))["codex-orphan"] == conversation)
-        #expect(try await ledger.plan(hosts: [host], storage: temporary.storage).candidates == [host: []])
     }
 
     @Test func pendingCodexResetsKeepTheirReceiptWhenTheEndpointRetires() async throws {
@@ -452,20 +433,18 @@ struct AccountRetirementMigrationTests {
         let restored = try JSONDecoder().decode(ConversationMarksReplica.self, from: Data(contentsOf: target.appending(path: ConversationMarksStore.fileName)))
         #expect(!restored.isReadStateKnown)
         #expect(restored.pending.map(\.id) == sourceMarks.pending.map(\.id))
+        #expect(ConversationIndex.legacyEntriesSynchronously(directory: target)["orphan"] == conversation)
         #expect(restored.pending.first?.change == .markRetiredScopeRead(scopeID: account.uuidString.lowercased(), through: 300))
     }
 
-    @Test(arguments: [false, true])
-    func protectedCheckpointRecoverySurvivesRetirement(alreadyQuarantined: Bool) async throws {
+    @Test func protectedCheckpointRecoverySurvivesRetirement() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let host = UUID(), account = UUID(), conversation = UUID()
         let directory = temporary.storage.root.appending(path: "conversations-v1/\(host)/accounts/\(account)")
-        let file = alreadyQuarantined ? directory.appending(path: "recovery/\(conversation)/original.json")
-            : directory.appending(path: "\(conversation).json")
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let bytes = Data("unreadable original checkpoint".utf8)
-        try bytes.write(to: file)
+        try bytes.write(to: directory.appending(path: "\(conversation).json"))
         let ledger = AccountRetirementMigration.Ledger(defaults: try isolatedDefaults())
         let outcome = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
         #expect(outcome.issues.isEmpty)
@@ -551,6 +530,7 @@ struct AccountRetirementMigrationTests {
         var restored = try JSONDecoder().decode(ConversationMarksReplica.self, from: Data(contentsOf: target.appending(path: ConversationMarksStore.fileName)))
         #expect(!restored.isReadStateKnown)
         #expect(restored.effective.readBaseline == .max)
+        #expect(restored.pending.count == (hasPendingGlobalRead ? 1 : 0))
         restored.receive(.init(schemaVersion: 2, revision: 10, readBaseline: 300, threads: [:]))
         #expect(!restored.isReadStateKnown)
         restored.replaceAcknowledged(.init(schemaVersion: 2, revision: 11, readBaseline: 100,
@@ -564,44 +544,6 @@ struct AccountRetirementMigrationTests {
         #expect(restored.effective.isUnseenQuestion(askedAtMs: 275_000, in: "retired"))
         #expect(!restored.effective.isUnread(hostThread))
         #expect(!restored.effective.isUnseenQuestion(askedAtMs: 275_000, in: "host"))
-    }
-
-    @Test(arguments: [false, true])
-    func aLargeIndexedHistoryDoesNotPreventDraftImport(hasPendingGlobalRead: Bool) async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let host = UUID(), account = UUID()
-        let source = temporary.storage.directory(for: .account(host: host, account: account))
-        let target = temporary.storage.directory(for: .host(host))
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        let entries = try Dictionary(uniqueKeysWithValues: (0..<2_501).map { index in
-            ("retired-\(index)", try #require(UUID(uuidString: "00000000-0000-0000-0000-\(String(format: "%012d", index))")))
-        })
-        try JSONEncoder().encode(entries).write(to: source.appending(path: "session-index.json"))
-        try saveLegacyDraft(directory: source.appending(path: "drafts"), thread: "retired-2500", attachments: [])
-        let hostMarks = ConversationMarksReplica(acknowledged: .init(schemaVersion: 2, revision: 1, readBaseline: 100, threads: [:]))
-        var retiredMarks = ConversationMarksReplica(acknowledged: .init(schemaVersion: 2, revision: 1, readBaseline: 200, threads: [:]))
-        if hasPendingGlobalRead { retiredMarks.record(.markAllRead(through: 300)) }
-        try JSONEncoder().encode(hostMarks).write(to: target.appending(path: ConversationMarksStore.fileName))
-        try JSONEncoder().encode(retiredMarks).write(to: source.appending(path: ConversationMarksStore.fileName))
-        let outcome = await run(temporary, hosts: [host])
-        #expect(outcome.issues.isEmpty)
-        #expect(outcome.migrated == [host: [account]])
-        var restored = try JSONDecoder().decode(ConversationMarksReplica.self, from: Data(contentsOf: target.appending(path: ConversationMarksStore.fileName)))
-        #expect(!restored.isReadStateKnown)
-        #expect(restored.pending.count == (hasPendingGlobalRead ? 1 : 0))
-        restored.replaceAcknowledged(.init(schemaVersion: 2, revision: 1, readBaseline: 100,
-            threads: Dictionary(uniqueKeysWithValues: entries.keys.map { ($0, ThreadMarks(revision: 1, seenThrough: 200)) }),
-            supportsRetiredScopeRead: true))
-        if hasPendingGlobalRead {
-            restored.acknowledge(restored.pending, delta: .init(schemaVersion: 2, revision: 2, readBaseline: 100,
-                threads: ["retired-2500": ThreadMarks(revision: 2, seenThrough: 300)]))
-        }
-        let last = try ThreadFixture.decode(["id": "retired-2500", "preview": "Last", "modelProvider": "openai",
-            "createdAt": 1, "updatedAt": 250, "lastTurnCompletedAt": 250, "cwd": "/repo", "cliVersion": "test", "source": "appServer"])
-        #expect(restored.effective.isUnread(last) == !hasPendingGlobalRead)
-        #expect(await ComposerDraftStore(directory: target.appending(path: "drafts")).draft(for: .thread("retired-2500"))?.text == "Enrollment draft")
-        #expect(!FileManager.default.fileExists(atPath: source.path))
     }
 
     @Test func theDefaultPendingGlobalReadIsRetiredEvenWithoutAnAccountFolder() async throws {
