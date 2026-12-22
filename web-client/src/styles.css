@@ -411,7 +411,6 @@ button.primary:hover:not(:disabled) {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
-.history-row.selected .history-title,
 .history-row.unread .history-title {
   font-weight: 600;
 }

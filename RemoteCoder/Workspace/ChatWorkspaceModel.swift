@@ -1100,7 +1100,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             activityByThreadID: activity,
             activeThreadID: window.screen(for: model.target)?.openThreadID,
             loadingThreadID: window.screen(for: model.target)?.loadingTranscriptID,
-            isLoading: model.conversationList.isLoading || model.conversationList.isLoadingOlder,
+            isLoading: model.conversationList.isRestoring || model.conversationList.isLoading || model.conversationList.isLoadingOlder,
             presentation: model.presentation,
             questionAskTimesByThreadID: model.questionAskTimesByThreadID,
             waitingSinceByThreadID: model.waitingSinceByThreadID(in: activity),

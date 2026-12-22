@@ -1769,12 +1769,14 @@ entrypoint linked above.
     it changes. The window owns it. Views read it through `HistoryCover`, and
     only in the leaf that needs it (`HistoryCoverEffects`, the history list, the
     file and directory presenters). `ChatScreen`'s body reads none of it, so
-    opening, closing or resting never runs that body. Only the container and
-    the `DrawerOpenChange` modifier react to `isOpen`. `ConversationHistoryView`
-    prepares its rows once each time the drawer comes to rest closed (one
-    snapshot, no live observation), so the reveal shows current rows; it goes
-    live, recaptures the drawer rank and animates its surface only once the
-    drawer rests open. Then `HistoryCoverEffects` covers the chat (its
+    opening, closing or resting never runs that body. Only the container, the
+    `DrawerOpenChange` modifier and the history list react to `isOpen`.
+    `ConversationHistoryView` prepares its rows once each time the drawer comes
+    to rest closed (one snapshot, no live observation). Its rank and live
+    observation start again as the drawer begins to open, one main-actor turn
+    behind the slide, and that first arrangement never animates: rows that moved
+    while the drawer was closed are in place before they are visible. It animates
+    its surface only once the drawer rests open. Then `HistoryCoverEffects` covers the chat (its
     `SurfaceVisibility` and composer block) and marks the
     window's drawer open for refresh, warming and the transcript-cover
     policy. Closing uncovers it at once. Only the transcript's idle reveal task

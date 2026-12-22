@@ -65,17 +65,12 @@ struct ConversationRow: View, Equatable {
                     HStack(alignment: .lastTextBaseline, spacing: 8) {
                         Text(row.title)
                             .font(.subheadline)
-                            .fontWeight(row.isSelected || row.isUnread ? .semibold : .medium)
+                            .fontWeight(row.isUnread ? .semibold : .medium)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                             .foregroundStyle(.primary)
 
                         Spacer(minLength: 0)
-
-                        if row.isLoading {
-                            ProgressView()
-                                .controlSize(.mini)
-                        }
 
                         Text(row.ageLabel)
                             .font(.caption2)
@@ -83,6 +78,10 @@ struct ConversationRow: View, Equatable {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .accessibilityLabel(Text(.currentDate, format: .reference(to: row.sidebarDate)))
+                            .opacity(row.isLoading ? 0 : 1)
+                            .overlay {
+                                if row.isLoading { ProgressView().controlSize(.mini) }
+                            }
                     }
                 }
             }
