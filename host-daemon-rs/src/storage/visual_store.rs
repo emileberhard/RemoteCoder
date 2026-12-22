@@ -515,12 +515,12 @@ mod tests {
     }
 
     #[test]
-    fn single_pages_are_readable_by_installed_clients() {
+    fn a_single_page_is_one_html_file_for_installed_clients_and_resolves() {
         let home = tempfile::tempdir().unwrap();
         let paths = HostPaths::from_home(home.path().canonicalize().unwrap()).unwrap();
         let mut bundle = Bundle::new();
         bundle
-            .insert("index.html".into(), b"<p>test</p>".to_vec())
+            .insert("index.html".into(), b"<p>old</p>".to_vec())
             .unwrap();
         let (id, body, _) = bundle.commit(&paths).unwrap();
         assert_eq!(id, sha256_hex(&body));
@@ -528,17 +528,6 @@ mod tests {
             std::fs::read(paths.state(&format!("visuals/{id}.html"))).unwrap(),
             body
         );
-    }
-
-    #[test]
-    fn old_html_is_a_single_file_without_a_rewrite() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().canonicalize().unwrap()).unwrap();
-        let bytes = b"<p>old</p>";
-        let id = sha256_hex(bytes);
-        let root = Root::open(paths.home()).unwrap();
-        root.write_read_only(&paths.state(&format!("visuals/{id}.html")), bytes)
-            .unwrap();
         let Some(Resource::Manifest(data)) = resolve(&paths, &id, None).unwrap() else {
             panic!()
         };

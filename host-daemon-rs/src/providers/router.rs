@@ -398,149 +398,73 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    fn load(url: &str, accounts: &str, key: &str, account: &str) -> Result<Option<RouterConfig>> {
-        RouterConfig::load(&ConfigSources::from_file_vars(HashMap::from([
-            ("RC_CODEX_GATEWAY_ROUTER_URL".into(), url.into()),
+    fn load(overrides: &[(&str, &str)]) -> Result<Option<RouterConfig>> {
+        let vars = [
+            ("URL", "https://router.example.com:42069"),
+            ("ACCOUNTS_URL", "https://router.example.com:42070"),
+            ("KEY_FILE", "/tmp/key"),
+            ("CODEX_ACCOUNT", "workspace-a"),
+        ]
+        .iter()
+        .chain(overrides)
+        .map(|(suffix, value)| {
             (
-                "RC_CODEX_GATEWAY_ROUTER_ACCOUNTS_URL".into(),
-                accounts.into(),
-            ),
-            ("RC_CODEX_GATEWAY_ROUTER_KEY_FILE".into(), key.into()),
-            (
-                "RC_CODEX_GATEWAY_ROUTER_CODEX_ACCOUNT".into(),
-                account.into(),
-            ),
-        ])))
+                format!("RC_CODEX_GATEWAY_ROUTER_{suffix}"),
+                (*value).to_owned(),
+            )
+        })
+        .collect();
+        RouterConfig::load(&ConfigSources::from_file_vars(vars))
     }
 
     #[test]
     fn configured_router_is_complete_and_validated_without_disclosing_values() {
-        let loopback = "http://127.0.0.1:42069";
-        let private = "http://127.0.0.1:42070";
-        for (url, accounts, key, account, expected) in [
+        for (suffix, value, expected) in [
+            ("URL", "", "RC_CODEX_GATEWAY_ROUTER_URL"),
+            ("ACCOUNTS_URL", "", "RC_CODEX_GATEWAY_ROUTER_ACCOUNTS_URL"),
+            ("KEY_FILE", "", "RC_CODEX_GATEWAY_ROUTER_KEY_FILE"),
+            ("KEY_FILE", "~/key", "absolute path"),
+            ("URL", "ftp://127.0.0.1", "HTTP(S) origin"),
             (
-                "",
-                private,
-                "/tmp/key",
-                "workspace-a",
-                "RC_CODEX_GATEWAY_ROUTER_URL",
-            ),
-            (
-                loopback,
-                "",
-                "/tmp/key",
-                "workspace-a",
-                "RC_CODEX_GATEWAY_ROUTER_ACCOUNTS_URL",
-            ),
-            (
-                loopback,
-                private,
-                "",
-                "workspace-a",
-                "RC_CODEX_GATEWAY_ROUTER_KEY_FILE",
-            ),
-            (loopback, private, "~/key", "workspace-a", "absolute path"),
-            (
-                "ftp://127.0.0.1",
-                private,
-                "/tmp/key",
-                "workspace-a",
-                "HTTP(S) origin",
-            ),
-            (
+                "URL",
                 "http://user:never-disclose-sentinel@127.0.0.1",
-                private,
-                "/tmp/key",
-                "workspace-a",
                 "HTTP(S) origin",
             ),
             (
-                loopback,
+                "ACCOUNTS_URL",
                 "https://user:never-disclose-sentinel@accounts.example.com",
-                "/tmp/key",
-                "workspace-a",
                 "HTTP(S) origin",
             ),
             (
-                loopback,
+                "ACCOUNTS_URL",
                 "http://127.0.0.1:42070/v1",
-                "/tmp/key",
-                "workspace-a",
                 "without a path",
             ),
             (
-                loopback,
-                private,
-                "/tmp/key",
-                "",
-                "RC_CODEX_GATEWAY_ROUTER_CODEX_ACCOUNT",
+                "SPEECH_URL",
+                "http://router.tailnet.example:42069/vendors",
+                "RC_CODEX_GATEWAY_ROUTER_SPEECH_URL",
             ),
+            ("CODEX_ACCOUNT", "", "RC_CODEX_GATEWAY_ROUTER_CODEX_ACCOUNT"),
             (
-                loopback,
-                private,
-                "/tmp/key",
+                "CODEX_ACCOUNT",
                 "never-disclose-sentinel/../x",
                 "llm-router Codex account id",
             ),
         ] {
-            let error = load(url, accounts, key, account).unwrap_err();
-            assert!(error.to_string().contains(expected), "{error}");
-            assert!(!error.to_string().contains("never-disclose-sentinel"));
+            let error = load(&[(suffix, value)]).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("never-disclose-sentinel"));
         }
-        let sources = ConfigSources::from_file_vars(HashMap::from([
-            (
-                "RC_CODEX_GATEWAY_ROUTER_URL".into(),
-                "https://router.example.com:42069".into(),
-            ),
-            (
-                "RC_CODEX_GATEWAY_ROUTER_ACCOUNTS_URL".into(),
-                "https://router.example.com:42070".into(),
-            ),
-            ("RC_CODEX_GATEWAY_ROUTER_KEY_FILE".into(), "/tmp/key".into()),
-            (
-                "RC_CODEX_GATEWAY_ROUTER_CODEX_ACCOUNT".into(),
-                "workspace-a".into(),
-            ),
-        ]));
-        let config = RouterConfig::load(&sources).unwrap().unwrap();
+        let config = load(&[]).unwrap().unwrap();
         assert_eq!(config.inference_base(), "https://router.example.com:42069");
         assert_eq!(config.speech_base(), "https://router.example.com:42069");
         assert_eq!(config.codex_account(), "workspace-a");
-        let mut vars: HashMap<String, String> = [
-            (
-                "RC_CODEX_GATEWAY_ROUTER_URL",
-                "https://router.example.com:42069",
-            ),
-            (
-                "RC_CODEX_GATEWAY_ROUTER_ACCOUNTS_URL",
-                "https://router.example.com:42070",
-            ),
-            ("RC_CODEX_GATEWAY_ROUTER_KEY_FILE", "/tmp/key"),
-            ("RC_CODEX_GATEWAY_ROUTER_CODEX_ACCOUNT", "workspace-a"),
-            (
-                "RC_CODEX_GATEWAY_ROUTER_SPEECH_URL",
-                "http://router.tailnet.example:42069",
-            ),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.into(), value.into()))
-        .collect();
-        let config = RouterConfig::load(&ConfigSources::from_file_vars(vars.clone()))
+        let config = load(&[("SPEECH_URL", "http://router.tailnet.example:42069")])
             .unwrap()
             .unwrap();
         assert_eq!(config.inference_base(), "https://router.example.com:42069");
         assert_eq!(config.speech_base(), "http://router.tailnet.example:42069");
-        vars.insert(
-            "RC_CODEX_GATEWAY_ROUTER_SPEECH_URL".into(),
-            "http://router.tailnet.example:42069/vendors".into(),
-        );
-        let error = RouterConfig::load(&ConfigSources::from_file_vars(vars)).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("RC_CODEX_GATEWAY_ROUTER_SPEECH_URL"),
-            "{error}"
-        );
         assert!(
             RouterConfig::load(&ConfigSources::from_file_vars(HashMap::new()))
                 .unwrap()

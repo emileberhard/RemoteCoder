@@ -7,7 +7,6 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::gateway::Gateway;
-use crate::gateway::calls::CallRecord;
 use crate::observability::journal::Journal;
 use crate::providers::claude::settings::{ClaudeSettings, ClaudeTestSettings};
 use crate::providers::codex::daemon::CodexAppServer;
@@ -198,6 +197,7 @@ for line in sys.stdin:
         if MODE == 'restart':
             append(state / 'controls.jsonl', {'request': request, 'journalPersisted': (state / 'claude-restart-recovery.json').exists()})
             if request['subtype'] == 'interrupt':
+                emit({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': frame['request_id'], 'response': {}}})
                 emit({'type': 'result', 'subtype': 'error_during_execution', 'is_error': True, 'terminal_reason': 'aborted_streaming', 'session_id': session})
             elif request['subtype'] in ('apply_flag_settings', 'get_settings'):
                 settings.update(request.get('settings', {}))
@@ -493,10 +493,6 @@ pub(crate) async fn serve(router: axum::Router) -> (SocketAddr, tokio::task::Joi
     (address, task)
 }
 
-pub(crate) async fn seed_call(gateway: &Gateway, record: CallRecord) {
-    gateway.seed_call_for_test(record).await;
-}
-
 pub(crate) enum LifecycleMode {
     CaptureGrant,
     RecordFencedActions,
@@ -570,17 +566,6 @@ impl FakeLifecycleCodex {
         )
         .expect("lifecycle reply");
     }
-}
-
-#[test]
-fn gateway_fixture_owns_its_claude_home_until_the_last_clone_is_dropped() {
-    let fixture = TestGateway::new();
-    let home = fixture._claude_settings.root_path().to_path_buf();
-    let clone = fixture.clone();
-    drop(fixture);
-    assert!(home.exists());
-    drop(clone);
-    assert!(!home.exists());
 }
 
 #[cfg(target_os = "macos")]
@@ -716,4 +701,18 @@ pub(crate) fn claude_event(
             panic!("Provider fixture expected a Claude event")
         }
     }
+}
+
+pub(crate) fn fixture_router(
+    directory: &Path,
+    address: SocketAddr,
+) -> crate::providers::router::Router {
+    use std::os::unix::fs::PermissionsExt;
+    let key = directory.join("router-key");
+    std::fs::write(&key, "fixture-key").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    crate::providers::router::Router::new(Some(
+        crate::providers::router::RouterConfig::local_for_test(address, key),
+    ))
+    .unwrap()
 }

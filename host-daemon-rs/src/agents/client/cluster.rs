@@ -486,4 +486,16 @@ mod tests {
         assert_eq!(target_host(&mut addressed), Some("host-a".into()));
         assert_eq!(addressed, id);
     }
+
+    #[test]
+    fn exit_codes_prefer_the_explicit_class_over_the_rpc_code() {
+        for (error, expected) in [
+            (json!({"code":-32003}), 5),
+            (json!({"code":-32009}), 8),
+            (json!({"code":-32003,"data":{"class":"conflict"}}), 8),
+            (json!({"code":-32009,"data":{"class":"unavailable"}}), 5),
+        ] {
+            assert_eq!(error_exit(&error), expected, "{error}");
+        }
+    }
 }

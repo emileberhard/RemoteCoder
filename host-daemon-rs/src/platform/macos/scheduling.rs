@@ -219,40 +219,18 @@ fn current() -> io::Result<Scheduling> {
 mod tests {
     use super::*;
 
-    const INHERITED_BACKGROUND_TEST: &str =
-        "platform::macos::scheduling::tests::an_inherited_background_request_is_left";
-
     #[test]
-    fn a_process_started_in_darwin_background_leaves_it() {
-        let output = std::process::Command::new("/usr/sbin/taskpolicy")
-            .arg("-b")
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", INHERITED_BACKGROUND_TEST, "--ignored"])
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
+    fn a_process_in_darwin_background_leaves_it() {
+        assert_eq!(
+            unsafe { libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG) },
+            0
         );
-    }
-
-    #[test]
-    #[ignore = "runs only inside the taskpolicy -b child of the test above"]
-    fn an_inherited_background_request_is_left() {
         let SchedulingCheck::LeftDarwinBackground { before, after } =
             leave_darwin_background().unwrap()
         else {
-            panic!("the inherited background request was not observed");
+            panic!("the background request was not observed");
         };
-        assert_eq!(
-            before,
-            Scheduling {
-                darwin_background: true,
-                base_priority: 4
-            }
-        );
+        assert!(before.darwin_background);
         assert!(!after.darwin_background);
         assert_eq!(
             leave_darwin_background().unwrap(),

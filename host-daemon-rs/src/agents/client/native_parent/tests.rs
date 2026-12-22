@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::jobs::routes::NativeDeliveryState;
 use crate::config::ConfigSources;
 use std::collections::HashMap;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -85,6 +86,7 @@ async fn retained_holder_reconnects_without_replaying_a_forwarded_native_input()
             );
             let user: Value =
                 serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert!(lines.next_line().await.unwrap().is_none());
             submitted.send(user).await.unwrap();
         }
     });
@@ -136,12 +138,10 @@ async fn retained_holder_reconnects_without_replaying_a_forwarded_native_input()
             json!({"kind":"native","routeId":"route-2"}),
         )
         .await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(30), socket.next())
-                .await
-                .is_err()
-        );
         socket.close(None).await.unwrap();
+        while let Some(Ok(frame)) = socket.next().await {
+            assert!(frame.is_close());
+        }
     });
     let forwarder = NativeParentForwarder::new(
         conversation.clone(),
@@ -166,8 +166,17 @@ async fn retained_holder_reconnects_without_replaying_a_forwarded_native_input()
         ));
     }
     server.await.unwrap();
-    assert_eq!(submissions.recv().await.unwrap()["uuid"], expected_uuid);
-    assert!(submissions.try_recv().is_err());
+    assert_eq!(
+        submissions.recv().await.unwrap(),
+        json!({"type":"user","uuid":expected_uuid,"message":{"role":"user","content":"finished delegated work"}})
+    );
+    let next =
+        NativeMessage::new(conversation, "completion-2".into(), "next result".into()).unwrap();
+    assert_eq!(
+        forwarder.forward(&next).await,
+        NativeDeliveryState::Submitted
+    );
+    assert_eq!(submissions.recv().await.unwrap()["uuid"], next.input_id());
     native_server.abort();
     let _ = native_server.await;
 }

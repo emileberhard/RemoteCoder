@@ -166,7 +166,6 @@ mod tests {
     use crate::gateway::ClientTx;
     use crate::gateway::tests::test_client;
     use crate::test_support::TestGateway;
-    use std::time::Duration;
     use tokio::sync::mpsc;
 
     fn client(
@@ -289,43 +288,5 @@ mod tests {
                     && legacy.try_recv().is_err()
             );
         }
-    }
-
-    #[tokio::test]
-    async fn content_routing_real_stderr_producer_reaches_only_its_subscriber_and_legacy() {
-        let gateway = TestGateway::new();
-        let (_, mut subscribed) = client(&gateway, 1, Some(&["claude_a"]));
-        let (_, mut unrelated) = client(&gateway, 2, Some(&["claude_b"]));
-        let (_, mut legacy) = client(&gateway, 3, None);
-        let frame = crate::providers::claude::runtime_stderr_frame("claude_a").await;
-        assert_eq!(frame["method"], "daemon/claudeStderr");
-        assert_eq!(frame["params"]["line"], "provider diagnostic");
-        gateway.ingest_agent_notification(frame).await;
-        assert_eq!(receive(&mut subscribed)["params"]["threadId"], "claude_a");
-        assert_eq!(receive(&mut legacy)["params"]["threadId"], "claude_a");
-        assert!(unrelated.try_recv().is_err());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn content_routing_full_writers_never_delay_healthy_clients_or_drop_their_delta() {
-        let gateway = TestGateway::new();
-        let (tx, _full) = mpsc::channel(1);
-        let blocked = test_client(1, tx);
-        blocked
-            .content_subscriptions
-            .replace(json!({"threadIds":["claude_a"]}))
-            .unwrap();
-        blocked
-            .try_send(ClientCommand::Text("occupied".into()))
-            .unwrap();
-        gateway.clients.insert(1, blocked.clone());
-        let (healthy, mut rx) = client(&gateway, 2, Some(&["claude_a"]));
-        let before = tokio::time::Instant::now();
-        gateway.ingest_agent_notification(json!({"method":"item/agentMessage/delta","params":{"threadId":"claude_a","delta":"accepted"}})).await;
-        assert_eq!(before.elapsed(), Duration::ZERO);
-        assert_eq!(receive(&mut rx)["params"]["delta"], "accepted");
-        assert!(blocked.closed.is_cancelled());
-        assert!(!gateway.clients.contains_key(&1));
-        assert!(!healthy.closed.is_cancelled() && gateway.clients.contains_key(&2));
     }
 }

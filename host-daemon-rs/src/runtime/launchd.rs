@@ -262,14 +262,9 @@ mod tests {
         assert_eq!(job.pid, Some(4242));
         assert_eq!(job.spawn_type.as_deref(), Some("interactive"));
         assert!(job.is_busy());
-    }
 
-    #[test]
-    fn an_idle_listing_without_a_pid_is_not_busy() {
-        let job = LaunchdJob::parse("\tstate = not running\n\tlast exit code = 0\n");
-
-        assert_eq!(job.pid, None);
-        assert_eq!(job.spawn_type, None);
-        assert!(!job.is_busy());
+        let idle = LaunchdJob::parse("\tstate = not running\n\tlast exit code = 0\n");
+        assert_eq!((idle.pid, idle.spawn_type.as_deref()), (None, None));
+        assert!(!idle.is_busy());
     }
 }

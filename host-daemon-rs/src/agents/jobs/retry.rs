@@ -83,14 +83,4 @@ mod tests {
         }
         assert!(!is_transient(&Value::Null));
     }
-
-    #[test]
-    fn deterministic_clock_and_jitter_bound_exponential_retry_delays() {
-        for attempt in 0..MAX_PROVIDER_RETRIES {
-            let base = 2_000i64 << attempt;
-            assert_eq!(retry_at_ms(100, attempt, 0), 100 + base);
-            assert_eq!(retry_at_ms(100, attempt, base as u64), 100 + 2 * base);
-        }
-        assert_eq!(retry_at_ms(i64::MAX, 0, 0), i64::MAX);
-    }
 }

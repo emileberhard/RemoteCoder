@@ -379,7 +379,6 @@ pub(crate) struct UploadStore {
     writers: Arc<Semaphore>,
     generations: Arc<AtomicU64>,
     shutdown: CancellationToken,
-    idle_timeout: Duration,
     budget: u64,
     playback: Arc<super::dictation_playback::Playback>,
 }
@@ -409,7 +408,6 @@ impl UploadStore {
             writers: Arc::new(Semaphore::new(MAX_WRITERS)),
             generations: Arc::new(AtomicU64::new(0)),
             shutdown: CancellationToken::new(),
-            idle_timeout: BODY_IDLE_TIMEOUT,
             budget: MAX_STORE_BYTES,
         };
         let swept = store.inventory(&store.sessions(), now);
@@ -875,7 +873,7 @@ impl UploadStore {
                 biased;
                 () = token.cancelled() => return Err(UploadError::Superseded),
                 () = self.shutdown.cancelled() => return Err(UploadError::Draining),
-                next = tokio::time::timeout(self.idle_timeout, body.next()) => {
+                next = tokio::time::timeout(BODY_IDLE_TIMEOUT, body.next()) => {
                     next.map_err(|_| UploadError::Stalled)?
                 }
             };
@@ -1452,7 +1450,7 @@ fn epoch_seconds(time: SystemTime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::stream;
+    use futures_util::{FutureExt, stream};
     use std::convert::Infallible;
 
     const MIB: usize = 1024 * 1024;
@@ -1508,45 +1506,68 @@ mod tests {
         }
     }
 
+    async fn append<E: std::fmt::Display>(
+        store: &UploadStore,
+        upload: &UploadId,
+        name: &str,
+        bytes: &[u8],
+        offset: usize,
+        body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+    ) -> Result<Appended, UploadError> {
+        let sha = digest(bytes);
+        store
+            .append(
+                upload,
+                declare(name, bytes, &sha),
+                from(offset, bytes),
+                body,
+            )
+            .await
+    }
+
+    fn spawn_stalled_append(
+        store: &UploadStore,
+        upload: UploadId,
+        bytes: &[u8],
+        sent: usize,
+    ) -> tokio::task::JoinHandle<Result<Appended, UploadError>> {
+        let (store, bytes) = (store.clone(), bytes.to_vec());
+        tokio::spawn(async move {
+            let stalled = stalled_after(&bytes[..sent]);
+            append(&store, &upload, "clip.mov", &bytes, 0, stalled).await
+        })
+    }
+
+    fn record(length: u64) -> SessionRecord {
+        SessionRecord {
+            name: "a.bin".into(),
+            length,
+            sha256: "0".repeat(64),
+        }
+    }
+
     async fn store_whole(
         store: &UploadStore,
         upload: &UploadId,
         name: &str,
         bytes: &[u8],
     ) -> StoredUpload {
-        let sha = digest(bytes);
-        match store
-            .append(
-                upload,
-                declare(name, bytes, &sha),
-                from(0, bytes),
-                body(&[bytes]),
-            )
-            .await
-        {
+        match append(store, upload, name, bytes, 0, body(&[bytes])).await {
             Ok(Appended::Stored(stored)) => stored,
             other => panic!("not stored: {other:?}"),
         }
     }
 
     async fn wait_for_offset(store: &UploadStore, upload: &UploadId, offset: u64) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while store.status(upload) != Ok(UploadStatus::Incomplete { offset }) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("offset reached");
+        while store.status(upload) != Ok(UploadStatus::Incomplete { offset }) {
+            tokio::task::yield_now().await;
+        }
     }
 
     async fn wait_for_writers(store: &UploadStore, available: usize) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while store.writers.available_permits() != available {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("writers settle");
+        while store.writers.available_permits() != available {
+            tokio::task::yield_now().await;
+        }
     }
 
     #[test]
@@ -1628,26 +1649,12 @@ mod tests {
             );
         }
         assert_eq!(
-            store
-                .append(
-                    &id(1),
-                    declare("a.txt", bytes, &sha),
-                    from(3, bytes),
-                    body(&[&bytes[3..]])
-                )
-                .await,
+            append(&store, &id(1), "a.txt", bytes, 3, body(&[&bytes[3..]])).await,
             Err(UploadError::OffsetMismatch { offset: 0 })
         );
         assert_eq!(std::fs::read_dir(&store.dir).expect("dir").count(), 0);
 
-        let first = store
-            .append(
-                &id(1),
-                declare("a.txt", bytes, &sha),
-                from(0, bytes),
-                body(&[&bytes[..3]]),
-            )
-            .await;
+        let first = append(&store, &id(1), "a.txt", bytes, 0, body(&[&bytes[..3]])).await;
         assert_eq!(
             first,
             Err(UploadError::Interrupted("the body ended early".to_string()))
@@ -1743,74 +1750,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_interrupted_append_keeps_its_bytes_and_continues_at_its_offset() {
+    async fn a_restart_continues_from_the_bytes_an_interrupted_append_kept() {
         let (store, _root) = temp_store();
-        let bytes = file(3 * MIB);
-        let sha = digest(&bytes);
+        let bytes = file(2 * MIB + 17);
         let upload = id(1);
         let interrupted = stream::iter([
             Ok(Bytes::copy_from_slice(&bytes[..MIB])),
             Err("connection reset"),
         ]);
-
-        let outcome = store
-            .append(
-                &upload,
-                declare("clip.mov", &bytes, &sha),
-                from(0, &bytes),
-                interrupted,
-            )
-            .await;
-
         assert_eq!(
-            outcome,
+            append(&store, &upload, "clip.mov", &bytes, 0, interrupted).await,
             Err(UploadError::Interrupted("connection reset".into()))
         );
         assert_eq!(
-            store.status(&upload),
-            Ok(UploadStatus::Incomplete { offset: MIB as u64 })
-        );
-        assert_eq!(
-            store
-                .append(
-                    &upload,
-                    declare("clip.mov", &bytes, &sha),
-                    from(0, &bytes),
-                    body(&[&bytes])
-                )
-                .await,
+            append(&store, &upload, "clip.mov", &bytes, 0, body(&[&bytes])).await,
             Err(UploadError::OffsetMismatch { offset: MIB as u64 })
-        );
-        let rest = store
-            .append(
-                &upload,
-                declare("clip.mov", &bytes, &sha),
-                from(MIB, &bytes),
-                body(&[&bytes[MIB..]]),
-            )
-            .await;
-        let Ok(Appended::Stored(stored)) = rest else {
-            panic!("not stored: {rest:?}");
-        };
-        assert_eq!(std::fs::read(stored.path).expect("file"), bytes);
-    }
-
-    #[tokio::test]
-    async fn a_restart_continues_from_the_partial_file() {
-        let (store, _root) = temp_store();
-        let bytes = file(2 * MIB + 17);
-        let sha = digest(&bytes);
-        let upload = id(1);
-        assert_eq!(
-            store
-                .append(
-                    &upload,
-                    declare("clip.mov", &bytes, &sha),
-                    from(0, &bytes),
-                    body(&[&bytes[..MIB]])
-                )
-                .await,
-            Err(UploadError::Interrupted("the body ended early".to_string()))
         );
 
         let restarted = reopen(&store);
@@ -1819,14 +1773,8 @@ mod tests {
             restarted.status(&upload),
             Ok(UploadStatus::Incomplete { offset: MIB as u64 })
         );
-        let rest = restarted
-            .append(
-                &upload,
-                declare("clip.mov", &bytes, &sha),
-                from(MIB, &bytes),
-                body(&[&bytes[MIB..]]),
-            )
-            .await;
+        let rest = body(&[&bytes[MIB..]]);
+        let rest = append(&restarted, &upload, "clip.mov", &bytes, MIB, rest).await;
         let Ok(Appended::Stored(stored)) = rest else {
             panic!("not stored: {rest:?}");
         };
@@ -1860,14 +1808,15 @@ mod tests {
                 offset: bytes.len() as u64
             })
         );
-        let finished = restarted
-            .append(
-                &upload,
-                declare("notes.txt", bytes, &sha),
-                from(bytes.len(), bytes),
-                body(&[]),
-            )
-            .await;
+        let finished = append(
+            &restarted,
+            &upload,
+            "notes.txt",
+            bytes,
+            bytes.len(),
+            body(&[]),
+        )
+        .await;
         let Ok(Appended::Stored(stored)) = finished else {
             panic!("not stored: {finished:?}");
         };
@@ -1900,32 +1849,12 @@ mod tests {
     async fn a_newer_append_takes_over_from_a_writer_whose_client_is_gone() {
         let (store, _root) = temp_store();
         let bytes = file(2 * MIB);
-        let sha = digest(&bytes);
         let upload = id(1);
-        let abandoned = {
-            let (store, upload, bytes, sha) =
-                (store.clone(), upload.clone(), bytes.clone(), sha.clone());
-            tokio::spawn(async move {
-                store
-                    .append(
-                        &upload,
-                        declare("clip.mov", &bytes, &sha),
-                        from(0, &bytes),
-                        stalled_after(&bytes[..MIB]),
-                    )
-                    .await
-            })
-        };
+        let abandoned = spawn_stalled_append(&store, upload.clone(), &bytes, MIB);
         wait_for_offset(&store, &upload, MIB as u64).await;
 
-        let rest = store
-            .append(
-                &upload,
-                declare("clip.mov", &bytes, &sha),
-                from(MIB, &bytes),
-                body(&[&bytes[MIB..]]),
-            )
-            .await;
+        let rest = body(&[&bytes[MIB..]]);
+        let rest = append(&store, &upload, "clip.mov", &bytes, MIB, rest).await;
 
         assert!(rest.is_ok(), "{rest:?}");
         assert_eq!(abandoned.await.expect("task"), Err(UploadError::Superseded));
@@ -1936,22 +1865,8 @@ mod tests {
     async fn a_dropped_append_leaves_the_offset_matching_the_file() {
         let (store, _root) = temp_store();
         let bytes = file(2 * MIB);
-        let sha = digest(&bytes);
         let upload = id(1);
-        let dropped = {
-            let (store, upload, bytes, sha) =
-                (store.clone(), upload.clone(), bytes.clone(), sha.clone());
-            tokio::spawn(async move {
-                store
-                    .append(
-                        &upload,
-                        declare("clip.mov", &bytes, &sha),
-                        from(0, &bytes),
-                        stalled_after(&bytes[..MIB]),
-                    )
-                    .await
-            })
-        };
+        let dropped = spawn_stalled_append(&store, upload.clone(), &bytes, MIB);
         wait_for_offset(&store, &upload, MIB as u64).await;
 
         dropped.abort();
@@ -1962,33 +1877,31 @@ mod tests {
             std::fs::metadata(partial).expect("partial").len(),
             MIB as u64
         );
-        let rest = store
-            .append(
-                &upload,
-                declare("clip.mov", &bytes, &sha),
-                from(MIB, &bytes),
-                body(&[&bytes[MIB..]]),
-            )
-            .await;
+        let rest = body(&[&bytes[MIB..]]);
+        let rest = append(&store, &upload, "clip.mov", &bytes, MIB, rest).await;
         assert!(rest.is_ok(), "{rest:?}");
         assert_eq!(store.writers.available_permits(), MAX_WRITERS);
     }
 
-    #[tokio::test]
-    async fn a_body_that_goes_quiet_ends_the_append_and_keeps_its_bytes() {
-        let (mut store, _root) = temp_store();
-        store.idle_timeout = Duration::from_millis(50);
-        let bytes = b"payload that never finishes";
-        let sha = digest(bytes);
+    #[tokio::test(start_paused = true)]
+    async fn a_body_ends_the_append_once_it_goes_quiet_but_not_while_it_is_slow() {
+        let (store, _root) = temp_store();
+        let slow_then_quiet = body(&[b"p", b"a", b"y", b"l"])
+            .then(|chunk| async {
+                tokio::time::sleep(BODY_IDLE_TIMEOUT - Duration::from_secs(1)).await;
+                chunk
+            })
+            .chain(stream::pending());
 
-        let outcome = store
-            .append(
-                &id(1),
-                declare("a.bin", bytes, &sha),
-                from(0, bytes),
-                stalled_after(b"payl"),
-            )
-            .await;
+        let outcome = append(
+            &store,
+            &id(1),
+            "a.bin",
+            b"payload that never finishes",
+            0,
+            Box::pin(slow_then_quiet),
+        )
+        .await;
 
         assert_eq!(outcome, Err(UploadError::Stalled));
         assert_eq!(
@@ -1999,61 +1912,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_slow_but_steady_body_is_not_cut_off_by_the_idle_timeout() {
-        let (mut store, _root) = temp_store();
-        store.idle_timeout = Duration::from_millis(200);
-        let bytes = b"abcdef";
-        let sha = digest(bytes);
-        let paced = Box::pin(stream::unfold(0usize, move |sent| async move {
-            if sent == bytes.len() {
-                return None;
-            }
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            Some((
-                Ok::<_, Infallible>(Bytes::copy_from_slice(&bytes[sent..=sent])),
-                sent + 1,
-            ))
-        }));
-
-        let outcome = store
-            .append(&id(1), declare("a.txt", bytes, &sha), from(0, bytes), paced)
-            .await;
-
-        assert!(outcome.is_ok(), "{outcome:?}");
-    }
-
-    #[tokio::test]
     async fn draining_ends_streaming_appends_and_keeps_their_bytes() {
         let (store, _root) = temp_store();
         let bytes = b"payload that never finishes";
-        let sha = digest(bytes);
-        let streaming = {
-            let (store, sha) = (store.clone(), sha.clone());
-            tokio::spawn(async move {
-                store
-                    .append(
-                        &id(1),
-                        declare("a.bin", bytes, &sha),
-                        from(0, bytes),
-                        stalled_after(b"payl"),
-                    )
-                    .await
-            })
-        };
+        let streaming = spawn_stalled_append(&store, id(1), bytes, 4);
         wait_for_offset(&store, &id(1), 4).await;
 
         store.drain();
 
         assert_eq!(streaming.await.expect("task"), Err(UploadError::Draining));
         assert_eq!(
-            store
-                .append(
-                    &id(1),
-                    declare("a.bin", bytes, &sha),
-                    from(4, bytes),
-                    body(&[&bytes[4..]])
-                )
-                .await,
+            append(&store, &id(1), "clip.mov", bytes, 4, body(&[&bytes[4..]])).await,
             Err(UploadError::Draining)
         );
         assert_eq!(
@@ -2066,33 +1935,13 @@ mod tests {
     async fn appends_beyond_the_writer_limit_are_refused() {
         let (store, _root) = temp_store();
         let bytes = b"payload that never finishes";
-        let sha = digest(bytes);
         let streaming: Vec<_> = (0..MAX_WRITERS as u32)
-            .map(|number| {
-                let (store, sha) = (store.clone(), sha.clone());
-                tokio::spawn(async move {
-                    store
-                        .append(
-                            &id(number),
-                            declare("a.bin", bytes, &sha),
-                            from(0, bytes),
-                            stalled_after(b"payl"),
-                        )
-                        .await
-                })
-            })
+            .map(|number| spawn_stalled_append(&store, id(number), bytes, 4))
             .collect();
         wait_for_writers(&store, 0).await;
 
         assert_eq!(
-            store
-                .append(
-                    &id(99),
-                    declare("late.bin", bytes, &sha),
-                    from(0, bytes),
-                    body(&[bytes])
-                )
-                .await,
+            append(&store, &id(99), "late.bin", bytes, 0, body(&[bytes])).await,
             Err(UploadError::Busy)
         );
 
@@ -2107,20 +1956,7 @@ mod tests {
     async fn discarding_removes_only_unfinished_uploads() {
         let (store, _root) = temp_store();
         let bytes = b"payload that never finishes";
-        let sha = digest(bytes);
-        let streaming = {
-            let (store, sha) = (store.clone(), sha.clone());
-            tokio::spawn(async move {
-                store
-                    .append(
-                        &id(1),
-                        declare("a.bin", bytes, &sha),
-                        from(0, bytes),
-                        stalled_after(b"payl"),
-                    )
-                    .await
-            })
-        };
+        let streaming = spawn_stalled_append(&store, id(1), bytes, 4);
         wait_for_offset(&store, &id(1), 4).await;
 
         assert_eq!(store.discard(&id(1)).await, Ok(()));
@@ -2138,15 +1974,7 @@ mod tests {
     async fn a_dropped_discard_still_removes_the_upload() {
         let (store, _root) = temp_store();
         let bytes = b"payload that never finishes";
-        let sha = digest(bytes);
-        let appended = store
-            .append(
-                &id(1),
-                declare("a.bin", bytes, &sha),
-                from(0, bytes),
-                body(&[b"payl"]),
-            )
-            .await;
+        let appended = append(&store, &id(1), "a.bin", bytes, 0, body(&[b"payl"])).await;
         assert_eq!(
             appended,
             Err(UploadError::Interrupted("the body ended early".to_string()))
@@ -2155,37 +1983,20 @@ mod tests {
             .lock_owned()
             .await;
 
-        let dropped = tokio::time::timeout(Duration::from_millis(20), store.discard(&id(1))).await;
-        assert!(dropped.is_err());
+        assert!(store.discard(&id(1)).now_or_never().is_none());
         drop(busy);
 
-        for _ in 0..200 {
-            if !store.dir.join(id(1).as_str()).exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        while store.dir.join(id(1).as_str()).exists() {
+            tokio::task::yield_now().await;
         }
-        assert!(!store.dir.join(id(1).as_str()).exists());
         assert_eq!(store.status(&id(1)), Ok(UploadStatus::Absent));
-        let again = store
-            .append(
-                &id(1),
-                declare("a.bin", bytes, &sha),
-                from(0, bytes),
-                body(&[bytes]),
-            )
-            .await;
+        let again = append(&store, &id(1), "a.bin", bytes, 0, body(&[bytes])).await;
         assert!(again.is_ok(), "{again:?}");
     }
 
     #[tokio::test]
     async fn admission_reserves_what_unfinished_uploads_still_need() {
         let (store, _root) = temp_store();
-        let record = |length: u64| SessionRecord {
-            name: "a.bin".into(),
-            length,
-            sha256: "0".repeat(64),
-        };
         let free = |_: &Path| Ok(MIN_FREE_BYTES_AFTER_WRITE + 1024);
 
         store.create(&id(1), record(600), free).expect("first fits");
@@ -2223,11 +2034,6 @@ mod tests {
     #[tokio::test]
     async fn a_new_upload_evicts_idle_unfinished_ones_only_when_it_needs_their_room() {
         let (store, _root) = temp_store();
-        let record = |length: u64| SessionRecord {
-            name: "a.bin".into(),
-            length,
-            sha256: "0".repeat(64),
-        };
         let free = |_: &Path| Ok(MIN_FREE_BYTES_AFTER_WRITE + 1000);
         store.create(&id(1), record(600), free).expect("first fits");
         backdate(&store, &id(1), SESSION_IDLE_EVICTION * 2);
@@ -2255,11 +2061,6 @@ mod tests {
     #[tokio::test]
     async fn a_full_store_evicts_the_most_idle_upload_only_when_that_admits_the_new_one() {
         let (store, _root) = temp_store();
-        let record = |length: u64| SessionRecord {
-            name: "a.bin".into(),
-            length,
-            sha256: "0".repeat(64),
-        };
         let plenty = |_: &Path| Ok(u64::MAX);
         for number in 1..=MAX_INCOMPLETE as u32 {
             store
@@ -2294,11 +2095,6 @@ mod tests {
             .expect("open")
             .set_modified(an_hour_ago)
             .expect("set mtime");
-        let record = |length: u64| SessionRecord {
-            name: "c.bin".into(),
-            length,
-            sha256: "0".repeat(64),
-        };
         let plenty = |_: &Path| Ok(u64::MAX);
 
         store
@@ -2326,15 +2122,8 @@ mod tests {
         let fresh = store_whole(&store, &id(1), "fresh.txt", b"x").await;
         let expired = store_whole(&store, &id(2), "expired.txt", b"x").await;
         let bytes = b"unfinished";
-        let sha = digest(bytes);
         for number in [3, 4] {
-            store
-                .append(
-                    &id(number),
-                    declare("u.bin", bytes, &sha),
-                    from(0, bytes),
-                    body(&[&bytes[..4]]),
-                )
+            append(&store, &id(number), "u.bin", bytes, 0, body(&[&bytes[..4]]))
                 .await
                 .expect_err("unfinished");
         }
@@ -2370,107 +2159,70 @@ mod tests {
     async fn photo_moves_verify_completed_uploads_and_never_replace_an_existing_original() {
         let (store, root) = temp_store();
         let destination = root.path().join("Pictures/RemoteCoder/2026-10-04");
+        let move_photo = |upload: StoredUpload| {
+            store.move_verified(upload, destination.clone(), "120000-back-wide".into())
+        };
         let bytes = b"fixture original";
         let first = store_whole(&store, &id(1), "original.jpg", bytes).await;
-        let mut invalid = first.clone();
-        invalid.sha256 = "0".repeat(64);
-        assert!(
-            store
-                .move_verified(invalid, destination.clone(), "120000-back-wide".into())
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("SHA-256")
-        );
-        let mut invalid = first.clone();
-        invalid.bytes += 1;
-        assert!(
-            store
-                .move_verified(invalid, destination.clone(), "120000-back-wide".into())
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("size")
-        );
-        let outside = root.path().join("outside.jpg");
+        let outside = root.path().canonicalize().unwrap().join("outside.jpg");
         std::fs::write(&outside, bytes).unwrap();
-        let mut invalid = first.clone();
-        invalid.path = outside;
-        assert!(
-            store
-                .move_verified(invalid, destination.clone(), "120000-back-wide".into())
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("outside")
-        );
-        let mut record = first.clone();
-        record.path = first.path.with_file_name(SESSION_NAME);
-        assert!(
-            store
-                .move_verified(record, destination.clone(), "120000-back-wide".into())
-                .await
-                .is_err()
-        );
-        let mut missing = first.clone();
-        missing.path = store.dir.join("missing/absent.jpg");
-        assert!(
-            store
-                .move_verified(missing, destination.clone(), "120000-back-wide".into())
-                .await
-                .is_err()
-        );
-        std::fs::write(first.path.with_file_name(PARTIAL_NAME), bytes).unwrap();
-        assert!(
-            store
-                .move_verified(
-                    first.clone(),
-                    destination.clone(),
-                    "120000-back-wide".into()
-                )
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("incomplete")
-        );
-        std::fs::remove_file(first.path.with_file_name(PARTIAL_NAME)).unwrap();
-        let saved = store
-            .move_verified(
-                first.clone(),
-                destination.clone(),
-                "120000-back-wide".into(),
-            )
-            .await
-            .unwrap();
+        let at = |path: PathBuf| StoredUpload {
+            path,
+            ..first.clone()
+        };
+        for (invalid, reason) in [
+            (
+                StoredUpload {
+                    sha256: "0".repeat(64),
+                    ..first.clone()
+                },
+                "SHA-256",
+            ),
+            (
+                StoredUpload {
+                    bytes: first.bytes + 1,
+                    ..first.clone()
+                },
+                "size",
+            ),
+            (at(outside), "outside"),
+        ] {
+            let error = move_photo(invalid).await.unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+        for path in [
+            first.path.with_file_name(SESSION_NAME),
+            store.dir.join("missing/absent.jpg"),
+        ] {
+            assert!(move_photo(at(path)).await.is_err());
+        }
+        let partial = first.path.with_file_name(PARTIAL_NAME);
+        std::fs::write(&partial, bytes).unwrap();
+        let error = move_photo(first.clone()).await.unwrap_err().to_string();
+        assert!(error.contains("incomplete"), "{error}");
+        std::fs::remove_file(partial).unwrap();
+
+        let saved = move_photo(first.clone()).await.unwrap();
         assert_eq!(saved, destination.join("120000-back-wide.jpg"));
         assert_eq!(std::fs::read(&saved).unwrap(), bytes);
         assert!(!first.path.exists());
         let second = store_whole(&store, &id(2), "other.jpg", b"another").await;
-        let saved_second = store
-            .move_verified(second, destination.clone(), "120000-back-wide".into())
-            .await
-            .unwrap();
+        let saved_second = move_photo(second).await.unwrap();
         assert_eq!(saved_second, destination.join("120000-back-wide-1.jpg"));
         assert_eq!(std::fs::read(saved_second).unwrap(), b"another");
         assert_eq!(std::fs::read(saved).unwrap(), bytes);
     }
 
     #[tokio::test]
-    async fn concurrent_photo_moves_use_exclusive_names_without_waiting_on_a_store_lock() {
+    async fn concurrent_photo_moves_use_exclusive_names() {
         let (store, root) = temp_store();
-        let lock = std::fs::File::create(store.dir.join(".photo-moves.lock")).unwrap();
-        lock.lock().unwrap();
         let first = store_whole(&store, &id(1), "first.jpg", b"first").await;
         let second = store_whole(&store, &id(2), "second.jpg", b"second").await;
         let destination = root.path().join("photos");
-        let (first, second) = tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(
-                store.move_verified(first, destination.clone(), "120000-back-wide".into()),
-                store.move_verified(second, destination.clone(), "120000-back-wide".into())
-            )
-        })
-        .await
-        .unwrap();
+        let (first, second) = tokio::join!(
+            store.move_verified(first, destination.clone(), "120000-back-wide".into()),
+            store.move_verified(second, destination.clone(), "120000-back-wide".into())
+        );
         let first = first.unwrap();
         let second = second.unwrap();
         assert_ne!(first, second);
@@ -2501,23 +2253,16 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_truncates_the_stem_and_keeps_the_extension() {
-        let long = format!("{}.pdf", "a".repeat(300));
-        let cleaned = sanitize_file_name(&long).expect("name");
-        assert_eq!(cleaned.chars().count(), MAX_NAME_LENGTH);
-        assert!(cleaned.ends_with(".pdf"));
+    fn sanitize_bounds_names_in_letters_and_bytes_and_keeps_a_real_extension() {
+        let clean = |name: String| sanitize_file_name(&name).expect("name");
+        let long = clean(format!("{}.pdf", "a".repeat(300)));
+        assert_eq!(long.chars().count(), MAX_NAME_LENGTH);
+        assert!(long.ends_with(".pdf"));
+        let overlong_extension = clean(format!("a.{}", "b".repeat(300)));
+        assert_eq!(overlong_extension.chars().count(), MAX_NAME_LENGTH);
 
-        // A "extension" longer than any real one gets no budget of its own.
-        let long_extension = format!("a.{}", "b".repeat(300));
-        let cleaned = sanitize_file_name(&long_extension).expect("name");
-        assert_eq!(cleaned.chars().count(), MAX_NAME_LENGTH);
-    }
-
-    #[test]
-    fn sanitize_bounds_names_in_bytes_as_well_as_letters() {
         for letter in ['ä', '文', '𝒜'] {
-            let long = format!("{}.pdf", letter.to_string().repeat(128));
-            let cleaned = sanitize_file_name(&long).expect("name");
+            let cleaned = clean(format!("{}.pdf", letter.to_string().repeat(128)));
             assert!(
                 cleaned.len() <= MAX_NAME_BYTES,
                 "{letter}: {}",

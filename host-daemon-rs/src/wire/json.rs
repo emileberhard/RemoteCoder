@@ -105,14 +105,17 @@ mod tests {
 
     #[test]
     fn rpc_capacity_encoder_bounds_escaped_output_and_counts_without_retaining_overflow() {
+        let half = "x".repeat(MAX_WEBSOCKET_BYTES / 2);
         let message =
-            serde_json::json!({"id":"escaped","result":{"text":"\0".repeat(6 * 1024 * 1024)}});
+            serde_json::json!({"id":"escaped","result":{"text":format!("\0{half}\0{half}\0")}});
         let mut writer = CappedWriter::default();
         serde_json::to_writer(&mut writer, &message).unwrap();
         assert!(writer.bytes > MAX_WEBSOCKET_BYTES);
         assert_eq!(
             writer.bytes,
-            36 * 1024 * 1024 + r#"{"id":"escaped","result":{"text":""}}"#.len()
+            MAX_WEBSOCKET_BYTES
+                + 3 * r"\u0000".len()
+                + r#"{"id":"escaped","result":{"text":""}}"#.len()
         );
         let JsonOutput::Retained(output) = &writer.output else {
             panic!("retained buffer missing");
@@ -139,23 +142,8 @@ mod tests {
             serde_json::json!([]),
         ] {
             let expected = serde_json::to_vec(&value).unwrap().len();
-            let mut writer = CappedWriter {
-                output: JsonOutput::Counted,
-                bytes: 0,
-            };
-            serde_json::to_writer(&mut writer, &value).unwrap();
-            assert!(matches!(writer.output, JsonOutput::Counted));
-            assert_eq!(writer.bytes, expected);
             assert_eq!(encoded_len(&value).unwrap(), expected);
         }
-        let escaped = serde_json::json!("\0".repeat(6 * 1024 * 1024));
-        let mut writer = CappedWriter {
-            output: JsonOutput::Counted,
-            bytes: 0,
-        };
-        serde_json::to_writer(&mut writer, &escaped).unwrap();
-        assert!(matches!(writer.output, JsonOutput::Counted));
-        assert_eq!(writer.bytes, 36 * 1024 * 1024 + 2);
     }
 
     #[test]

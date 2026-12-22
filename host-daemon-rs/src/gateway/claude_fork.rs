@@ -442,19 +442,9 @@ pub(super) mod tests {
             .unwrap()
         }
 
-        async fn turn_ids(&self, thread: &str) -> Vec<String> {
-            let page = self
-                .call(
-                    "thread/turns/list",
-                    json!({"threadId": thread, "limit": 10, "sortDirection": "asc", "itemsView": "notLoaded"}),
-                )
-                .await;
-            page["result"]["data"]
-                .as_array()
-                .unwrap_or_else(|| panic!("thread/turns/list failed: {page}"))
-                .iter()
-                .map(|turn| turn["id"].as_str().unwrap().to_owned())
-                .collect()
+        async fn turn_ids(&self, thread: &str) -> Vec<Value> {
+            let turns = self.turns(thread).await;
+            turns.into_iter().map(|turn| turn[0].clone()).collect()
         }
 
         async fn item_ids(&self, thread: &str) -> Vec<String> {
@@ -574,6 +564,7 @@ pub(super) mod tests {
         );
         assert_eq!(fixture.turn_ids(&fork).await, ["claude-turn-a"]);
         assert_eq!(fixture.item_ids(&fork).await, ["p1", "r1", "msg_1#0"]);
+        assert!(!fixture.pending_note(&fork).contains("partway"));
         assert!(fixture.agent.is_minted(&fork).unwrap());
         assert_eq!(
             index.parent(&fork).await.unwrap(),
@@ -777,71 +768,6 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn a_thread_read_with_turns_reports_the_running_turn_under_its_own_id() {
-        let fixture = Fixture::new().await;
-        let started = fixture
-            .call(
-                "turn/start",
-                json!({"threadId": SOURCE_THREAD, "input": [{"type": "text", "text": "Still running"}],
-                    "cwd": fixture.stub.cwd, "model": "opus"}),
-            )
-            .await;
-        let running = started["result"]["turn"]["id"].as_str().unwrap().to_owned();
-        fixture.stub.wait_for_log("received.jsonl", 1).await;
-
-        let read = fixture
-            .call(
-                "thread/read",
-                json!({"threadId": SOURCE_THREAD, "includeTurns": true}),
-            )
-            .await;
-        fixture.agent.stop_all().await;
-
-        let thread = &read["result"]["thread"];
-        assert_eq!(thread["status"]["type"], "active", "{read}");
-        let turns: Vec<_> = thread["turns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|turn| json!([turn["id"], turn["status"], turn["itemsView"]]))
-            .collect();
-        assert_eq!(
-            turns,
-            [
-                json!(["claude-turn-a", "completed", "full"]),
-                json!(["claude-turn-b", "completed", "full"]),
-                json!([running, "inProgress", "full"]),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_fork_that_cannot_be_made_creates_nothing() {
-        let fixture = Fixture::new().await;
-        let files = fixture.state_files();
-
-        let missing = fixture
-            .call(
-                "thread/fork",
-                json!({"threadId": "claude_bbbbbbbb-2222-4333-8444-555555555555"}),
-            )
-            .await;
-        let unknown_turn = fixture.fork(Some("claude-turn-z")).await;
-
-        assert_eq!(
-            missing["error"]["code"],
-            RpcCode::InvalidParams.value(),
-            "{missing}"
-        );
-        assert_eq!(
-            unknown_turn["error"]["code"],
-            RpcCode::InvalidParams.value(),
-            "{unknown_turn}"
-        );
-        assert_eq!(fixture.state_files(), files);
-    }
-
-    #[tokio::test]
     async fn a_fork_that_would_restore_a_scheduled_task_is_refused_before_anything_is_made() {
         let fixture = Fixture::new().await;
         let now = crate::time::rfc3339_millis(crate::time::unix_seconds());
@@ -948,34 +874,6 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn a_fork_through_the_final_item_of_a_finished_turn_is_that_turn_fork() {
-        let fixture = Fixture::new().await;
-        fixture.write_mid_turn_source().await;
-
-        let (turn_fork, turn_session) = forked_session(&fixture.fork(Some("claude-turn-a")).await);
-        let (item_fork, item_session) =
-            forked_session(&fixture.fork_through("claude-turn-a", "msg_1#0").await);
-
-        assert_eq!(
-            with_session(&fixture.transcript(&item_session), SOURCE),
-            with_session(&fixture.transcript(&turn_session), SOURCE)
-        );
-        assert_eq!(
-            fixture.item_ids(&item_fork).await,
-            fixture.item_ids(&turn_fork).await
-        );
-        assert_eq!(
-            fixture.turns(&item_fork).await,
-            [json!(["claude-turn-a", "completed", false])]
-        );
-        assert_eq!(
-            fixture.pending_note(&item_fork),
-            fixture.pending_note(&turn_fork)
-        );
-        assert!(!fixture.pending_note(&item_fork).contains("partway"));
-    }
-
-    #[tokio::test]
     async fn a_fork_through_an_item_of_the_running_turn_leaves_that_turn_running() {
         let fixture = Fixture::new().await;
         let started = fixture
@@ -1013,7 +911,13 @@ for line in sys.stdin:
 
         let response = fixture.fork_through(&running, "msg_4#0").await;
         let still_running = fixture.gateway.claude_active_turn_id(SOURCE_THREAD).await;
-        let source_turns = fixture.turns(SOURCE_THREAD).await;
+        let read = fixture
+            .call(
+                "thread/read",
+                json!({"threadId": SOURCE_THREAD, "includeTurns": true}),
+            )
+            .await;
+        let listed = fixture.turns(SOURCE_THREAD).await;
         fixture.agent.stop_all().await;
 
         let (fork, session) = forked_session(&response);
@@ -1036,8 +940,24 @@ for line in sys.stdin:
             ]
         );
         assert!(fixture.pending_note(&fork).contains("partway"));
+        assert_eq!(listed[2], json!([running, "inProgress", true]));
         assert_eq!(still_running.as_deref(), Some(running.as_str()));
-        assert_eq!(source_turns[2], json!([running, "inProgress", true]));
+        let source = &read["result"]["thread"];
+        assert_eq!(source["status"]["type"], "active", "{read}");
+        let turns: Vec<_> = source["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|turn| json!([turn["id"], turn["status"], turn["itemsView"]]))
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                json!(["claude-turn-a", "completed", "full"]),
+                json!(["claude-turn-b", "completed", "full"]),
+                json!([running, "inProgress", "full"]),
+            ]
+        );
         assert_eq!(
             std::fs::read(fixture.stub.history(SOURCE)).unwrap(),
             source_before
@@ -1045,11 +965,18 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn an_item_fork_that_cannot_be_cut_creates_nothing() {
+    async fn a_fork_that_cannot_be_made_creates_nothing() {
         let fixture = Fixture::new().await;
         fixture.write_mid_turn_source().await;
         let files = fixture.state_files();
 
+        let missing = fixture
+            .call(
+                "thread/fork",
+                json!({"threadId": "claude_bbbbbbbb-2222-4333-8444-555555555555"}),
+            )
+            .await;
+        let unknown_turn = fixture.fork(Some("claude-turn-z")).await;
         let without_turn = fixture
             .call(
                 "thread/fork",
@@ -1060,7 +987,14 @@ for line in sys.stdin:
         let other_turn = fixture.fork_through("claude-turn-a", "msg_2#0").await;
         let synthetic = fixture.fork_through("claude-turn-b", "r2").await;
 
-        for refused in [without_turn, unknown, other_turn, synthetic] {
+        for refused in [
+            missing,
+            unknown_turn,
+            without_turn,
+            unknown,
+            other_turn,
+            synthetic,
+        ] {
             assert_eq!(
                 refused["error"]["code"],
                 RpcCode::InvalidParams.value(),

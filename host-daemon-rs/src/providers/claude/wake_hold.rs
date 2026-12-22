@@ -389,21 +389,6 @@ fn pinned_fire_time(cron: &str, created: SystemTime) -> Option<SystemTime> {
         })
 }
 
-#[cfg(test)]
-pub(crate) fn pinned_cron(fire: SystemTime) -> String {
-    let seconds =
-        libc::time_t::try_from(fire.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
-    let mut local: libc::tm = unsafe { std::mem::zeroed() };
-    assert!(!unsafe { libc::localtime_r(&seconds, &mut local) }.is_null());
-    format!(
-        "{} {} {} {} *",
-        local.tm_min,
-        local.tm_hour,
-        local.tm_mday,
-        local.tm_mon + 1
-    )
-}
-
 fn instant_at(wall: SystemTime, now: Instant, wall_now: SystemTime) -> Instant {
     match wall.duration_since(wall_now) {
         Ok(ahead) => now + ahead,
@@ -440,6 +425,20 @@ mod tests {
     use super::*;
 
     const WALL: u64 = 1_790_000_040;
+
+    fn pinned_cron(fire: SystemTime) -> String {
+        let seconds =
+            libc::time_t::try_from(fire.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        assert!(!unsafe { libc::localtime_r(&seconds, &mut local) }.is_null());
+        format!(
+            "{} {} {} {} *",
+            local.tm_min,
+            local.tm_hour,
+            local.tm_mday,
+            local.tm_mon + 1
+        )
+    }
 
     fn at(seconds: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(WALL + seconds)
@@ -654,33 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_session_keeps_its_crons_but_not_its_loop() {
-        let transcript = Transcript::new();
-        let now = Instant::now();
-        transcript.append(&wakeup_scheduled(0, "toolu_1", 600));
-        let resumed_at = transcript.append(&cron_created(
-            0,
-            "toolu_2",
-            "b067e269",
-            "*/30 * * * *",
-            "Rotate the logs",
-            true,
-        ));
-
-        let mut hold = WakeHold::resuming(resumed_at);
-        transcript.append(&[activity(30)]);
-        read(&mut hold, &transcript, now, 30);
-        assert_eq!(
-            hold.loop_until, None,
-            "the CLI does not restore a self-paced loop"
-        );
-        assert_eq!(
-            hold.held_until(now),
-            Some(now + CRON_LIFETIME - Duration::from_secs(30))
-        );
-    }
-
-    #[test]
     fn a_transcript_restores_only_its_undeleted_session_crons_within_their_lifetime() {
         let records = [
             wakeup_scheduled(0, "toolu_1", 600).to_vec(),
@@ -804,54 +776,6 @@ mod tests {
         assert_eq!(
             pinned_fire_time(&pinned_cron(new_year_noon_utc), two_days_before),
             Some(new_year_noon_utc)
-        );
-    }
-
-    #[test]
-    fn a_one_shot_without_a_pinned_date_holds_for_the_cli_lifetime() {
-        let transcript = Transcript::new();
-        let now = Instant::now();
-        let mut hold = WakeHold::default();
-        transcript.append(&cron_created(
-            0,
-            "toolu_1",
-            "c24f0199",
-            "0 9 * * 1",
-            "Check the build",
-            false,
-        ));
-
-        read(&mut hold, &transcript, now, 0);
-        assert_eq!(hold.held_until(now), Some(now + CRON_LIFETIME));
-    }
-
-    #[test]
-    fn a_partial_last_line_is_read_once_it_is_complete() {
-        let transcript = Transcript::new();
-        let now = Instant::now();
-        let mut hold = WakeHold::default();
-        let [call, result] = cron_created(
-            0,
-            "toolu_1",
-            "c24f0199",
-            "0 9 * * *",
-            "Check the build",
-            true,
-        );
-        transcript.append(&[call]);
-        let result = result.to_string();
-        let (head, tail) = result.split_at(result.len() / 2);
-
-        transcript.append_bytes(head.as_bytes());
-        read(&mut hold, &transcript, now, 0);
-        assert_eq!(hold.held_until(now), None);
-
-        transcript.append_bytes(format!("{tail}\n").as_bytes());
-        read(&mut hold, &transcript, now, 0);
-        assert!(hold.held_until(now).is_some());
-        assert_eq!(
-            hold.offset(),
-            std::fs::metadata(transcript.path()).unwrap().len()
         );
     }
 

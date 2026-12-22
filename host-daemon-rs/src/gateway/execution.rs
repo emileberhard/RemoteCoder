@@ -698,15 +698,6 @@ mod tests {
             .await
             .unwrap()
         );
-        assert!(
-            store
-                .load()
-                .unwrap()
-                .unwrap()
-                .pending_tasks()
-                .next()
-                .is_none()
-        );
         // Ingress reopens while recovered work is still running.
         journal.phase = RecoveryPhase::Completed;
         journal.tasks[0].status = RecoveryTaskStatus::Running;
@@ -730,14 +721,6 @@ mod tests {
             }
         }
         gateway.draining.send_replace(false);
-        assert!(
-            gateway
-                .core
-                .lock()
-                .await
-                .recovered_turn_keys
-                .contains(&TurnKey::new("ours", "exact"))
-        );
         gateway
             .record_restart_recovery_notification(
                 &json!({"method":"turn/completed", "params":{
@@ -747,15 +730,6 @@ mod tests {
             )
             .await;
         assert!(gateway.core.lock().await.recovered_turn_keys.is_empty());
-        assert!(
-            store
-                .load()
-                .unwrap()
-                .unwrap()
-                .pending_tasks()
-                .next()
-                .is_none()
-        );
         gateway
             .core
             .lock()

@@ -77,30 +77,46 @@ async fn unix_http_preserves_revision_conflicts_health_definition_fields_and_act
 }
 
 #[tokio::test]
-async fn lost_mutation_acknowledgement_keeps_exact_request_id() {
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("control.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    let peer = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let (_, body) = read_request(&mut stream).await;
-        assert_eq!(body["request_id"], "admit-1");
-        // Simulate commit followed by transport loss, before any acknowledgement.
-    });
-    let request = prepare(
-        "automations/run",
-        json!({"id":"digest","requestId":"admit-1"}),
-    )
-    .unwrap();
-    let error = call(&socket, request).await.unwrap_err();
-    assert_eq!(error.kind(), Some("automationAcknowledgementUnknown"));
-    let error = error.response(&json!(9));
-    assert_eq!(
-        error["error"]["data"],
-        json!({"kind":"automationAcknowledgementUnknown",
-        "retryable":true,"authority":AutomationAuthority::authority().unwrap(),"requestId":"admit-1"})
+async fn an_unreadable_mutation_acknowledgement_keeps_its_exact_request_id() {
+    let oversized = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+        RESPONSE_LIMIT + 1
     );
-    peer.await.unwrap();
+    for (reply, message) in [
+        (
+            String::new(),
+            "Automation service acknowledgement was not received",
+        ),
+        (
+            oversized,
+            "Automation service response exceeds its size limit",
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, body) = read_request(&mut stream).await;
+            assert_eq!(body["request_id"], "admit-1");
+            // Simulate commit followed by transport loss, before any acknowledgement.
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let request = prepare(
+            "automations/run",
+            json!({"id":"digest","requestId":"admit-1"}),
+        )
+        .unwrap();
+        let error = call(&socket, request).await.unwrap_err();
+        let error = error.response(&json!(9));
+        assert_eq!(error["error"]["message"], message);
+        assert_eq!(
+            error["error"]["data"],
+            json!({"kind":"automationAcknowledgementUnknown",
+            "retryable":true,"authority":AutomationAuthority::authority().unwrap(),"requestId":"admit-1"})
+        );
+        peer.await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -124,101 +140,22 @@ async fn absent_socket_reports_unavailable_without_claiming_a_mutation_was_sent(
     );
 }
 
-#[tokio::test]
-async fn oversized_response_is_bounded_and_does_not_claim_mutation_failure() {
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("control.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    let peer = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        read_request(&mut stream).await;
-        stream
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
-                    RESPONSE_LIMIT + 1
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-    });
-    let request = prepare(
-        "automations/restore",
-        json!({"id":"digest","expectedRevision":4,"targetRevision":2,"requestId":"restore-1"}),
-    )
-    .unwrap();
-    let error = call(&socket, request)
-        .await
-        .unwrap_err()
-        .response(&json!(1));
-    assert_eq!(
-        error["error"]["data"]["kind"],
-        "automationAcknowledgementUnknown"
-    );
-    peer.await.unwrap();
-}
-
 #[test]
 fn management_routes_stay_host_owned_and_mutations_survive_connection_lifetime() {
+    use RequestLifetime::{Command, Query};
     for (method, lifetime, new_work, params) in [
-        (
-            "automations/status",
-            RequestLifetime::Query,
-            false,
-            json!({}),
-        ),
-        (
-            "automations/list",
-            RequestLifetime::Query,
-            false,
-            json!({"state":"paused"}),
-        ),
-        (
-            "automations/show",
-            RequestLifetime::Query,
-            false,
-            json!({"id":"digest"}),
-        ),
-        (
-            "automations/history",
-            RequestLifetime::Query,
-            false,
-            json!({"id":"digest"}),
-        ),
-        (
-            "automations/set",
-            RequestLifetime::Command,
-            true,
-            json!({"id":"digest"}),
-        ),
-        (
-            "automations/archive",
-            RequestLifetime::Command,
-            true,
-            json!({"id":"digest"}),
-        ),
-        (
-            "automations/restore",
-            RequestLifetime::Command,
-            true,
-            json!({"id":"digest"}),
-        ),
+        ("automations/list", Query, false, json!({"state":"paused"})),
+        ("automations/set", Command, true, json!({"id":"digest"})),
+        ("automations/run", Command, true, json!({"id":"digest"})),
         (
             "automations/run",
-            RequestLifetime::Command,
-            true,
-            json!({"id":"digest"}),
-        ),
-        (
-            "automations/run",
-            RequestLifetime::Command,
+            Command,
             false,
             json!({"runId":"exact","cancel":true}),
         ),
         (
             "automations/run",
-            RequestLifetime::Command,
+            Command,
             true,
             json!({"id":"digest","runId":null}),
         ),
@@ -239,6 +176,14 @@ fn management_routes_stay_host_owned_and_mutations_survive_connection_lifetime()
 
 #[test]
 fn request_boundary_rejects_unsafe_writes_and_top_level_contract_drift() {
+    assert_eq!(
+        prepare(
+            "automations/list",
+            json!({"search":"%_☃","limit":50,"offset":200,"includeArchived":true}),
+        )
+        .unwrap(),
+        json!({"op":"list","search":"%_☃","limit":50,"offset":200,"include_archived":true})
+    );
     for (method, params) in [
         ("automations/set", json!({"id":"x","requestId":"one"})),
         (
@@ -352,34 +297,4 @@ async fn preparation_can_complete_after_a_read_would_have_timed_out() {
         }
         peer.await.unwrap();
     }
-}
-
-#[tokio::test]
-async fn inventory_search_reaches_service_as_literal_text_before_pagination() {
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("control.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    let peer = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let (_, body) = read_request(&mut stream).await;
-        assert_eq!(
-            body,
-            json!({"op":"list","search":"%_☃","limit":50,"offset":200,"include_archived":true})
-        );
-        let bytes = br#"{"ok":true,"data":{"items":[],"offset":200,"limit":50},"health":{"status":"healthy"}}"#;
-        stream
-            .write_all(
-                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len()).as_bytes(),
-            )
-            .await
-            .unwrap();
-        stream.write_all(bytes).await.unwrap();
-    });
-    let request = prepare(
-        "automations/list",
-        json!({"search":"%_☃","limit":50,"offset":200,"includeArchived":true}),
-    )
-    .unwrap();
-    assert_eq!(call(&socket, request).await.unwrap()["data"]["offset"], 200);
-    peer.await.unwrap();
 }

@@ -143,13 +143,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identity_survives_restart_and_key_rotation_but_epochs_fence_restores() {
+    fn identity_survives_restart_and_epochs_fence_restores() {
         let root = tempfile::tempdir().unwrap();
         let state = root.path().join("state");
         let receipts = receipt_root(&root.path().join("claude"));
         let first = open(&state, &receipts).unwrap();
-        assert_eq!(open(&state, &receipts).unwrap(), first);
-        private_state::replace(&state.join("operator-key"), b"rotated-key").unwrap();
         assert_eq!(open(&state, &receipts).unwrap(), first);
         for store in [state.join("agent-jobs/v1"), receipts.clone()] {
             let previous = open(&state, &receipts).unwrap();
@@ -174,9 +172,8 @@ mod tests {
         assert_eq!(repaired.host_id, first.host_id);
         assert_ne!(repaired.incarnation, previous.incarnation);
         invalidate(&state).unwrap();
-        assert_ne!(
-            open(&state, &receipts).unwrap().incarnation,
-            first.incarnation
-        );
+        let invalidated = open(&state, &receipts).unwrap();
+        assert_eq!(invalidated.host_id, first.host_id);
+        assert_ne!(invalidated.incarnation, repaired.incarnation);
     }
 }

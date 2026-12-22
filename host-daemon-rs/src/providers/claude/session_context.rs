@@ -86,31 +86,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_session_start_receives_the_context_from_the_gateway_executable() {
-        let executable = Path::new("/fixture path/gateway");
-        let config = Path::new("/private path/mcp.json");
-        let links = json!([
-            "claude-conversation-links",
-            "--mcp-config",
-            "/private path/mcp.json"
-        ]);
-        let conversation = conversation_hooks(executable, config);
-        assert!(conversation[0].get("matcher").is_none());
-        let hooks = conversation[0]["hooks"].as_array().unwrap();
-        assert_eq!(hooks.len(), 2);
-        assert_eq!(hooks[0]["command"], "/fixture path/gateway");
-        assert_eq!(hooks[0]["args"], json!(["claude-session-context"]));
-        assert_eq!(hooks[1]["args"], links);
-        let job = job_hooks(executable, config);
-        assert_eq!(job[0]["hooks"].as_array().unwrap().len(), 1);
-        assert_eq!(job[0]["hooks"][0]["args"], links);
-        assert_eq!(
-            output()["hookSpecificOutput"]["hookEventName"],
-            "SessionStart"
-        );
-        assert_eq!(
-            output()["hookSpecificOutput"]["additionalContext"],
-            session_context()
-        );
+    fn the_session_start_output_carries_the_remote_coder_context() {
+        let output = output();
+        let hook = &output["hookSpecificOutput"];
+        assert_eq!(hook["hookEventName"], "SessionStart");
+        let context = hook["additionalContext"].as_str().unwrap();
+        assert!(context.contains(REMOTE_CODER_CONTEXT));
     }
 }

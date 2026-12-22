@@ -28,26 +28,6 @@ pub(crate) fn identity(metadata: &Metadata) -> String {
     )
 }
 
-#[cfg(test)]
-pub(crate) fn files(origin: &Origin) -> Result<Vec<PathBuf>> {
-    if !origin.path().exists() {
-        return Ok(Vec::new());
-    }
-    let mut files = Vec::new();
-    for entry in WalkDir::new(origin.path()).follow_links(false) {
-        let entry = entry?;
-        if entry.file_type().is_file() && origin.is_transcript(entry.path()) {
-            ensure!(
-                files.len() < 100_000,
-                "capacity: more than 100000 session sources"
-            );
-            files.push(entry.into_path());
-        }
-    }
-    files.sort_by_cached_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
-    Ok(files)
-}
-
 fn companions(origin: &Origin, path: &Path) -> Result<Vec<PathBuf>> {
     let mut result = Vec::new();
     let directory = path.with_extension("");

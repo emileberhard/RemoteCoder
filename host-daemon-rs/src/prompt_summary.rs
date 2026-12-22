@@ -295,17 +295,19 @@ fn inline_payload<'a>(marked: &'a str, end: &str) -> Option<(&'a str, usize)> {
 
 #[cfg(test)]
 #[test]
-fn visual_contexts_do_not_enter_prompt_summaries() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!(
-        "../../protocol-fixtures/attachments/visual-context-v1-cases.json"
-    ))
-    .unwrap();
-    for case in cases {
-        assert_eq!(
-            prompt_summary(case["prompt"].as_str().unwrap()),
-            case["summary"].as_str().unwrap(),
-            "{}",
-            case["name"]
-        );
+fn attachment_fixtures_have_their_exact_summaries() {
+    for fixture in [
+        include_str!("../../protocol-fixtures/attachments/pasted-text-v1-cases.json"),
+        include_str!("../../protocol-fixtures/attachments/pasted-text-v2-cases.json"),
+        include_str!("../../protocol-fixtures/attachments/visual-context-v1-cases.json"),
+    ] {
+        for case in serde_json::from_str::<Vec<Value>>(fixture).unwrap() {
+            assert_eq!(
+                prompt_summary(case["prompt"].as_str().unwrap()),
+                case["summary"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
     }
 }

@@ -281,11 +281,6 @@ impl NotificationHistory {
     pub(crate) fn timestamp_for_test(&self, index: usize) -> f64 {
         self.entries[index].timestamp_unix_seconds
     }
-
-    #[cfg(test)]
-    pub(crate) fn origins_for_test(&self, index: usize) -> &[NotificationOrigin] {
-        &self.entries[index].origins
-    }
 }
 
 #[derive(Debug)]

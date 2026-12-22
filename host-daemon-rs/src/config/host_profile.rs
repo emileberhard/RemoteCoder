@@ -170,65 +170,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tracked_profiles_disable_automatic_desktop_on_both_macs() {
+    fn tracked_profiles_decide_desktop_automation_and_disk_access_per_host() {
         let profiles = parse_profiles(r#"{"hostsWithoutChatgptDesktop":["gateway-primary","gateway-secondary"],"automationAuthorityHosts":["gateway-primary"],"fullDiskAccessHosts":["gateway-primary"]}"#).expect("tracked host profiles parse");
-        assert_eq!(
-            DesktopMode::for_host(&profiles, "gateway-primary"),
+        let unlisted = if cfg!(target_os = "linux") {
             DesktopMode::Disabled
-        );
-        assert_eq!(
-            DesktopMode::for_host(&profiles, "Gateway-Primary.local"),
-            DesktopMode::Disabled
-        );
-        assert_eq!(
-            DesktopMode::for_host(&profiles, "gateway-secondary"),
-            DesktopMode::Disabled
-        );
-        assert_eq!(
-            DesktopMode::for_host(&profiles, "Gateway-Secondary.local"),
-            DesktopMode::Disabled
-        );
-        assert_eq!(
-            DesktopMode::for_host(&profiles, "gateway-primary-2"),
-            if cfg!(target_os = "linux") {
-                DesktopMode::Disabled
-            } else {
-                DesktopMode::Shared
-            }
-        );
-    }
-
-    #[test]
-    fn automation_authority_requires_an_explicit_physical_host_profile() {
-        let profiles = parse_profiles(r#"{"hostsWithoutChatgptDesktop":["gateway-primary","gateway-secondary"],"automationAuthorityHosts":["gateway-primary"],"fullDiskAccessHosts":["gateway-primary"]}"#).unwrap();
-        for host in ["gateway-primary", "Gateway-Primary.local"] {
-            assert!(AutomationAuthority::for_host(&profiles, host));
-        }
-        for host in ["gateway-secondary", "gateway-primary-2", "another-host"] {
-            assert!(!AutomationAuthority::for_host(&profiles, host));
-        }
-        let relocated = parse_profiles(
-            r#"{"hostsWithoutChatgptDesktop":[],"automationAuthorityHosts":["replacement-mini"],"fullDiskAccessHosts":[]}"#,
-        )
-        .unwrap();
-        assert!(AutomationAuthority::for_host(
-            &relocated,
-            "replacement-mini"
-        ));
-        assert!(!AutomationAuthority::for_host(
-            &relocated,
-            "gateway-primary"
-        ));
-    }
-
-    #[test]
-    fn only_the_headless_mini_requires_full_disk_access() {
-        let profiles = parse_profiles(r#"{"hostsWithoutChatgptDesktop":["gateway-primary","gateway-secondary"],"automationAuthorityHosts":["gateway-primary"],"fullDiskAccessHosts":["gateway-primary"]}"#).unwrap();
-        for host in ["gateway-primary", "Gateway-Primary.local"] {
-            assert!(FullDiskAccessRequirement::for_host(&profiles, host));
-        }
-        for host in ["gateway-secondary", "gateway-primary-2"] {
-            assert!(!FullDiskAccessRequirement::for_host(&profiles, host));
+        } else {
+            DesktopMode::Shared
+        };
+        for (host, desktop, automation_and_disk_access) in [
+            ("gateway-primary", DesktopMode::Disabled, true),
+            ("Gateway-Primary.local", DesktopMode::Disabled, true),
+            ("gateway-secondary", DesktopMode::Disabled, false),
+            ("Gateway-Secondary.local", DesktopMode::Disabled, false),
+            ("gateway-primary-2", unlisted, false),
+        ] {
+            assert_eq!(DesktopMode::for_host(&profiles, host), desktop, "{host}");
+            assert_eq!(
+                (
+                    AutomationAuthority::for_host(&profiles, host),
+                    FullDiskAccessRequirement::for_host(&profiles, host)
+                ),
+                (automation_and_disk_access, automation_and_disk_access),
+                "{host}"
+            );
         }
     }
 
