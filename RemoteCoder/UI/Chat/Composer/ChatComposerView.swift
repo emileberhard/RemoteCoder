@@ -359,6 +359,7 @@ struct ChatComposerView: View {
             #endif
             observationStatusControl
         }
+        .allowsHitTesting(screen.areConversationSettingsReady || screen.activeSessionID == nil)
         .id(screen.transcriptIdentity)
     }
 

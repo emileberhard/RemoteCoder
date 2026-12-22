@@ -1542,11 +1542,10 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             guard let self, let window, navigationIsCurrent(generation),
                   attachmentIsCurrent(requiredAttachment, for: window) else { return }
             #if os(iOS)
-            let leaving = window.selectedScreen?.transcriptIdentity
+            let leaving = window.selectedScreen?.transcriptReadingPosition
             window.crossfade.leave()
-            defer { if window.selectedScreen?.transcriptIdentity == leaving { window.crossfade.stay() } }
+            defer { if window.selectedScreen?.transcriptReadingPosition === leaving { window.crossfade.stay() } }
             #endif
-            window.drawer.handOffMotion()
             let span = PerfBuild.span("switch.commit"); defer { span.end() }
             conversationSwitch = nil
             commit(self)

@@ -15,6 +15,7 @@ final class TranscriptCrossfade {
 
     func leave() {
         fade(from: messages?.layer.presentation()?.opacity ?? 1, to: 0, duration: Self.leavingDuration, holds: true)
+        CATransaction.flush()
     }
 
     func stay() {

@@ -2244,10 +2244,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         guard let modelID = thread.model,
               let model = modelOption(id: modelID, threadID: thread.id, effort: thread.reasoningEffort?.rawValue,
-                                      reportedSpeed: thread.extra?.speedSelection) else { return nil }
+                                      reportedSpeed: nil) else { return nil }
         let reasoning = thread.reasoningEffort.flatMap { ReasoningEffort(rawValue: $0.rawValue) }
             .map(ReasoningSelection.effort) ?? .automatic
-        return .init(model: model, reasoning: reasoning, speedState: .readback(thread.extra?.speedSelection, remembered: nil))
+        return .init(model: model, reasoning: reasoning, speedState: .readback(nil, remembered: nil))
     }
 
     private func settings(for selection: ConversationSwitchHeader.Selection) -> RecentConversationCache.Settings? {
@@ -2558,6 +2558,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         -> (model: ModelOption?, reasoning: ReasoningSelection, speedState: ConversationSpeedState)? {
         guard target.acceptsWork else { return nil }
         if threadID == activeSessionID {
+            guard threadID == nil || areConversationSettingsReady else { return nil }
             return (selectedModel, reasoningSelection, speedState)
         }
         guard let settings = voiceConversationSettings, settings.threadId == threadID,

@@ -240,8 +240,9 @@ render server draws, so it keeps moving while the main thread builds the next
 chat. The app computes the drawn position from the spring and the animation's
 committed start time instead of sampling it per frame. A slide reaches the
 render server with the app's next commit. `handOffMotion()` commits a slide
-that has not left yet, and work that would hold that commit, such as
-presenting another chat, calls it first. Neither a finger nor a slide runs a
+that has not left yet. Presenting another chat would hold that commit, so
+`TranscriptCrossfade.leave()` commits the slide together with the fade first.
+Neither a finger nor a slide runs a
 SwiftUI update.
 Rest and drag offsets are rounded to whole device pixels. The sidebar's width is
 fractional (76 % of the screen, clamped), and a sub-pixel offset changes how

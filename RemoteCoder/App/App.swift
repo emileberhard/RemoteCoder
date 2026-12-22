@@ -32,6 +32,24 @@ final class RemoteCoderAppDelegate: UIResponder, UIApplicationDelegate, UNUserNo
         return true
     }
 
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        if let payloadJSON = options.notificationResponse.flatMap(Self.completionTapPayload) {
+            app.handleNotificationTap(payloadJSON: payloadJSON)
+        }
+        return UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+    }
+
+    private static func completionTapPayload(of response: UNNotificationResponse) -> String? {
+        let payload = response.notification.request.content.userInfo[TaskCompletionNotificationConstants.userInfoPayloadKey]
+        // Preserve an unreadable tap through cold launch too, without storing
+        // arbitrary payload contents or inventing a conversation identity.
+        return payload.map { $0 as? String ?? "null" }
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         guard presses.count == 1, let press = presses.first, !(press.responder is any UIKeyInput),
               let window = press.window, ChatNavigationKeys.handle(press, in: window) else {
@@ -92,14 +110,10 @@ final class RemoteCoderAppDelegate: UIResponder, UIApplicationDelegate, UNUserNo
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let userInfo = response.notification.request.content.userInfo
-        guard let rawPayload = userInfo[TaskCompletionNotificationConstants.userInfoPayloadKey] else {
+        guard let payloadJSON = Self.completionTapPayload(of: response) else {
             completionHandler()
             return
         }
-        // Preserve an unreadable tap through cold launch too, without storing
-        // arbitrary payload contents or inventing a conversation identity.
-        let payloadJSON = rawPayload as? String ?? "null"
 
         Task { @MainActor in
             app.handleNotificationTap(payloadJSON: payloadJSON)
