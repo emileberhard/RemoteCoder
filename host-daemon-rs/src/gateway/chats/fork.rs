@@ -782,6 +782,26 @@ mod tests {
             ["claude-turn-a", "t2", "claude-turn-b"]
         );
 
+        let forks = sent(&requests, "thread/fork").len();
+        let before_the_switch = gateway
+            .fork_chat(SOURCE_THREAD, json!({"lastTurnId": "claude-turn-a"}))
+            .await
+            .unwrap();
+        let selected = &before_the_switch["thread"]["rcConversation"]["selection"];
+        assert_eq!(selected["provider"], "claude");
+        assert_eq!(selected["model"], "opus");
+        assert_eq!(sent(&requests, "thread/fork").len(), forks);
+        assert_eq!(
+            turns(gateway, before_the_switch["thread"]["id"].as_str().unwrap()).await,
+            ["claude-turn-a"]
+        );
+        responder.abort();
+    }
+
+    #[tokio::test]
+    async fn a_message_inside_the_latest_reply_continues_with_its_author() {
+        let (fixture, _, responder) = switched_chat().await;
+        let gateway = &fixture.gateway;
         let items = gateway
             .chat_history_rpc(
                 SOURCE_THREAD,
@@ -806,20 +826,6 @@ mod tests {
         assert_eq!(
             inside["thread"]["rcConversation"]["selection"]["model"],
             "opus"
-        );
-
-        let forks = sent(&requests, "thread/fork").len();
-        let before_the_switch = gateway
-            .fork_chat(SOURCE_THREAD, json!({"lastTurnId": "claude-turn-a"}))
-            .await
-            .unwrap();
-        let selected = &before_the_switch["thread"]["rcConversation"]["selection"];
-        assert_eq!(selected["provider"], "claude");
-        assert_eq!(selected["model"], "opus");
-        assert_eq!(sent(&requests, "thread/fork").len(), forks);
-        assert_eq!(
-            turns(gateway, before_the_switch["thread"]["id"].as_str().unwrap()).await,
-            ["claude-turn-a"]
         );
         responder.abort();
     }
