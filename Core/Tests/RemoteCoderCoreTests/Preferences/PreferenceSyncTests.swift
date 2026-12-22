@@ -38,6 +38,19 @@ struct PreferenceSyncTests {
         #expect(await host.updates == 2)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aLocalChoiceAsksForASync() async {
+        let phone = Device()
+        let store = SyncedPreferenceStore(defaults: phone.defaults, keys: Self.keys)
+        await withCheckedContinuation { changed in
+            store.onReplicaChange = {
+                store.onReplicaChange = nil
+                changed.resume()
+            }
+            phone.defaults.set("dawn", forKey: "theme")
+        }
+        #expect(store.pending(forHost: PreferenceDocument(entries: [:]))["theme"]?.value == .string("dawn"))
+    }
+
     @Test func aRelaunchedDeviceKeepsItsNewerChoiceOverAStaleHostValue() async throws {
         let phone = Device()
         let host = FakePreferenceHost()
