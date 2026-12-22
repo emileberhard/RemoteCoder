@@ -2164,7 +2164,7 @@ mod tests {
         };
         let bytes = b"fixture original";
         let first = store_whole(&store, &id(1), "original.jpg", bytes).await;
-        let outside = root.path().join("outside.jpg");
+        let outside = root.path().canonicalize().unwrap().join("outside.jpg");
         std::fs::write(&outside, bytes).unwrap();
         let at = |path: PathBuf| StoredUpload {
             path,
