@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import Testing
 @testable import RemoteCoderCore
 
@@ -55,6 +56,56 @@ struct QuestionReadCoordinatorTests {
         let stopped = replica.stop()
         await remote.completeWithPendingQuestions(askedAtMs: nil)
         await stopped?.value
+    }
+
+    @Test func narrowingScopesKeepsKnownCountsCurrentAndReopeningPublishesNothingNew() async throws {
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let remote = QuestionReadFixture()
+        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: sessions(storage: temporary.storage),
+                                      asksQuestions: { _ in true }, presentedPrompt: { _ in nil })
+        replica.requestAddedScopes(["listed"])
+        await remote.waitForRead()
+        await remote.completeWithPendingQuestions(askedAtMs: 1_000)
+        #expect(await waitUntil { replica.pendingAskTimesByThreadID["listed"] == [1_000] })
+
+        replica.requestAddedScopes([])
+        #expect(replica.pendingAskTimesByThreadID == ["listed": [1_000]])
+        replica.changed(.init(threadID: "listed", epoch: "e", revision: 2, itemIDs: []))
+        #expect(await waitUntil { await remote.count == 2 })
+        await remote.completeWithPendingQuestions(askedAtMs: 2_000, revision: 2)
+        #expect(await waitUntil { replica.pendingAskTimesByThreadID["listed"] == [2_000] })
+
+        let republished = Mutex(false)
+        withObservationTracking { _ = replica.pendingAskTimesByThreadID } onChange: { republished.withLock { $0 = true } }
+        replica.requestAddedScopes(["listed"])
+        #expect(await waitUntil { await remote.count >= 3 })
+        let stopped = replica.stop()
+        await remote.completeWithPendingQuestions(askedAtMs: 2_000, revision: 2)
+        await stopped?.value
+        #expect(!republished.withLock { $0 })
+
+        replica.resume()
+        await replica.invalidate()
+        #expect(replica.pendingAskTimesByThreadID.isEmpty)
+        await replica.stop()?.value
+    }
+
+    @Test func countsOutsideTheScopesStayBounded() async throws {
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let remote = QuestionReadFixture()
+        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: sessions(storage: temporary.storage),
+                                      asksQuestions: { _ in true }, presentedPrompt: { _ in nil })
+        for batch in 0..<3 {
+            replica.requestAddedScopes(Set((0..<16).map { "\(batch)-\($0)" }))
+            #expect(await waitUntil { await remote.count == batch + 1 })
+            await remote.completeWithPendingQuestions(askedAtMs: 1_000)
+            #expect(await waitUntil { replica.pendingAskTimesByThreadID["\(batch)-15"] != nil })
+        }
+        replica.requestAddedScopes(["2-0"])
+        #expect(Set(replica.pendingAskTimesByThreadID.keys) == ["2-0"])
+        await replica.stop()?.value
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
@@ -206,9 +257,9 @@ private actor QuestionReadFixture: QuestionRemote {
         continuation = nil
     }
 
-    func completeWithPendingQuestions(askedAtMs: Int64?) {
+    func completeWithPendingQuestions(askedAtMs: Int64?, revision: UInt64 = 1) {
         continuation?.resume(returning: queries.map { query in
-            .init(threadId: query.threadId, epoch: "e", revision: 1, coverage: .ready, reason: nil,
+            .init(threadId: query.threadId, epoch: "e", revision: revision, coverage: .ready, reason: nil,
                 records: [.init(itemId: "question", turnId: "turn", ordinal: 1, askedAtMs: askedAtMs, revision: 1,
                     questions: [.init(index: 0, title: "Continue?", options: [], resolution: .pending, answer: nil)])],
                 pendingItemIds: ["question"], missingItemIds: [])

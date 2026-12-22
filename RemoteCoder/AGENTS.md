@@ -573,7 +573,9 @@ entrypoint linked above.
     recent window about every five minutes. It runs while any of the target's
     windows shows the drawer
     (`TargetPresentation.drawerOpen` aggregates them). Opening it requests only
-    newly added question scopes, and closing it narrows them; the workspace's
+    newly added question scopes, and closing it narrows them while
+    `QuestionReplica` keeps up to 32 known counts current, so an unchanged
+    reopening publishes nothing; the workspace's
     bounded fan-out then reads each host's activity and stale list before
     starting its loop. Explicit refresh and managed unarchives bypass the prefix
     shortcut. Reconnect marks the list stale, reading immediately only for an

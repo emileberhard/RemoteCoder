@@ -4,6 +4,7 @@ import Observation
 @MainActor @Observable
 final class QuestionReplica {
     private static let editorLimit = 32
+    private static let retainedThreadLimit = 32
 
     private(set) var pendingAskTimesByThreadID: [String: [Int64]] = [:]
     @ObservationIgnored private let hostID: UUID
@@ -62,6 +63,7 @@ final class QuestionReplica {
 
     func invalidate() async {
         await reader?.invalidate()
+        dropCountsOutsideScopes()
     }
 
     func forgetCounts() {
@@ -124,7 +126,8 @@ final class QuestionReplica {
     private func questionReader() -> QuestionReadCoordinator {
         if let reader { return reader }
         let reader = QuestionReadCoordinator(remote: remote, sessions: sessions, asksQuestions: asksQuestions) { [weak self] threadID, askTimes in
-            guard let self, !self.isStopped, self.scopes.contains(threadID) else { return }
+            guard let self, !self.isStopped,
+                  self.scopes.contains(threadID) || self.pendingAskTimesByThreadID[threadID] != nil else { return }
             self.record(threadID: threadID, askTimes: askTimes)
         }
         self.reader = reader
@@ -133,6 +136,10 @@ final class QuestionReplica {
 
     private func adopt(_ scopes: Set<String>) {
         self.scopes = scopes
+        if pendingAskTimesByThreadID.count > Self.retainedThreadLimit { dropCountsOutsideScopes() }
+    }
+
+    private func dropCountsOutsideScopes() {
         let retained = pendingAskTimesByThreadID.filter { scopes.contains($0.key) }
         if retained != pendingAskTimesByThreadID { pendingAskTimesByThreadID = retained }
     }
