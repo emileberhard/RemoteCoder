@@ -8,7 +8,7 @@ for a conversation.
 
 ## Native build
 
-Install Xcode matching [`.xcode-version`](../.xcode-version), `just`, `uv`, Bun and the Rust toolchain. Select that Xcode in your
+Install Xcode matching [`.xcode-version`](../.xcode-version), `just`, `uv`, Bun, the Rust toolchain and [`cargo-nextest`](https://nexte.st). Select that Xcode in your
 local environment, or set `RC_XCODE_DEVELOPER_DIR` for a build invocation.
 The public build runner uses this Mac by default and supplies its own bounded
 cache policy when there is no maintainer policy.

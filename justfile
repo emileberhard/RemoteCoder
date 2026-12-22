@@ -70,7 +70,7 @@ gateway-test-local $test_id="" $test_options="":
     if [[ "${RC_COMPILATION_OWNER:-}" != 1 ]]; then
         exec python3 scripts/remote-build.py local-build gateway-test "$test_id" "$test_options"
     fi
-    python3 -c 'import os, shlex, subprocess; raise SystemExit(subprocess.call(["cargo", "test", "--manifest-path", "host-daemon-rs/Cargo.toml", "--locked"] + ([os.environ["test_id"]] if os.environ["test_id"] else []) + shlex.split(os.environ["test_options"])))'
+    python3 -c 'import os, shlex, subprocess; raise SystemExit(subprocess.call(["cargo", "nextest", "run", "--manifest-path", "host-daemon-rs/Cargo.toml", "--locked"] + ([os.environ["test_id"]] if os.environ["test_id"] else []) + shlex.split(os.environ["test_options"])))'
 
 gateway-script-check:
     bash -n scripts/shared-codex-host host-daemon-rs/scripts/gateway-bundle.sh
@@ -639,41 +639,28 @@ test:
 verify:
     python3 scripts/remote-build.py verify
 
-verify-all:
-    python3 scripts/remote-build.py verify-all
+# The app-hosted suites a release runs before its tag.
+simulator-suites:
+    just ios-simulator-test RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatSettingsTests RemoteCoderTests/ChatWorkspaceLifecycleTests RemoteCoderTests/ShimmerTests
 
 [private]
 verify-local:
     python3 scripts/concurrent_lanes.py \
         --lane gateway 'just gateway-check-local' 'bun test dev-tools/tests/isolated-probes.test.mjs' \
-        --lane apps 'just verify-apps-local ios-build-local'
+        --lane apps 'just verify-apps-local'
 
 [private]
-verify-all-local:
-    python3 scripts/concurrent_lanes.py \
-        --lane gateway 'just gateway-check-local' 'bun test dev-tools/tests/isolated-probes.test.mjs' \
-        --lane apps 'just verify-apps-local verify-simulator-build-local' 'just verify-simulator-local'
-
-[private]
-verify-apps-local ios_recipe:
+verify-apps-local:
     just --summary >/dev/null
     ./scripts/lint-glass
     ./scripts/lint-haptics
     ./scripts/lint-symbol-effects
     ./scripts/lint-interface-scale
     ./scripts/lint-platform-imports
-    just {{ ios_recipe }}
+    just ios-build-local
     just mac-build-local
     just core-test-local
     just mac-harness-build-local
-
-[private]
-verify-simulator-build-local:
-    just ios-simulator-build-local RemoteCoderUITests {{ scheme }}
-
-[private]
-verify-simulator-local:
-    just ios-simulator-run-local RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatHistoryReadTests RemoteCoderTests/GatewayBusyStateTests RemoteCoderTests/ShimmerTests 'RemoteCoderTests/ActiveTasksLiveActivityScopeTests/mainActivityCreationControl()'
 
 ui-previews file="RemoteCoder/UI/Chat/ChatScreenPreview.swift" *args:
     preview-shots render RemoteCoder.xcodeproj {{ file }} {{ args }}
