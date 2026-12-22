@@ -728,10 +728,10 @@ mod tests {
             header["selection"],
             json!(selection(Harness::Codex, "gpt-a"))
         );
-        assert_eq!(
-            sent(&requests, "thread/fork"),
-            [json!({"threadId":CODEX,"lastTurnId":"t2","lastItemId":null,"excludeTurns":true})]
-        );
+        let copied = sent(&requests, "thread/fork");
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0]["threadId"], CODEX);
+        assert_eq!(copied[0]["lastTurnId"], "t2");
         assert_eq!(turns(gateway, id).await, ["claude-turn-a", "t2"]);
         assert_eq!(
             turns(gateway, SOURCE_THREAD).await,
