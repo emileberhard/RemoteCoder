@@ -13,11 +13,11 @@ enum CaptureInterruption: Sendable, Equatable {
 }
 
 @MainActor
-protocol CaptureAudioSession: AnyObject {
-    var isInputAvailable: Bool { get }
+protocol CaptureAudioSession: AnyObject, Sendable {
     func startObserving(_ handler: @escaping @MainActor (CaptureInterruption) -> Void)
-    func activateForRecording() async throws
-    func reactivate() async throws
-    func deactivate() async -> Bool
-    func preferBuiltInInput(context: String) throws
+    @concurrent func isInputAvailable() async -> Bool
+    @concurrent func activateForRecording() async throws
+    @concurrent func reactivate() async throws
+    @concurrent func deactivate() async -> Bool
+    @concurrent func preferBuiltInInput(context: String) async throws
 }

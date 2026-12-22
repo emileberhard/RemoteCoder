@@ -3,18 +3,16 @@ import AVFoundation
 
 @MainActor
 final class AVCaptureAudioSession: CaptureAudioSession {
-    var isInputAvailable: Bool {
-        AVCaptureDevice.default(for: .audio) != nil
-    }
-
     func startObserving(_ handler: @escaping @MainActor (CaptureInterruption) -> Void) {}
 
-    func activateForRecording() async throws {}
+    @concurrent func isInputAvailable() async -> Bool { AVCaptureDevice.default(for: .audio) != nil }
 
-    func reactivate() async throws {}
+    @concurrent func activateForRecording() async throws {}
 
-    func deactivate() async -> Bool { true }
+    @concurrent func reactivate() async throws {}
 
-    func preferBuiltInInput(context: String) throws {}
+    @concurrent func deactivate() async -> Bool { true }
+
+    @concurrent func preferBuiltInInput(context: String) async throws {}
 }
 #endif

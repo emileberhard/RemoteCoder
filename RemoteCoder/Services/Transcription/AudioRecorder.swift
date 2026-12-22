@@ -200,21 +200,19 @@ final class AudioRecorder {
 
     private func handleAudioSessionRouteChange(inputLost: Bool, reasonCode: UInt) {
         guard shouldMaintainRecording else { return }
-
-        try? session.preferBuiltInInput(context: "route change")
-
         if inputLost {
             captureWasInterrupted = true
             reactivationTask?.cancel()
             pausedForRouteLoss = true
-            afterCaptureWork { [logger] engine in
-                if await engine.pause() {
-                    logger.notice("paused recording due to route change: \(reasonCode)")
-                }
-            }
         }
-
-        if pausedForRouteLoss, session.isInputAvailable {
+        let generation = generation
+        afterCaptureWork { [weak self, logger, session] engine in
+            try? await session.preferBuiltInInput(context: "route change")
+            if inputLost, await engine.pause() {
+                logger.notice("paused recording due to route change: \(reasonCode)")
+            }
+            guard let self, pausedForRouteLoss, await session.isInputAvailable(),
+                  self.generation == generation else { return }
             resumeRecordingIfNeeded(context: "route change")
         }
     }
@@ -244,7 +242,7 @@ final class AudioRecorder {
             try await session.reactivate()
             try Task.checkCancellation()
             guard shouldMaintainRecording, isCaptureRunning else { return }
-            try session.preferBuiltInInput(context: context)
+            try await session.preferBuiltInInput(context: context)
             try await engine.resume()
             try Task.checkCancellation()
             pausedForRouteLoss = false

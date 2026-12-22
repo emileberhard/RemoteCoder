@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 struct PerfJourney: Decodable {
-    enum Step: String, Decodable { case drawer, open, newChat, type, watch, watchType, history }
+    enum Step: String, Decodable { case drawer, open, newChat, type, dictate, watch, watchType, history }
 
     let host: UUID
     let threads: [String]
@@ -100,6 +100,13 @@ final class PerfJourneyRun {
             try await measure { try await meter.measure("type") { try await type("How does this feel now", into: composer) } }
             clear(composer)
             composer.resignFirstResponder()
+        case .dictate:
+            guard let voice = workspace.selectedScreen?.target.voice else { throw Failure.noComposer }
+            try await measure { try await meter.measure("dictate-start") { voice.markRecordingRequested() } }
+            try await measure { try await meter.measure("dictate-stop") {
+                voice.markStopRequested()
+                voice.markTranscriptionEnded()
+            } }
         case .watch:
             let frames = try await recordedFrames()
             try await measure { try await meter.measure("watch", limit: .seconds(8)) { try await play(frames) } }
