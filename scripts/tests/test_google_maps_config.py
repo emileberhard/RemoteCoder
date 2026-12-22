@@ -1,12 +1,12 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,41 +50,18 @@ class GoogleMapsConfigTests(unittest.TestCase):
             self.write_config(key)
             self.assertEqual(self.run_helper("sync", self.config).returncode, 0)
             self.assertEqual(json.loads(self.config.read_text()), {"codexGatewayPort": 8787})
-            self.assertEqual(self.run_helper("verify", self.config).returncode, 0)
 
     def test_sync_preserves_local_settings_and_replaces_key_from_environment(self):
-        self.write_config("old-key")
-        self.env["REMOTE_CODER_GOOGLE_MAPS_API_KEY"] = TEST_KEY
-        self.assertEqual(self.run_helper("sync", self.config).returncode, 0)
-        self.assertEqual(
-            json.loads(self.config.read_text()),
-            {
-                "googleMapsAPIKey": TEST_KEY,
-                "codexGatewayPort": 8787,
-            },
-        )
-        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
-
-    def test_sync_accepts_ios_alias_and_retains_it_without_environment(self):
-        self.env["GOOGLE_MAPS_IOS_API_KEY"] = TEST_KEY
-        self.assertEqual(self.run_helper("sync", self.config).returncode, 0)
-        del self.env["GOOGLE_MAPS_IOS_API_KEY"]
-        self.assertEqual(self.run_helper("sync", self.config).returncode, 0)
-        self.assertEqual(
-            json.loads(self.config.read_text())["googleMapsAPIKey"], TEST_KEY
-        )
-
-    def test_device_artifact_must_contain_the_expected_key(self):
-        self.write_config(TEST_KEY)
-        app = self.root / "RemoteCoder.app"
-        app.mkdir()
-        command = ("verify", self.config, "--app", app)
-        self.assertNotEqual(self.run_helper(*command).returncode, 0)
-        bundled = app / self.config.name
-        bundled.write_text(json.dumps({"googleMapsAPIKey": "wrong-key"}))
-        self.assertNotEqual(self.run_helper(*command).returncode, 0)
-        shutil.copyfile(self.config, bundled)
-        self.assertEqual(self.run_helper(*command).returncode, 0)
+        for name in ("REMOTE_CODER_GOOGLE_MAPS_API_KEY", "GOOGLE_MAPS_IOS_API_KEY"):
+            self.write_config("old-key")
+            for environment in ({name: TEST_KEY}, {}):
+                with self.subTest(name=name, environment=environment), patch.dict(self.env, environment):
+                    self.assertEqual(self.run_helper("sync", self.config).returncode, 0)
+                    self.assertEqual(
+                        json.loads(self.config.read_text()),
+                        {"googleMapsAPIKey": TEST_KEY, "codexGatewayPort": 8787},
+                    )
+            self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
 
     def test_exported_ipa_must_contain_the_expected_key(self):
         self.write_config(TEST_KEY)

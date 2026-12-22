@@ -71,18 +71,12 @@ def sync(path: Path) -> None:
     print("Google Maps iOS key configured." if key else "Navigation is disabled; no Google Maps key configured.")
 
 
-def verify(path: Path, app: Path | None, ipa: Path | None) -> None:
+def verify(path: Path, ipa: Path) -> None:
     expected = maps_key(read_config(path))
-    if app is not None:
-        bundled = read_config(app / CONFIG_NAME)
-    elif ipa is not None:
-        with zipfile.ZipFile(ipa) as archive:
-            bundled = json.loads(archive.read(f"Payload/RemoteCoder.app/{CONFIG_NAME}"))
-        if not isinstance(bundled, dict):
-            raise ValueError("Bundled app configuration must be a JSON object.")
-    else:
-        print("Google Maps iOS key preflight passed.")
-        return
+    with zipfile.ZipFile(ipa) as archive:
+        bundled = json.loads(archive.read(f"Payload/RemoteCoder.app/{CONFIG_NAME}"))
+    if not isinstance(bundled, dict):
+        raise ValueError("Bundled app configuration must be a JSON object.")
     if maps_key(bundled) != expected:
         raise ValueError(
             "Bundled Google Maps iOS key does not match the build configuration."
@@ -97,15 +91,13 @@ def main() -> int:
     sync_parser.add_argument("config", type=Path)
     verify_parser = commands.add_parser("verify")
     verify_parser.add_argument("config", type=Path)
-    artifact = verify_parser.add_mutually_exclusive_group()
-    artifact.add_argument("--app", type=Path)
-    artifact.add_argument("--ipa", type=Path)
+    verify_parser.add_argument("--ipa", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "sync":
             sync(args.config)
         else:
-            verify(args.config, args.app, args.ipa)
+            verify(args.config, args.ipa)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         print(f"Google Maps configuration failed: {error}", file=sys.stderr)
         return 1
