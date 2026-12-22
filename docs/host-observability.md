@@ -1058,16 +1058,15 @@ The telemetry surface changes after opening settles, so it cannot identify
 the direction of a swipe.
 
 For individual swipes from rest, read category `DrawerSwipe` in the uploaded
-app logs. Each line gives the starting side and the outcome. The `drag`
-phase spans pan recognition through release and `spring` runs from release
-through the final animation callback. A new request can interrupt either
-phase. Each phase reports duration (`Us`), callback count (`Updates`), longest
+app logs. Each line gives the starting side and the outcome, and describes the
+drag from pan recognition through release. The slide that follows is drawn by
+the render server, so the app has no per-frame record of it. The drag reports
+duration (`Us`), callback count (`Updates`), longest
 gap between callbacks (`GapUs`), main run loop busy time in that gap
 (`BusyInGapUs`), and the largest busy time between callbacks (`MaxBusyUs`)
-with that gap's start relative to the phase (`MaxBusyAtUs`). Times are in
-microseconds. The release callback counts toward drag. Zero spring updates
-means the drag already reached an endpoint or was interrupted before a tick.
-A discontinuous busy counter invalidates that phase. No per-swipe line is
+with that gap's start relative to the drag (`MaxBusyAtUs`). Times are in
+microseconds. The release callback counts toward the drag.
+A discontinuous busy counter invalidates it. No per-swipe line is
 available without the sampler. A finger at rest can cause an input gap.
 Busy time includes waits and can span several run loop iterations. Neither
 measure establishes a missed frame. Use MetricKit for aggregate hitch time

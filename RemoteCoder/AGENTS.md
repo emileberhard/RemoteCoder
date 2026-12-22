@@ -1746,18 +1746,22 @@ entrypoint linked above.
   Rename edits that name, and Regenerate Name is available only when unpinned.
 - Tapping the visible chat or dragging left closes the drawer. The dismissal
   surface dims the shifted chat while the drawer keeps its normal colors.
-- `ConversationDrawer` is gesture-owned, not a scroll view.
-  - One `DrawerPanGesture` (`UIGestureRecognizerRepresentable`) owns horizontal
+- `ConversationDrawer` (`Platform/iOS/`) is a gesture-owned UIKit container, not
+  a scroll view.
+  - One pan recognizer on the container owns horizontal
     drags. Vertical-only scroll views wait for it to fail, and it waits for
     horizontally scrollable descendants. The first gesture therefore opens or
     closes the drawer even during transcript momentum, and the panel scrolls on
     its first touch, including during the settle.
   - `DrawerMotion` owns progress: 1:1 drag, a velocity-carrying spring on
-    release, and `isOpen` requests from the current position.
+    release, and `isOpen` requests from the current position. The render server
+    draws each spring, so a slide survives a busy main thread once committed.
+    Call `DrawerPresentation.handOffMotion()` before main-thread work that
+    follows an `isOpen` change, and never move a panel per frame from the app.
   - `DrawerPresentation` owns the open state: `isOpen` flips when a drag or
     request begins, and `isSettledOpen` and `isSettledClosed` follow the
     motion's resting state as stored flags, so each notifies only when it changes, because
-    `ChatScreen` reads `isSettledOpen` and must not run when a drag starts. Only `ConversationDrawer` and the `DrawerOpenChange` modifier
+    `ChatScreen` reads `isSettledOpen` and must not run when a drag starts. The window owns it. Only the container and the `DrawerOpenChange` modifier
     react to `isOpen`, so a drag runs neither `ChatScreen`'s body nor the
     history list before its first moved frame. `ConversationHistoryView`
     prepares its rows once each time the drawer comes to rest closed (one

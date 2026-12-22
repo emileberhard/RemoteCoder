@@ -25,28 +25,27 @@ struct ChatRootView: View {
 
     var body: some View {
         let failure = workspace.draftRetirementFailure(for: window?.selectedTarget)
-        ZStack {
-            if let window, let screen = window.selectedScreen {
-                ChatScreen(
-                    workspace: workspace, window: window, screen: screen, openingEvent: $openingEvent, eventPresenter: eventPresenter,
-                    actions: actions,
-                    composerSafeAreaOverlap: workspace.accountMigrationIssue == nil && failure == nil ? composerSafeAreaOverlap : 0
-                )
-            } else if let failure, failure.target == window?.selectedTarget {
-                draftFailureNotice(failure)
-            } else if workspace.selectedHost != nil {
-                ProgressView("Loading workspace…")
-            } else {
-                GatewayHostsSettings(settings: workspace.settings, workspace: workspace) { hosts in
-                    NavigationStack {
-                        Form { hosts }
-                            .navigationTitle("Gateway configuration")
+        VStack(spacing: 0) {
+            ZStack {
+                if let window, let screen = window.selectedScreen {
+                    ChatScreen(
+                        workspace: workspace, window: window, screen: screen, openingEvent: $openingEvent, eventPresenter: eventPresenter,
+                        actions: actions,
+                        composerSafeAreaOverlap: workspace.accountMigrationIssue == nil && failure == nil ? composerSafeAreaOverlap : 0
+                    )
+                } else if let failure, failure.target == window?.selectedTarget {
+                    draftFailureNotice(failure)
+                } else if workspace.selectedHost != nil {
+                    ProgressView("Loading workspace…")
+                } else {
+                    GatewayHostsSettings(settings: workspace.settings, workspace: workspace) { hosts in
+                        NavigationStack {
+                            Form { hosts }
+                                .navigationTitle("Gateway configuration")
+                        }
                     }
                 }
             }
-        }
-        .background { CompletionNotificationOverlay(workspace: workspace) }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
             if let issue = workspace.accountMigrationIssue {
                 Text(issue).scaledFont(.footnote).foregroundStyle(.red).padding()
             }
@@ -54,6 +53,7 @@ struct ChatRootView: View {
                 draftFailureNotice(failure)
             }
         }
+        .background { CompletionNotificationOverlay(workspace: workspace) }
         #if os(iOS)
         .modifier(ChatLayoutObservation(context: ChatLayoutContext(window: window)))
         .onGeometryChange(for: CGFloat.self, of: { min(ComposerMetrics.restingSafeAreaOverlap, $0.safeAreaInsets.bottom) }) {
@@ -263,11 +263,8 @@ private struct ChatScreen: View {
     @Environment(AppThemeStore.self) private var themeStore
 
     // Drawer state
-    @State private var drawerPresentation = DrawerPresentation(isOpen: false)
     @State private var viewID = String(UUID().uuidString.prefix(6))
-    @State private var displayedSidebar: ConversationSidebarSnapshot?
-    @State private var drawerLayout: ConversationDrawerLayout?
-    @State private var drawerNotice: DrawerNotice?
+    @State private var history = DrawerHistory()
     @State private var find = TranscriptFind()
     @State private var commandPalette: CommandPaletteCatalog?
     @State private var renamingChat: ChatRenameRequest?
@@ -284,7 +281,7 @@ private struct ChatScreen: View {
         actions.bind(actionHandlers)
         let surface = ChatSidebarContainer(
             isPersistent: usesPersistentSidebar,
-            presentation: drawerPresentation
+            presentation: window.drawer
         ) {
             mainChatSurface
         } sidebar: {
@@ -327,8 +324,8 @@ private struct ChatScreen: View {
                 window: window,
                 screen: screen,
                 find: find,
-                drawerLayout: drawerLayout,
-                isSidebarOpen: drawerPresentation.isOpen,
+                drawerLayout: history.layout,
+                isSidebarOpen: window.drawer.isOpen,
                 isInspectorOpen: isInspectorPresented,
                 isReviewingChanges: isReviewingChanges,
                 newChat: { openNewChatWithKeyboard() },
@@ -356,15 +353,15 @@ private struct ChatScreen: View {
         #endif
         #if RC_PERF_HARNESS
         .background {
-            PerformanceReplaySidebarPublisher(window: window, isOpen: { drawerPresentation.isOpen }, toggle: toggleHistory, select: { selectConversation($0) })
+            PerformanceReplaySidebarPublisher(window: window, isOpen: { window.drawer.isOpen }, toggle: toggleHistory, select: { selectConversation($0) })
         }
         #endif
         return surface
-        .onChange(of: usesPersistentSidebar, initial: true) { _, persistent in drawerPresentation.isOpen = persistent }
+        .onChange(of: usesPersistentSidebar, initial: true) { _, persistent in window.drawer.isOpen = persistent }
         .onAppear {
             VoiceModeDiagnostics.log("chat screen appeared")
             #if os(iOS)
-            layoutRecorder?.drawerChanged(drawerPresentation.isOpen)
+            layoutRecorder?.drawerChanged(window.drawer.isOpen)
             #endif
         }
         .onChange(of: ObjectIdentifier(screen), initial: true) { _, _ in
@@ -373,7 +370,7 @@ private struct ChatScreen: View {
         .background {
             ChatNavigationKeys { key in
                 guard !blocksChatNavigation, !(isHistorySettledOpen && window.search.isActive) else { return false }
-                let visible = isHistorySettledOpen ? displayedSidebar : nil
+                let visible = isHistorySettledOpen ? history.snapshot : nil
                 let snapshot = visible ?? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window)
                 if let address = key.destination(from: screen.openAddress, in: snapshot.items) {
                     selectConversation(address)
@@ -396,7 +393,7 @@ private struct ChatScreen: View {
             openingEvent = nil
             event.performIfCurrent(in: window, navigationGeneration: workspace.navigationGeneration, perform: perform)
         }
-        .modifier(DrawerOpenChange(presentation: drawerPresentation, action: drawerOpenChanged))
+        .modifier(DrawerOpenChange(presentation: window.drawer, action: drawerOpenChanged))
         .task(id: HistoryDrawerState(isOpen: isHistorySettledOpen, overlaysTranscript: !usesPersistentSidebar)) {
             workspace.setHistoryDrawerOpen(isHistorySettledOpen, overlaysTranscript: !usesPersistentSidebar, in: window)
         }
@@ -544,7 +541,7 @@ private struct ChatScreen: View {
                     onReturnToParent: returnToAgentParent,
                     onOpenConversations: usesPersistentSidebar ? nil : {
                         dismissComposerFocus()
-                        drawerPresentation.isOpen = true
+                        window.drawer.isOpen = true
                     },
                     onChooseFolder: openDirectoryPickerFromHeader,
                     onNewChatInHome: startNewChatInHome,
@@ -770,11 +767,9 @@ private struct ChatScreen: View {
         ConversationHistoryView(
             workspace: workspace,
             window: window,
-            presentation: drawerPresentation,
+            presentation: window.drawer,
             isVisible: isWindowVisible && isHistorySettledOpen && !isVoiceModePresented,
-            layout: $drawerLayout,
-            sidebar: $displayedSidebar,
-            notice: $drawerNotice,
+            history: history,
             screenActions: actions
         )
     }
@@ -809,7 +804,7 @@ private struct ChatScreen: View {
         guard workspace.connectedSearchOrigin(for: row) else {
             let message = row.hostName.map { "Reconnect \($0) to open this match." }
                 ?? "Reconnect to the original host to open this match."
-            drawerNotice = DrawerNotice(message: message)
+            history.notice = DrawerNotice(message: message)
             AccessibilityNotification.Announcement(message).post()
             return .unchanged
         }
@@ -877,7 +872,7 @@ private struct ChatScreen: View {
     }
 
     private var isHistorySettledOpen: Bool {
-        usesPersistentSidebar ? drawerPresentation.isOpen : drawerPresentation.isSettledOpen
+        usesPersistentSidebar ? window.drawer.isOpen : window.drawer.isSettledOpen
     }
 
     private var isHistoryCovering: Bool {
@@ -890,7 +885,7 @@ private struct ChatScreen: View {
 
     private func toggleHistory() {
         dismissComposerFocus()
-        drawerPresentation.isOpen.toggle()
+        window.drawer.isOpen.toggle()
     }
 
     private func toggleInspector() {
@@ -988,8 +983,11 @@ private struct ChatScreen: View {
     private func startNewChat(onHostID hostID: UUID) {
         guard !workspace.refusesSwitchWhileDictating else { return presentDictationRefusal() }
         dismissComposerFocus()
-        workspace.startNewConversation(onHostID: hostID, in: window)
         closeHistoryDrawer()
+        Task { [workspace, window] in
+            window.drawer.handOffMotion()
+            workspace.startNewConversation(onHostID: hostID, in: window)
+        }
     }
 
     private func startNewChatInHome() {
@@ -999,12 +997,12 @@ private struct ChatScreen: View {
 
     private func closeHistoryDrawer() {
         guard !usesPersistentSidebar else { return }
-        drawerPresentation.isOpen = false
+        window.drawer.isOpen = false
     }
 
     private func presentDictationRefusal() {
         let notice = DrawerNotice(message: "Finish dictating before switching chats.")
-        drawerNotice = notice
+        history.notice = notice
         HapticService.shared.play(.refused)
         AccessibilityNotification.Announcement(notice.message).post()
     }

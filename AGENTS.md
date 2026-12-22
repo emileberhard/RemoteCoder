@@ -370,8 +370,9 @@ measurably beat SwiftUI.
   graph synchronously. A body evaluated there reads the old value and misses
   the store, so a drawer tap left the previous conversation on screen.
   `ChatWorkspaceModel.switchConversation` commits on its own main-actor turn,
-  the latest switch wins, and `supersedePendingNavigation` cancels it. New Chat,
-  the host picker and model or account moves still commit inside their actions.
+  the latest switch wins, and `supersedePendingNavigation` cancels it. New Chat
+  also commits on its own turn, after the drawer's slide has started. The host
+  picker and model or account moves still commit inside their actions.
 
 **Concurrency and state**
 - Swift 6.4 strict concurrency applies project-wide. Actors own shared mutable

@@ -376,7 +376,7 @@ final class PerfHarness {
     }
 
     private func performDrag(travel: Double, seconds: Double, velocity: Double) async throws -> [String: Any] {
-        guard let view = drawer, view.window != nil, view.motion.isAtRest else {
+        guard let view = drawer, view.window != nil, view.motion.restingOpen != nil else {
             throw JourneyFailure.unavailableDrawer
         }
         let initial = view.motion.progress
@@ -401,7 +401,7 @@ final class PerfHarness {
         HapticService.shared.signposter.emitEvent("drawer-gesture-end")
         view.end(CGFloat(velocity))
         let deadline = clock.now + .seconds(3)
-        while !view.motion.isAtRest {
+        while view.motion.restingOpen == nil {
             guard clock.now < deadline else { throw JourneyFailure.timedOut }
             try await Task.sleep(for: .milliseconds(16))
         }
@@ -419,7 +419,7 @@ final class PerfHarness {
 
     private func switchFromClosedDrawer(_ address: ConversationAddress?, commandID: String) {
         runJourney("drawer-switch", id: commandID) {
-            guard let address, let drawer = self.drawer, drawer.motion.isAtRest,
+            guard let address, let drawer = self.drawer, drawer.motion.restingOpen != nil,
                   drawer.motion.progress == 0 else { throw JourneyFailure.unavailableDrawer }
             let interval = Self.signposter.beginInterval("DrawerSwitchJourney", id: Self.signposter.makeSignpostID())
             defer { Self.signposter.endInterval("DrawerSwitchJourney", interval) }
@@ -438,7 +438,7 @@ final class PerfHarness {
         let outcome = commands.select(address)
         guard outcome == .changed else { throw JourneyFailure.invalidSelection }
         let deadline = ContinuousClock.now + .seconds(30)
-        while !hasLoaded(address) || appearedAddress != address || window.isHistoryDrawerOpen || drawer?.motion.isAtRest == false {
+        while !hasLoaded(address) || appearedAddress != address || window.isHistoryDrawerOpen || drawer.map({ $0.motion.restingOpen == nil }) == true {
             guard ContinuousClock.now < deadline else { throw JourneyFailure.timedOut }
             try await Task.sleep(for: .milliseconds(16))
         }
@@ -447,7 +447,7 @@ final class PerfHarness {
     }
 
     private func drawerLayers(commandID: String) -> [String: Any] {
-        guard window == nil, let drawer, drawer.motion.isAtRest, let window = drawer.window else {
+        guard window == nil, let drawer, drawer.motion.restingOpen != nil, let window = drawer.window else {
             return ["cmd": "drawer-layers", "id": commandID, "error": "requires an attached resting drawer outside a measurement window"]
         }
         var pending: [(CALayer, Int?)] = [(window.layer, nil)]
@@ -530,7 +530,7 @@ final class PerfHarness {
         guard let commands = window.performanceSidebar else { throw JourneyFailure.unavailableWindow }
         let previous = commands.isOpen()
         if previous != requested { commands.toggle() }
-        while window.performanceSidebar?.isOpen() != requested || window.isHistoryDrawerOpen != requested || drawer?.motion.isAtRest == false {
+        while window.performanceSidebar?.isOpen() != requested || window.isHistoryDrawerOpen != requested || drawer.map({ $0.motion.restingOpen == nil }) == true {
             guard ContinuousClock.now < deadline else { throw JourneyFailure.timedOut }
             try await Task.sleep(for: .milliseconds(16))
         }

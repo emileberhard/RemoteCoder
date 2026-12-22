@@ -1168,8 +1168,9 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         if isShowingUnsentDraft(address, in: window) { return .unchanged }
         if refusesSwitchWhileDictating || holdsDictatedDraft(address, besides: screen) { return .refusedWhileDictating }
         supersedePendingNavigation()
-        conversationSwitch = Task { [weak self, weak screen] in
-            guard let self, let screen, !Task.isCancelled else { return }
+        conversationSwitch = Task { [weak self, weak screen, weak window] in
+            guard let self, let screen, let window, !Task.isCancelled else { return }
+            window.drawer.handOffMotion()
             conversationSwitch = nil
             guard !refusesSwitchWhileDictating, !holdsDictatedDraft(address, besides: screen) else { return }
             for holder in screens(holding: address) where holder !== screen { holder.releaseNewChatDraft() }
@@ -1506,6 +1507,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             guard let self, let targetWindow, !Task.isCancelled,
                   navigationIsCurrent(committedGeneration),
                   attachmentIsCurrent(requiredAttachment, for: targetWindow) else { return }
+            targetWindow.drawer.handOffMotion()
             let span = PerfBuild.span("switch.commit"); defer { span.end() }
             conversationSwitch = nil
             guard !refusesSwitchWhileDictating(in: targetWindow)

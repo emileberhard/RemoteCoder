@@ -15,6 +15,7 @@ final class ChatWindowModel {
     var showsHistoryDrawer: Bool { isHistoryDrawerOpen && isVisible }
     @ObservationIgnored private var historyDrawerOverlaysTranscript = true
     let search: ConversationSearchSession
+    let drawer = DrawerPresentation(isOpen: false)
     private(set) var revealedProjects: Set<String> = []
     private(set) var revealsAllDrafts = false
     private(set) var revealsAllAutomations = false

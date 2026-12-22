@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Observation
 import Synchronization
 import Testing
@@ -15,23 +16,21 @@ struct ConversationDrawerMotionTests {
     }
 
     @Test func aPauseBetweenDragUpdatesDoesNotHideABusierShorterGap() {
-        var phase = DrawerSwipePhase(start: .init(uptimeNs: 10_000_000, busyNs: 5_000_000))
-        phase.record(.init(uptimeNs: 90_000_000, busyNs: 6_000_000))
-        phase.record(.init(uptimeNs: 112_000_000, busyNs: 26_000_000))
-        #expect(phase.fields("drag") == "dragUs=102000 dragUpdates=2 dragGapUs=80000 dragBusyInGapUs=1000 dragMaxBusyUs=20000 dragMaxBusyAtUs=80000")
-        var spring = DrawerSwipePhase(start: phase.last)
-        spring.record(.init(uptimeNs: 123_000_000, busyNs: 29_000_000))
-        #expect(spring.fields("spring") == "springUs=11000 springUpdates=1 springGapUs=11000 springBusyInGapUs=3000 springMaxBusyUs=3000 springMaxBusyAtUs=0")
+        var drag = DrawerDragTiming(start: .init(uptimeNs: 10_000_000, busyNs: 5_000_000))
+        drag.record(.init(uptimeNs: 90_000_000, busyNs: 6_000_000))
+        drag.record(.init(uptimeNs: 112_000_000, busyNs: 26_000_000))
+        #expect(drag.fields == "dragUs=102000 dragUpdates=2 dragGapUs=80000 dragBusyInGapUs=1000 dragMaxBusyUs=20000 dragMaxBusyAtUs=80000")
     }
 
-    @Test func replacingAnUnfinishedRunLoopPeriodInvalidatesOnlyThatPhase() {
-        var phase = DrawerSwipePhase(start: .init(uptimeNs: 10_000_000, busyNs: 5_000_000))
-        phase.record(.init(uptimeNs: 11_000_000, busyNs: 4_000_000))
-        #expect(phase.fields("drag") == "drag=discontinuous")
+    @Test func replacingAnUnfinishedRunLoopPeriodInvalidatesTheDrag() {
+        var drag = DrawerDragTiming(start: .init(uptimeNs: 10_000_000, busyNs: 5_000_000))
+        drag.record(.init(uptimeNs: 11_000_000, busyNs: 4_000_000))
+        #expect(drag.fields == "drag=discontinuous")
     }
 
     @Test func earlyPressCanAcknowledgeWithoutInterruptingTheOpeningSpring() {
-        let motion = DrawerMotion(isOpen: false)
+        let surface = SurfaceStub()
+        let motion = surface.motion(isOpen: false)
         #expect(!motion.acceptsRowPress)
         motion.beginTracking()
         motion.track(by: 0.8)
@@ -40,41 +39,81 @@ struct ConversationDrawerMotionTests {
         #expect(motion.acceptsRowPress)
         motion.pressRow()
         motion.releaseRow()
-        #expect(motion.progress == 0.8)
+        #expect(surface.slides.count == 1)
         #expect(motion.restingOpen == nil)
         motion.move(open: false, animated: true)
         #expect(!motion.acceptsRowPress)
-        motion.move(open: false, animated: false)
     }
 
     @Test func cancellingAPressCannotReopenAClosingDrawer() {
-        let motion = DrawerMotion(isOpen: true)
+        let surface = SurfaceStub()
+        let motion = surface.motion(isOpen: true)
         motion.pressRow()
         #expect(motion.progress < 1)
         #expect(motion.restingOpen == true)
         motion.move(open: false, animated: true)
         motion.releaseRow()
-        #expect(!motion.acceptsRowPress)
-        motion.move(open: false, animated: false)
+        #expect(surface.slides.last?.to == 0)
+        surface.finish(1)
         #expect(motion.restingOpen == false)
     }
 
-    @Test func grabbingDuringASettleContinuesFromTheCurrentPosition() {
-        let motion = DrawerMotion(isOpen: false)
+    @Test func grabbingASlideContinuesFromWhereItIsDrawn() {
+        let surface = SurfaceStub()
+        let motion = surface.motion(isOpen: false)
         motion.move(open: true, animated: true)
+        surface.slideElapsed = 0.06
+        let drawn = motion.progress
+        #expect(drawn > 0.1 && drawn < 0.9)
         motion.beginTracking()
-        motion.track(by: 0.25)
-        #expect(motion.progress == 0.25)
-        #expect(motion.release(velocity: 0) == false)
+        #expect(surface.placed.last == drawn)
+        motion.track(by: 0.05)
+        #expect(motion.progress == drawn + 0.05)
+        surface.finish(0)
+        #expect(motion.restingOpen == nil)
+        #expect(surface.placed.last == drawn + 0.05)
+    }
+
+    @Test func reversingASlideKeepsItsPositionAndSpeed() throws {
+        let surface = SurfaceStub()
+        let motion = surface.motion(isOpen: false)
+        motion.move(open: true, animated: true)
+        surface.slideElapsed = 0.06
+        let drawn = motion.progress
+        motion.move(open: false, animated: true)
+        let reversed = try #require(surface.slides.last)
+        #expect(reversed.from == drawn)
+        #expect(reversed.velocity > 0)
+        var rested: [Bool] = []
+        motion.onRest = { rested.append($0) }
+        surface.finish(0)
+        #expect(rested.isEmpty)
+        surface.finish(1)
+        #expect(rested == [false])
+    }
+
+    @Test(arguments: [(false, 8), (true, -8)] as [(Bool, CGFloat)])
+    func aHardFlickNeverCarriesTheCardPastItsEdge(startsOpen: Bool, velocity: CGFloat) throws {
+        let surface = SurfaceStub()
+        let motion = surface.motion(isOpen: startsOpen)
+        motion.beginTracking()
+        motion.track(by: startsOpen ? -0.6 : 0.6)
+        #expect(motion.release(velocity: velocity) == !startsOpen)
+        let slide = try #require(surface.slides.last)
+        let positions = stride(from: 0, through: slide.duration, by: 1.0 / 240).map { slide.progress(after: $0) }
+        #expect(positions.allSatisfy { $0 > -0.001 && $0 < 1.001 })
+        #expect(slide.progress(after: slide.duration) == slide.to)
     }
 
     @Test func aProgrammaticRequestEndsTheDragItInterrupts() {
-        let motion = DrawerMotion(isOpen: false)
+        let surface = SurfaceStub()
+        let motion = surface.motion(isOpen: false)
         motion.beginTracking()
         motion.track(by: 0.3)
         motion.move(open: false, animated: false)
         motion.track(by: 0.6)
         #expect(motion.progress == 0)
+        #expect(surface.placed.last == 0)
         #expect(motion.release(velocity: 10) == nil)
     }
 
@@ -108,4 +147,28 @@ struct ConversationDrawerMotionTests {
         presentation.rest(open: false)
         #expect(!notified.withLock { $0 })
     }
+}
+
+@MainActor
+private final class SurfaceStub: DrawerSurface {
+    var slideElapsed: TimeInterval = 0
+    private(set) var placed: [CGFloat] = []
+    private(set) var slides: [DrawerSlide] = []
+    private var completions: [@MainActor () -> Void] = []
+
+    func motion(isOpen: Bool) -> DrawerMotion {
+        let motion = DrawerMotion(isOpen: isOpen)
+        motion.surface = self
+        return motion
+    }
+
+    func place(at progress: CGFloat) { placed.append(progress) }
+
+    func slide(_ slide: DrawerSlide, completion: @escaping @MainActor () -> Void) {
+        slideElapsed = 0
+        slides.append(slide)
+        completions.append(completion)
+    }
+
+    func finish(_ index: Int) { completions[index]() }
 }

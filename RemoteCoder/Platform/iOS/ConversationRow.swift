@@ -8,7 +8,7 @@ struct ConversationRow: View, Equatable {
     let selection: Bool?
     let toggleSelection: () -> Void
     @Environment(AppThemeStore.self) private var themeStore
-    @Environment(DrawerMotion.self) private var drawerMotion: DrawerMotion?
+    @Environment(\.drawerMotion) private var drawerMotion
     @ScaledMetric(relativeTo: .caption2) private var markSize: CGFloat = 13
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row && lhs.selection == rhs.selection }

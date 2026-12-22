@@ -690,7 +690,6 @@
           "exclusions": [
             "Chat/VoiceMode/VoiceModeComponents.swift",
             "Chat/VoiceMode/VoiceModeView.swift",
-            "Conversations/ConversationDrawer.swift",
             "Settings/LocationSettingsSection.swift",
             "Settings/RealtimeVoiceSettingsSection.swift"
           ]

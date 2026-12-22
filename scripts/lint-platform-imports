@@ -14,7 +14,6 @@ UI = PLATFORM | {"SwiftUI", "WidgetKit"}
 IMPORT = re.compile(r"^[ \t]*(?:@\w+[ \t]+)*import[ \t]+(\w+)\b", re.MULTILINE)
 BRIDGES = frozenset(
     (
-        "ConversationDrawer.swift",
         "ConversationRowContextMenu.swift",
         "HostFilePresentation.swift",
     )

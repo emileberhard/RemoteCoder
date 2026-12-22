@@ -10,9 +10,7 @@ struct ConversationHistoryView: View {
     let window: ChatWindowModel
     let presentation: DrawerPresentation
     let isVisible: Bool
-    @Binding var layout: ConversationDrawerLayout?
-    @Binding var sidebar: ConversationSidebarSnapshot?
-    @Binding var notice: DrawerNotice?
+    let history: DrawerHistory
 
     @State private var movingAgent: ConversationAddress?
     @State private var providerConversation: ConversationSidebarRow?
@@ -62,12 +60,12 @@ struct ConversationHistoryView: View {
                 pending = nil
                 isInteracting = false
                 for await arranged in Observations({ @MainActor [workspace, window] in
-                    let current = capturedWindowActivation == activation ? layout : nil
+                    let current = capturedWindowActivation == activation ? history.layout : nil
                     return workspace.arrangeSidebar(by: current, at: .now, in: window)
                 }) {
                     guard !Task.isCancelled else { return }
                     if capturedWindowActivation != activation { capturedWindowActivation = activation }
-                    if arranged.admittedLayout != layout { layout = arranged.admittedLayout }
+                    if arranged.admittedLayout != history.layout { history.layout = arranged.admittedLayout }
                     receive(arranged.snapshot)
                 }
             }
@@ -79,10 +77,10 @@ struct ConversationHistoryView: View {
                     window.search.routingChanged()
                 }
             }
-            .task(id: notice) {
-                guard notice != nil else { return }
+            .task(id: history.notice) {
+                guard history.notice != nil else { return }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                notice = nil
+                history.notice = nil
             }
             .task(id: undo) {
                 guard undo != nil else { return }
@@ -112,18 +110,18 @@ struct ConversationHistoryView: View {
 
     private var historyList: some View {
         #if os(macOS)
-        ConversationHistoryList(workspace: workspace, window: window, snapshot: presented, notice: notice, undo: undo,
+        ConversationHistoryList(workspace: workspace, window: window, snapshot: presented, notice: history.notice, undo: undo,
                                 actions: actions, onUndo: performUndo, onInteractionChanged: interactionChanged)
         #else
-        ConversationHistoryList(workspace: workspace, window: window, snapshot: presented, notice: notice, undo: undo,
+        ConversationHistoryList(workspace: workspace, window: window, snapshot: presented, notice: history.notice, undo: undo,
                                 actions: actions, onUndo: performUndo, risingRowIDs: rising, onInteractionChanged: interactionChanged)
             .equatable()
         #endif
     }
 
     private func receive(_ snapshot: ConversationSidebarSnapshot) {
-        guard snapshot != sidebar else { pending = nil; return }
-        if isInteracting, let sidebar, sidebar.items.map(\.id) != snapshot.items.map(\.id) {
+        guard snapshot != history.snapshot else { pending = nil; return }
+        if isInteracting, let sidebar = history.snapshot, sidebar.items.map(\.id) != snapshot.items.map(\.id) {
             pending = snapshot
             apply(snapshot.heldInLayout(of: sidebar), animated: true)
         } else {
@@ -140,15 +138,15 @@ struct ConversationHistoryView: View {
     }
 
     private func apply(_ snapshot: ConversationSidebarSnapshot, animated: Bool) {
-        guard snapshot != sidebar else { return }
+        guard snapshot != history.snapshot else { return }
         #if os(macOS)
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
-        withTransaction(transaction) { sidebar = snapshot }
+        withTransaction(transaction) { history.snapshot = snapshot }
         #else
-        let previous = sidebar?.items ?? []
+        let previous = history.snapshot?.items ?? []
         let changesOrder = previous.map(\.id) != snapshot.items.map(\.id)
-        guard animated, changesOrder, sidebar != nil, !reduceMotion else {
+        guard animated, changesOrder, history.snapshot != nil, !reduceMotion else {
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -156,7 +154,7 @@ struct ConversationHistoryView: View {
                     animationID = UUID()
                     rising = []
                 }
-                sidebar = snapshot
+                history.snapshot = snapshot
             }
             return
         }
@@ -164,7 +162,7 @@ struct ConversationHistoryView: View {
         animationID = id
         withAnimation(.smooth(duration: 0.35)) {
             rising = ConversationSidebarItem.risingRowIDs(from: previous, to: snapshot.items)
-            sidebar = snapshot
+            history.snapshot = snapshot
         } completion: {
             guard animationID == id else { return }
             rising = []
@@ -178,7 +176,7 @@ struct ConversationHistoryView: View {
     }
 
     private var presented: ConversationSidebarSnapshot? {
-        sidebar ?? (isVisible ? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window) : nil)
+        history.snapshot ?? (isVisible ? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window) : nil)
     }
 
     private var actions: ConversationHistoryActions {
@@ -189,7 +187,7 @@ struct ConversationHistoryView: View {
             regenerateName: { address in
                 HapticService.shared.play(.commit)
                 workspace.regenerateTitle(at: address) { message in
-                    notice = DrawerNotice(message: message)
+                    history.notice = DrawerNotice(message: message)
                 }
             },
             unpin: { address in
@@ -247,7 +245,7 @@ struct ConversationHistoryView: View {
             undo = DrawerUndo(discardedDraft: address, reopens: wasShown)
         case .refusedWhileDictating:
             let refusal = DrawerNotice(message: "Finish dictating before discarding a draft.")
-            notice = refusal
+            history.notice = refusal
             HapticService.shared.play(.refused)
             AccessibilityNotification.Announcement(refusal.message).post()
         }
@@ -274,7 +272,7 @@ extension ConversationHistoryView {
 
     private func rearrange(_ change: () -> Void) {
         change()
-        if let layout { receive(workspace.sidebarSnapshot(arrangedBy: layout, in: window)) }
+        if let layout = history.layout { receive(workspace.sidebarSnapshot(arrangedBy: layout, in: window)) }
     }
 }
 
@@ -296,6 +294,14 @@ struct HostStatusText: View {
                 .foregroundStyle(.orange)
         }
     }
+}
+
+@MainActor
+@Observable
+final class DrawerHistory {
+    var snapshot: ConversationSidebarSnapshot?
+    var layout: ConversationDrawerLayout?
+    var notice: DrawerNotice?
 }
 
 struct DrawerNotice: Equatable {

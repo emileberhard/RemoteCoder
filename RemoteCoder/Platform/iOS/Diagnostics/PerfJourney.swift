@@ -43,7 +43,7 @@ final class PerfJourneyRun {
     func run() async {
         do {
             try await measure { try await meter.measureLaunch(limit: .seconds(10)) {
-                guard await meter.marked(limit: .seconds(20)) else { throw Failure.notLoaded("launch") }
+                guard await meter.marked(limit: .seconds(20)) else { throw Failure.notLoaded("the conversation at launch; leave one open on the phone first") }
             } }
             _ = await meter.rest(.seconds(1), limit: .seconds(8))
             try await show(journey.threads[0])

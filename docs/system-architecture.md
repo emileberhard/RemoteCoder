@@ -225,18 +225,25 @@ simulator with several gateways already configured, so it has its own scheme
 and remains separate from the default Mac-native tests. Run it only for changes
 that affect the drawer behavior it exercises.
 
-`ConversationDrawer` owns the reveal as one normalized progress value (0 closed,
-1 open) held by `DrawerMotion`. The chat moves aside as a rounded surface over
-the mounted history, with an adaptive width and a visible strip for dismissal.
-Only the surface mask extends through the system safe areas; the chat retains
-its normal content insets. The screen's `NavigationStack` contains the drawer.
-The drawer's `GeometryReader` supplies the available height to both panels,
-including changes for the keyboard.
-Vertical `containerRelativeFrame` sizing must not be used here: it retained the
-full navigation-container height even after the drawer's available height shrank.
-The chat offset, sidebar parallax, dismissal scrim and corner lift are functions
-of that progress; changing it never rebuilds the stored chat and sidebar content.
-Both panel offsets are rounded to whole device pixels. The sidebar's width is
+`ConversationDrawer` (`Platform/iOS/`) is a UIKit container that holds the
+history and the chat in separate hosting controllers. The chat moves aside as a
+rounded card over the mounted history, with an adaptive width and a visible
+strip for dismissal. Both panels fill the screen and take their safe areas and
+the keyboard from UIKit, so a notice that must stay visible beside an open
+drawer belongs outside it, as the account and draft notices do in
+`ChatRootView`.
+
+One normalized progress value (0 closed, 1 open) places the card, the sidebar
+parallax and the dismissal scrim. `DrawerMotion` owns it as a state: resting,
+following a finger, or sliding. A slide is a Core Animation spring that the
+render server draws, so it keeps moving while the main thread builds the next
+chat. The app computes the drawn position from the spring and the animation's
+committed start time instead of sampling it per frame. A slide reaches the
+render server with the app's next commit. `handOffMotion()` commits a slide
+that has not left yet, and work that would hold that commit, such as
+presenting another chat, calls it first. Neither a finger nor a slide runs a
+SwiftUI update.
+Rest and drag offsets are rounded to whole device pixels. The sidebar's width is
 fractional (76 % of the screen, clamped), and a sub-pixel offset changes how
 UIKit-backed descendants, such as the history list's scroll view, round to the
 pixel grid. Their width then flips by a pixel from frame to
@@ -249,9 +256,8 @@ The drawer is deliberately not a scroll view. It used to be a horizontal
 captures the next touch to stop itself: during the drawer's opening or closing
 motion it swallowed the whole first drag on the history list or transcript, and
 a coasting transcript swallowed the first horizontal swipe meant to open the
-drawer. One `UIPanGestureRecognizer` (`DrawerPanGesture`, a
-`UIGestureRecognizerRepresentable`) now owns horizontal drags over both panels
-and is composed through its delegate's failure requirements:
+drawer. One `UIPanGestureRecognizer` on the container owns horizontal drags over
+both panels and is composed through its delegate's failure requirements:
 
 - Vertical-only scroll views (transcript, history list, composer text) wait for
   the drawer pan to fail. A horizontal first gesture therefore opens or closes
@@ -265,17 +271,20 @@ and is composed through its delegate's failure requirements:
 Because nothing around the panels is a moving scroll view, whichever panel is
 visible scrolls on its first touch, including during the drawer's own settle.
 Rows keep their standard buttons, context menus and accessibility actions at all
-times; a tap during drawer motion selects normally.
+times; a tap during drawer motion selects normally. UIKit hit-tests a sliding
+panel where it will rest, so the container sends a touch during a slide to the
+panel drawn under it.
 
 Dragging moves the progress 1:1 with the finger, and grabbing the drawer during
 a settle continues from its drawn position. On release, the resting side comes
 from the position plus 0.3 seconds of the release velocity, so a short flick of
 about 40 points at roughly 450 points per second is enough to open or close it,
 while a slow drag still rests on the nearer side. A critically
-damped 200 ms SwiftUI `Spring` carries the release velocity; a display link
-samples it at up to 120 Hz and stops at the resting edge instead of overshooting.
-Button, conversation-selection and accessibility requests arrive through the
-`isOpen` binding and use the same spring from the current position and velocity.
+damped spring (200 ms opening, 145 ms closing) carries the release velocity,
+limited to the fastest that cannot overshoot the resting edge.
+Button, conversation-selection and accessibility requests set
+`DrawerPresentation.isOpen`, which starts the same spring from the current
+position and velocity in the same call.
 Reduce Motion removes their travel and the sidebar parallax. A request that
 arrives during a drag ends that drag's control, so a later finger lift cannot
 reopen a drawer that a selection closed. A drag that begins from the closed

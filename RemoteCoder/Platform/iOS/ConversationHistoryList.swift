@@ -16,7 +16,7 @@ struct ConversationHistoryList: View, Equatable {
     @State private var swipedEdges: Set<String> = []
     @State private var selection: Set<ConversationAddress>?
     @Environment(AppThemeStore.self) private var themeStore
-    @Environment(DrawerMotion.self) private var drawerMotion: DrawerMotion?
+    @Environment(\.drawerMotion) private var drawerMotion
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var headerIconWidth: CGFloat = 18
 
@@ -148,10 +148,8 @@ struct ConversationHistoryList: View, Equatable {
                     .padding(.horizontal, 12)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(EdgeInsets(top: 6, leading: 12, bottom: 20, trailing: 12))
         }
-        .contentMargins(.horizontal, 12, for: .scrollContent)
-        .contentMargins(.top, 6, for: .scrollContent)
-        .contentMargins(.bottom, 20, for: .scrollContent)
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .swipeActionsContainer()
