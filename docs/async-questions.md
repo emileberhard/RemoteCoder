@@ -79,8 +79,8 @@ Progress dots carry immutable draft-status values keyed by original slot indices
 Deferred SwiftUI children never index the editor's changing pending list; a delayed
 selection of a removed slot is ignored. Editors reconcile the initial host record
 before their first render, so resolved history never begins as an interactive form.
-`QuestionCardRenderingTests` mounts actual cards through two/one/zero pending slots,
-admission and historical resolution, and exercises a retained dot snapshot.
+`QuestionCardRenderingTests` mounts actual cards through two/one/zero pending slots
+and admission, and exercises a retained dot snapshot.
 
 An unavailable replica displays its reason and offers Refresh. Old gateways without
 these RPCs do not trigger the removed viewport fallback. Ordinary chat still works.

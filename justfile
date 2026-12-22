@@ -632,7 +632,7 @@ verify:
 
 # The app-hosted suites a release runs before its tag.
 simulator-suites:
-    just ios-simulator-test RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptPagerTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatSettingsTests RemoteCoderTests/ChatWorkspaceLifecycleTests RemoteCoderTests/ShimmerTests
+    just ios-simulator-test
 
 [private]
 verify-local:

@@ -11,17 +11,9 @@ struct TranscriptPagerTests {
         defer { await pager.close() }
         let first = try await pager.open("first")
         try await pager.open("second")
+        #expect(first.shownMessages == ["first"])
         #expect(try await pager.open("first") === first)
         #expect(pager.pagesBuilt == 2)
-    }
-
-    @Test func aLeftPageKeepsItsOwnMessages() async throws {
-        let pager = try await HostedPager()
-        defer { await pager.close() }
-        let first = try await pager.open("first")
-        try await pager.open("second")
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(first.shownMessages == ["first"])
     }
 
     @Test func aPageOfARemovedHostIsNotKept() async throws {

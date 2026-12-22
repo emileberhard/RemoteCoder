@@ -41,6 +41,17 @@ extension TranscriptScrollRenderingTests {
         let latest = try #require(list.container.index?.last)
         #expect(latest.maxY <= list.container.bounds.maxY)
         #expect(latest.minY > list.container.bounds.minY)
+
+        var reply = list.messages[39]
+        reply.text = String(repeating: "A longer reply. ", count: 20)
+        let earlier = conversation("Earlier", turns: 4)
+        await list.store.prepare(earlier + [reply])
+        list.show(earlier + list.messages.dropLast() + [reply])
+        list.container.layoutIfNeeded()
+        #expect(list.container.restsAtLatest)
+        list.container.setInsets(UIEdgeInsets(top: 0, left: 0, bottom: 200, right: 0), animation: nil)
+        list.container.layoutIfNeeded()
+        #expect(list.container.restsAtLatest)
     }
 
     @Test func aRowThatLeavesTheEndDoesNotPullTheReaderDown() async throws {
@@ -71,6 +82,10 @@ extension TranscriptScrollRenderingTests {
         list.container.layoutIfNeeded()
         list.container.reveal(ChatStreamItem.historyEdge(gap).id, anchor: .top, animated: false)
         #expect(demanded == [.reload(turnID: "long")])
+        demanded.removeAll()
+        list.show(list.messages.map(ChatStreamItem.message) + [.historyEdge(HistoryEdge(kind: .newer, cursor: "newer"))])
+        list.container.layoutIfNeeded()
+        #expect(demanded == [.newer])
     }
 
     @Test func aRowBehindTheKeyboardIsNotVisible() async throws {
@@ -86,6 +101,140 @@ extension TranscriptScrollRenderingTests {
         #expect(list.container.visibility.readingHeight == height - 300)
         let covered = CGRect(x: 0, y: list.container.bounds.height - 100, width: 100, height: 50)
         #expect(!list.container.shows(list.container.superview?.convert(covered, to: nil) ?? covered))
+    }
+
+    @Test func aShortReturnHasNoSendSpacer() async throws {
+        let list = try await HostedList(messages: [ChatMessage(role: .user, text: "Question"), ChatMessage(role: .codex, text: "Answer")])
+        defer { list.close() }
+        let height = list.container.bounds.height
+        #expect(list.container.contentSize.height < height / 2)
+        #expect(try list.top(of: list.messages[0]) > height / 2)
+    }
+
+    @Test func aLongJourneyKeepsMountedRowsBoundedAndTheTargetInPlace() async throws {
+        let list = try await HostedList(messages: conversation("Chat", turns: 80))
+        defer { list.close() }
+        for index in [0, 144, 60, 0] {
+            let target = list.messages[index]
+            list.container.reveal(ChatStreamItem.message(target).id, anchor: .top, animated: false)
+            list.container.layoutIfNeeded()
+            #expect(abs(try list.top(of: target)) < 14)
+            #expect(list.container.mountedRowIDs.contains(ChatStreamItem.message(target).id))
+            #expect(list.container.mountedRowIDs.count < 60)
+        }
+    }
+
+    @Test func aJumpInterruptedByATouchKeepsTheReaderWhereTheFingerLands() async throws {
+        let list = try await HostedList(messages: conversation("Chat", turns: 20))
+        defer { list.close() }
+        let more = conversation("More", turns: 2)
+        await list.store.prepare(more)
+        list.container.reveal(ChatStreamItem.message(list.messages[6]).id, anchor: .top, animated: false)
+        list.container.showLatest(animated: true)
+        list.container.stopScrollingAndZooming()
+        list.container.scrollViewWillBeginDragging(list.container)
+        list.container.scrollViewDidEndDragging(list.container, willDecelerate: false)
+        list.container.layoutIfNeeded()
+        #expect(!list.container.follow.isFollowingLatest)
+        let before = try list.visibleTops()
+        list.show(list.messages + more)
+        list.container.layoutIfNeeded()
+        try list.expectUnmoved(before)
+    }
+
+    @Test func anOlderPageThatFillsInTheTurnAtTheEdgeLeavesTheRowsBelowInPlace() async throws {
+        let turn = conversation("Edge", turns: 1)
+        let later = conversation("Later", turns: 10)
+        let list = try await HostedList(messages: turn + later)
+        defer { list.close() }
+        var step = ChatMessage(role: .codex, text: String(repeating: "A step with many details. ", count: 14))
+        let steer = ChatMessage(role: .user, text: "Steer")
+        await list.store.prepare([step, steer])
+        list.show([.historyEdge(HistoryEdge(kind: .older, cursor: "in-turn"))] + list.messages.map(ChatStreamItem.message))
+        list.container.layoutIfNeeded()
+        list.container.reveal(ChatStreamItem.message(turn[0]).id, anchor: .top, animated: false)
+        list.container.layoutIfNeeded()
+
+        let prompt = try list.top(of: turn[0])
+        var before = try list.top(of: turn[1])
+        let edge = ChatStreamItem.historyEdge(HistoryEdge(kind: .older, cursor: "older"))
+        list.show([edge] + ([turn[0], step, steer, turn[1]] + later).map(ChatStreamItem.message))
+        list.container.layoutIfNeeded()
+        #expect(try list.top(of: turn[0]) < prompt - 80)
+        #expect(abs(try list.top(of: turn[1]) - before) < 1)
+
+        list.container.reveal(ChatStreamItem.message(turn[1]).id, anchor: .top, animated: false)
+        list.container.layoutIfNeeded()
+        before = try list.top(of: turn[1])
+        let tall = try list.top(of: step)
+        step.text = "Short"
+        await list.store.prepare([step])
+        list.show([edge] + ([turn[0], step, steer, turn[1]] + later).map(ChatStreamItem.message))
+        list.container.layoutIfNeeded()
+        #expect(try list.top(of: step) > tall + 40)
+        #expect(abs(try list.top(of: turn[1]) - before) < 1)
+    }
+
+    @Test(arguments: [false, true])
+    func anOlderPageWaitsAboveAFullyMountedWindowAndMountsWithoutMovingTheReader(reachesThreadStart: Bool) async throws {
+        func replies(_ indices: Range<Int>) -> [ChatMessage] {
+            indices.map { ChatMessage(role: .codex, text: String(repeating: "Reply \($0) keeps explaining the design in more detail.\n\n", count: 24)) }
+        }
+        let window = replies(4..<7)
+        let page = replies(0..<4)
+        let list = try await HostedList(messages: window)
+        defer { list.close() }
+        list.show([.historyEdge(HistoryEdge(kind: .older, cursor: "before-window"))] + window.map(ChatStreamItem.message))
+        list.container.layoutIfNeeded()
+        list.container.reveal(ChatStreamItem.message(window[1]).id, anchor: .top, animated: false)
+        list.container.contentOffset.y -= 150
+        list.container.layoutIfNeeded()
+        let before = try list.visibleTops()
+        try #require(before.count > 1)
+
+        let earlier: [ChatStreamItem] = reachesThreadStart ? [] : [.historyEdge(HistoryEdge(kind: .older, cursor: "before-page"))]
+        list.show(earlier + (page + window).map(ChatStreamItem.message))
+        list.container.layoutIfNeeded()
+        let pageIDs = Set(page.map { ChatStreamItem.message($0).id })
+        #expect(list.container.mountedRowIDs.isDisjoint(with: pageIDs))
+        try list.expectUnmoved(before)
+
+        await list.store.prepare(page)
+        list.container.setNeedsLayout()
+        #expect(await waitUntil { !list.container.mountedRowIDs.isDisjoint(with: pageIDs) })
+        list.container.layoutIfNeeded()
+        try list.expectUnmoved(before)
+    }
+
+    @Test func aHistoryWindowWithoutRoomPagesOnlyFromAVisibleEdge() async throws {
+        let list = try await HostedList(messages: conversation("Chat", turns: 20))
+        defer { list.close() }
+        let page = conversation("Page", turns: 2)
+        await list.store.prepare(page)
+        var demanded: Set<HistoryEdge.Kind> = []
+        list.container.events.needsHistory = { demanded.insert($0) }
+        func rest(at message: ChatMessage) {
+            list.container.reveal(ChatStreamItem.message(message).id, anchor: .top, animated: false)
+            list.container.setNeedsLayout()
+            list.container.layoutIfNeeded()
+        }
+        list.container.hasHistoryRoom = false
+        list.show([.historyEdge(HistoryEdge(kind: .older, cursor: "first"))] + list.messages.map(ChatStreamItem.message))
+        list.container.layoutIfNeeded()
+        rest(at: list.messages[20])
+        #expect(demanded.isEmpty)
+        rest(at: list.messages[0])
+        #expect(demanded == [.older])
+
+        rest(at: list.messages[20])
+        demanded.removeAll()
+        list.container.hasHistoryRoom = true
+        list.container.layoutIfNeeded()
+        #expect(demanded == [.older])
+        demanded.removeAll()
+        list.show([.historyEdge(HistoryEdge(kind: .older, cursor: "second"))] + (page + list.messages).map(ChatStreamItem.message))
+        list.container.layoutIfNeeded()
+        #expect(demanded == [.older])
     }
 }
 
@@ -116,12 +265,27 @@ private final class HostedList {
     func show(_ items: [ChatStreamItem]) {
         var environment = EnvironmentValues()
         environment.transcriptScroll = container
+        environment.appEnergyPolicy = AppEnergyPolicy(isLowPowerModeEnabled: false, thermalState: .nominal)
         container.setRows(items.flatMap(TranscriptRow.make).map {
             TranscriptRowInputs(row: $0, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil, canSendQueuedMessage: false)
         }, presentations: presentations, renderedMessages: store, reservedBottom: 0, animatesChanges: false, environment: environment,
            environmentInputs: TranscriptHostEnvironment(environment, themeStore: themes, codeExportPresenter: nil)) { [store] input in
             AnyView(Text(input.row.message.map { store[$0.id]?.sourceText.prefix(400) ?? "" } ?? ""))
         }
+    }
+
+    func top(of message: ChatMessage) throws -> CGFloat { try top(of: ChatStreamItem.message(message).id) }
+
+    func visibleTops() throws -> [String: CGFloat] {
+        try Dictionary(uniqueKeysWithValues: container.visibility.visibleRowIDs.map { ($0, try top(of: $0)) })
+    }
+
+    func expectUnmoved(_ tops: [String: CGFloat], sourceLocation: SourceLocation = #_sourceLocation) throws {
+        for (id, top) in tops { #expect(abs(try self.top(of: id) - top) < 1, sourceLocation: sourceLocation) }
+    }
+
+    private func top(of rowID: String) throws -> CGFloat {
+        try #require(container.index?.row(for: rowID)).minY - container.contentOffset.y
     }
 
     func close() {

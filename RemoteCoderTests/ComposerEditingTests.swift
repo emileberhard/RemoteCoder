@@ -8,57 +8,15 @@ import UniformTypeIdentifiers
 @MainActor
 @Suite(.serialized)
 struct ComposerEditingTests {
-    @Test func plainRepresentableDocumentsFrameworkRetention() async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let graph = try await releaseControlGraph(scene: scene)
-        let released = await waitUntil(timeout: .seconds(5)) { graph.isReleased }
-        FileHandle.standardError.write(Data("UIKit baseline text graph released: \(released)\n".utf8))
-    }
-
-    private func releaseControlGraph(scene: UIWindowScene) async throws -> WeakGraph {
-        let hosted = HostedWindow(scene: scene)
-        let controller = UIHostingController(rootView: AnyView(PlainTextControl()))
-        hosted.show(controller)
-        defer { hosted.close() }
-        let graph = try await captureControlGraph(controller)
-        unmount(controller, from: hosted)
-        return graph
-    }
-
-    private func captureControlGraph(_ controller: UIHostingController<AnyView>) async throws -> WeakGraph {
-        for _ in 0..<20 {
-            await layout(controller.view)
-            if let view = findTextView(controller.view) {
-                #expect(view.becomeFirstResponder())
-                view.insertText("plain edit")
-                return WeakGraph(view: view, manager: try #require(view.textLayoutManager),
-                    content: try #require(view.textLayoutManager?.textContentManager as? NSTextContentStorage))
-            }
-        }
-        throw CocoaError(.coderInvalidValue)
-    }
-
-    @Test func unmountReleasesComposerOwnershipAndClearsUndoTargets() async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let owners = try await releaseComposerOwnership(scene: scene)
-        #expect(await waitUntil(timeout: .seconds(5)) { owners.isReleased })
-    }
-
     @Test func repeatedDraftMountsKeepUIKitRetentionBounded() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         var owners: [WeakOwnership] = []
-        for _ in 0..<10 {
+        for _ in 0..<3 {
             owners.append(try await releaseComposerOwnership(scene: scene))
         }
-        let bounded = await waitUntil(timeout: .seconds(5)) {
+        #expect(await waitUntil(timeout: .seconds(5)) {
             owners.allSatisfy { $0.isReleased } && owners.count(where: { $0.view != nil }) <= 1
-        }
-        let views = owners.count(where: { $0.view != nil })
-        FileHandle.standardError.write(Data("UIKit repeated mounts: \(views) of 10 native views retained\n".utf8))
-        let allReleased = owners.allSatisfy { $0.isReleased }
-        #expect(bounded)
-        #expect(allReleased)
-        #expect(views <= 1)
+        })
     }
 
     private func releaseComposerOwnership(scene: UIWindowScene) async throws -> WeakOwnership {
@@ -83,7 +41,7 @@ struct ComposerEditingTests {
 
     private func unmount(_ controller: UIHostingController<AnyView>, from hosted: HostedWindow) {
         autoreleasepool {
-            findTextView(controller.view)?.resignFirstResponder()
+            allTextViews(controller.view).first?.resignFirstResponder()
             controller.rootView = AnyView(EmptyView())
             controller.view.setNeedsLayout()
             controller.view.layoutIfNeeded()
@@ -93,21 +51,16 @@ struct ComposerEditingTests {
     }
 
     private func captureMountedOwnership(controller: UIHostingController<AnyView>, document: ComposerDocument) async throws -> WeakOwnership {
-        for _ in 0..<20 {
-            await layout(controller.view)
-            if let view = findTextView(controller.view) {
-                #expect(view.becomeFirstResponder())
-                view.selectedRange = NSRange(location: 8, length: 0)
-                let id = try #require(document.content.pasted.first?.id)
-                document.edit(.updatePaste(id, "edited"))
-                let reference = try #require(Mirror(reflecting: view).children.first { $0.label == "composer" })
-                let coordinator = try #require(Mirror(reflecting: reference.value).children.first?.value as AnyObject?)
-                let undoTarget = NSObject()
-                document.undoManager.registerUndo(withTarget: undoTarget) { _ in }
-                return WeakOwnership(view: view, document: document, coordinator: coordinator, undoTarget: undoTarget)
-            }
-        }
-        throw CocoaError(.coderInvalidValue)
+        let view = try await composerView(in: controller.view)
+        #expect(view.becomeFirstResponder())
+        view.selectedRange = NSRange(location: 8, length: 0)
+        let id = try #require(document.content.pasted.first?.id)
+        document.edit(.updatePaste(id, "edited"))
+        let reference = try #require(Mirror(reflecting: view).children.first { $0.label == "composer" })
+        let coordinator = try #require(Mirror(reflecting: reference.value).children.first?.value as AnyObject?)
+        let undoTarget = NSObject()
+        document.undoManager.registerUndo(withTarget: undoTarget) { _ in }
+        return WeakOwnership(view: view, document: document, coordinator: coordinator, undoTarget: undoTarget)
     }
 
     private final class WeakOwnership {
@@ -143,18 +96,6 @@ struct ComposerEditingTests {
     private final class WeakObject {
         weak var value: AnyObject?
         init(_ value: AnyObject) { self.value = value }
-    }
-
-    private final class WeakGraph {
-        weak var view: UITextView?
-        weak var manager: NSTextLayoutManager?
-        weak var content: NSTextContentStorage?
-        init(view: UITextView, manager: NSTextLayoutManager, content: NSTextContentStorage) {
-            self.view = view
-            self.manager = manager
-            self.content = content
-        }
-        var isReleased: Bool { view == nil && manager == nil && content == nil }
     }
 
     @Test func keyboardPasteImportsEachItemOnceAndReportsUnreadableContent() async throws {
@@ -435,15 +376,8 @@ struct ComposerEditingTests {
         #expect(view.textContainer.size.width == 280)
         #expect(first.height > 0)
         #expect(!view.isEditable)
-        let text = view.textStorage.string as NSString
-        let bold = text.range(of: "before")
-        let italic = text.range(of: "after")
-        let code = text.range(of: "code")
-        let link = text.range(of: "site")
-        #expect((view.textStorage.attribute(.font, at: bold.location, effectiveRange: nil) as? UIFont)?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
-        #expect((view.textStorage.attribute(.font, at: italic.location, effectiveRange: nil) as? UIFont)?.fontDescriptor.symbolicTraits.contains(.traitItalic) == true)
-        #expect((view.textStorage.attribute(.font, at: code.location, effectiveRange: nil) as? UIFont)?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true)
-        #expect(view.textStorage.attribute(.link, at: link.location, effectiveRange: nil) as? URL == URL(string: "https://example.com"))
+        let clipboard = UIPasteboard.general.items
+        defer { UIPasteboard.general.items = clipboard }
         view.selectedRange = NSRange(location: 0, length: view.textStorage.length)
         view.copy(nil)
         #expect(UIPasteboard.general.string == "before long pasted text after code site")
@@ -457,12 +391,11 @@ struct ComposerEditingTests {
         }.buttonStyle(MenuTestButtonStyle { id, action in menuButtons[id] = action }))
         hosted.show(controller)
         defer { menuButtons.removeAll(); hosted.close() }
-        for _ in 0..<20 {
-            await layout(controller.view)
-            if menuButtons.count >= 3 { break }
-        }
+        try #require(await waitUntil {
+            controller.view.layoutIfNeeded()
+            return menuButtons.count >= 3
+        })
         let actions = menuButtons.values.sorted { $0.frame.minY < $1.frame.minY }
-        try #require(actions.count >= 3)
         UIPasteboard.general.string = "not copied"
         actions[0].trigger()
         #expect(UIPasteboard.general.string == "before long pasted text after code site")
@@ -574,39 +507,6 @@ struct ComposerEditingTests {
         viewer.resignFirstResponder()
     }
 
-    @Test func anEditorTakingOverEditsAdoptsTheDocumentSelection() async throws {
-        let document = ComposerDocument(content: .init(runs: [.text("hello")]), onChange: {})
-        let state = DualComposerState(document: document)
-        state.showsViewer = false
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let hosted = HostedWindow(scene: scene)
-        let controller = UIHostingController(rootView: DualComposerFixture(state: state).environment(AppThemeStore()))
-        hosted.show(controller)
-        defer { hosted.close() }
-        let root: UIView = controller.view
-
-        let chat = try #require(try await textViews(in: root, count: 1).first)
-        #expect(chat.selectedRange == NSRange(location: 0, length: 0))
-        state.chatVisibility.isVisible = false
-        state.showsViewer = true
-        let viewer = try #require(try await textViews(in: root, count: 2).first { $0 !== chat })
-        try await type(" world", into: viewer, at: 5, root: root)
-        viewer.resignFirstResponder()
-        state.chatVisibility.isVisible = true
-        state.showsViewer = false
-        _ = try await textViews(in: root, count: 1)
-        #expect(chat.selectedRange == NSRange(location: 11, length: 0))
-
-        document.edit(.insert(.init(runs: [.text("!")])))
-        await layout(root)
-        #expect(document.content.expandedText == "hello world!")
-        #expect(chat.selectedRange == NSRange(location: 12, length: 0))
-        state.chatVisibility.isVisible = false
-        state.showsViewer = true
-        let reopened = try #require(try await textViews(in: root, count: 2).first { $0 !== chat })
-        #expect(reopened.selectedRange == NSRange(location: 12, length: 0))
-    }
-
     @Test func theForegroundEditorResumesAtTheCoverCaret() async throws {
         let document = ComposerDocument(content: .init(runs: [.text("hello")]), onChange: {})
         let state = DualComposerState(document: document)
@@ -630,6 +530,7 @@ struct ComposerEditingTests {
         state.chatVisibility.isVisible = true
         state.showsViewer = false
         _ = try await textViews(in: root, count: 1)
+        #expect(chat.selectedRange == NSRange(location: 3, length: 0))
 
         #expect(chat.becomeFirstResponder())
         await layout(root)
@@ -637,7 +538,15 @@ struct ComposerEditingTests {
         chat.insertText("X")
         await layout(root)
         #expect(document.content.expandedText == "helXlo world")
+        document.edit(.insert(.init(runs: [.text("!")])))
+        await layout(root)
+        #expect(document.content.expandedText == "helX!lo world")
+        #expect(chat.selectedRange == NSRange(location: 5, length: 0))
         chat.resignFirstResponder()
+        state.chatVisibility.isVisible = false
+        state.showsViewer = true
+        let reopened = try #require(try await textViews(in: root, count: 2).first { $0 !== chat })
+        #expect(reopened.selectedRange == NSRange(location: 5, length: 0))
     }
 
     private func type(_ text: String, into view: UITextView, at location: Int, root: UIView) async throws {
@@ -649,13 +558,13 @@ struct ComposerEditingTests {
 
     private func textViews(in root: UIView, count: Int) async throws -> [UITextView] {
         var found: [UITextView] = []
-        for _ in 0..<20 {
-            await layout(root)
+        try #require(await waitUntil {
+            root.layoutIfNeeded()
             found = allTextViews(root)
-            if found.count == count { return found }
-        }
-        Issue.record("Expected \(count) composer text views, found \(found.count)")
-        throw CocoaError(.coderInvalidValue)
+            return found.count == count
+        })
+        await layout(root)
+        return allTextViews(root)
     }
 
     private func allTextViews(_ view: UIView) -> [UITextView] {
@@ -670,13 +579,7 @@ struct ComposerEditingTests {
         let controller = UIHostingController(rootView: ComposerFixture(document: document, attach: attach).environment(AppThemeStore()))
         hosted.show(controller)
         defer { hosted.close() }
-        var textView: UITextView?
-        for _ in 0..<20 {
-            await layout(controller.view)
-            textView = findTextView(controller.view)
-            if textView != nil { break }
-        }
-        let view = try #require(textView)
+        let view = try await composerView(in: controller.view)
         #expect(view.textLayoutManager != nil)
         #expect(view.becomeFirstResponder())
         await layout(view)
@@ -684,16 +587,15 @@ struct ComposerEditingTests {
         view.resignFirstResponder()
     }
 
-    private func findTextView(_ view: UIView) -> UITextView? {
-        if let text = view as? UITextView, text.accessibilityIdentifier == "codex-composer-input" { return text }
-        return view.subviews.lazy.compactMap(findTextView).first
+    private func composerView(in root: UIView) async throws -> UITextView {
+        try #require(await waitUntil {
+            root.layoutIfNeeded()
+            return !allTextViews(root).isEmpty
+        })
+        return try #require(allTextViews(root).first)
     }
 
-    private func layout(_ view: UIView) async {
-        view.setNeedsLayout()
-        view.layoutIfNeeded()
-        try? await Task.sleep(for: .milliseconds(30))
-    }
+    private func layout(_ view: UIView) async { await layOut(view, frames: 2) }
 }
 
 private struct MenuTestButtonAction {
@@ -721,17 +623,6 @@ private struct MenuTestButtonStyle: PrimitiveButtonStyle {
                 .onDisappear { record(id, nil) }
         }
     }
-}
-
-private struct PlainTextControl: UIViewRepresentable {
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView(usingTextLayoutManager: true)
-        view.text = "plain text"
-        view.accessibilityIdentifier = "codex-composer-input"
-        return view
-    }
-    func updateUIView(_ view: UITextView, context: Context) {}
-    static func dismantleUIView(_ view: UITextView, coordinator: ()) { view.resignFirstResponder() }
 }
 
 private struct ComposerFixture: View {

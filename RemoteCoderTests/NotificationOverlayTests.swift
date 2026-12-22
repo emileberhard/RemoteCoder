@@ -69,12 +69,8 @@ struct NotificationOverlayTests {
             outcome: nil, conversationID: nil, sessionID: thread.id, hostID: fixture.book.id,
             promptPreview: "Question", messagePreview: "Choose", workingDirectory: nil,
             createdAtUnixSeconds: 1_790_000_000, questionItemID: "q")
-        // This is the same workspace action the banner button calls. Its
-        // registered scene dismisses the cover before committing question focus.
         await fixture.workspace.handleCompletionNotificationTap(payload: question)
         #expect(root.presentedViewController == nil)
-        // UIKit dismissal must also reset SwiftUI's binding, or Voice Mode and
-        // Settings can remain logically presented after navigation.
         #expect(await waitUntil { !presentation.isPresented })
         #expect(fixture.workspace.selectedHostID == fixture.book.id)
         #expect(target.activeSessionID == thread.id)
