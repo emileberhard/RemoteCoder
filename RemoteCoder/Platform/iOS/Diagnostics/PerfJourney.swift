@@ -143,7 +143,7 @@ final class PerfJourneyRun {
               let screen = workspace.selectedScreen else { throw Failure.notLoaded(thread) }
         let probe = try PerfScrollProbe(window: window) { screen.hasHistoryEdge(.older) }
         let finger = PerfFinger(window: window)
-        let before = screen.presentedTranscriptItems.count
+        let before = screen.presentedStream.items.count
         let x = window.bounds.midX
         try await measure { try await meter.measure("history", detail: String(thread.suffix(8)), limit: .seconds(3)) {
             let started = ContinuousClock.now
@@ -154,7 +154,7 @@ final class PerfJourneyRun {
             }
             try await Task.sleep(for: .milliseconds(1_200))
             let elapsed = (ContinuousClock.now - started) / .seconds(1)
-            let report = probe.finish(thread: thread, arm: arm, seconds: elapsed, rowsBefore: before, rowsAfter: screen.presentedTranscriptItems.count)
+            let report = probe.finish(thread: thread, arm: arm, seconds: elapsed, rowsBefore: before, rowsAfter: screen.presentedStream.items.count)
             print("PERF-SCROLL " + String(decoding: try JSONEncoder().encode(report), as: UTF8.self))
         } }
     }
