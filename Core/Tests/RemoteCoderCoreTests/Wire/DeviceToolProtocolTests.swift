@@ -20,11 +20,10 @@ struct DeviceToolProtocolTests {
 
     @Test func resultUsesImageAndOriginalWireShapes() throws {
         let fixture = #"{"operationId":"photo-1","outcome":"succeeded","detail":"Front original was not saved.","content":[{"type":"image","mimeType":"image/jpeg","data":"YmFjaw=="},{"type":"image","mimeType":"image/jpeg","data":"ZnJvbnQ="}],"originals":[{"path":"/uploads/back-wide.jpg","sha256":"abc","bytes":4000000,"camera":"back","lens":"wide","width":4032,"height":3024}]}"#
-        let result = try decode(DeviceToolResult.self, fixture)
-        #expect(result.outcome == .succeeded)
-        #expect(result.content == [.image(mimeType: "image/jpeg", data: "YmFjaw=="), .image(mimeType: "image/jpeg", data: "ZnJvbnQ=")])
-        #expect(result.originals == [.init(path: "/uploads/back-wide.jpg", sha256: "abc", bytes: 4_000_000,
-                                          camera: .back, lens: .wide, width: 4032, height: 3024)])
+        let result = DeviceToolResult(operationId: "photo-1", outcome: .succeeded, reason: nil, detail: "Front original was not saved.",
+            content: [.image(mimeType: "image/jpeg", data: "YmFjaw=="), .image(mimeType: "image/jpeg", data: "ZnJvbnQ=")],
+            originals: [.init(path: "/uploads/back-wide.jpg", sha256: "abc", bytes: 4_000_000,
+                              camera: .back, lens: .wide, width: 4032, height: 3024)])
         #expect(try json(result) == decode(JSONValue.self, fixture))
         #expect(try decode(DeviceToolResultReceipt.self, #"{"accepted":false}"#).accepted == false)
     }

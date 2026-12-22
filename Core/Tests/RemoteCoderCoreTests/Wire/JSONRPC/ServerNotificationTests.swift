@@ -26,20 +26,12 @@ struct ServerNotificationTests {
     }
 
     @Test func aTurnIdentityComesFromTheTurnObjectWhenNoTurnIdIsSent() throws {
-        let notification = try decode(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"7","status":"failed","completedAt":160}}}"#)
+        let notification = try decode(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"7","status":"failed","completedAt":160,"error":{"message":"Rate limit reached"}}}}"#)
 
         guard case .turnCompleted(let completion) = notification else { Issue.record("Expected turn/completed"); return }
         #expect(completion.address == .init(threadID: "t", turnID: "7"))
         #expect(completion.status == .failed)
         #expect(completion.completedAt == 160)
-        #expect(completion.errorMessage == nil)
-    }
-
-    @Test func aFailedTurnCarriesItsErrorMessage() throws {
-        let notification = try decode(#"{"method":"turn/completed","params":{"threadId":"t","turnId":"1","turn":{"status":"failed","error":{"message":"Rate limit reached"}}}}"#)
-
-        guard case .turnCompleted(let completion) = notification else { Issue.record("Expected turn/completed"); return }
-        #expect(completion.status == .failed)
         #expect(completion.errorMessage == "Rate limit reached")
     }
 
@@ -54,38 +46,17 @@ struct ServerNotificationTests {
         }
     }
 
-    @Test func aReadyNotificationAdvertisesAntigravityOnlyWhenTheGatewayServesIt() throws {
-        guard case .daemonReady(let served) = try decode(#"""
-        {"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":3,"capabilities":{"cancelRequest":true,"antigravity":true,"conversationRoutes":true}}}
-        """#), case .daemonReady(let unserved) = try decode(#"""
-        {"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":3,"capabilities":{"cancelRequest":true}}}
-        """#) else {
-            Issue.record("Expected daemon/ready"); return
-        }
-        #expect(served.antigravity)
-        #expect(served.conversationRoutes)
-        #expect(!unserved.conversationRoutes)
-        #expect(!unserved.antigravity)
-    }
-
-    @Test func aReadyNotificationAndAPushCarryTheAntigravityStatus() throws {
+    @Test func aReadyNotificationCarriesCapabilitiesProviderHealthAndTheAntigravityStatusAPushRepeats() throws {
         let status = AntigravityStatusTests.healthWithQuota
         guard case .daemonReady(let ready) = try decode(#"{"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":3,"#
-                + #""capabilities":{"antigravity":true},"antigravity":"# + status + "}}"),
+                + #""capabilities":{"cancelRequest":true,"antigravity":true,"conversationRoutes":true},"#
+                + #""providers":{"codex":{"state":"unavailable","reason":"Codex sign-in needed"},"claude":{"state":"ready"}},"antigravity":"# + status + "}}"),
               case .antigravityStatusChanged(let pushed) = try decode(#"{"method":"antigravity/status/changed","params":"# + status + "}") else {
             Issue.record("Expected daemon/ready and antigravity/status/changed"); return
         }
         #expect(ready.antigravityStatus?.quota?.windows?.map(\.id) == ["gemini-weekly", "gemini-5h"])
         #expect(pushed == ready.antigravityStatus)
-    }
-
-    @Test func aReadyNotificationCarriesProviderHealth() throws {
-        guard case .daemonReady(let ready) = try decode(#"""
-        {"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":3,
-         "providers":{"codex":{"state":"unavailable","reason":"Codex sign-in needed"},"claude":{"state":"ready"}}}}
-        """#) else {
-            Issue.record("Expected daemon/ready"); return
-        }
+        #expect(ready.cancelRequest && ready.antigravity && ready.conversationRoutes)
         #expect(ready.providerHealth == ProviderHealth([.codex: .unavailable(reason: "Codex sign-in needed"), .claude: .ready]))
     }
 

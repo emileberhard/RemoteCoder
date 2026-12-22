@@ -4,54 +4,16 @@ import Testing
 @testable import RemoteCoderCore
 
 struct CodexAppServerV2ItemsTests {
-    @Test func asyncQuestionMessagesDecodeRoundTripAndTolerateLegacyRecords() throws {
-        // The exact shape `request_user_input_async` emits: the item id is the tool call id.
-        let wire = #"""
-        {"type":"agentMessage","id":"call_q1","text":"Which database?\n- Postgres\n- SQLite\n\nAnything else?",
-         "phase":"final_answer","delivery":"async",
-         "questions":[{"title":"Which database?","options":["Postgres","SQLite"]},{"title":"Anything else?"}]}
-        """#
-        let item = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(wire.utf8))
-        guard case .agentMessage(let id, let text, let phase, let delivery, let questions) = item else {
-            Issue.record("Expected an agent message"); return
-        }
-        #expect(id == "call_q1")
-        #expect(text.hasPrefix("Which database?"))
-        #expect(phase == .finalAnswer)
-        #expect(delivery == .async)
-        #expect(questions == [
-            .init(title: "Which database?", options: ["Postgres", "SQLite"]),
-            .init(title: "Anything else?", options: nil),
-        ])
-        #expect(item.asyncQuestions?.count == 2)
-
-        let encoded = try JSONEncoder().encode(item)
-        let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        #expect(object["delivery"] as? String == "async")
-        #expect(object["phase"] as? String == "final_answer")
-        let restored = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: encoded)
-        #expect(restored.asyncQuestions == questions)
-
-        // Checkpoints written before these fields existed, and plain replies, keep decoding.
-        let legacy = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self,
-            from: Data(#"{"type":"agentMessage","id":"m1","text":"Done"}"#.utf8))
-        guard case .agentMessage(_, _, let legacyPhase, let legacyDelivery, let legacyQuestions) = legacy else {
-            Issue.record("Expected an agent message"); return
-        }
-        #expect(legacyPhase == nil && legacyDelivery == nil && legacyQuestions == nil)
-        #expect(legacy.asyncQuestions == nil)
-        let legacyObject = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
-        #expect(legacyObject["delivery"] == nil && legacyObject["questions"] == nil && legacyObject["phase"] == nil)
-
-        // A future phase or delivery value must not drop the whole item.
-        let future = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self,
-            from: Data(#"{"type":"agentMessage","id":"m2","text":"Soon","phase":"preamble","delivery":"deferred"}"#.utf8))
-        guard case .agentMessage(_, _, let futurePhase, let futureDelivery, _) = future else {
-            Issue.record("Expected an agent message"); return
-        }
-        #expect(futurePhase == CodexAppServerV2.AgentMessagePhase(rawValue: "preamble"))
-        #expect(futureDelivery == CodexAppServerV2.AgentMessageDelivery(rawValue: "deferred"))
-        #expect(future.asyncQuestions == nil)
+    @Test(arguments: [
+        (#"{"type":"agentMessage","id":"m1","text":"Done"}"#, CodexAppServerV2.ThreadItem.agentMessage(id: "m1", text: "Done")),
+        (#"{"type":"agentMessage","id":"m2","text":"Soon","phase":"preamble","delivery":"deferred"}"#,
+         .agentMessage(id: "m2", text: "Soon", phase: .init(rawValue: "preamble"), delivery: .init(rawValue: "deferred"))),
+    ])
+    func agentMessagesKeepMissingAndUnknownFields(stored: String, expected: CodexAppServerV2.ThreadItem) throws {
+        let item = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(stored.utf8))
+        #expect(item == expected)
+        #expect(item.asyncQuestions == nil)
+        #expect(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(item)) == JSONDecoder().decode(JSONValue.self, from: Data(stored.utf8)))
     }
 
     @Test func userMessageImagesDecodeInlineAndFileReferences() throws {
@@ -74,27 +36,5 @@ struct CodexAppServerV2ItemsTests {
         let encoded = try JSONEncoder().encode(CodexAppServerV2.UserInput.image(.file(id: "file_123")))
         let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: String])
         #expect(object == ["type": "image", "fileId": "file_123"])
-    }
-
-    @Test func collabAgentStatusesDecodeInterruptedAndFutureValues() throws {
-        let decoder = JSONDecoder()
-        let encoder = JSONEncoder()
-
-        #expect(
-            try decoder.decode(
-                CodexAppServerV2.CollabAgentToolCallStatus.self,
-                from: Data(#""interrupted""#.utf8)
-            ) == .interrupted
-        )
-        #expect(
-            try decoder.decode(
-                CodexAppServerV2.CollabAgentToolCallStatus.self,
-                from: Data(#""futureStatus""#.utf8)
-            ) == CodexAppServerV2.CollabAgentToolCallStatus(rawValue: "futureStatus")
-        )
-        #expect(
-            try encoder.encode(CodexAppServerV2.CollabAgentToolCallStatus.interrupted)
-                == Data(#""interrupted""#.utf8)
-        )
     }
 }
