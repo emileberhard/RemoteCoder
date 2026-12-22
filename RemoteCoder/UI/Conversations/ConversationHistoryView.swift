@@ -45,12 +45,7 @@ struct ConversationHistoryView: View {
                 if isVisible { await workspace.accountDirectory.router.refreshConversationProviders() }
             }
             .safeAreaInset(edge: .top) {
-                if isUncovered, !cover.drawer.isSettledClosed {
-                    VStack(spacing: 2) {
-                        ForEach(workspace.models, id: \.hostID) { HostAvailabilityLines(target: $0, lines: \.strip) }
-                    }
-                    .padding(.horizontal)
-                }
+                DrawerHostLines(workspace: workspace, drawer: cover.drawer, isUncovered: isUncovered)
             }
             .chatRenamePrompt($renamingChat, workspace: workspace)
             .modifier(WindowActivations(count: $windowActivations))
@@ -337,5 +332,20 @@ struct DrawerUndo: Equatable {
     init(discardedDraft address: UnsentDraftAddress, reopens: Bool) {
         message = "Draft discarded"
         action = .discardedDraft(address, reopens: reopens)
+    }
+}
+
+private struct DrawerHostLines: View {
+    let workspace: ChatWorkspaceModel
+    let drawer: DrawerPresentation
+    let isUncovered: Bool
+
+    var body: some View {
+        VStack(spacing: 2) {
+            if isUncovered, !drawer.isSettledClosed {
+                ForEach(workspace.models, id: \.hostID) { HostAvailabilityLines(target: $0, lines: \.strip) }
+            }
+        }
+        .padding(.horizontal)
     }
 }
