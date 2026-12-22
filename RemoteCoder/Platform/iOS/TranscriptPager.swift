@@ -30,9 +30,7 @@ private struct TranscriptPages<Content: View>: UIViewControllerRepresentable {
     let crossfade: TranscriptCrossfade?
 
     func makeUIViewController(context: Context) -> TranscriptPagesController<Content> {
-        let pages = TranscriptPagesController<Content>()
-        crossfade?.pages = pages
-        return pages
+        TranscriptPagesController<Content>(crossfade: crossfade)
     }
 
     func updateUIViewController(_ pages: TranscriptPagesController<Content>, context: Context) {
@@ -43,6 +41,15 @@ private struct TranscriptPages<Content: View>: UIViewControllerRepresentable {
 private final class TranscriptPagesController<Content: View>: UIViewController, TranscriptPageTurning {
     private var pages: [TranscriptPage<Content>] = []
     private var turnedFrom: TranscriptPage<Content>?
+    private weak var crossfade: TranscriptCrossfade?
+
+    init(crossfade: TranscriptCrossfade?) {
+        self.crossfade = crossfade
+        super.init(nibName: nil, bundle: nil)
+        crossfade?.pages = self
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
@@ -64,27 +71,20 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
             withTransaction(instant) { kept.beginVisit(to: next, insets: insets) }
         }
         pages.insert(page, at: 0)
-        if let current, current !== page { remove(current.host) }
+        if let current, current !== page { fadeOut(current) }
         pages.removeAll { $0 !== page && !$0.isReturnable }
         pages.removeLast(max(0, pages.count - 1 - TranscriptPagerLimits.keptPages))
         if page.host.parent == nil { embed(page.host) }
     }
 
-    func turn(to destination: TranscriptCrossfade.Destination, fadingOutFor duration: TimeInterval) -> Bool {
+    func turn(to destination: TranscriptCrossfade.Destination) -> Bool {
         guard turnedFrom == nil, let leaving = pages.first,
               let index = pages.firstIndex(where: { $0.isReady(for: destination) }), index > 0 else { return false }
         let page = pages.remove(at: index)
         pages.insert(page, at: 0)
         turnedFrom = leaving
-        let copy = leaving.messagesCopy(in: view)
-        remove(leaving.host)
+        fadeOut(leaving)
         embed(page.host)
-        if let copy {
-            view.insertSubview(copy, at: 0)
-            UIView.animate(withDuration: duration, delay: 0, options: .curveEaseOut) { copy.alpha = 0 } completion: { _ in
-                copy.removeFromSuperview()
-            }
-        }
         return true
     }
 
@@ -95,6 +95,14 @@ private final class TranscriptPagesController<Content: View>: UIViewController, 
         pages.insert(leaving, at: 0)
         remove(page.host)
         embed(leaving.host)
+    }
+
+    private func fadeOut(_ page: TranscriptPage<Content>) {
+        let copy = page.messagesCopy(in: view)
+        remove(page.host)
+        guard let copy else { return }
+        view.insertSubview(copy, at: 0)
+        crossfade?.leaves(copy)
     }
 
     private func remove(_ host: UIViewController) {
