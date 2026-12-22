@@ -1,15 +1,9 @@
 use super::Gateway;
-#[cfg(test)]
-use crate::providers::codex::daemon::CodexAppServer;
 use crate::rpc::RpcError;
 use crate::rpc::dispatch::method_spec;
 use crate::rpc::error::{ErrorKind, RETRY_AFTER_MS, RpcCode, RpcData};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-#[cfg(test)]
-use std::path::PathBuf;
-#[cfg(test)]
-use std::sync::Arc;
 
 pub(super) fn admission_error(error: &anyhow::Error) -> RpcError {
     let refusal = RpcError::new(RpcCode::Unavailable, error.to_string());
@@ -191,12 +185,7 @@ mod admission_tests {
 
     #[test]
     fn compaction_refuses_new_work_on_its_conversation_only() {
-        let gateway = crate::test_support::TestGateway::with_codex(
-            Arc::new(CodexAppServer::new_for_test_socket(PathBuf::from(
-                "/tmp/admission-tests",
-            ))),
-            None,
-        );
+        let gateway = crate::test_support::TestGateway::new();
         let _compaction = gateway.admission.admit_compaction("busy").unwrap();
         for method in ["turn/start", "turn/steer", "thread/goal/set"] {
             let refused = gateway
