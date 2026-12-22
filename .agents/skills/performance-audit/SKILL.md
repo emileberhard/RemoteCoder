@@ -123,7 +123,7 @@ keep a step from going quiet. Use `perf-sim scenario` for a frozen workload.
 
 Baselines on the iPhone 14 Plus, December 2026. Returning to a kept chat: messages
 92–112 ms after the tap, settled after 340–390 ms, 600–1,200 M main-thread
-instructions. Watching the recorded 19-second turn: WATCHBASE.
+instructions. Watching the recorded 19-second turn: 2,230–2,370 M on the main thread, 140–250 ms of hitches in total and no block over 50 ms.
 
 ## Lab traces
 
