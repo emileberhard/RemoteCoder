@@ -1619,13 +1619,18 @@ entrypoint linked above.
     (`WindowActivations`) or becomes visible after occlusion. Visibility does
     not require key status: uncovering a non-key window refreshes its rows too.
     Rows keep their captured order while you are looking at them.
-- While a finger drags the drawer, only its panels move. `presentation.isOpen`
-  changes after the release, once the slide is handed to the render server, in a
-  drag as in a tap, and everything that opening starts hangs on it: arranging the
-  list, the sidebar's safe areas, dismissing the keyboard. Set at the start of
-  the drag, it held the drawer still for 25 to 40 ms from 4.88.0 to 4.91.0
-  ([#2079](https://github.com/emileberhard/tracker/issues/2079)). The `swipe`
-  journey checks it on the test iPhone before each release.
+- While a finger drags the drawer, only two layers move. The `swipe` journey
+  checks it on the test iPhone before each release: from 4.88.0 to 4.91.0 the
+  drawer stood still for 25 to 40 ms as a drag began
+  ([#2079](https://github.com/emileberhard/tracker/issues/2079)).
+  - `presentation.isOpen` changes after the release, once the slide is handed to
+    the render server, in a drag as in a tap. Everything that opening starts hangs
+    on it: arranging the list, the sidebar's safe areas, dismissing the keyboard.
+  - `DrawerViewController` moves the panels' layers, never the views' `transform`.
+    UIKit tells every hosting view below a view whose `transform` changes, and each
+    transcript row is one: they took 16 ms in the first frame of a drag and about
+    4 ms in every later one. `report` tells them once, when the drawer rests, so
+    frames in global coordinates are right at rest and lag during motion.
 - The drawer stays mounted while closed, so every chat model change would
   otherwise rerun its projection over the whole history.
   `ConversationHistoryView` reads `ChatWorkspaceModel.sidebarSnapshot(arrangedBy:in:)`
@@ -1777,8 +1782,8 @@ entrypoint linked above.
     (`handOffMotion()`) and sets `isOpen`, so everything that reacts to it runs
     once, behind a slide that is already moving. Setting `isOpen` in the tap
     delays the slide by all of that work.
-  - `DrawerPresentation` owns the open state: `isOpen` flips when a drag begins
-    or a request's slide is under way, and `isSettledOpen` and `isSettledClosed`
+  - `DrawerPresentation` owns the open state: `isOpen` flips once the slide of a
+    release or a request is under way, and `isSettledOpen` and `isSettledClosed`
     follow the motion's resting state as stored flags, so each notifies only when
     it changes. The window owns it. Views read it through `HistoryCover`, and
     only in the leaf that needs it (`HistoryCoverEffects`, the history list, the
@@ -1797,7 +1802,7 @@ entrypoint linked above.
     observes the overlay's settled-closed flag to pause older rows during motion
     and coverage. Its initial tail always mounts. Keep gesture-begin work to motion
     and haptics: anything added there delays the first moved frame.
-  - Both panels move in whole device pixels (`pixelAligned`). A sub-pixel
+  - Both panels move in whole device pixels (`translation`). A sub-pixel
     offset re-rounds UIKit-backed descendants by a pixel per frame, which
     re-wraps or truncates text that fits within a pixel during the slide.
   - Never wrap the transcript or history list in another scroll view to animate
