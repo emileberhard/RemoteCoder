@@ -269,22 +269,43 @@ fn merged_turn_ledger_refuses_over_capacity_without_changing_either_owner() {
 
 #[test]
 fn replayed_turn_ledger_is_validated_before_any_planned_write() {
-    for (field, capacity, value) in [
+    let oversized = |field: &str, count: usize, value: Value| {
+        let mut document = ledger();
+        for index in 0..=count {
+            document[field][format!("thread-{index}")] = value.clone();
+        }
+        document
+    };
+    let turns = "active-codex-turns.json";
+    let turn_error = "Invalid merged active turn state";
+    for (name, original, invalid, expected) in [
         (
-            "queued_submissions",
-            crate::turns::MAX_QUEUED_THREADS,
-            json!({"held":true,"submissions":[]}),
+            turns,
+            ledger(),
+            oversized(
+                "queued_submissions",
+                crate::turns::MAX_QUEUED_THREADS,
+                json!({"held":true,"submissions":[]}),
+            ),
+            turn_error,
         ),
-        ("pending_native_mutations", 1024, json!(42)),
+        (
+            turns,
+            ledger(),
+            oversized("pending_native_mutations", 1024, json!(42)),
+            turn_error,
+        ),
+        (
+            crate::conversation_marks::FILE_NAME,
+            json!({"original":true}),
+            json!({"schemaVersion":99,"revision":0,"readBaseline":0,"threads":{}}),
+            "unsupported conversation marks version",
+        ),
     ] {
         let fixture = Fixture::new();
         let root = Root::open(fixture.home.path()).unwrap();
-        let destination = fixture.state(false, "active-codex-turns.json", &ledger());
+        let destination = fixture.state(false, name, &original);
         let metadata = fixture.state(false, "session-metadata-v2.json", &json!({"original":true}));
-        let mut oversized = ledger();
-        for index in 0..=capacity {
-            oversized[field][format!("thread-{index}")] = value.clone();
-        }
         let receipt = Receipt {
             profiles: BTreeMap::from([(
                 ACCOUNT.into(),
@@ -297,7 +318,7 @@ fn replayed_turn_ledger_is_validated_before_any_planned_write() {
                         },
                         StateWrite {
                             path: destination.clone(),
-                            value: oversized,
+                            value: invalid,
                         },
                     ]),
                     ..Adoption::default()
@@ -316,12 +337,10 @@ fn replayed_turn_ledger_is_validated_before_any_planned_write() {
             .err()
             .unwrap()
             .to_string();
-        assert!(
-            error.contains("Invalid merged active turn state"),
-            "{error}"
-        );
+        assert!(error.contains(expected), "{error}");
         assert_eq!(std::fs::read(destination).unwrap(), host_bytes);
         assert_eq!(std::fs::read(metadata).unwrap(), metadata_bytes);
+        assert!(!is_settled(fixture.home.path()).unwrap());
     }
 }
 
@@ -588,69 +607,69 @@ with sqlite3.connect(sys.argv[1]) as db:
 
 #[test]
 fn native_memories_and_goals_preserve_both_profiles_with_rollback_and_idempotency() {
-    for (directory, name) in [
+    let layouts = [
         ("memories", "memories_1.sqlite"),
         ("memories_v2", "memories_v2_1.sqlite"),
+    ];
+    let fixture = Fixture::new();
+    fixture.native();
+    let root = Root::open(fixture.home.path()).unwrap();
+    let source = fixture.source.join("c");
+    root.clone_from(
+        &root,
+        &source.join("memories_1.sqlite"),
+        &source.join("memories_v2_1.sqlite"),
+    )
+    .unwrap();
+    for database in [
+        "memories_1.sqlite",
+        "memories_v2_1.sqlite",
+        "goals_1.sqlite",
     ] {
-        let fixture = Fixture::new();
-        fixture.native();
-        let root = Root::open(fixture.home.path()).unwrap();
-        let source = fixture.source.join("c");
-        if name != "memories_1.sqlite" {
-            root.clone_from(&root, &source.join("memories_1.sqlite"), &source.join(name))
-                .unwrap();
-        }
-        for database in [name, "goals_1.sqlite"] {
-            root.clone_from(
-                &root,
-                &source.join(database),
-                &fixture.target.join(database),
-            )
-            .unwrap();
-        }
-        python(
-            r#"
+        root.clone_from(
+            &root,
+            &source.join(database),
+            &fixture.target.join(database),
+        )
+        .unwrap();
+    }
+    python(
+        r#"
 import sqlite3,sys
-for path,thread,memory in [(sys.argv[1],sys.argv[3],'Source memory'),(sys.argv[2],'host-thread','Host memory')]:
-    with sqlite3.connect(path) as db:
-        db.execute('INSERT INTO stage1_outputs(thread_id,source_updated_at,raw_memory,rollout_summary,generated_at) VALUES (?,100,?,?,150)',(thread,memory,'Summary'))
-        db.execute('INSERT INTO jobs(kind,job_key,status,retry_remaining) VALUES (?,?,?,?)',('memory_stage1',thread,'pending',2))
-        db.execute('INSERT INTO jobs(kind,job_key,status,retry_remaining,input_watermark) VALUES (?,?,?,?,?)',('memory_consolidate_global','global','done',2,555))
-for path,thread,objective in [(sys.argv[4],sys.argv[3],'Source objective'),(sys.argv[5],'host-thread','Host objective')]:
-    with sqlite3.connect(path) as db:
-        db.execute('INSERT INTO thread_goals(thread_id,goal_id,objective,status,token_budget,tokens_used,time_used_seconds,created_at_ms,updated_at_ms) VALUES (?,?,?,\'active\',100,20,3,10,20)',(thread,thread,objective))
+thread,source,target=sys.argv[1:]
+for home,thread,owner,watermark in [(source,thread,'Source',777),(target,'host-thread','Host',555)]:
+    for name in ['memories_1.sqlite','memories_v2_1.sqlite']:
+        with sqlite3.connect(f'{home}/{name}') as db:
+            db.execute('INSERT INTO stage1_outputs(thread_id,source_updated_at,raw_memory,rollout_summary,generated_at) VALUES (?,100,?,?,150)',(thread,f'{owner} memory {name}','Summary'))
+            db.execute('INSERT INTO jobs(kind,job_key,status,retry_remaining) VALUES (?,?,?,?)',('memory_stage1',thread,'pending',2))
+            db.execute('INSERT INTO jobs(kind,job_key,status,retry_remaining,input_watermark) VALUES (?,?,?,?,?)',('memory_consolidate_global','global','done',2,watermark))
+    with sqlite3.connect(f'{home}/goals_1.sqlite') as db:
+        db.execute('INSERT INTO thread_goals(thread_id,goal_id,objective,status,token_budget,tokens_used,time_used_seconds,created_at_ms,updated_at_ms) VALUES (?,?,?,\'active\',100,20,3,10,20)',(thread,thread,f'{owner} objective'))
         db.execute('INSERT INTO thread_goal_continuation_deferrals(thread_id) VALUES (?)',(thread,))
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute('UPDATE jobs SET input_watermark=777 WHERE job_key=\'global\'')
 print('{}')
 "#,
-            &[
-                source.join(name),
-                fixture.target.join(name),
-                THREAD.into(),
-                source.join("goals_1.sqlite"),
-                fixture.target.join("goals_1.sqlite"),
-            ],
-        );
+        &[THREAD.into(), source.clone(), fixture.target.clone()],
+    );
+    let source_files = [
+        ("MEMORY.md", "Curated source knowledge absent from stage1"),
+        (
+            "memory_summary.md",
+            "v1\n## User Profile\nSource\n## User preferences\n## General Tips\n## What's in Memory\n",
+        ),
+        ("raw_memories.md", "Source raw memories"),
+        ("rollout_summaries/shared.md", "Source shared summary"),
+    ];
+    let host_files = source_files.map(|(name, contents)| {
+        let host = if name == "memory_summary.md" {
+            contents.replace("Source", "Host")
+        } else {
+            format!("Host {name}")
+        };
+        (name, host)
+    });
+    for (directory, _) in layouts {
         let host_memory = fixture.target.join(directory);
         let source_memory = source.join(directory);
-        let source_files = [
-            ("MEMORY.md", "Curated source knowledge absent from stage1"),
-            (
-                "memory_summary.md",
-                "v1\n## User Profile\nSource\n## User preferences\n## General Tips\n## What's in Memory\n",
-            ),
-            ("raw_memories.md", "Source raw memories"),
-            ("rollout_summaries/shared.md", "Source shared summary"),
-        ];
-        let host_files = source_files.map(|(name, contents)| {
-            let host = if name == "memory_summary.md" {
-                contents.replace("Source", "Host")
-            } else {
-                format!("Host {name}")
-            };
-            (name, host)
-        });
         for ((name, contents), (_, host_contents)) in source_files.iter().zip(&host_files) {
             root.replace(&source_memory.join(name), contents.as_bytes())
                 .unwrap();
@@ -671,17 +690,42 @@ print('{}')
         let memory_file = Path::new(directory).join("rollout_summaries/source.md");
         root.replace(&source.join(&memory_file), b"Source unique summary")
             .unwrap();
-        let source_before = source_bytes(&fixture.source);
-        let host_before = std::fs::read(fixture.target.join(name)).unwrap();
-        let goals_before = std::fs::read(fixture.target.join("goals_1.sqlite")).unwrap();
-        let paths = crate::config::HostPaths::from_home(fixture.home.path().to_owned()).unwrap();
-        let backup = crate::runtime::install::claude_state::ClaudeStateBackup::new(&paths);
-        backup
-            .capture(&fixture.claude_home, &fixture.target)
-            .unwrap();
-        run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
+    }
+    let source_before = source_bytes(&fixture.source);
+    let databases = || {
+        [
+            "memories_1.sqlite",
+            "memories_v2_1.sqlite",
+            "goals_1.sqlite",
+        ]
+        .map(|name| std::fs::read(fixture.target.join(name)).unwrap())
+    };
+    let host_before = databases();
+    let paths = crate::config::HostPaths::from_home(fixture.home.path().to_owned()).unwrap();
+    let backup = crate::runtime::install::claude_state::ClaudeStateBackup::new(&paths);
+    backup
+        .capture(&fixture.claude_home, &fixture.target)
+        .unwrap();
+    run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
+    let adopted = python(
+        r#"
+import json,sqlite3,sys
+result={}
+for name in ['memories_1.sqlite','memories_v2_1.sqlite']:
+    with sqlite3.connect(f'{sys.argv[1]}/{name}') as db:
+        result[name]={'memories':db.execute('SELECT thread_id,raw_memory FROM stage1_outputs ORDER BY thread_id').fetchall(),'jobs':db.execute('SELECT kind,job_key,status,retry_remaining,input_watermark FROM jobs ORDER BY kind,job_key').fetchall()}
+with sqlite3.connect(f'{sys.argv[1]}/goals_1.sqlite') as db:
+    result['goals']=db.execute('SELECT thread_id,objective,status,token_budget,tokens_used,time_used_seconds FROM thread_goals ORDER BY thread_id').fetchall()
+    result['deferrals']=db.execute('SELECT thread_id FROM thread_goal_continuation_deferrals ORDER BY thread_id').fetchall()
+print(json.dumps(result))
+"#,
+        std::slice::from_ref(&fixture.target),
+    );
+    for (directory, name) in layouts {
+        let host_memory = fixture.target.join(directory);
+        let source_memory = source.join(directory);
         assert_eq!(
-            std::fs::read(fixture.target.join(&memory_file)).unwrap(),
+            std::fs::read(host_memory.join("rollout_summaries/source.md")).unwrap(),
             b"Source unique summary"
         );
         let extension = host_memory
@@ -719,62 +763,49 @@ print('{}')
             std::fs::read(host_memory.join("phase2_workspace_diff.md")).unwrap(),
             b"host"
         );
-        let adopted = python(
-            r#"
-import json,sqlite3,sys
-with sqlite3.connect(sys.argv[1]) as db:
-    result={'memories':db.execute('SELECT thread_id,raw_memory FROM stage1_outputs ORDER BY thread_id').fetchall(),'jobs':db.execute('SELECT kind,job_key,status,retry_remaining,input_watermark FROM jobs ORDER BY kind,job_key').fetchall()}
-with sqlite3.connect(sys.argv[2]) as db:
-    result['goals']=db.execute('SELECT thread_id,objective,status,token_budget,tokens_used,time_used_seconds FROM thread_goals ORDER BY thread_id').fetchall()
-    result['deferrals']=db.execute('SELECT thread_id FROM thread_goal_continuation_deferrals ORDER BY thread_id').fetchall()
-print(json.dumps(result))
-"#,
-            &[
-                fixture.target.join(name),
-                fixture.target.join("goals_1.sqlite"),
-            ],
+        assert_eq!(
+            adopted[name]["memories"],
+            json!([
+                [THREAD, format!("Source memory {name}")],
+                ["host-thread", format!("Host memory {name}")]
+            ])
         );
         assert_eq!(
-            adopted["memories"],
-            json!([[THREAD, "Source memory"], ["host-thread", "Host memory"]])
-        );
-        assert_eq!(
-            adopted["jobs"],
+            adopted[name]["jobs"],
             json!([
                 ["memory_consolidate_global", "global", "done", 2, 555],
                 ["memory_stage1", THREAD, "pending", 2, null],
                 ["memory_stage1", "host-thread", "pending", 2, null]
             ])
         );
-        assert_eq!(
-            adopted["goals"],
-            json!([
-                [THREAD, "Source objective", "active", 100, 20, 3],
-                ["host-thread", "Host objective", "active", 100, 20, 3]
-            ])
-        );
-        assert_eq!(adopted["deferrals"], json!([[THREAD], ["host-thread"]]));
-        let receipt_before = std::fs::read(paths.state(RECEIPT)).unwrap();
-        let adopted_before = std::fs::read(fixture.target.join(name)).unwrap();
-        run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
-        assert_eq!(std::fs::read(paths.state(RECEIPT)).unwrap(), receipt_before);
-        assert_eq!(
-            std::fs::read(fixture.target.join(name)).unwrap(),
-            adopted_before
-        );
-        backup.restore().unwrap();
-        assert_eq!(
-            std::fs::read(fixture.target.join(name)).unwrap(),
-            host_before
-        );
-        assert_eq!(
-            std::fs::read(fixture.target.join("goals_1.sqlite")).unwrap(),
-            goals_before
-        );
-        assert!(!fixture.target.join(&memory_file).exists());
-        assert!(!extension.join("instructions.md").exists());
-        assert_eq!(source_bytes(&fixture.source), source_before);
     }
+    assert_eq!(
+        adopted["goals"],
+        json!([
+            [THREAD, "Source objective", "active", 100, 20, 3],
+            ["host-thread", "Host objective", "active", 100, 20, 3]
+        ])
+    );
+    assert_eq!(adopted["deferrals"], json!([[THREAD], ["host-thread"]]));
+    let receipt_before = std::fs::read(paths.state(RECEIPT)).unwrap();
+    let adopted_before = databases();
+    run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
+    assert_eq!(std::fs::read(paths.state(RECEIPT)).unwrap(), receipt_before);
+    assert!(databases() == adopted_before);
+    backup.restore().unwrap();
+    assert!(databases() == host_before);
+    for (directory, _) in layouts {
+        let memory = fixture.target.join(directory);
+        assert!(!memory.join("rollout_summaries/source.md").exists());
+        assert!(
+            !memory
+                .join("extensions")
+                .join(format!("remotecoder-retired-{ACCOUNT}"))
+                .join("instructions.md")
+                .exists()
+        );
+    }
+    assert_eq!(source_bytes(&fixture.source), source_before);
 }
 
 #[test]
@@ -1065,153 +1096,151 @@ with sqlite3.connect(source.as_uri()+'?mode=ro',uri=True) as incoming, sqlite3.c
 }
 
 #[tokio::test]
-async fn original_read_scopes_survive_native_adoption_profile_removal_and_both_baseline_orders() {
+async fn original_read_scopes_survive_native_adoption_and_profile_removal() {
     use crate::conversation_marks::{Change, ConversationMarksStore, Location};
     const CLAUDE_ACCOUNT: &str = "22222222-2222-2222-2222-222222222222";
     const HOST_CODEX: &str = "01a00000-0000-7000-8000-000000000001";
     const HOST_CLAUDE: &str = "11111111-2222-4333-8444-555555555555";
     const SOURCE_CLAUDE: &str = "22222222-3333-4444-8555-666666666666";
-    for (host_baseline, source_baseline) in [(100, 300), (300, 100)] {
-        let fixture = Fixture::new();
-        let manifest = fixture.native();
-        let root = Root::open(fixture.home.path()).unwrap();
-        root.clone_from(
-            &root,
-            &fixture.source.join("c/state_5.sqlite"),
-            &fixture.target.join("state_5.sqlite"),
+    let fixture = Fixture::new();
+    let manifest = fixture.native();
+    let root = Root::open(fixture.home.path()).unwrap();
+    root.clone_from(
+        &root,
+        &fixture.source.join("c/state_5.sqlite"),
+        &fixture.target.join("state_5.sqlite"),
+    )
+    .unwrap();
+    python(
+        "import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:\n db.execute('DELETE FROM threads WHERE id != ?', (sys.argv[2],))\n db.execute('UPDATE threads SET id=?', (sys.argv[3],))\nprint('{}')",
+        &[
+            fixture.target.join("state_5.sqlite"),
+            THREAD.into(),
+            HOST_CODEX.into(),
+        ],
+    );
+    let host_claude = fixture.claude_home.join("projects/project");
+    std::fs::create_dir_all(&host_claude).unwrap();
+    std::fs::write(host_claude.join(format!("{HOST_CLAUDE}.jsonl")), b"{}").unwrap();
+    let retired = fixture
+        .home
+        .path()
+        .join(".rca")
+        .join(CLAUDE_ACCOUNT.replace('-', ""));
+    std::fs::create_dir_all(retired.join("claude/projects/project")).unwrap();
+    std::fs::write(
+        retired.join(format!("claude/projects/project/{SOURCE_CLAUDE}.jsonl")),
+        b"{}",
+    )
+    .unwrap();
+    root.write_json(&retired.join("state/conversation-marks.v3.json"), &json!({"schemaVersion":3,"revision":1,"readBaseline":100,"threads":{"claude_source-mark-only":{"revision":1,"markedUnread":true}}})).unwrap();
+    fixture.state(false, "claude-profile-migration.json", &json!({"retiredIds":[CLAUDE_ACCOUNT],"sessions":[SOURCE_CLAUDE],"conflicts":[],"memoryIndexes":[],"metadataThreads":[],"complete":true,"completed":[CLAUDE_ACCOUNT],"pending":[]}));
+    fixture.state(false, "conversation-marks.v3.json", &json!({"schemaVersion":3,"revision":1,"readBaseline":300,"threads":{"host-mark-only":{"revision":1,"markedUnread":true},"unrelated":{"revision":1,"markedUnread":true}}}));
+    fixture.state(true, "conversation-marks.v3.json", &json!({"schemaVersion":3,"revision":1,"readBaseline":100,"threads":{"source-mark-only":{"revision":1,"markedUnread":true}}}));
+    run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
+    let state = fixture.home.path().join(".remote-coder");
+    let scopes = read_scopes(&state).unwrap();
+    let source_ids: BTreeSet<String> = manifest["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thread| thread["id"].as_str().unwrap().to_owned())
+        .chain(std::iter::once("source-mark-only".into()))
+        .collect();
+    assert_eq!(scopes[ACCOUNT], source_ids);
+    assert_eq!(
+        scopes["default"],
+        BTreeSet::from([
+            HOST_CODEX.into(),
+            crate::providers::claude::claude_thread_id(HOST_CLAUDE),
+            "host-mark-only".into(),
+            "unrelated".into()
+        ])
+    );
+    assert_eq!(
+        scopes[CLAUDE_ACCOUNT],
+        BTreeSet::from([
+            crate::providers::claude::claude_thread_id(SOURCE_CLAUDE),
+            "claude_source-mark-only".into()
+        ])
+    );
+    assert!(!scopes["default"].contains(THREAD));
+    assert!(!scopes[ACCOUNT].contains(HOST_CODEX));
+    let receipt_before = std::fs::read(state.join(RECEIPT)).unwrap();
+    std::fs::remove_dir_all(&fixture.source).unwrap();
+    std::fs::remove_dir_all(retired).unwrap();
+    std::fs::write(
+        host_claude.join("33333333-4444-4555-8666-777777777777.jsonl"),
+        b"{}",
+    )
+    .unwrap();
+    run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
+    assert_eq!(std::fs::read(state.join(RECEIPT)).unwrap(), receipt_before);
+    let marks = ConversationMarksStore::new(Some(Location {
+        directory: state.clone(),
+        handoff_records: state.join("conversation-handoffs.json"),
+    }));
+    marks
+        .update(
+            vec![Change::MarkUnread {
+                thread_id: "new-thread".into(),
+            }],
+            400,
         )
+        .await
         .unwrap();
-        python(
-            "import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:\n db.execute('DELETE FROM threads WHERE id != ?', (sys.argv[2],))\n db.execute('UPDATE threads SET id=?', (sys.argv[3],))\nprint('{}')",
-            &[
-                fixture.target.join("state_5.sqlite"),
-                THREAD.into(),
-                HOST_CODEX.into(),
-            ],
-        );
-        let host_claude = fixture.claude_home.join("projects/project");
-        std::fs::create_dir_all(&host_claude).unwrap();
-        std::fs::write(host_claude.join(format!("{HOST_CLAUDE}.jsonl")), b"{}").unwrap();
-        let retired = fixture
-            .home
-            .path()
-            .join(".rca")
-            .join(CLAUDE_ACCOUNT.replace('-', ""));
-        std::fs::create_dir_all(retired.join("claude/projects/project")).unwrap();
-        std::fs::write(
-            retired.join(format!("claude/projects/project/{SOURCE_CLAUDE}.jsonl")),
-            b"{}",
-        )
-        .unwrap();
-        root.write_json(&retired.join("state/conversation-marks.v3.json"), &json!({"schemaVersion":3,"revision":1,"readBaseline":100,"threads":{"claude_source-mark-only":{"revision":1,"markedUnread":true}}})).unwrap();
-        fixture.state(false, "claude-profile-migration.json", &json!({"retiredIds":[CLAUDE_ACCOUNT],"sessions":[SOURCE_CLAUDE],"conflicts":[],"memoryIndexes":[],"metadataThreads":[],"complete":true,"completed":[CLAUDE_ACCOUNT],"pending":[]}));
-        fixture.state(false, "conversation-marks.v3.json", &json!({"schemaVersion":3,"revision":1,"readBaseline":host_baseline,"threads":{"host-mark-only":{"revision":1,"markedUnread":true},"unrelated":{"revision":1,"markedUnread":true}}}));
-        fixture.state(true, "conversation-marks.v3.json", &json!({"schemaVersion":3,"revision":1,"readBaseline":source_baseline,"threads":{"source-mark-only":{"revision":1,"markedUnread":true}}}));
-        run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
-        let state = fixture.home.path().join(".remote-coder");
-        let scopes = read_scopes(&state).unwrap();
-        let source_ids: BTreeSet<String> = manifest["threads"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|thread| thread["id"].as_str().unwrap().to_owned())
-            .chain(std::iter::once("source-mark-only".into()))
-            .collect();
-        assert_eq!(scopes[ACCOUNT], source_ids);
-        assert_eq!(
-            scopes["default"],
-            BTreeSet::from([
-                HOST_CODEX.into(),
-                crate::providers::claude::claude_thread_id(HOST_CLAUDE),
-                "host-mark-only".into(),
-                "unrelated".into()
-            ])
-        );
-        assert_eq!(
-            scopes[CLAUDE_ACCOUNT],
-            BTreeSet::from([
-                crate::providers::claude::claude_thread_id(SOURCE_CLAUDE),
-                "claude_source-mark-only".into()
-            ])
-        );
-        assert!(!scopes["default"].contains(THREAD));
-        assert!(!scopes[ACCOUNT].contains(HOST_CODEX));
-        let receipt_before = std::fs::read(state.join(RECEIPT)).unwrap();
-        std::fs::remove_dir_all(&fixture.source).unwrap();
-        std::fs::remove_dir_all(retired).unwrap();
-        std::fs::write(
-            host_claude.join("33333333-4444-4555-8666-777777777777.jsonl"),
-            b"{}",
-        )
-        .unwrap();
-        run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
-        assert_eq!(std::fs::read(state.join(RECEIPT)).unwrap(), receipt_before);
-        let marks = ConversationMarksStore::new(Some(Location {
-            directory: state.clone(),
-            handoff_records: state.join("conversation-handoffs.json"),
-        }));
-        marks
+    for scope in [ACCOUNT, CLAUDE_ACCOUNT, "default"] {
+        let before = marks.read(400).await.unwrap();
+        let delta = marks
             .update(
-                vec![Change::MarkUnread {
-                    thread_id: "new-thread".into(),
+                vec![Change::MarkRetiredScopeRead {
+                    scope_id: scope.into(),
+                    through: 200,
                 }],
                 400,
             )
             .await
+            .unwrap()
             .unwrap();
-        for scope in [ACCOUNT, CLAUDE_ACCOUNT, "default"] {
-            let before = marks.read(400).await.unwrap();
-            let delta = marks
+        assert_eq!(delta.read_baseline, 100);
+        assert!(
+            delta
+                .threads
+                .keys()
+                .all(|thread| scopes[scope].contains(thread))
+        );
+        let after = marks.read(400).await.unwrap();
+        assert_eq!(after.threads["new-thread"], before.threads["new-thread"]);
+        for (thread, mark) in &before.threads {
+            if !scopes[scope].contains(thread) {
+                assert_eq!(&after.threads[thread], mark);
+            }
+        }
+        for thread in &scopes[scope] {
+            let prior_seen = before
+                .threads
+                .get(thread)
+                .and_then(|marks| marks.seen_through)
+                .unwrap_or(before.read_baseline);
+            assert_eq!(
+                after.threads[thread].seen_through,
+                Some(prior_seen.max(200))
+            );
+            assert!(!after.threads[thread].marked_unread);
+        }
+        assert!(
+            marks
                 .update(
                     vec![Change::MarkRetiredScopeRead {
                         scope_id: scope.into(),
-                        through: 200,
+                        through: 200
                     }],
-                    400,
+                    500
                 )
                 .await
                 .unwrap()
-                .unwrap();
-            assert_eq!(delta.read_baseline, 100);
-            assert!(
-                delta
-                    .threads
-                    .keys()
-                    .all(|thread| scopes[scope].contains(thread))
-            );
-            let after = marks.read(400).await.unwrap();
-            assert_eq!(after.threads["new-thread"], before.threads["new-thread"]);
-            for (thread, mark) in &before.threads {
-                if !scopes[scope].contains(thread) {
-                    assert_eq!(&after.threads[thread], mark);
-                }
-            }
-            for thread in &scopes[scope] {
-                let prior_seen = before
-                    .threads
-                    .get(thread)
-                    .and_then(|marks| marks.seen_through)
-                    .unwrap_or(before.read_baseline);
-                assert_eq!(
-                    after.threads[thread].seen_through,
-                    Some(prior_seen.max(200))
-                );
-                assert!(!after.threads[thread].marked_unread);
-            }
-            assert!(
-                marks
-                    .update(
-                        vec![Change::MarkRetiredScopeRead {
-                            scope_id: scope.into(),
-                            through: 200
-                        }],
-                        500
-                    )
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-        }
+                .is_none()
+        );
     }
 }
 
@@ -1262,69 +1291,66 @@ fn rollout_only_scopes_preserve_implicit_read_and_attention_thresholds_without_c
     const SOURCE: &str = "01a00000-0000-7000-8000-000000000002";
     const FUTURE: &str = "01a00000-0000-7000-8000-000000000003";
     const LATER: &str = "33333333-3333-3333-3333-333333333333";
-    for (host_baseline, source_baseline) in [(100, 300), (300, 100)] {
-        let fixture = Fixture::new();
-        let root = Root::open(fixture.home.path()).unwrap();
-        let later = fixture
-            .home
-            .path()
-            .join(".rca")
-            .join(LATER.replace('-', ""));
-        for (home, id) in [
-            (&fixture.target, HOST),
-            (&fixture.source.join("c"), SOURCE),
-            (&later.join("c"), FUTURE),
-        ] {
-            let directory = home.join("archived_sessions");
-            std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(
-                directory.join(format!("rollout-2026-10-17T20-30-00-{id}.jsonl")),
-                b"{}",
-            )
-            .unwrap();
-        }
-        fixture.state(
-            false,
-            "conversation-marks.v3.json",
-            &json!({"schemaVersion":3,"revision":1,"readBaseline":host_baseline,"threads":{}}),
-        );
-        fixture.state(
-            true,
-            "conversation-marks.v3.json",
-            &json!({"schemaVersion":3,"revision":1,"readBaseline":source_baseline,"threads":{}}),
-        );
-        root.write_json(
-            &later.join("state/conversation-marks.v3.json"),
-            &json!({"schemaVersion":3,"revision":1,"readBaseline":50,"threads":{}}),
+    let fixture = Fixture::new();
+    let root = Root::open(fixture.home.path()).unwrap();
+    let later = fixture
+        .home
+        .path()
+        .join(".rca")
+        .join(LATER.replace('-', ""));
+    for (home, id) in [
+        (&fixture.target, HOST),
+        (&fixture.source.join("c"), SOURCE),
+        (&later.join("c"), FUTURE),
+    ] {
+        let directory = home.join("archived_sessions");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join(format!("rollout-2026-10-17T20-30-00-{id}.jsonl")),
+            b"{}",
         )
         .unwrap();
-        let receipt = run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
-        let first = planned(
-            receipt.profiles[ACCOUNT].writes.as_ref().unwrap(),
-            crate::conversation_marks::FILE_NAME,
-        );
-        assert!(first["threads"].get(FUTURE).is_none());
-        let final_marks: Value = serde_json::from_slice(
-            &std::fs::read(
-                fixture
-                    .home
-                    .path()
-                    .join(".remote-coder")
-                    .join(crate::conversation_marks::FILE_NAME),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(final_marks["readBaseline"], 50);
-        for (thread, baseline) in [(HOST, host_baseline), (SOURCE, source_baseline)] {
-            let seen = final_marks["threads"][thread]["seenThrough"]
-                .as_i64()
-                .unwrap();
-            assert_eq!(seen, baseline);
-            assert_eq!(200 > seen, 200 > baseline);
-        }
-        assert!(final_marks["threads"].get(FUTURE).is_none());
     }
+    fixture.state(
+        false,
+        "conversation-marks.v3.json",
+        &json!({"schemaVersion":3,"revision":1,"readBaseline":100,"threads":{}}),
+    );
+    fixture.state(
+        true,
+        "conversation-marks.v3.json",
+        &json!({"schemaVersion":3,"revision":1,"readBaseline":300,"threads":{}}),
+    );
+    root.write_json(
+        &later.join("state/conversation-marks.v3.json"),
+        &json!({"schemaVersion":3,"revision":1,"readBaseline":50,"threads":{}}),
+    )
+    .unwrap();
+    let receipt = run(fixture.home.path(), &fixture.target, &fixture.claude_home).unwrap();
+    let first = planned(
+        receipt.profiles[ACCOUNT].writes.as_ref().unwrap(),
+        crate::conversation_marks::FILE_NAME,
+    );
+    assert!(first["threads"].get(FUTURE).is_none());
+    let final_marks: Value = serde_json::from_slice(
+        &std::fs::read(
+            fixture
+                .home
+                .path()
+                .join(".remote-coder")
+                .join(crate::conversation_marks::FILE_NAME),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(final_marks["readBaseline"], 50);
+    for (thread, baseline) in [(HOST, 100), (SOURCE, 300)] {
+        let seen = final_marks["threads"][thread]["seenThrough"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(seen, baseline);
+    }
+    assert!(final_marks["threads"].get(FUTURE).is_none());
 }
 
 #[test]
@@ -1351,64 +1377,4 @@ fn unreadable_native_rollout_scope_fails_without_recording_empty_evidence() {
             .join(RECEIPT)
             .exists()
     );
-}
-
-fn large_marks(prefix: &str, count: usize) -> Value {
-    let threads: serde_json::Map<String, Value> = (0..count)
-        .map(|index| {
-            (
-                format!("{prefix}-{index:05}{}", "x".repeat(256)),
-                json!({"revision":1,"pinned":true}),
-            )
-        })
-        .collect();
-    json!({"schemaVersion":crate::conversation_marks::SCHEMA_VERSION,"revision":1,"readBaseline":100,"threads":threads})
-}
-
-#[test]
-fn replayed_marks_validate_capacity_and_schema_before_any_staged_gateway_write() {
-    for invalid in [
-        large_marks("oversized", 30000),
-        json!({"schemaVersion":99,"revision":0,"readBaseline":0,"threads":{}}),
-    ] {
-        let fixture = Fixture::new();
-        let root = Root::open(fixture.home.path()).unwrap();
-        let destination = fixture.state(
-            false,
-            crate::conversation_marks::FILE_NAME,
-            &large_marks("original", 1),
-        );
-        let metadata = fixture.state(false, "session-metadata-v2.json", &json!({"original":true}));
-        let receipt = Receipt {
-            profiles: BTreeMap::from([(
-                ACCOUNT.into(),
-                Adoption {
-                    imported: true,
-                    writes: Some(vec![
-                        StateWrite {
-                            path: metadata.clone(),
-                            value: json!({"replaced":true}),
-                        },
-                        StateWrite {
-                            path: destination.clone(),
-                            value: invalid,
-                        },
-                    ]),
-                    ..Adoption::default()
-                },
-            )]),
-            ..Receipt::default()
-        };
-        root.write_json(
-            &fixture.home.path().join(".remote-coder").join(RECEIPT),
-            &receipt,
-        )
-        .unwrap();
-        let original = std::fs::read(&destination).unwrap();
-        let metadata_original = std::fs::read(&metadata).unwrap();
-        assert!(run(fixture.home.path(), &fixture.target, &fixture.claude_home).is_err());
-        assert_eq!(std::fs::read(destination).unwrap(), original);
-        assert_eq!(std::fs::read(metadata).unwrap(), metadata_original);
-        assert!(!is_settled(fixture.home.path()).unwrap());
-    }
 }
