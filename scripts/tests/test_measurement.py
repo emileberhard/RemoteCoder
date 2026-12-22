@@ -246,7 +246,7 @@ class MeasurementTests(unittest.TestCase):
                     self.fail("Cancelled reservation must not start")
             self.assert_capacity_free()
 
-    def test_mirror_source_keeps_both_legacy_locks_and_stable_worktree_lease(self):
+    def test_mirror_source_holds_its_worktree_lease(self):
         from build_cache import lease_path
 
         source = self.cache / "worktrees/fixture/ios/repo"
@@ -254,10 +254,6 @@ class MeasurementTests(unittest.TestCase):
         with patch("build_support.cache_root", return_value=self.cache):
             with support.measurement_capacity(source, 60, threading.Event()):
                 self.assert_locked(lease_path(self.cache, "worktrees", "fixture"))
-                for group in ("ios", "gateway"):
-                    self.assert_locked(
-                        self.cache / "worktrees/fixture" / group / "build.lock"
-                    )
             self.assert_capacity_free()
 
     def test_process_exit_releases_capacity_and_source_ownership(self):
@@ -739,6 +735,8 @@ class MeasurementTests(unittest.TestCase):
             "arguments": [],
             "environment": {},
             "worktreeId": "fixture",
+            "sourceHost": "fixture-host",
+            "sourceRoot": "/fixture/checkout",
             "buildId": "queued-build",
             "sourceCommit": "fixture",
             "sourceModified": False,

@@ -40,7 +40,7 @@ class ProfilingSymbolsTests(unittest.TestCase):
                 if "input" in kwargs and "build_cache.py" in kwargs["input"]:
                     payload, digest, _ = kwargs["input"].split("\n")
                     payload = json.loads(payload)
-                    payload["build_cache.py"] += "\ndef cache_allocated_bytes(*args):\n    raise TimeoutError('whole-cache scan must not run during delivery')\n"
+                    payload["build_cache.py"] += "\ndef cache_inventory(*args):\n    raise TimeoutError('whole-cache scan must not run during delivery')\n"
                     kwargs["input"] = json.dumps(payload) + "\n" + digest + "\n"
                 return real_run(*args, **(kwargs | {"env": os.environ | {"HOME": str(home)}}))
 
@@ -69,6 +69,8 @@ def worker_snapshot(
         "kind": kind,
         "arguments": [],
         "worktreeId": worktree_id,
+        "sourceHost": "fixture-host",
+        "sourceRoot": "/fixture/checkout",
         "buildId": build_id,
         "sourceCommit": source_commit,
         "sourceModified": False,
@@ -142,7 +144,7 @@ class RemoteBuildTests(unittest.TestCase):
                 self.assertEqual(module.selected_build_host("verify", explicit), "fixture-other")
                 self.assertEqual(module.selected_build_host("mac-install", explicit), "fixture-other")
 
-    def test_mirror_deletes_removed_sources_and_stale_generated_outputs(self):
+    def test_mirror_deletes_removed_sources(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source, mirror = root / "source", root / "mirror"
@@ -150,15 +152,9 @@ class RemoteBuildTests(unittest.TestCase):
             mirror.mkdir()
             (source / "new.swift").write_text("source")
             (mirror / "removed.swift").write_text("stale")
-            for name in ("RemoteCoder.xcworkspace", "Derived"):
-                (mirror / name).mkdir()
-                (mirror / name / "generated").write_text("retained")
             subprocess.run(module.mirror_source_command(source, mirror), check=True)
             self.assertFalse((mirror / "removed.swift").exists())
             self.assertEqual((mirror / "new.swift").read_text(), "source")
-            for name in ("RemoteCoder.xcworkspace", "Derived"):
-                self.assertFalse((mirror / name).exists())
-
 
     def test_gateway_return_preserves_the_bundle_and_rejects_a_changed_resource_seal(self):
         import hashlib
@@ -299,7 +295,6 @@ class RemoteBuildTests(unittest.TestCase):
                 patch.object(module.Path, "home", return_value=home), \
                 patch.object(module, "load_policy", return_value=CachePolicy(
                     512, 259200, 172800, 7200, 80 * 1024**3, 2, 0, True, 86400)), \
-                patch.object(module, "local_worktrees", return_value=[]), \
                 patch.object(module, "run_owned", side_effect=compile):
                 self.assertEqual(module.local_build("gateway-release", []), 0)
             self.assertEqual(commands, [["just", "gateway-release-local"]])
@@ -356,7 +351,6 @@ class RemoteBuildTests(unittest.TestCase):
                     ),
                 ),
                 patch.object(module, "cargo_seed_key", return_value="matching"),
-                patch.object(module, "local_worktrees", return_value=[]),
                 patch.object(
                     module.subprocess, "run", side_effect=transfer_or_fail_clean
                 ),
@@ -479,7 +473,6 @@ class RemoteBuildTests(unittest.TestCase):
                     patch.dict(os.environ, inherited, clear=True),
                     patch.object(module.Path, "home", return_value=root),
                     patch.object(module, "build_capacity", return_value=nullcontext(0)),
-                    patch.object(module, "local_worktrees", return_value=[]),
                     patch.object(
                         module,
                         "load_policy",
@@ -640,6 +633,7 @@ class RemoteBuildTests(unittest.TestCase):
                 record.write_text(
                     json.dumps(
                         {
+                            "schemaVersion": 2,
                             "path": str(directory),
                             "active": False,
                             "lastUsed": finished,
@@ -1284,8 +1278,6 @@ class ConnectedBuildTests(unittest.TestCase):
                     for lock in (
                         cache / "capacity/0.lock",
                         cache / "leases/worktrees/owned.lock",
-                        cache / "worktrees/owned/ios/build.lock",
-                        cache / "worktrees/owned/gateway/build.lock",
                     ):
                         with lock.open("a") as available:
                             fcntl.flock(available, fcntl.LOCK_EX | fcntl.LOCK_NB)

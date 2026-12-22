@@ -149,10 +149,6 @@ an old backup keeps its item until the check passes.
 |---|---|---|---|
 | Legacy replay probe of `latestSequence` | `dev-tools/src/remotecoder_tools/performance.py` | Proves the gateway still serves the old cursor | X10.5 removes the fields it checks |
 | esmalib and the private operator configuration repository fallbacks to the legacy token files and old replay fields | esmalib reader, `automation_service`, `codex-threads` (other repositories) | They must work against a gateway on either side of the deploy | X10.5, each in a focused commit in its own repository |
-| Restoring pre-renumbering thread-history migration versions | `scripts/codex-thread-history-legacy-versions.py` | The Codex fork moved its private thread-history migrations out of upstream's version range, and the candidate rewrites that bookkeeping on first open. Runtimes built before the move (0.155.0-alpha.16, 0.158.0-alpha.2.1) cannot open a rewritten database, so a reverse deployment onto one of them needs the old bookkeeping back | Both hosts have accepted a runtime with the renumbered migrations and no retained rollback asset predates it |
-
-| Legacy compilation eviction activation | `scripts/build_cache.py.load_policy`, configs `build/compilation-cache-policy.json` and `build/compilation-cache-eviction.json` | The legacy policy flag stays false while the new activation file enables only the corrected owner; stale worktrees must not delete outside RemoteCoder-Build | No supported release or live worktree uses the old activation flag or its broader eviction implementation |
-| Legacy six-key `build/macos-cache-policy.json` reader | Pinned older `scripts/build_cache.py` in immutable release tags and live worktrees; source in the private maintainer build policy | Re-running supported releases and older worktrees must keep reading their exact policy schema. New runners use `compilation-cache-policy.json` for retention and `compilation-cache-eviction.json` for activation | No supported release tag or live worktree predating the aggregate compilation policy still loads this file |
 
 ## Adopted history invalidation
 
@@ -171,12 +167,7 @@ PR must introduce the reader before enabling its writer.
 |---|---|---|---|
 | Planned schema-2 checkpoint reader with a schema-1 writer, followed by schema-2 writes in a later release | `CheckpointDatabase` | Rollback, preview and branch builds must read every canonical checkpoint without stranding unique local records in recovery | Enable schema-2 writes only after every supported rollback/install consumer reads schema 2; remove schema-1 migration only after all retained databases are migrated or explicitly retired and no supported writer creates schema 1 |
 
-## Release cache
-
-| Path | Owner | Reason | Removal condition |
-|---|---|---|---|
-| Mac App Store package as completion marker through 3.73.0 | `scripts/release-cache.py`, `mac_completion` | Retained direct releases predate the independent direct completion marker | Neither host retains a release reference at 3.73.0 or earlier; then use the direct marker for every retained release |
-| `testflight-` symbol directory names through 3.73.0 | `scripts/release-cache.py`, `symbol_directory` | Retained pre-migration direct dSYMs use the former TestFlight label | Neither host retains a release reference at 3.73.0 or earlier; then use `direct-` for every retained symbol directory |
+## Flat parent thread projection
 
 The gateway projects the current parent tag into the legacy thread header
 `parentThreadId` for app versions that do not read `parent`. The value is the

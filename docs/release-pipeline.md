@@ -1,10 +1,5 @@
 # Native release ownership
 
-The canonical migration preserves app/extension identities, iOS/macOS 27 floors,
-package revisions, entitlements, public contributor isolation, fleet delivery and
-planned gateway recovery. It removes project generation and Fastlane without
-moving product sources or changing runtime behavior.
-
 The committed JSON Xcode project owns target membership and schemes. Synchronized
 folders discover new Swift files. Mac exclusions remain explicit for iOS-only
 files. Shared subsets compiled by extensions retain explicit membership. Plists
@@ -72,9 +67,7 @@ The release cache publishes the direct artifacts and dSYMs for fleet catch-up.
 The gateway deploy and the direct deliveries may finish in either order: a
 delivered platform joins the publication when the gateway publishes, or
 attaches to it afterwards.
-The Mac direct completion marker replaces the old App Store package as the
-publication boundary. Existing releases through 3.73.0 keep their old package
-marker so retained signed cache entries remain readable. Both paths verify
+The Mac direct completion marker is the publication boundary. Both paths verify
 source/version/build stamps, signatures and required entitlements before delivery.
 
 The app has no minimum gateway release-version gate. The existing protocol and
@@ -135,10 +128,7 @@ is 400 points tall. The view is 466 × 678 points and its adjusted transcript
 viewport is 175.67 points tall. The control is visible in the
 [captured screenshot](images/duo-27.1-short-reply-jump-control.png) from
 [the hosted test failure](https://github.com/emileberhard/RemoteCoder/actions/runs/40565329077).
-Product Swift is unchanged from 3.73.0; the old Tuist project has not been tested
-on this device/runtime combination. Keep this as separate product work after
-the migration. The migration retains all 70 checks on the existing iOS 27.0
-baseline rather than changing jump-control behavior.
+This is separate product work.
 
 The precreated hosted iPhone 18 Pro / iOS 27.0 also timed out on
 `RemoteCoderTests/ChatHistoryReadTests/aPageReadThatOutlivesInvalidationLeavesTheReplacementSessionEmpty()`

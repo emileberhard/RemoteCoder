@@ -4,7 +4,6 @@ import importlib.util
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -112,7 +111,6 @@ class SourceIdentityTests(unittest.TestCase):
             (run / "source.json").write_text(json.dumps(manifest))
             with (
                 patch.object(runner, "load_policy", return_value=policy),
-                patch.object(runner, "local_worktrees", return_value=[]),
                 patch.object(runner.subprocess, "run", side_effect=sync),
                 patch.object(runner, "run_owned", side_effect=compile),
             ):
@@ -128,9 +126,9 @@ class SourceIdentityTests(unittest.TestCase):
         )
 
     def test_case_aliases_share_compilation_records_and_inventory(self):
-        path = self.source / "build/ios-build-derived"
+        path = self.cache / "worktrees/MirrorCase/ios/derived-fixture"
         path.mkdir(parents=True)
-        alias = self.alias / "build/ios-build-derived"
+        alias = self.cache / "worktrees/mirrorcase/ios/derived-fixture"
         cache.record_compilation(
             self.cache,
             [alias],
@@ -141,9 +139,7 @@ class SourceIdentityTests(unittest.TestCase):
         record = cache.compilation_record(self.cache, path)
         self.assertEqual(record, cache.compilation_record(self.cache, alias))
         self.assertEqual(json.loads(record.read_text())["path"], str(path))
-        entries = cache.compilation_directories(
-            self.cache, [self.source, self.alias], self.root / "unowned"
-        )
+        entries = cache.compilation_directories(self.cache)
         self.assertEqual([entry.path for entry in entries], [path])
         environment = {"CARGO_TARGET_DIR": str(self.alias / "host-daemon-rs/target")}
         self.assertEqual(
@@ -152,13 +148,12 @@ class SourceIdentityTests(unittest.TestCase):
         )
 
     def test_current_cache_is_protected_when_requested_through_a_case_alias(self):
-        source = self.cache / "owned/SourceCase"
-        alias = self.cache / "owned/sourcecase"
-        shutil.copytree(self.source, source)
+        mirror = self.cache / "worktrees/MirrorCase/ios"
+        alias = self.cache / "worktrees/mirrorcase/ios"
         old = time.time() - 86400
         paths = []
-        for name in ("ios-build-derived", "mac-build-derived"):
-            path = source / "build" / name
+        for name in ("derived-ios", "derived-mac"):
+            path = mirror / name
             payload = path / "Build/Intermediates.noindex"
             payload.mkdir(parents=True)
             (payload / "object.o").write_bytes(b"compiler" * 1024)
@@ -179,16 +174,14 @@ class SourceIdentityTests(unittest.TestCase):
                 False,
                 {"sourceCommit": "fixture", "sourceModified": True},
             )
-        entries = cache.compilation_directories(
-            self.cache, [source], self.root / "unowned"
-        )
+        entries = cache.compilation_directories(self.cache)
         policy = cache.CachePolicy(512, 259200, 172800, 7200, 1, 1, 0, True, 86400)
         with patch.object(cache, "_open_files", return_value=False):
             result = cache.compilation_admission(
                 self.cache,
                 policy,
                 entries,
-                {alias / "build/ios-build-derived"},
+                {alias / "derived-ios"},
                 preview=False,
             )
         self.assertTrue((paths[0] / "Build/Intermediates.noindex/object.o").is_file())
@@ -204,126 +197,6 @@ class SourceIdentityTests(unittest.TestCase):
             },
             result["protected"],
         )
-
-    def test_old_alias_records_protect_against_timestamp_fallback_until_superseded(
-        self,
-    ):
-        now = time.time()
-        old = now - 3 * 86400
-        policy = cache.CachePolicy(512, 259200, 172800, 7200, 1, 1, 0, True, 86400)
-        for guard in ("active", "recent", "invalid", "unreadable", "ambiguous"):
-            with (
-                self.subTest(guard=guard),
-                tempfile.TemporaryDirectory(dir=self.root) as temporary,
-            ):
-                home = Path(temporary).resolve()
-                cache_root = home / "Library/Caches/RemoteCoder-Build"
-                source = cache_root / "owned/SourceCase"
-                alias_source = cache_root / "owned/sourcecase"
-                shutil.copytree(self.source, source)
-                with patch.object(Path, "home", return_value=home):
-                    subprocess.run(
-                        [
-                            "git",
-                            "-C",
-                            str(source),
-                            "update-ref",
-                            "refs/remotes/origin/main",
-                            "HEAD",
-                        ],
-                        check=True,
-                    )
-                    commit = subprocess.check_output(
-                        ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
-                    ).strip()
-                    name = "legacy-" + guard + "-derived"
-                    path = source / "build" / name
-                    alias = alias_source / "build" / name
-                    payload = path / "Build/Intermediates.noindex/object.o"
-                    witness = payload.parent / "XCBuildData/build.db"
-                    witness.parent.mkdir(parents=True)
-                    payload.write_bytes(b"legacy compiler artifact")
-                    witness.write_bytes(b"old timestamp witness")
-                    os.utime(witness, (old, old))
-                    key = hashlib.sha256(str(alias.absolute()).encode()).hexdigest()
-                    record = cache_root / "leases/compilation" / (key + ".json")
-                    record.parent.mkdir(parents=True, exist_ok=True)
-                    value = {
-                        "path": str(alias),
-                        "buildId": "old-owner",
-                        "active": guard == "active",
-                        "lastUsed": now if guard == "recent" else old,
-                        "completedAt": None if guard == "invalid" else old,
-                        "sourceCommit": commit,
-                        "sourceModified": False,
-                    }
-                    record.write_text(
-                        "{" if guard == "unreadable" else json.dumps(value)
-                    )
-                    if guard == "active":
-                        canonical_key = hashlib.sha256(
-                            str(path.absolute()).encode()
-                        ).hexdigest()
-                        record.with_name(canonical_key + ".json").write_text(
-                            json.dumps(
-                                value
-                                | {
-                                    "path": str(path),
-                                    "active": False,
-                                    "lastUsed": old - 1,
-                                }
-                            )
-                        )
-                    if guard == "ambiguous":
-                        other = cache_root / "owned/SOURCECASE/build" / name
-                        other_key = hashlib.sha256(
-                            str(other.absolute()).encode()
-                        ).hexdigest()
-                        record.with_name(other_key + ".json").write_text(
-                            json.dumps(
-                                value
-                                | {"path": str(other), "buildId": "conflicting-owner"}
-                            )
-                        )
-                    entries = cache.compilation_directories(
-                        cache_root, [source], home / "unowned"
-                    )
-                    entries = [entry for entry in entries if entry.path == path]
-                    with patch.object(cache, "_open_files", return_value=False):
-                        result = cache.compilation_admission(
-                            cache_root, policy, entries, set(), preview=False
-                        )
-                    self.assertTrue(payload.exists(), guard)
-                    self.assertFalse(result["evicted"], guard)
-                    if guard == "recent":
-                        with (
-                            patch.object(
-                                cache.time, "time", return_value=now + 3 * 86400
-                            ),
-                            patch.object(cache, "_open_files", return_value=False),
-                        ):
-                            result = cache.compilation_admission(
-                                cache_root, policy, entries, set(), preview=False
-                            )
-                        self.assertFalse(payload.exists(), guard)
-                        self.assertTrue(result["evicted"], guard)
-                        continue
-                    cache.record_compilation(
-                        cache_root,
-                        [path],
-                        "canonical-owner",
-                        False,
-                        {"sourceCommit": commit, "sourceModified": False},
-                    )
-                    with (
-                        patch.object(cache.time, "time", return_value=now + 3 * 86400),
-                        patch.object(cache, "_open_files", return_value=False),
-                    ):
-                        result = cache.compilation_admission(
-                            cache_root, policy, entries, set(), preview=False
-                        )
-                    self.assertFalse(payload.exists(), guard)
-                    self.assertTrue(result["evicted"], guard)
 
     def test_local_install_cache_ignores_alias_spelled_inherited_pwd(self):
         provenance = self.root / "provenance.json"
@@ -386,156 +259,3 @@ class SourceIdentityTests(unittest.TestCase):
                 )
             ),
         )
-
-    def test_legacy_spelling_mirror_keeps_its_lease_and_retirement_evidence(self):
-        legacy = hashlib.sha256(
-            (socket.gethostname() + ":" + str(self.alias)).encode()
-        ).hexdigest()[:16]
-        self.assertNotEqual(
-            legacy, runner.source_manifest(self.source, "tools-test", [])["worktreeId"]
-        )
-        (self.root / "RemoteCoder").symlink_to(self.source, target_is_directory=True)
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(self.source),
-                "update-ref",
-                "refs/remotes/origin/main",
-                "HEAD",
-            ],
-            check=True,
-        )
-        commit = subprocess.check_output(
-            ["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True
-        ).strip()
-        path = self.cache / "worktrees" / legacy / "ios/derived-old"
-        payload = path / "Build/Intermediates.noindex/object.o"
-        payload.parent.mkdir(parents=True)
-        payload.write_bytes(b"old compiler artifact")
-        with patch.object(cache.time, "time", return_value=time.time() - 3 * 86400):
-            cache.record_compilation(
-                self.cache,
-                [path],
-                "legacy",
-                False,
-                {"sourceCommit": commit, "sourceModified": False},
-            )
-        entries = cache.compilation_directories(self.cache, [], self.root / "unowned")
-        policy = cache.CachePolicy(512, 259200, 172800, 7200, 1, 1, 0, True, 86400)
-        lease = cache.lease_path(self.cache, "worktrees", legacy)
-        with patch.object(cache, "_open_files", return_value=False):
-            with support.file_lease(lease):
-                result = cache.compilation_admission(
-                    self.cache, policy, entries, set(), preview=False
-                )
-                self.assertTrue(payload.is_file())
-                self.assertEqual(
-                    [item["reason"] for item in result["protected"]], ["leased"]
-                )
-            result = cache.compilation_admission(
-                self.cache, policy, entries, set(), preview=False
-            )
-        self.assertFalse(payload.exists())
-        self.assertTrue(result["evicted"])
-
-
-class SourceIdentityPreflightTests(unittest.TestCase):
-    def test_preflight_reserves_descriptors_and_distinguishes_a_hard_limit(self):
-        bootstrap = """import os,resource,sys
-resource.setrlimit(resource.RLIMIT_NOFILE,(32,int(sys.argv[2])))
-os.execv(sys.executable,[sys.executable,sys.argv[1]])
-"""
-        for hard, busy in ((512, False), (512, True), (32, False)):
-            with (
-                self.subTest(hard=hard, busy=busy),
-                tempfile.TemporaryDirectory() as temporary,
-            ):
-                home = Path(temporary).resolve()
-                directory = home / "Library/Caches/RemoteCoder-Build/local-installs"
-                directory.mkdir(parents=True)
-                for index in range(64):
-                    (directory / f"{index:03}.lock").touch()
-                held = directory / "063.lock"
-                with held.open("rb") as descriptor:
-                    if busy:
-                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    result = subprocess.run(
-                        [
-                            sys.executable,
-                            "-c",
-                            bootstrap,
-                            str(SCRIPTS / "source-identity-preflight.py"),
-                            str(hard),
-                        ],
-                        env=os.environ | {"HOME": str(home)},
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                report = json.loads(result.stdout)
-                if hard == 32:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(report["error"]["kind"], "descriptorLimit")
-                    self.assertIn("hard", report["error"]["message"])
-                    self.assertIn("rerun", report["error"]["message"])
-                    self.assertNotIn("unverifiedLeases", report)
-                else:
-                    self.assertEqual(result.returncode, int(busy), result.stderr)
-                    self.assertEqual(
-                        report,
-                        {
-                            "heldLeases": [str(held)] if busy else [],
-                            "unverifiedLeases": [],
-                        },
-                    )
-
-    def test_preflight_reports_held_legacy_and_worktree_leases_without_mutation(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary).resolve()
-            root = home / "Library/Caches/RemoteCoder-Build"
-            paths = [
-                root / "local-installs/old-spelling.lock",
-                root / "leases/worktrees/old-mirror.lock",
-                root / "worktrees/old-mirror/ios/build.lock",
-                root / "worktrees/old-mirror/gateway/build.lock",
-            ]
-            for path in paths:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(b"unchanged")
-            before = {
-                path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths
-            }
-            for held in paths:
-                with held.open("rb") as descriptor:
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    result = subprocess.run(
-                        [sys.executable, str(SCRIPTS / "source-identity-preflight.py")],
-                        env=os.environ | {"HOME": str(home)},
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertEqual(
-                        json.loads(result.stdout),
-                        {"heldLeases": [str(held)], "unverifiedLeases": []},
-                    )
-                    with held.open("rb") as second, self.assertRaises(BlockingIOError):
-                        fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = subprocess.run(
-                [sys.executable, str(SCRIPTS / "source-identity-preflight.py")],
-                env=os.environ | {"HOME": str(home)},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(
-                json.loads(result.stdout), {"heldLeases": [], "unverifiedLeases": []}
-            )
-            self.assertEqual(
-                {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths},
-                before,
-            )
-            self.assertEqual(set(root.rglob("*.lock")), set(paths))

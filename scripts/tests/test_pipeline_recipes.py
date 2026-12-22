@@ -439,6 +439,7 @@ else:
                         self.assertNotIn("-showBuildSettings", commands[2])
                         self.assertEqual(arguments[arguments.index("-xctestrun") + 1],
                             str(root / "derived/Build/Products/RemoteCoder_iphonesimulator27.2-arm64.xctestrun"))
+                        self.assertEqual(arguments[arguments.index("-derivedDataPath") + 1], str(root / "derived"))
                         self.assertNotIn("-project", arguments)
                         self.assertEqual(arguments[arguments.index("-destination") + 1], build[build.index("-destination") + 1])
                         for command in (settings, build):

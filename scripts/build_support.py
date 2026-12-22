@@ -84,7 +84,6 @@ BUILD_ENV_NAMES = frozenset(
         "RC_LIVE_GATEWAY",
         "RC_IOS_SIMULATOR",
         "RC_FORCE_CHECKS",
-        "RC_FORCE_GENERATE",
     )
 )
 
@@ -444,18 +443,12 @@ def measurement_capacity(source: Path, wait_seconds: float, cancellation):
         from build_cache import lease_path, touch_usage
 
         identity = relative.parts[0]
-        mirror = root / "worktrees" / identity
-        paths = [
-            lease_path(root, "worktrees", identity),
-            mirror / "ios/build.lock",
-            mirror / "gateway/build.lock",
-        ]
+        lease = lease_path(root, "worktrees", identity)
     else:
-        paths = [source_lease_path(source)]
+        lease = source_lease_path(source)
     with ExitStack() as ownership:
         descriptors = [
-            ownership.enter_context(_lease_before(path, deadline, cancellation))
-            for path in paths
+            ownership.enter_context(_lease_before(lease, deadline, cancellation))
         ]
         intent, record = ownership.enter_context(
             _measurement_request(directory, deadline)

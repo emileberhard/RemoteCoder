@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
 
-export class NativeClient {
+class NativeClient {
     constructor(codex, home, root, transport = "stdio") {
         this.pending = new Map();
         this.events = [];

@@ -10,15 +10,13 @@ import subprocess
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from build_support import (
     atomic_json,
     canonical_path,
-    file_lease,
-    source_lease_path,
 )
 
 
@@ -42,17 +40,9 @@ class CachePolicy:
 def load_policy() -> CachePolicy:
     source = Path.home() / "configs/build/compilation-cache-policy.json"
     try:
-        policy = read_policy(source)
+        return read_policy(source)
     except FileNotFoundError:
         return CachePolicy(128, 3 * 86400, 48 * 3600, 2 * 3600, 40 * 1024**3, 2, 20 * 1024**3, True, 24 * 3600)
-    activation = source.with_name("compilation-cache-eviction.json")
-    try:
-        enabled = json.loads(activation.read_text())
-    except FileNotFoundError:
-        enabled = False
-    if type(enabled) is not bool:
-        raise ValueError(f"Invalid compilation eviction activation: {activation}")
-    return replace(policy, eviction_enabled=enabled)
 
 
 def read_policy(source: Path) -> CachePolicy:
@@ -104,7 +94,6 @@ class CompilationDirectory:
     path: Path
     worktree: str
     leases: tuple[Path, ...]
-    source: Path | None
     kind: str
 
 
@@ -136,8 +125,6 @@ def record_compilation(
 
 
 def record_mirror_source(root: Path, manifest: dict):
-    if "sourceHost" not in manifest or "sourceRoot" not in manifest:
-        return
     mirror = root / "worktrees" / manifest["worktreeId"]
     mirror.mkdir(parents=True, exist_ok=True)
     atomic_json(
@@ -228,84 +215,32 @@ def _real_directory(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink() and path.absolute() == path.resolve()
 
 
-def compilation_directories(
-    root: Path, worktrees: list[Path], derived_data: Path
-) -> list[CompilationDirectory]:
+def compilation_directories(root: Path) -> list[CompilationDirectory]:
     root = canonical_path(root)
     entries = []
     mirrors = root / "worktrees"
-    if mirrors.is_symlink():
-        entries.append(
-            CompilationDirectory(mirrors, "unknown-mirrors", (), None, "protected")
-        )
-    if _real_directory(mirrors):
-        for mirror in mirrors.iterdir():
-            if not _real_directory(mirror):
-                continue
-            leases = (
-                lease_path(root, "worktrees", mirror.name),
-                *_legacy_locks(mirror),
-            )
-            for group in ("ios", "gateway"):
-                folder = mirror / group
-                if not _real_directory(folder):
-                    continue
-                for path in folder.iterdir():
-                    if path.name.startswith("derived-"):
-                        kind = "xcode"
-                    elif path.name.startswith("swift-"):
-                        kind = "swift"
-                    elif path.name == "cargo":
-                        kind = "cargo"
-                    else:
-                        continue
-                    entries.append(
-                        CompilationDirectory(
-                            path, "mirror:" + mirror.name, leases, None, kind
-                        )
-                    )
-    home = canonical_path(root.parents[2])
-    for source in dict.fromkeys(canonical_path(path) for path in worktrees):
-        if not source.is_relative_to(home) or not _real_directory(source):
+    if not _real_directory(mirrors):
+        return entries
+    for mirror in mirrors.iterdir():
+        if not _real_directory(mirror):
             continue
-        identity = "local:" + str(source)
-        leases = (source_lease_path(source),)
-        build = source / "build"
-        if build.is_symlink():
-            entries.append(
-                CompilationDirectory(build, identity, leases, source, "protected")
-            )
-        if _real_directory(build):
-            for path in build.iterdir():
-                if not path.is_dir() and not path.is_symlink():
+        leases = (lease_path(root, "worktrees", mirror.name),)
+        for group in ("ios", "gateway"):
+            folder = mirror / group
+            if not _real_directory(folder):
+                continue
+            for path in folder.iterdir():
+                if path.name.startswith("derived-"):
+                    kind = "xcode"
+                elif path.name.startswith("swift-"):
+                    kind = "swift"
+                elif path.name == "cargo":
+                    kind = "cargo"
+                else:
                     continue
-                kind = (
-                    "xcode"
-                    if path.name.endswith("-derived")
-                    else "swift"
-                    if path.name.startswith("swift-")
-                    else "protected"
-                )
                 entries.append(
-                    CompilationDirectory(path, identity, leases, source, kind)
+                    CompilationDirectory(path, "mirror:" + mirror.name, leases, kind)
                 )
-        target = source / "host-daemon-rs/target"
-        if target.exists() or target.is_symlink():
-            entries.append(
-                CompilationDirectory(target, identity, leases, source, "cargo")
-            )
-    if derived_data.is_symlink():
-        entries.append(
-            CompilationDirectory(derived_data, "unowned-xcode", (), None, "protected")
-        )
-    if _real_directory(derived_data):
-        entries.extend(
-            CompilationDirectory(
-                path, "unowned-xcode:" + path.name, (), None, "protected"
-            )
-            for path in derived_data.iterdir()
-            if path.is_dir() or path.is_symlink()
-        )
     return entries
 
 
@@ -317,32 +252,18 @@ def shared_compilation_directories(root: Path) -> list[CompilationDirectory]:
             entries.append(
                 CompilationDirectory(
                     target, "shared:" + owner,
-                    (root / owner / "build.lock",), None, "cargo",
+                    (root / owner / "build.lock",), "cargo",
                 )
             )
     return entries
 
 
-def local_worktrees(source: Path) -> list[Path]:
-    result = subprocess.check_output(
-        ["git", "worktree", "list", "--porcelain", "-z"], cwd=source
-    )
-    return [
-        canonical_path(Path(part[9:].decode()))
-        for part in result.split(b"\0")
-        if part.startswith(b"worktree ")
-    ]
-
-
 def _owner_device(root: Path, entry: CompilationDirectory) -> int:
-    owner = entry.source or (
-        root.parents[2] if entry.worktree.startswith("unowned-xcode") else root
-    )
-    if entry.path == owner or not entry.path.is_relative_to(owner):
+    if entry.path == root or not entry.path.is_relative_to(root):
         raise ValueError(
             f"Compilation cache is outside its enclosing owner: {entry.path}"
         )
-    with _directory_descriptor(owner) as directory:
+    with _directory_descriptor(root) as directory:
         return os.fstat(directory).st_dev
 
 
@@ -394,13 +315,6 @@ def cache_inventory(root: Path) -> CacheInventory:
     return CacheInventory(total, directories, error)
 
 
-def cache_allocated_bytes(root: Path) -> int:
-    inventory = cache_inventory(root)
-    if inventory.allocated_bytes is None:
-        raise ValueError(inventory.error)
-    return inventory.allocated_bytes
-
-
 def maintain_cache(root: Path, policy: CachePolicy) -> dict:
     return _cache_maintenance(root, policy, preview=False)
 
@@ -433,7 +347,7 @@ def _cache_maintenance(root: Path, policy: CachePolicy, *, preview: bool) -> dic
         try:
             inventory = cache_inventory(root)
             root_bytes = inventory.allocated_bytes
-            entries = compilation_directories(root, [], Path.home() / "Library/Developer/Xcode/DerivedData")
+            entries = compilation_directories(root)
             if root_bytes is None or root_bytes > policy.compilation_budget_bytes or shutil.disk_usage(root).free < policy.eviction_target_free_bytes:
                 entries += shared_compilation_directories(root)
             manifest = _compilation_admission(root, policy, entries, set(), maintenance=maintenance, preview=preview, root_bytes=root_bytes, directory_bytes=inventory.directories, reclamation_seconds=MAINTENANCE_RECLAMATION_SECONDS)
@@ -505,59 +419,25 @@ def _tree_bytes(directory: int, deadline: float, device: int, *, exclude_linked:
     return total
 
 
-def _legacy_compilation_records(
-    root: Path, deadline: float
-) -> tuple[dict[Path, list[Path]], str]:
-    records = {}
-    coverage = "complete"
-    try:
-        directory = root / "leases/compilation"
-        if directory.is_symlink():
-            return records, "unreadable"
-        for record in directory.iterdir():
-            if time.monotonic() >= deadline:
-                return records, "deadline"
-            if record.suffix != ".json":
-                continue
-            try:
-                if record.is_symlink():
-                    raise ValueError("Compilation record is a symlink")
-                value = json.loads(record.read_text())
-                if (
-                    not isinstance(value, dict)
-                    or not isinstance(value.get("path"), str)
-                    or not Path(value["path"]).is_absolute()
-                ):
-                    raise ValueError("Compilation record has no path association")
-                path = canonical_path(Path(value["path"]))
-                if value.get("schemaVersion") == 2:
-                    if record != compilation_record(root, path):
-                        raise ValueError(
-                            "Canonical compilation record has the wrong key"
-                        )
-                    continue
-                records.setdefault(path, []).append(record)
-            except (OSError, ValueError):
-                coverage = "unreadable"
-    except FileNotFoundError:
-        pass
-    except OSError:
-        coverage = "unreadable"
-    return records, coverage
-
-
-def _record_completion(
-    value: object, entry: CompilationDirectory
+def _completion(
+    root: Path, entry: CompilationDirectory
 ) -> tuple[dict | None, str]:
     try:
+        path = canonical_path(entry.path)
+        record = compilation_record(root, path)
+        if record.is_symlink():
+            return None, "unreadable"
+        value = json.loads(record.read_text())
         if (
             not isinstance(value, dict)
-            or value.get("schemaVersion") not in (None, 2)
+            or value.get("schemaVersion") != 2
             or not isinstance(value.get("path"), str)
             or not Path(value["path"]).is_absolute()
-            or canonical_path(Path(value["path"])) != canonical_path(entry.path)
+            or canonical_path(Path(value["path"])) != path
         ):
             return None, "invalid"
+    except FileNotFoundError:
+        return None, "missing"
     except (OSError, ValueError):
         return None, "unreadable"
     if value.get("active") is True:
@@ -568,188 +448,6 @@ def _record_completion(
     ):
         return None, "invalid"
     return value, "complete"
-
-
-def _completion(
-    root: Path,
-    entry: CompilationDirectory,
-    legacy: tuple[dict[Path, list[Path]], str],
-) -> tuple[dict | None, str]:
-    try:
-        path = canonical_path(entry.path)
-        record = compilation_record(root, path)
-    except (OSError, ValueError):
-        return None, "unreadable"
-    missing = object()
-    try:
-        if record.is_symlink():
-            return None, "unreadable"
-        value = json.loads(record.read_text())
-    except FileNotFoundError:
-        value = missing
-    except (OSError, ValueError):
-        return None, "unreadable"
-    if value is not missing:
-        completion, state = _record_completion(value, entry)
-        if state != "complete" or completion.get("schemaVersion") == 2:
-            return completion, state
-    records, coverage = legacy
-    if coverage != "complete":
-        return None, coverage
-    related = records.get(path, [])
-    if not related:
-        return (None, "missing") if value is missing else (completion, "complete")
-    completions = []
-    for record in related:
-        try:
-            value = json.loads(record.read_text())
-        except (OSError, ValueError):
-            return None, "unreadable"
-        completion, state = _record_completion(value, entry)
-        if state != "complete":
-            return None, state
-        completions.append(completion)
-    latest = max(value["lastUsed"] for value in completions)
-    newest = [value for value in completions if value["lastUsed"] == latest]
-    evidence = [
-        {key: value for key, value in item.items() if key != "path"} for item in newest
-    ]
-    if any(item != evidence[0] for item in evidence):
-        return None, "invalid"
-    return newest[0], "complete"
-
-
-def _historical_completion(
-    root: Path, entry: CompilationDirectory
-) -> tuple[dict | None, str]:
-    if entry.kind == "protected":
-        return None, "not-compiler-owned"
-    if entry.source is None:
-        return _mirror_completion(root, entry)
-    try:
-        witnesses = (
-            list(entry.path.glob("Build/Intermediates.noindex/XCBuildData/build.db"))
-            if entry.kind == "xcode"
-            else list(entry.path.glob("debug/.fingerprint/*/invoked.timestamp"))
-            if entry.kind == "cargo"
-            else list(entry.path.glob("build.db"))
-        )
-        if not witnesses:
-            return None, "missing-witness"
-        if any(w.is_symlink() or w.resolve() != w.absolute() for w in witnesses):
-            return None, "unsafe-witness"
-        finished = max(w.stat().st_mtime for w in witnesses)
-    except OSError:
-        return None, "unreadable-witness"
-    return {
-        "completedAt": finished,
-        "lastUsed": finished,
-        "historical": True,
-    }, "complete"
-
-
-def _unrelated_noncompiler_run(
-    root: Path, run: Path, entry: CompilationDirectory
-) -> bool:
-    source = run / "source.json"
-    if source.exists() or source.is_symlink():
-        return False
-    try:
-        receipt = json.loads((run / "receipt.json").read_text())
-        if (
-            not isinstance(receipt, dict)
-            or receipt.get("runId") != run.name
-            or receipt.get("outputDirectory") != str(run.absolute())
-        ):
-            return False
-        if receipt.get("kind") == "mac-bench-run":
-            return True
-        if receipt.get("kind") != "measurement-reservation":
-            return False
-        source = receipt.get("source")
-        if not isinstance(source, str) or not Path(source).is_absolute():
-            return False
-        recorded = Path(source)
-        mirror = (
-            root / "worktrees" / entry.worktree.removeprefix("mirror:")
-        ).absolute()
-        if recorded.is_relative_to(mirror) or Path(
-            str(recorded).casefold()
-        ).is_relative_to(Path(str(mirror).casefold())):
-            return False
-        if recorded.is_symlink() or recorded.resolve() != recorded:
-            return False
-        anchor = mirror.stat()
-        for ancestor in (recorded, *recorded.parents):
-            info = ancestor.stat()
-            if (info.st_dev, info.st_ino) == (anchor.st_dev, anchor.st_ino):
-                return False
-        return True
-    except (OSError, ValueError):
-        return False
-
-
-def _mirror_completion(
-    root: Path, entry: CompilationDirectory
-) -> tuple[dict | None, str]:
-    identity = entry.worktree.removeprefix("mirror:")
-    evidence = []
-    uses = []
-    for run in (root / "runs").glob("*"):
-        if _unrelated_noncompiler_run(root, run, entry):
-            continue
-        used = time.time()
-        try:
-            used = last_used(run, root, "runs")
-            source = json.loads((run / "source.json").read_text())
-            if not isinstance(source, dict) or not isinstance(
-                source.get("worktreeId"), str
-            ):
-                raise TypeError("Unknown historical source identity")
-            if source["worktreeId"] != identity:
-                continue
-            outcome = json.loads((run / "outcome.json").read_text())
-            receipt = json.loads((run / "receipt.json").read_text())
-            if not isinstance(outcome, dict) or not isinstance(receipt, dict):
-                raise TypeError("Unknown historical result")
-            finished = outcome["finishedAt"]
-            if type(finished) not in (float, int) or not 0 < finished <= time.time():
-                raise ValueError("Unknown historical completion time")
-            used = max(used, finished)
-            if (
-                type(outcome.get("exitCode")) is not int
-                or type(source.get("sourceModified")) is not bool
-                or not isinstance(source.get("sourceCommit"), str)
-            ):
-                raise ValueError("Unknown historical source or completion")
-            uses.append((used, source))
-            directory = receipt.get("developerDirectory")
-            if entry.kind != "cargo" and (
-                not isinstance(directory, str)
-                or hashlib.sha256(directory.encode()).hexdigest()[:12]
-                not in entry.path.name
-            ):
-                continue
-            evidence.append(finished)
-        except (OSError, ValueError, KeyError, TypeError):
-            uses.append((used, None))
-    if not uses:
-        return None, "no-associated-uses"
-    latest = max(used for used, _ in uses)
-    newest = [source for used, source in uses if used == latest]
-    if any(source is None for source in newest):
-        return None, "unknown-latest-use"
-    if any(source != newest[0] for source in newest):
-        return None, "ambiguous-latest-use"
-    if not evidence:
-        return None, "no-matching-toolchain"
-    return {
-        "completedAt": max(evidence),
-        "lastUsed": max(latest, last_used(entry.path.parents[1], root, "worktrees")),
-        "sourceCommit": newest[0]["sourceCommit"],
-        "sourceModified": newest[0]["sourceModified"],
-        "historical": True,
-    }, "complete"
 
 
 def _idle_compiler_use(root: Path, entry: CompilationDirectory) -> float | None:
@@ -773,32 +471,21 @@ def _idle_compiler_use(root: Path, entry: CompilationDirectory) -> float | None:
         return None
 
 
-def _retired_worktree(
-    root: Path, entry: CompilationDirectory, completion: dict
-) -> bool:
-    if entry.source is not None:
-        source = entry.source
-        command = ["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"]
-    else:
-        source = Path.home() / "RemoteCoder"
-        commit = completion.get("sourceCommit")
-        if not isinstance(commit, str) or completion.get("sourceModified") is not False:
-            return False
-        command = ["git", "merge-base", "--is-ancestor", commit, "origin/main"]
+def _retired_worktree(completion: dict) -> bool:
+    commit = completion.get("sourceCommit")
+    if not isinstance(commit, str) or completion.get("sourceModified") is not False:
+        return False
     try:
-        if subprocess.run(
-            command,
-            cwd=source,
-            timeout=5,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        ).returncode:
-            return False
-        return entry.source is None or not subprocess.check_output(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            cwd=source,
-            timeout=5,
+        return (
+            subprocess.run(
+                ["git", "merge-base", "--is-ancestor", commit, "origin/main"],
+                cwd=Path.home() / "RemoteCoder",
+                timeout=5,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            ).returncode
+            == 0
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -873,40 +560,6 @@ def _products_directory(entry: CompilationDirectory) -> Path | None:
     if entry.kind == "swift":
         return entry.path / "out/Products"
     return None
-
-
-def purge_xcode_environments(root: Path, worktrees: list[Path]) -> dict:
-    derived = Path.home() / "Library/Developer/Xcode/DerivedData"
-    entries = [entry for entry in compilation_directories(root, worktrees, derived) if entry.kind == "xcode"]
-    for source in worktrees:
-        lease = source_lease_path(source)
-        for path in derived.glob(f"RemoteCoder-*-{lease.stem}"):
-            entries.append(CompilationDirectory(path, "unowned-xcode:" + path.name, (lease,), None, "xcode"))
-    for name in ("derived-ios", "derived-mac"):
-        entries.append(CompilationDirectory(root / "release" / name, "release", (root / "release/build.lock",), None, "xcode"))
-    result = {"removed": [], "protected": []}
-    with file_lease(root / "leases/maintenance.lock"):
-        opened, error = _open_file_snapshot()
-        if error:
-            raise ValueError(f"Cannot safely purge Xcode state: {error}")
-        for entry in dict.fromkeys(entries):
-            if not entry.path.exists():
-                continue
-            with ExitStack() as ownership:
-                if any(ownership.enter_context(try_lease(lease)) is None for lease in entry.leases):
-                    result["protected"].append({"path": str(entry.path), "reason": "leased"})
-                    continue
-                prefix = str(entry.path).casefold()
-                if any(path == prefix or path.startswith(prefix + "/") for path in opened):
-                    result["protected"].append({"path": str(entry.path), "reason": "open-files"})
-                    continue
-                device = _owner_device(root, entry)
-                for relative in ("Build/Intermediates.noindex/XCBuildData", "XCBuildData", "Logs/Build"):
-                    path = entry.path / relative
-                    if path.exists():
-                        _remove_cache_directory(path, device, _protected_name)
-                        result["removed"].append(str(path))
-    return result
 
 
 @contextmanager
@@ -1068,12 +721,11 @@ def _products_rebuildable(entry: CompilationDirectory, completion: dict, deadlin
         or time.monotonic() >= deadline
     ):
         return False
-    repository = entry.source or Path(__file__).resolve().parents[1]
     try:
         return (
             subprocess.run(
                 ["git", "cat-file", "-e", commit + "^{commit}"],
-                cwd=repository,
+                cwd=Path(__file__).resolve().parents[1],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=min(2, max(0.001, deadline - time.monotonic())),
@@ -1308,19 +960,12 @@ def _compilation_admission(
     proofs = {}
     devices = {}
 
-    def merged(entry, completion):
-        key = (
-            entry.worktree,
-            entry.source,
-            completion.get("sourceCommit"),
-            completion.get("sourceModified"),
-        )
+    def merged(completion):
+        key = (completion.get("sourceCommit"), completion.get("sourceModified"))
         if key not in proofs:
             if time.monotonic() >= deadline:
-                proofs[key] = False, "deadline"
-            else:
-                retired = _retired_worktree(root, entry, completion)
-                proofs[key] = retired, "proven" if retired else "not-proven"
+                return False
+            proofs[key] = _retired_worktree(completion)
         return proofs[key]
 
     with ExitStack() as ownership:
@@ -1357,11 +1002,7 @@ def _compilation_admission(
                         "allocatedBytes": None,
                         "allocationCoverage": "not-evaluated",
                         "completionRecord": str(compilation_record(root, entry.path)),
-                        "completionCoverage": {
-                            "record": "not-evaluated",
-                            "historical": "not-evaluated",
-                            "sourceRetirement": "not-evaluated",
-                        },
+                        "completionCoverage": {"record": "not-evaluated"},
                     }
                 )
                 result["protected"].append(
@@ -1374,32 +1015,8 @@ def _compilation_admission(
             result["freeBytesAfter"] = shutil.disk_usage(root).free
             result["elapsedSeconds"] = round(time.monotonic() - started, 3)
             return result
-        legacy = _legacy_compilation_records(root, deadline)
         ordered = []
         for index, entry in enumerate(entries):
-            if not entry.path.is_relative_to(root):
-                result["inventory"].append(
-                    {
-                        "path": str(entry.path),
-                        "kind": entry.kind,
-                        "worktree": entry.worktree,
-                        "allocatedBytes": None,
-                        "allocationCoverage": "outside-budget",
-                        "completionCoverage": {
-                            "record": "not-evaluated",
-                            "historical": "not-evaluated",
-                            "sourceRetirement": "not-evaluated",
-                        },
-                    }
-                )
-                result["protected"].append(
-                    {
-                        "path": str(entry.path),
-                        "allocatedBytes": None,
-                        "reason": "outside-build-cache",
-                    }
-                )
-                continue
             try:
                 devices[entry] = _owner_device(root, entry)
                 if not _real_directory(entry.path):
@@ -1423,19 +1040,8 @@ def _compilation_admission(
                 result["compilerAllocatedBytes"] += size
                 if not result["rootInventoryComplete"]:
                     result["allocatedBytes"] += size
-            completion, record = _completion(root, entry, legacy)
-            coverage = {"record": record, "historical": None, "sourceRetirement": None}
-            if completion is None and record == "missing":
-                if size is None or time.monotonic() >= deadline:
-                    coverage["historical"] = "not-evaluated"
-                else:
-                    completion, coverage["historical"] = _historical_completion(
-                        root, entry
-                    )
-                    if completion is not None:
-                        proven, coverage["sourceRetirement"] = merged(entry, completion)
-                        if not proven:
-                            completion = None
+            completion, record = _completion(root, entry)
+            coverage = {"record": record}
             if completion is None and record in {"missing", "active"}:
                 used = _idle_compiler_use(root, entry)
                 if (
@@ -1530,7 +1136,7 @@ def _compilation_admission(
         worktree_entries = {}
         unknown_worktrees = set()
         for entry, _, completion in ordered:
-            if completion is None and entry.kind != "protected":
+            if completion is None:
                 unknown_worktrees.add(entry.worktree)
             if completion is not None:
                 worktree_entries.setdefault(entry.worktree, []).append(
@@ -1544,8 +1150,8 @@ def _compilation_admission(
             and time.time() - max(c["lastUsed"] for _, c in group)
             > policy.retired_worktree_seconds
             and all(
-                merged(entry, completion)[0]
-                for entry, completion in group
+                merged(completion)
+                for _, completion in group
                 if completion["lastUsed"] == max(c["lastUsed"] for _, c in group)
             )
         }
@@ -1553,7 +1159,7 @@ def _compilation_admission(
             representative = next(
                 entry for entry, _, _ in ordered if entry.worktree == worktree
             )
-            source = representative.source or representative.path.parents[1]
+            source = representative.path.parents[1]
             if time.monotonic() >= deadline or _open_files(source, opened):
                 retired.remove(worktree)
         retained = {
@@ -1608,25 +1214,15 @@ def _compilation_admission(
                 group = worktree_entries[entry.worktree]
                 last = max(c["lastUsed"] for _, c in group)
                 if not all(
-                    _retired_worktree(root, e, c)
-                    for e, c in group
+                    _retired_worktree(c)
+                    for _, c in group
                     if c["lastUsed"] == last
                 ):
                     reason = "changed-retirement-evidence"
             if (
                 reason is None
-                and completion.get("historical")
-                and (
-                    _historical_completion(root, entry)[0] != completion
-                    or not _retired_worktree(root, entry, completion)
-                )
-            ):
-                reason = "changed-historical-evidence"
-            if (
-                reason is None
-                and not completion.get("historical")
                 and not completion.get("abandoned")
-                and _completion(root, entry, legacy)[0] != completion
+                and _completion(root, entry)[0] != completion
             ):
                 reason = "changed-completion"
             if (
@@ -1783,28 +1379,13 @@ def try_lease(path: Path):
 
 def last_used(path: Path, root: Path, category: str) -> float:
     marker = lease_path(root, category, path.name).with_suffix(".used")
-    paths = [path, marker, *path.glob("*/build.lock"), *path.glob("*/repo")]
-    paths.extend(
-        path.glob("*/derived-*/Build/Intermediates.noindex/XCBuildData/build.db")
-    )
-    paths.extend(path.glob("*/swift-*/build.db"))
-    return max(p.stat().st_mtime for p in paths if p.exists())
+    return max(p.stat().st_mtime for p in (path, marker) if p.exists())
 
 
 def touch_usage(root: Path, category: str, identity: str):
     marker = lease_path(root, category, identity).with_suffix(".used")
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
-
-
-def _legacy_locks(path: Path) -> list[Path]:
-    return [
-        group / "build.lock"
-        for group in path.iterdir()
-        if _real_directory(group)
-        and not (group / "build.lock").is_symlink()
-        and (group / "build.lock").is_file()
-    ]
 
 
 def _run_is_terminal(path: Path) -> bool:
@@ -1851,11 +1432,10 @@ def _prune_removed_mirrors(
                     continue
             except OSError:
                 continue
-            entry = CompilationDirectory(mirror, "mirror:" + mirror.name, (), None, "protected")
+            entry = CompilationDirectory(mirror, "mirror:" + mirror.name, (), "mirror")
             if time.monotonic() >= deadline or not _removed_mirror_source(root, entry, check_remote=True):
                 continue
-            locks = (lease_path(root, "worktrees", mirror.name), *_legacy_locks(mirror))
-            if any(ownership.enter_context(try_lease(lock)) is None for lock in locks):
+            if ownership.enter_context(try_lease(lease_path(root, "worktrees", mirror.name))) is None:
                 continue
             candidates.append((mirror, entry, payloads))
         opened = _open_file_snapshot() if candidates else ([], None)
@@ -2036,15 +1616,8 @@ def _seed_packages_locked(
     ]
     candidates.sort(key=lambda p: last_used(p, root, "worktrees"), reverse=True)
     for sibling in candidates:
-        with ExitStack() as locks:
-            if (
-                locks.enter_context(
-                    try_lease(lease_path(root, "worktrees", sibling.name))
-                )
-                is None
-            ):
-                continue
-            if locks.enter_context(try_lease(sibling / "ios/build.lock")) is None:
+        with try_lease(lease_path(root, "worktrees", sibling.name)) as lease:
+            if lease is None:
                 continue
             sibling_resolution = sibling / "ios/repo/RemoteCoder.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
             if (
@@ -2128,18 +1701,8 @@ def _seed_cargo_locked(
     ]
     siblings.sort(key=lambda p: last_used(p, root, "worktrees"), reverse=True)
     for sibling in siblings:
-        with ExitStack() as locks:
-            if (
-                locks.enter_context(
-                    try_lease(lease_path(root, "worktrees", sibling.name))
-                )
-                is None
-            ):
-                continue
-            if any(
-                locks.enter_context(try_lease(p)) is None
-                for p in sibling.glob("*/build.lock")
-            ):
+        with try_lease(lease_path(root, "worktrees", sibling.name)) as lease:
+            if lease is None:
                 continue
             marker = sibling / "gateway/cargo-seed-key"
             source = sibling / "gateway/cargo"
