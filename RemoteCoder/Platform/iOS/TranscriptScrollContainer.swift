@@ -181,6 +181,15 @@ final class TranscriptScrollContainer: UIScrollView {
         setNeedsLayout()
     }
 
+    func retire() {
+        preparation?.cancel()
+        for id in order { forget(id) }
+        order.removeAll()
+        events = TranscriptScrollEvents()
+        environment = nil
+        rowContent = nil
+    }
+
     func applyRowChanges() {
         for host in hosts.values { host.applyChanges() }
     }

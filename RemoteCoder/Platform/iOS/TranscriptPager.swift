@@ -170,6 +170,8 @@ private final class TranscriptPage<Content: View> {
         isShown = false
     }
 
+    isolated deinit { container.retire() }
+
     func isReady(for destination: TranscriptCrossfade.Destination) -> Bool {
         isReturnable && conversation == destination.conversation && container.restsAtLatest && !items.isEmpty
             && destination.items.differsOnlyInStreamingText(from: items)
