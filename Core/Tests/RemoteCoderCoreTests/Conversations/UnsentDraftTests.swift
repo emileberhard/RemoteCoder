@@ -16,12 +16,12 @@ struct UnsentDraftTests {
         store.setText("Keep this prompt", in: kept)
         #expect(await store.flush())
         #expect(try storedDestinations(in: directory) == [ComposerDraftStore.Destination.newChat(keptID).key])
-        #expect(await waitUntil { store.unsentDrafts.map(\.id) == [keptID] })
+        #expect(await listing(of: store, after: []) == [keptID])
 
         store.setText(" \n ", in: kept)
         #expect(await store.flush())
         #expect(try storedDestinations(in: directory).isEmpty)
-        #expect(await waitUntil { store.unsentDrafts.isEmpty })
+        #expect(await listing(of: store, after: [keptID]) == [])
     }
 
     @Test func summariesCarryTitleSetupAndEditTime() async throws {
@@ -79,7 +79,7 @@ struct UnsentDraftTests {
         let draft = try #require(await store.draft(for: .newChat(id)))
         store.setText("Maybe later", in: draft)
         #expect(await store.flush())
-        #expect(await waitUntil { store.listedUnsentDrafts.map(\.id) == [id] })
+        #expect(await listing(of: store, after: []) == [id])
         var released: [ComposerDraft] = []
 
         store.discardUnsentDraft(id, after: .seconds(60)) { released.append($0) }
@@ -89,7 +89,8 @@ struct UnsentDraftTests {
         #expect(store.listedUnsentDrafts.map(\.id) == [id])
 
         store.discardUnsentDraft(id, after: .zero) { released.append($0) }
-        #expect(await waitUntil { store.unsentDrafts.isEmpty && !store.isDiscarding(id) })
+        #expect(await listing(of: store, after: [id]) == [])
+        #expect(!store.isDiscarding(id))
         #expect(released.count == 1 && released.first === draft)
         #expect(try await storedDrafts(in: directory).isEmpty)
         #expect(await store.draft(for: .newChat(id))?.composerText == "")
@@ -139,11 +140,11 @@ struct UnsentDraftTests {
         store.setText("Becomes a reply draft", in: draft)
         store.setNewChatSetup(setup(folder: "/repo"), in: draft)
         #expect(await store.flush())
-        #expect(await waitUntil { store.unsentDrafts.map(\.id) == [id] })
+        #expect(await listing(of: store, after: []) == [id])
 
         await store.bind(draft, to: "thread")
         #expect(draft.newChat == nil)
-        #expect(await waitUntil { store.unsentDrafts.isEmpty })
+        #expect(await listing(of: store, after: [id]) == [])
         #expect(try storedDestinations(in: directory) == [ComposerDraftStore.Destination.thread("thread").key])
     }
 
@@ -189,8 +190,10 @@ struct UnsentDraftTests {
         let discarded = try #require(await store.draft(for: .newChat(id)))
         store.setText("Discard me", in: discarded)
         #expect(await store.flush())
-        store.discardUnsentDraft(id, after: .zero) { _ in }
-        #expect(await waitUntil { !store.isDiscarding(id) })
+        await withCheckedContinuation { discard in
+            store.discardUnsentDraft(id, after: .zero) { _ in discard.resume() }
+        }
+        #expect(!store.isDiscarding(id))
 
         store.setAttachments([file()], in: discarded)
         try await store.appendDictation("Late transcript", recordingID: UUID(), to: discarded)
@@ -237,6 +240,10 @@ struct UnsentDraftTests {
         #expect(rows.map(\.ageLabel) == ["1m", "2h", nil])
         #expect(rows[0].workingDirectory.isEmpty)
         #expect(rows[1].workingDirectory == "~/RemoteCoder")
+    }
+
+    private func listing(of store: ComposerDraftStore, after previous: [UUID]) async -> [UUID]? {
+        await Observations { store.unsentDrafts.map(\.id) }.first { @Sendable in $0 != previous }
     }
 
     private func storedDestinations(in directory: URL) throws -> [String] {

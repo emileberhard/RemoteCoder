@@ -8,7 +8,9 @@ struct VisualStateStoreTests {
         let store = VisualStateStore(read: { _ in try await host.read() }, write: { _, json in await host.write(json) })
         let visual = VisualID(conversation: ConversationAddress(hostID: UUID(), threadID: "test"), title: "Checklist")
         await #expect(throws: VisualStateError.self) { try await store.load(visual) }
-        await #expect(throws: VisualStateError.self) { try await store.save("true", for: visual, from: UUID()) }
+        let refused = try await store.stageSave("true", for: visual, from: UUID())
+        await store.flush(visual.conversation)
+        await #expect(throws: VisualStateError.self) { try await refused.value() }
         #expect(await host.writes == 0)
         await host.setAvailable(true)
         let origin = UUID(), peer = UUID()
