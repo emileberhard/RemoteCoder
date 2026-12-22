@@ -696,8 +696,6 @@ pub(super) struct Store {
     index: Mutex<Index>,
     publication: Mutex<()>,
     native_forks: Mutex<()>,
-    #[cfg(test)]
-    reached: Mutex<Vec<ThreadRecord>>,
 }
 
 impl Store {
@@ -731,8 +729,6 @@ impl Store {
             index: Mutex::default(),
             publication: Mutex::default(),
             native_forks: Mutex::default(),
-            #[cfg(test)]
-            reached: Mutex::default(),
         };
         for path in records {
             match read_record(&path) {
@@ -1049,11 +1045,6 @@ impl Store {
     }
 
     pub(super) fn save(&self, mut record: ThreadRecord) -> Result<ThreadRecord> {
-        #[cfg(test)]
-        self.reached
-            .lock()
-            .expect("Antigravity save latch poisoned")
-            .push(record.clone());
         let _publication = self
             .publication
             .lock()
@@ -1153,27 +1144,6 @@ impl Store {
             .headers
             .insert(record.thread_id.clone(), header);
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(super) fn hold_publications_for_test(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.publication
-            .lock()
-            .expect("Antigravity publication poisoned")
-    }
-
-    #[cfg(test)]
-    pub(super) fn ending_reached_for_test(&self, thread_id: &str, client_id: &str) -> bool {
-        self.reached
-            .lock()
-            .expect("Antigravity save latch poisoned")
-            .iter()
-            .filter(|record| record.thread_id == thread_id)
-            .flat_map(|record| &record.turns)
-            .any(|turn| {
-                turn.client_id.as_deref() == Some(client_id)
-                    && turn.status != TurnStatus::InProgress
-            })
     }
 
     #[cfg(test)]
@@ -1389,64 +1359,31 @@ mod tests {
     fn long_coding_history_sheds_old_previews_and_keeps_turn_and_step_ids() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().join("turns"), 0).unwrap();
-        let mut record = ThreadRecord::new(
+        let mut record = serde_json::to_value(ThreadRecord::new(
             "antigravity_00000000-0000-4000-8000-000000000001".into(),
             "gemini-4-neon".into(),
             "high".into(),
             "/workspace".into(),
             0,
-        );
-        record.turns = (0..100)
-            .map(|turn| TurnRecord {
-                kind: TurnKind::User,
-                id: format!("turn-{turn}"),
-                user_item_id: format!("user-{turn}"),
-                agent_item_id: format!("agent-{turn}"),
-                client_id: None,
-                input: "edit".into(),
-                dictation_model_text: None,
-                dictation_delivery: Vec::new(),
-                dictation_fingerprint: None,
-                image_count: 0,
-                reply: "done".into(),
-                status: TurnStatus::Completed,
-                error: None,
-                started_at_ms: 0,
-                completed_at_ms: Some(1),
-                restart: None,
-                launch: None,
-                inference_route: None,
-                applied_effort: None,
-                serving_provider: None,
-                failure_class: None,
-                selection: None,
-                hidden_steps: None,
-                compactions: None,
-                inspection: Default::default(),
-                step_usage: Default::default(),
-                hidden_thought_open: false,
-                steps: (0..40)
-                    .map(|step| Step {
-                        id: format!("step-{turn}-{step}"),
-                        kind: StepKind::Tool {
-                            call_id: format!("call-{step}"),
-                            tool: "run_command".into(),
-                            status: ToolStatus::Completed,
-                            declined: false,
-                        },
-                        tool_details: Some(Box::new(ToolDetails {
-                            projection: Some(ToolProjection::Command),
-                            cwd: Some("/workspace".into()),
-                            title: Some("pwd".into()),
-                            output: Some("x".repeat(2048)),
-                            ..ToolDetails::default()
-                        })),
-                        started_at_ms: 0,
-                        completed_at_ms: Some(1),
-                    })
-                    .collect(),
+        ))
+        .unwrap();
+        let output = "x".repeat(128 << 10);
+        let step = |turn: usize, step: usize| {
+            serde_json::json!({"id":format!("step-{turn}-{step}"),"startedAtMs":0,"completedAtMs":1,
+                "kind":{"type":"tool","callId":format!("call-{step}"),"tool":"run_command",
+                    "status":"completed"},
+                "toolDetails":{"projection":"command","cwd":"/workspace","title":"pwd","arguments":{},
+                    "edit":false,"added":false,"output":output}})
+        };
+        record["turns"] = (0..10)
+            .map(|turn| {
+                serde_json::json!({"id":format!("turn-{turn}"),"userItemId":format!("user-{turn}"),
+                    "agentItemId":format!("agent-{turn}"),"input":"edit","reply":"done",
+                    "status":"completed","startedAtMs":0,"completedAtMs":1,
+                    "steps":(0..10).map(|index| step(turn, index)).collect::<Vec<_>>()})
             })
             .collect();
+        let mut record: ThreadRecord = serde_json::from_value(record).unwrap();
 
         store.publish(&record).unwrap();
         assert!(
@@ -1458,8 +1395,8 @@ mod tests {
             serde_json::to_vec(&record).unwrap().len() as u64 + turn_reservation(0)
                 <= MAX_RECORD_BYTES
         );
-        assert_eq!(record.turns.len(), 100);
-        assert!(record.turns.iter().all(|turn| turn.steps.len() == 40));
+        assert_eq!(record.turns.len(), 10);
+        assert!(record.turns.iter().all(|turn| turn.steps.len() == 10));
         assert_eq!(record.turns[0].steps[0].id, "step-0-0");
         assert!(
             record.turns[0].steps[0]
@@ -1470,7 +1407,7 @@ mod tests {
                 .is_none()
         );
         assert!(
-            record.turns[99].steps[39]
+            record.turns[9].steps[9]
                 .tool_details
                 .as_ref()
                 .unwrap()
