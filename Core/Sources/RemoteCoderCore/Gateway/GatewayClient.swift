@@ -118,7 +118,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     }
 
     private let config: Config
-    private let routes: GatewayRoutes?
+    let routes: GatewayRoutes?
     private let deviceTools: DeviceToolConnection?
     private let browserDictation: BrowserDictationConnection?
     private var browserDeclarationRevision = 0

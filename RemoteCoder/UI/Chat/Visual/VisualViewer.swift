@@ -193,6 +193,9 @@ struct VisualViewerPage: View {
             instance.setMicrophoneVisibility(visible)
         }
         .onDisappear { instance.setMicrophoneVisibility(false) }
+        .onChange(of: scenePhase == .background) { _, hidden in
+            if hidden { instance.channel?.commands.stopAll() }
+        }
         .task(id: theme == nil ? nil : instance.microphoneRevision) {
             guard let layoutKey else { return }
             let row = VisualRow(title: visual.title, turnID: nil, version: version, placement: .latest)

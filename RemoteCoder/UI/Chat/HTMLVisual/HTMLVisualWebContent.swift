@@ -17,7 +17,7 @@ enum HTMLVisualOpenRequest {
 struct VisualCommand: Sendable {
     let argv: [String]
     let cwd: String?
-    let timeout: Duration
+    let timeout: Duration?
 }
 
 struct VisualCommandResult: Sendable {
@@ -37,10 +37,40 @@ struct VisualPageChannel {
     let load: @MainActor () async throws -> String?
     let save: @MainActor (String) -> Task<Void, any Error>
     let run: @MainActor (VisualCommand) async throws -> VisualCommandResult
+    let commands: VisualLiveCommands
     let report: @MainActor (VisualPageReport) -> Void
 
     struct Unavailable: LocalizedError {
         var errorDescription: String? { "Visual page API is unavailable here." }
+    }
+}
+
+@MainActor
+final class VisualLiveCommands {
+    private let open: @MainActor (VisualCommand) throws -> LiveCommand
+    private var running: [Int: LiveCommand] = [:]
+
+    init(open: @escaping @MainActor (VisualCommand) throws -> LiveCommand) { self.open = open }
+
+    var count: Int { running.count }
+
+    func start(_ id: Int, _ command: VisualCommand) throws {
+        guard running[id] == nil else { throw CancellationError() }
+        running[id] = try open(command)
+    }
+
+    func next(_ id: Int) async throws -> LiveCommandEvent {
+        guard let command = running[id] else { throw CancellationError() }
+        return try await command.next()
+    }
+
+    func stop(_ id: Int) {
+        guard let command = running.removeValue(forKey: id) else { return }
+        Task { await command.stop() }
+    }
+
+    func stopAll() {
+        for id in running.keys { stop(id) }
     }
 }
 
@@ -271,7 +301,7 @@ final class HTMLVisualWebContent {
             for (const [type,counts] of Object.entries(activates))
                 addEventListener(type,event => { if (event.isTrusted && counts(event)) gesture = performance.now(); },true);
 
-            const pageKinds = new Set(['send','load','save','run','error','pin','unpin']);
+            const pageKinds = new Set(['send','load','save','run','start','read','stop','error','pin','unpin']);
             document.addEventListener('rcvisualrequest', async event => {
                 let request;
                 try { request = JSON.parse(event.detail); } catch { return; }
@@ -334,7 +364,45 @@ final class HTMLVisualWebContent {
                     saveTimer = setTimeout(() => post(), Math.max(0, 50 - (performance.now() - lastPost)));
                 });
             };
-            let running = 0;
+            let running = 0, commands = 0;
+            const live = async (argv, {cwd, timeoutMs, onText, onBytes, signal}) => {
+                for (const callback of [onText, onBytes])
+                    if (callback != null && typeof callback !== 'function') throw new TypeError('onText and onBytes must be functions.');
+                if (onText && onBytes) throw new TypeError('run takes onText or onBytes, not both.');
+                signal?.throwIfAborted();
+                const id = ++commands;
+                const collected = {stdout:'',stderr:''};
+                const decoders = {stdout:new TextDecoder(),stderr:new TextDecoder()};
+                const deliver = onText ?? ((text,stream) => { collected[stream] += text; });
+                const aborted = Promise.withResolvers();
+                aborted.promise.catch(() => {});
+                const abort = () => aborted.reject(signal.reason);
+                signal?.addEventListener('abort',abort,{once:true});
+                const settled = work => Promise.race([aborted.promise,work]);
+                try {
+                    await settled(request('start',{live:id,argv,cwd,timeoutMs}));
+                    for (;;) {
+                        const event = await settled(request('read',{live:id}));
+                        if (event.stopped) throw new DOMException('The command stopped because this page left the screen.','AbortError');
+                        if (event.stream === undefined) {
+                            if (!onBytes) for (const stream of ['stdout','stderr']) {
+                                const rest = decoders[stream].decode();
+                                if (rest) await settled(deliver(rest,stream));
+                            }
+                            return {exitCode:event.exitCode,...collected};
+                        }
+                        const bytes = Uint8Array.fromBase64(event.data);
+                        if (onBytes) await settled(onBytes(bytes,event.stream));
+                        else {
+                            const text = decoders[event.stream].decode(bytes,{stream:true});
+                            if (text) await settled(deliver(text,event.stream));
+                        }
+                    }
+                } finally {
+                    signal?.removeEventListener('abort',abort);
+                    request('stop',{live:id}).catch(() => {});
+                }
+            };
             Object.defineProperty(window,'remotecoder',{value:Object.freeze({
                 async send(text) {
                     if (typeof text !== 'string' || !text.trim() || new TextEncoder().encode(text).length > 16384)
@@ -353,9 +421,12 @@ final class HTMLVisualWebContent {
                         const timeoutMs = options?.timeoutMs;
                         if (timeoutMs != null && !Number.isFinite(timeoutMs))
                             throw new TypeError('run timeoutMs must be a finite number.');
+                        if (options?.onText != null || options?.onBytes != null || options?.signal != null)
+                            return await live(argv,options);
                         return await request('run',{argv,cwd:options?.cwd,timeoutMs});
                     } finally { running--; }
                 },
+                live: true,
                 sent: null
             })});
             globalThis.rcDeliverState = json => {
@@ -376,7 +447,7 @@ final class HTMLVisualWebContent {
                 report('error',{message});
             };
             addEventListener('error', event => { if (event.message) reportError(event.message); });
-            addEventListener('unhandledrejection', event => reportError(event.reason));
+            addEventListener('unhandledrejection', event => { if (event.reason?.name !== 'AbortError') reportError(event.reason); });
 
             const selector = element => {
                 const parts = [];
@@ -628,10 +699,16 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
             }
             return
         }
-        if op == "run" {
-            guard running < 4 else { return replyHandler(nil, "This page already has four commands running.") }
-            running += 1
+        if op == "run" || op == "start" {
+            guard running + channel.commands.count < 4 else {
+                return replyHandler(nil, "This page already has four commands running.")
+            }
         }
+        if ["start", "read", "stop"].contains(op) {
+            guard let id = value["live"] as? Int else { return replyHandler(nil, "Unauthorized visual message.") }
+            return receive(op, live: id, value, channel.commands, replyHandler)
+        }
+        if op == "run" { running += 1 }
         Task {
             defer { if op == "run" { running -= 1 } }
             do {
@@ -646,23 +723,7 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
                 case "load":
                     replyHandler(try await channel.load() as Any? ?? NSNull(), nil)
                 case "run":
-                    guard let argv = value["argv"] as? [String], let program = argv.first, !program.isEmpty else {
-                        return replyHandler(nil, "run requires an array of strings with a non-empty command.")
-                    }
-                    let cwd = value["cwd"] as? String
-                    if let raw = value["cwd"], !(raw is NSNull), cwd == nil {
-                        return replyHandler(nil, "run cwd must be a string.")
-                    }
-                    var timeout = 120_000.0
-                    if let raw = value["timeoutMs"], !(raw is NSNull) {
-                        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                              number.doubleValue.isFinite else {
-                            return replyHandler(nil, "run timeoutMs must be a finite number.")
-                        }
-                        timeout = max(1, min(number.doubleValue, 120_000))
-                    }
-                    let result = try await channel.run(VisualCommand(argv: argv, cwd: cwd,
-                        timeout: .milliseconds(timeout)))
+                    let result = try await channel.run(Self.command(value))
                     replyHandler(["exitCode": result.exitCode, "stdout": result.stdout, "stderr": result.stderr], nil)
                 default: throw VisualPageChannel.Unavailable()
                 }
@@ -672,10 +733,55 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
         }
     }
 
+    private func receive(_ op: String, live id: Int, _ value: [String: Any], _ commands: VisualLiveCommands,
+                         _ replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        switch op {
+        case "start":
+            do {
+                try commands.start(id, Self.command(value))
+                replyHandler(nil, nil)
+            } catch { replyHandler(nil, error.localizedDescription) }
+        case "read":
+            Task {
+                do {
+                    switch try await commands.next(id) {
+                    case .output(let stream, let data):
+                        replyHandler(["stream": stream.rawValue, "data": data.base64EncodedString()], nil)
+                    case .exit(let code): replyHandler(["exitCode": code], nil)
+                    }
+                } catch is CancellationError { replyHandler(["stopped": true], nil) }
+                catch { replyHandler(nil, error.localizedDescription) }
+            }
+        default:
+            commands.stop(id)
+            replyHandler(nil, nil)
+        }
+    }
+
+    private static func command(_ value: [String: Any]) throws -> VisualCommand {
+        guard let argv = value["argv"] as? [String], let program = argv.first, !program.isEmpty else {
+            throw LiveCommandFailure(errorDescription: "run requires an array of strings with a non-empty command.")
+        }
+        let cwd = value["cwd"] as? String
+        if let raw = value["cwd"], !(raw is NSNull), cwd == nil {
+            throw LiveCommandFailure(errorDescription: "run cwd must be a string.")
+        }
+        var timeout: Duration?
+        if let raw = value["timeoutMs"], !(raw is NSNull) {
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite else {
+                throw LiveCommandFailure(errorDescription: "run timeoutMs must be a finite number.")
+            }
+            timeout = .milliseconds(min(max(1, number.doubleValue), 1e12))
+        }
+        return VisualCommand(argv: argv, cwd: cwd, timeout: timeout)
+    }
+
     private static let keys: [String: Set<String>] = [
         "layout": ["kind","height"], "interaction": ["kind","active"], "typing": ["kind","active"], "settled": ["kind"],
         "link": ["kind","url"], "open": ["kind","url","name","frame"],
         "send": ["kind","text"], "load": ["kind"], "save": ["kind","json"], "run": ["kind","argv","cwd","timeoutMs"],
+        "start": ["kind","live","argv","cwd","timeoutMs"], "read": ["kind","live"], "stop": ["kind","live"],
         "error": ["kind","message"], "pin": ["kind","label","selector"], "unpin": ["kind","n"],
     ]
 

@@ -94,6 +94,7 @@ final class HTMLVisualInstance: Identifiable {
     }
 
     func retirePage() {
+        channel?.commands.stopAll()
         microphonePresentation = .pending
         userContentController?.removeScriptMessageHandler(forName: "rcVisual", contentWorld: .defaultClient)
         userContentController = nil

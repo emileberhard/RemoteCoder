@@ -70,6 +70,29 @@ The publish preview loads the real saved value and refuses saves, sends and
 commands. It reports attempted command calls. Native off-screen preparation
 refuses every page call.
 
+### Trying a page
+
+`publish_visual` takes an optional `try` script. The gateway stores the page,
+runs the script against it and records the publication only when the script
+finishes and the page threw nothing uncaught. A failed try returns `isError`
+with the reason, a log and screenshots, and no marker, so the previous version,
+its state and its count stay as they were. The unplaced document is ordinary
+unreferenced store content and ages out like any other.
+
+`Gateway::try_visual` owns the run, which ends with the calling turn or a planned
+restart. The Mac helper (`host-daemon-rs/visual-preview/VisualTry.swift`) loads
+the page through the app's own `HTMLVisualWebContent` in an invisible 360 by 780
+light window and posts real mouse events to it, so the page sees trusted input.
+Two tries run at once per host, a script has 60 seconds, and it can add three
+screenshots to the final one. `send` is recorded, and `save` changes only the
+try's copy of the state. Linux hosts have no helper and refuse a try.
+
+Commands in a try really run, through the same path as a live page. The gateway
+refuses them, naming the reason in the log, unless the calling conversation is
+known, is not read-only and, on Codex, has full access without approvals. The
+helper reaches them on a loopback port with a random key that both last for that
+try. It never receives the gateway bearer.
+
 ## Native viewer
 
 Tap the caption to open the viewer. On iPhone and iPad it is one full-screen
@@ -164,7 +187,7 @@ origin and main frame.
   pending saves before conversation dispatch and when the app backgrounds.
   Saves require a known read. A refused save rejects its promise. The message
   still sends with any previously confirmed state.
-- `run(argv, {cwd, timeoutMs})` calls `command/exec` with the user's configured
+- `run(argv, {cwd, timeoutMs})` without a callback or signal calls `command/exec` with the user's configured
   permissions. When the command runs, its default directory and relative
   paths use the resumed thread's reported directory, or the selected
   directory for a chat started in this session. An unknown directory requires
@@ -173,8 +196,37 @@ origin and main frame.
   1 MiB of output per stream. The response contains `exitCode`, `stdout` and
   `stderr`. Scripts loaded directly into the page have the page's privileges.
   Put commands with effects behind a tap because pages can be recreated.
+- `run(argv, {onText, onBytes, signal})` with any of these three streams output
+  ([Live commands](#live-commands)). `remotecoder.live` is true where they work.
 - `remotecoderstate` delivers another surface or device's saved value in
   `event.detail`. The legacy `sent` property returns null.
+
+### Live commands
+
+A live command is one authenticated `POST /commands/live` on the gateway with
+`{command, cwd, timeoutMs?}`. The response body is a sequence of frames: one kind
+byte, a big-endian 32-bit length and the payload. Kind 0 is an empty keepalive
+every five seconds, 1 stdout, 2 stderr, 3 the exit code as a big-endian 32-bit
+integer and 4 an error message. The stream ends after 3 or 4. A refusal before
+the stream starts is JSON, `{error}`, with status 400, 502 or 503. A 404 means the gateway
+predates live commands.
+
+The connection is the command's lifetime. Closing it kills the process group.
+Each command has its own Codex connection, so a page that reads slowly holds back
+its own command and nothing else; no layer buffers without a bound or drops
+output. Codex discards output still queued two seconds after a process exits, so
+the gateway runs the command under a small shell wrapper that ends both streams
+with a random marker and waits for the gateway to have read it. A host runs at
+most 32 live commands and journals each as `live_command` with its program,
+directory, duration, bytes and outcome. A planned restart ends them.
+
+The native app reads the stream on a `GatewayRoutes` command session over any
+route and never resends a command that may have reached the gateway. The browser
+uses the bridge's `commands/live` route and allows four per tab, which leaves
+connections for the rest of the client. A page can have four commands of either
+kind. The host stops live commands when the page is released, when the viewer's
+app goes to the background and when the browser tab is hidden, and `run` then
+rejects with an `AbortError` that is not reported as a script error.
 
 ### Microphone consent
 

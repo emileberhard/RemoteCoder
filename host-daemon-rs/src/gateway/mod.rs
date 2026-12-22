@@ -61,6 +61,7 @@ mod dictation_input;
 mod execution;
 mod list_previews;
 mod live_activity;
+pub(crate) mod live_commands;
 mod native_mutations;
 mod notifications;
 mod push;
@@ -295,6 +296,7 @@ mod external_providers;
 mod provider_fallback;
 mod provider_health;
 mod visual_state;
+mod visual_tries;
 pub(crate) use external_auth::ExternalAuth;
 mod lifecycle;
 mod takeover;
@@ -374,6 +376,7 @@ pub(crate) struct Gateway {
     review: conversation_review::Runtime,
     renames: renames::Renames,
     device_tools: Arc<device_tools::DeviceTools>,
+    ended_turns: tokio::sync::broadcast::Sender<TurnKey>,
     dictation_hosts: Arc<dictation_hosts::DictationHosts>,
     tool_claims: crate::agents::tools::claims::ToolClaims,
     job_routes: agent_routes::ParentHolders,
@@ -655,6 +658,7 @@ impl Gateway {
             session_runtime: tokio::sync::OnceCell::new(),
             request_budgets,
             device_tools,
+            ended_turns: tokio::sync::broadcast::channel(256).0,
             dictation_hosts: Default::default(),
             tool_claims: crate::agents::tools::claims::ToolClaims::default(),
             job_routes: Default::default(),

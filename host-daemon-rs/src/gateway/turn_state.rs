@@ -318,6 +318,7 @@ impl Gateway {
             "turn/completed" => {
                 if let Some(key) = turn_key_from_params(params) {
                     self.device_tools.turn_ended(key.thread_id(), key.turn_id());
+                    let _ = self.ended_turns.send(key.clone());
                     self.shell_edits
                         .complete(&self.command_tasks, Arc::downgrade(self), key);
                 }

@@ -150,6 +150,11 @@ blocks startup or provider journal retirement.
   descendant revocation; no shared capability authorizes ordinary HTTP,
   WebSocket, speech or peer operations (`docs/owned-operations.md`).
   Token values never appear in logs or source.
+- `POST /commands/live` streams one command's output for a visual
+  (`src/gateway/live_commands.rs`). The HTTP connection owns the command and its
+  private Codex connection; never share either or add a queue between them,
+  because a slow reader must slow only its own command.
+  [Live commands](../docs/html-visuals.md#live-commands) owns the frames.
 - With `RC_CODEX_GATEWAY_LAN_PORT` set, every route is also served over pinned
   TLS 1.3 and published as `lanEndpoint`. It binds dual-stack on every platform and advertises the host's `.local` name. Linux requires loopback plaintext ingress, and its operator network policy admits the TLS port only from the home LAN and tailnet interfaces and blocks container access. The endpoint is published in the
   authorized `/health`. The app's `GatewayRoutes` tries it first on Wi-Fi or Ethernet

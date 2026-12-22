@@ -240,6 +240,17 @@ impl Gateway {
         header_cwd(&header).ok_or_else(|| RpcError::conversation_unresolved(chat))
     }
 
+    pub(in crate::gateway) async fn conversation_directory(
+        &self,
+        thread: &str,
+    ) -> Result<String, RpcError> {
+        let chat = self
+            .switched_chat(thread)
+            .unwrap_or_else(|| thread.to_owned());
+        let stored = self.chats.store.chat(&chat).await.map_err(RpcError::from)?;
+        self.chat_cwd(&chat, stored.as_ref()).await
+    }
+
     pub(super) async fn chat_header(&self, chat: &str) -> RpcResult {
         let stored = self.chats.store.chat(chat).await.map_err(RpcError::from)?;
         let members = self.chat_members(chat).await.map_err(RpcError::from)?;

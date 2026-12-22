@@ -18,6 +18,7 @@ use crate::config::HostPaths;
 pub(crate) const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
 const PUBLISH_DEADLINE: Duration = Duration::from_secs(120);
 const MAX_TITLE_BYTES: usize = 200;
+const MAX_SCRIPT_BYTES: usize = 64 * 1024;
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 #[derive(Deserialize)]
@@ -26,6 +27,7 @@ struct Arguments {
     html: Option<String>,
     path: Option<PathBuf>,
     title: String,
+    r#try: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -33,6 +35,7 @@ struct Arguments {
 pub(crate) struct PublishVisual {
     source: Source,
     title: String,
+    script: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -53,6 +56,7 @@ impl TryFrom<Arguments> for PublishVisual {
         Ok(Self {
             source,
             title: arguments.title,
+            script: arguments.r#try,
         })
     }
 }
@@ -72,18 +76,29 @@ impl PublishVisual {
             valid_title(&self.title),
             "publish_visual title must contain 1–200 UTF-8 bytes without control characters"
         );
+        ensure!(
+            self.script.as_ref().is_none_or(|script| {
+                !script.trim().is_empty() && script.len() <= MAX_SCRIPT_BYTES
+            }),
+            "publish_visual try must be a non-empty script of at most 64 KiB"
+        );
         Ok(())
     }
 
     pub(crate) fn audit(&self) -> serde_json::Value {
+        let mut audit = json!({"titleBytes": self.title.len()});
         match &self.source {
-            Source::Html(html) => {
-                serde_json::json!({"htmlBytes": html.len(), "titleBytes": self.title.len()})
-            }
-            Source::Path(path) => {
-                serde_json::json!({"pathBytes": path.as_os_str().len(), "titleBytes": self.title.len()})
-            }
+            Source::Html(html) => audit["htmlBytes"] = json!(html.len()),
+            Source::Path(path) => audit["pathBytes"] = json!(path.as_os_str().len()),
         }
+        if let Some(script) = &self.script {
+            audit["tryBytes"] = json!(script.len());
+        }
+        audit
+    }
+
+    pub(crate) fn script(&self) -> Option<&str> {
+        self.script.as_deref()
     }
 
     pub(crate) async fn publish(self) -> Result<Published, PublishError> {
@@ -96,7 +111,7 @@ impl PublishVisual {
         let deadline = Instant::now() + PUBLISH_DEADLINE;
         self.validate()
             .map_err(|error| PublishError::new("arguments", format!("{error:#}")))?;
-        let Self { source, title } = self;
+        let Self { source, title, .. } = self;
         let _slot = tokio::time::timeout_at(deadline, SLOTS.acquire())
             .await
             .map_err(|_| PublishError::new("capacity", "Timed out waiting for other publications"))?
@@ -396,6 +411,7 @@ mod tests {
         PublishVisual {
             title: "Album".into(),
             source: Source::Path(path.into()),
+            script: None,
         }
         .publish_to(paths.clone())
         .await

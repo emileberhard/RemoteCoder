@@ -1,11 +1,13 @@
-import { type VisualRequest, visualRequest } from "./visual-requests";
+import type { LiveCommand } from "./live-command";
+import { type VisualCommand, type VisualRequest, visualRequest } from "./visual-requests";
 
 export type VisualTheme = Readonly<Record<string, string>>;
 export type VisualPageHandler = Readonly<{
   send(text: string): Promise<void>;
   load(): Promise<string | null>;
   save(json: string): Promise<void>;
-  run(command: Readonly<{ argv: readonly string[]; cwd?: string; timeoutMs: number }>): Promise<unknown>;
+  run(command: VisualCommand): Promise<unknown>;
+  start(command: VisualCommand): LiveCommand;
   reportError(message: string): void;
   pin?(label: string, selector: string): void;
   unpin?(selector: string): void;
@@ -14,7 +16,7 @@ export type VisualPageHandler = Readonly<{
 export type VisualScroll = Readonly<{ x: number; y: number }>;
 export type VisualPlace = VisualScroll & Readonly<{ typing: boolean }>;
 export type VisualPointState = Readonly<{ point: boolean; pins: readonly { n: number; selector: string }[] }>;
-type Bridge = { port: MessagePort; running: number; sending: boolean };
+type Bridge = { port: MessagePort; running: number; sending: boolean; live: Map<number, LiveCommand> };
 type Visual = {
   block: HTMLElement;
   root: Element | null;
@@ -192,6 +194,7 @@ export class BrowserVisualFrames {
 
   private release(visual: Visual): void {
     if (!visual.frame) return;
+    if (visual.bridge) this.stopLive(visual.bridge);
     visual.bridge?.port.close();
     visual.bridge = undefined;
     visual.handshake = undefined;
@@ -200,9 +203,18 @@ export class BrowserVisualFrames {
     if (visual.height) visual.block.style.height = `${visual.height}px`;
   }
 
+  private stopLive(bridge: Bridge): void {
+    for (const command of bridge.live.values()) command.stop();
+    bridge.live.clear();
+  }
+
   private listen(): void {
     if (this.listening) return;
     this.listening = true;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) return;
+      for (const { bridge } of [...this.visuals, ...this.viewers]) if (bridge) this.stopLive(bridge);
+    });
     addEventListener("message", (event) => {
       for (const visual of [...this.visuals, ...this.viewers]) {
         if (!visual.frame || visual.frame.contentWindow !== event.source) continue;
@@ -236,7 +248,7 @@ export class BrowserVisualFrames {
     if (visual.handshake !== "awaiting" || !frame.contentWindow) return;
     visual.handshake = "done";
     const channel = new MessageChannel();
-    const bridge: Bridge = { port: channel.port1, running: 0, sending: false };
+    const bridge: Bridge = { port: channel.port1, running: 0, sending: false, live: new Map() };
     visual.bridge = bridge;
     bridge.port.onmessage = (event) => {
       const parsed = visualRequest(event.data);
@@ -252,6 +264,11 @@ export class BrowserVisualFrames {
     frame.contentWindow.postMessage({ rcVisualBridge: true }, "*", [channel.port2]);
     if (visual.pointState) bridge.port.postMessage(visual.pointState);
     if (visual.scroll) bridge.port.postMessage({ scroll: [visual.scroll.x, visual.scroll.y] });
+  }
+
+  private requireCapacity(bridge: Bridge): void {
+    if (bridge.running + bridge.live.size >= 4)
+      throw new Error("This page already has four commands running.");
   }
 
   private async answer(page: VisualPageHandler, bridge: Bridge, request: VisualRequest): Promise<unknown> {
@@ -270,13 +287,23 @@ export class BrowserVisualFrames {
       case "save":
         return page.save(request.json);
       case "run":
-        if (bridge.running >= 4) throw new Error("This page already has four commands running.");
+        this.requireCapacity(bridge);
         bridge.running++;
         try {
           return await page.run(request);
         } finally {
           bridge.running--;
         }
+      case "start":
+        this.requireCapacity(bridge);
+        bridge.live.set(request.live, page.start(request));
+        return;
+      case "read":
+        return bridge.live.get(request.live)?.next() ?? { stopped: true };
+      case "stop":
+        bridge.live.get(request.live)?.stop();
+        bridge.live.delete(request.live);
+        return;
       case "error":
         return page.reportError(request.message);
       case "pin":

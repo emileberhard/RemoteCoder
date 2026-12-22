@@ -456,6 +456,7 @@ const server = Bun.serve<BridgeData>({
                 visualDigest
               ? "GET"
               : action === "download" ||
+                  action === "commands/live" ||
                   action === "claude/accounts/refresh" ||
                   action === "claude/accounts/resets/redeem" ||
                   action === "accounts/default-codex/resets/redeem" ||
@@ -707,7 +708,7 @@ const server = Bun.serve<BridgeData>({
           ],
           speech
             ? undefined
-            : uploadPart
+            : uploadPart || action === "commands/live"
               ? undefined
               : action === "download"
                 ? 120000

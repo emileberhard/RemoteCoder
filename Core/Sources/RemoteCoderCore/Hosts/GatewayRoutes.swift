@@ -85,6 +85,7 @@ enum GatewayTraffic: Sendable {
     case exchange
     case mutation
     case download
+    case command
 }
 
 struct GatewayNetworkPath: Equatable, Sendable {
@@ -336,9 +337,8 @@ actor GatewayRoutes {
     private static let fallbackHeadStart = Duration.seconds(1)
     private static let relearnInterval = Duration.seconds(600)
 
-    private let lanSession: URLSession
-    private let lanDownloadSession: URLSession
-    private let configuredDownloadSession: URLSession
+    private let lanSessions: Sessions
+    private let configuredSessions: Sessions
     private let host: GatewayHostConfiguration
     private let endpointFile: URL
     private let relayStorage: any GatewayCredentialStorage
@@ -350,18 +350,42 @@ actor GatewayRoutes {
     private var relayLoaded = false
     private var relayUnpersisted = false
     private var pathChangedAt = ContinuousClock.now
-    private var relaySessions: RelaySessions?
-    private var replacedRelaySessions: [URLSession] = []
+    private var relaySessions: (relay: GatewayRelayEndpoint, sessions: Sessions)?
+    private var replacedRelaySessions: [Sessions] = []
     private var learning: Task<Void, Never>?
     private var learnedAt: ContinuousClock.Instant?
     private var probing: Task<Bool, Never>?
     private var isRetired = false
     private var networkSubscribers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-    private struct RelaySessions {
-        let relay: GatewayRelayEndpoint
+    private struct Sessions {
         let standard: URLSession
         let download: URLSession
+        let command: URLSession
+
+        init(standard: URLSession, configuration: URLSessionConfiguration, delegate: (any URLSessionDelegate)? = nil) {
+            self.standard = standard
+            download = URLSession(configuration: GatewayRoutes.downloading(configuration), delegate: delegate, delegateQueue: nil)
+            command = URLSession(configuration: GatewayRoutes.streaming(configuration), delegate: delegate, delegateQueue: nil)
+        }
+
+        subscript(traffic: GatewayTraffic) -> URLSession {
+            switch traffic {
+            case .read, .exchange, .mutation: standard
+            case .download: download
+            case .command: command
+            }
+        }
+
+        func invalidateStreams() {
+            download.invalidateAndCancel()
+            command.invalidateAndCancel()
+        }
+
+        func invalidate() {
+            standard.invalidateAndCancel()
+            invalidateStreams()
+        }
     }
 
     init(host: GatewayHostConfiguration, directory: URL, relayStorage: any GatewayCredentialStorage,
@@ -372,9 +396,10 @@ actor GatewayRoutes {
         let trust = GatewayLANTrust(pin: endpoint?.spkiSHA256)
         let lan = AppStorageScope.current.networkConfiguration(.ephemeral)
         GatewayRoute.keepOnLocalNetwork(lan)
-        lanSession = URLSession(configuration: lan, delegate: trust, delegateQueue: nil)
-        lanDownloadSession = URLSession(configuration: Self.downloading(lan), delegate: trust, delegateQueue: nil)
-        configuredDownloadSession = URLSession(configuration: Self.downloading(AppStorageScope.current.networkConfiguration(.ephemeral)))
+        lanSessions = Sessions(standard: URLSession(configuration: lan, delegate: trust, delegateQueue: nil),
+                               configuration: lan, delegate: trust)
+        configuredSessions = Sessions(standard: AppStorageScope.networkSession,
+                                      configuration: AppStorageScope.current.networkConfiguration(.ephemeral))
         self.host = host
         self.endpointFile = endpointFile
         self.relayStorage = relayStorage
@@ -391,12 +416,10 @@ actor GatewayRoutes {
 
     deinit {
         localNetworkUpdates.finish()
-        lanSession.invalidateAndCancel()
-        lanDownloadSession.invalidateAndCancel()
-        configuredDownloadSession.invalidateAndCancel()
-        for session in [relaySessions?.standard, relaySessions?.download].compactMap({ $0 }) + replacedRelaySessions {
-            session.invalidateAndCancel()
-        }
+        lanSessions.invalidate()
+        configuredSessions.invalidateStreams()
+        relaySessions?.sessions.invalidate()
+        for sessions in replacedRelaySessions { sessions.invalidate() }
     }
 
     private static func downloading(_ base: URLSessionConfiguration) -> URLSessionConfiguration {
@@ -405,6 +428,12 @@ actor GatewayRoutes {
         configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
+        return configuration
+    }
+
+    private static func streaming(_ base: URLSessionConfiguration) -> URLSessionConfiguration {
+        let configuration = downloading(base)
+        configuration.httpMaximumConnectionsPerHost = 16
         return configuration
     }
 
@@ -502,7 +531,7 @@ actor GatewayRoutes {
                 return response
             } catch let error as URLError where !Task.isCancelled {
                 failed(route, error: error, startedAt: started)
-                if traffic == .mutation, !GatewayRoute.neverReachedGateway(error) { throw error }
+                if traffic == .mutation || traffic == .command, !GatewayRoute.neverReachedGateway(error) { throw error }
                 if route == .configured || failure == nil { failure = error }
             }
         }
@@ -583,24 +612,22 @@ actor GatewayRoutes {
 
     private func session(for route: GatewayRoute, traffic: GatewayTraffic) -> URLSession? {
         switch route {
-        case .lan: return traffic == .download ? lanDownloadSession : lanSession
-        case .configured: return traffic == .download ? configuredDownloadSession : AppStorageScope.networkSession
+        case .lan: return lanSessions[traffic]
+        case .configured: return configuredSessions[traffic]
         case .relay(let relay):
             guard relay == policy.relayCandidate else { return nil }
-            let sessions = relaySessions(for: relay)
-            return traffic == .download ? sessions.download : sessions.standard
+            return relaySessions(for: relay)[traffic]
         }
     }
 
-    private func relaySessions(for relay: GatewayRelayEndpoint) -> RelaySessions {
-        if let relaySessions, relaySessions.relay == relay { return relaySessions }
-        if let previous = relaySessions { replacedRelaySessions += [previous.standard, previous.download] }
+    private func relaySessions(for relay: GatewayRelayEndpoint) -> Sessions {
+        if let relaySessions, relaySessions.relay == relay { return relaySessions.sessions }
+        if let previous = relaySessions { replacedRelaySessions.append(previous.sessions) }
         let configuration = AppStorageScope.current.networkConfiguration(.ephemeral)
         GatewayRoute.relay(relay).configure(configuration)
-        let sessions = RelaySessions(relay: relay,
-            standard: URLSession(configuration: configuration, delegate: trust, delegateQueue: nil),
-            download: URLSession(configuration: Self.downloading(configuration), delegate: trust, delegateQueue: nil))
-        relaySessions = sessions
+        let sessions = Sessions(standard: URLSession(configuration: configuration, delegate: trust, delegateQueue: nil),
+                                configuration: configuration, delegate: trust)
+        relaySessions = (relay, sessions)
         return sessions
     }
 
@@ -844,5 +871,16 @@ extension GatewayRoutes {
             try await Self.requireOK(session.data(for: request), path: "dictation")
         }
         return try JSONDecoder().decode(DictationRouterCredential.self, from: data)
+    }
+}
+
+extension GatewayRoutes {
+    func openCommand(_ command: LiveCommandRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        guard let url = host.gatewayHTTPBaseURL()?.appending(path: "commands/live") else {
+            throw GatewayClient.ClientError.invalidURL
+        }
+        return try await send(LiveCommand.request(command, url: url, token: host.authToken), traffic: .command) { request, session in
+            try await session.bytes(for: request)
+        }
     }
 }

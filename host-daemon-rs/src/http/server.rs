@@ -250,6 +250,7 @@ fn router(state: HttpState) -> Router {
         )
         .route("/mcp/conversation-links", post(mcp_conversation_links))
         .route("/navigation/events", post(navigation_events))
+        .route("/commands/live", post(crate::http::live_commands::start))
         .route_layer(middleware::from_fn_with_state(
             state.requests.clone(),
             admit_buffered,
@@ -811,6 +812,7 @@ mod tests {
             (post_head("/mcp", None, 1_000_000), 401),
             (post_head("/mcp/notification-hook", None, 1_000_000), 401),
             (post_head("/mcp/conversation-links", None, 1_000_000), 401),
+            (post_head("/commands/live", None, 1_000_000), 401),
             (post_head("/credentials/enroll", None, 1_000_000), 403),
             (post_head("/navigation/events", None, 1_000_000), 401),
             (upload_head(None, 1_000_000), 401),

@@ -61,6 +61,11 @@ extension GatewayClient {
         return try await execCommand(params, deadline: .milliseconds(milliseconds) + .seconds(5))
     }
 
+    func openLiveCommand(_ command: LiveCommandRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        guard let routes else { throw ClientError.invalidURL }
+        return try await routes.openCommand(command)
+    }
+
     func readActiveTurns() async throws -> CodexGatewayDaemon.ActiveTurnsResponse {
         try await callDecodable(method: "daemon/activeTurns", params: encodeToJSONValue(GatewayRequestParams.Empty()), timeout: timeouts.request)
     }
