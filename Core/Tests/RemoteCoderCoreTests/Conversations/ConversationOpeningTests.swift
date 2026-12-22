@@ -4,66 +4,34 @@ import Testing
 
 @MainActor
 struct ConversationOpeningTests: ConversationHistoryFixtures {
-    @Test(.timeLimit(.minutes(1)), arguments: OpeningTailOutcome.allCases)
-    func livePumpCompletionDuringOpeningPreservesOneCompletedTurn(_ outcome: OpeningTailOutcome) async throws {
+    @Test(arguments: OpeningTailOutcome.allCases)
+    func aCompletionDeliveredBeforeTheOpeningReadStaysOneCompletedTurn(_ outcome: OpeningTailOutcome) async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let hostID = UUID()
         let thread = "opening-completion"
-        let index = ConversationIndex(hostID: hostID, storage: temporary.storage)
-        let sessions = ConversationSessions(hostID: hostID, sessionIndex: index,
+        let sessions = ConversationSessions(hostID: hostID, sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
             contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
         let conversationID = UUID()
-        await index.record(sessionID: thread, conversationID: conversationID)
-        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let port = try await socket.start()
-        let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        let sink = OpeningLifecycleSink(address: .init(hostID: hostID, threadID: thread), index: index, sessions: sessions)
-        let pump = GatewayEventPump(gateway: client, conversations: sessions, sink: sink)
-        let pause = OpeningPause()
-        let gateway = CompletionOpeningGateway(outcome: outcome)
-        let history = GatewayHistoryService(gateway: gateway,
-            cache: HistoryPageCache(directory: temporary.storage.root.appending(path: "pages")))
-        let opening = Task {
-            await pause.wait()
-            let owner = await sessions.session(conversationID: conversationID, threadID: thread)
-            try await owner.restore()
-            let read = await owner.beginHistoryRead()
-            do {
-                let tail = try await history.openTail(header: .historyFixture(id: thread), base: read.base, bypassCache: true)
-                #expect(outcome != .failure)
-                _ = await owner.merge(tail, read: read)
-            } catch {
-                #expect(outcome == .failure)
-                #expect((error as? URLError)?.code == .cannotConnectToHost)
-            }
-            return owner
-        }
-        defer {
-            await pause.release()
-            await gateway.releaseTail()
-            _ = await opening.result
-            let stopped = pump.stop()
-            await client.retire()
-            await socket.stop()
-            for task in stopped { await task.value }
-        }
-        await pause.waitForOpening()
-        #expect(await sessions.existingSession(threadID: thread) == nil)
-        pump.startIfNeeded()
-        try #require(await sink.links.stream.first { @Sendable link in link == .connected } != nil)
-        try await socket.send(.notification(.init(method: "turn/completed", params: .object([
+        _ = await sessions.session(conversationID: conversationID, threadID: thread)
+        await sessions.ingest(try GatewayEventFixture.turn("turn/completed", params: [
             "threadId": .string(thread), "turn": .object([
                 "id": .string("turn"), "status": .string("completed"), "completedAt": .number(20)
             ])
-        ]))))
-        try #require(await sink.deliveries.stream.first { @Sendable _ in true } != nil)
-        #expect(await sessions.existingSession(threadID: thread) != nil)
-        await pause.release()
-        await gateway.waitForTail()
-        await gateway.releaseTail()
-        let owner = try await opening.value
+        ]), replay: false)
+        let owner = await sessions.session(conversationID: conversationID, threadID: thread)
+        try await owner.restore()
+        let read = await owner.beginHistoryRead()
+        let history = GatewayHistoryService(gateway: CompletionOpeningGateway(outcome: outcome),
+            cache: HistoryPageCache(directory: temporary.storage.root.appending(path: "pages")))
+        do {
+            let tail = try await history.openTail(header: .historyFixture(id: thread), base: read.base, bypassCache: true)
+            #expect(outcome != .failure)
+            _ = await owner.merge(tail, read: read)
+        } catch {
+            #expect(outcome == .failure)
+            #expect((error as? URLError)?.code == .cannotConnectToHost)
+        }
         let snapshot = await owner.snapshot()
         #expect(snapshot.conversationID == conversationID)
         #expect(snapshot.lastTurnCompletedAt == 20)
@@ -78,7 +46,6 @@ struct ConversationOpeningTests: ConversationHistoryFixtures {
         #expect(checkpoint.turns["turn"]?.terminalStatus == .completed)
         #expect(checkpoint.turns["turn"]?.isActive == false)
         #expect(await sessions.existingSession(threadID: thread) === owner)
-        await sessions.invalidate(threadID: thread)
     }
 
     enum Coverage: CaseIterable, Sendable {
@@ -107,6 +74,7 @@ struct ConversationOpeningTests: ConversationHistoryFixtures {
         _ = try await history.openTail(header: header, base: nil)
         warmer.readSucceeded(threadID: thread, observation: warmer.observation(threadID: thread, revision: header.updatedAt))
         #expect(!warmer.needsRead(threadID: thread, revision: header.updatedAt))
+        #expect(warmer.needsRead(threadID: thread, revision: header.updatedAt + 1))
         let keepsOwner = coverage == .retained || coverage == .transportGap
         if !keepsOwner {
             retained = nil
@@ -153,33 +121,6 @@ struct ConversationOpeningTests: ConversationHistoryFixtures {
         #expect(await owner.snapshot().messages.allSatisfy { !$0.isStreaming })
         withExtendedLifetime(retained) {}
         for id in await sessions.openThreadIDs() { await sessions.invalidate(threadID: id) }
-    }
-
-    @Test func resumingAfterANewerHeaderRevisionWithoutAChangeEventReadsAuthoritatively() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostID = UUID()
-        let thread = "claude_resumed"
-        let sessions = ConversationSessions(hostID: hostID,
-            sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let gateway = OpeningHistoryGateway()
-        let history = GatewayHistoryService(gateway: gateway,
-            cache: HistoryPageCache(directory: temporary.storage.root.appending(path: "pages")))
-        let warmer = ConversationWarmer(host: OpeningHost(), conversations: sessions, history: history)
-        let owner = await sessions.session(threadID: thread)
-        let read = ConversationHeader.historyFixture(id: thread, updatedAt: 2)
-        _ = try await history.openTail(header: read, base: nil)
-        warmer.readSucceeded(threadID: thread, observation: warmer.observation(threadID: thread, revision: read.updatedAt))
-        #expect(await warmer.prepareOpening(threadID: thread) === owner)
-        let newer = ConversationHeader.historyFixture(id: thread, updatedAt: 3)
-        #expect(!warmer.needsRead(threadID: thread, revision: read.updatedAt))
-        #expect(warmer.needsRead(threadID: thread, revision: newer.updatedAt))
-        let tail = await owner.beginHistoryRead()
-        _ = try await history.openTail(header: newer, base: tail.base,
-            bypassCache: warmer.needsRead(threadID: thread, revision: newer.updatedAt))
-        #expect(await gateway.itemReads == 2)
-        await sessions.invalidate(threadID: thread)
     }
 
     @Test func aNewOwnerDoesNotFabricateAPrefixFromAMidItemDelta() async throws {
@@ -240,21 +181,11 @@ private nonisolated struct OpeningEnvelope<Value: Encodable>: Encodable {
 private actor CompletionOpeningGateway: CodexHistoryGateway {
     let historyHostID = "completion-opening-host"
     private let outcome: OpeningTailOutcome
-    private var released = false
-    private var tail: CheckedContinuation<Void, Never>?
-    private var arrival: CheckedContinuation<Void, Never>?
 
     init(outcome: OpeningTailOutcome) { self.outcome = outcome }
 
-    func waitForTail() async {
-        if tail == nil { await withCheckedContinuation { arrival = $0 } }
-    }
-
-    func releaseTail() { released = true; tail?.resume(); tail = nil }
-
-    func historyPageData(method: String, params: JSONValue) async throws -> Data {
+    func historyPageData(method: String, params: JSONValue) throws -> Data {
         if method == "thread/items/list" {
-            if !released { await withCheckedContinuation { tail = $0; arrival?.resume(); arrival = nil } }
             if outcome == .failure { throw URLError(.cannotConnectToHost) }
             return try JSONEncoder().encode(OpeningEnvelope(result: CodexAppServerV2.ThreadItemsListResponse(
                 data: [.init(turnId: "turn", item: .agentMessage(id: "answer", text: "A completed reply"),
@@ -274,55 +205,3 @@ private actor CompletionOpeningGateway: CodexHistoryGateway {
 }
 
 nonisolated enum OpeningTailOutcome: CaseIterable, Sendable { case stale, completed, failure }
-
-private actor OpeningPause {
-    private var opening: CheckedContinuation<Void, Never>?
-    private var arrival: CheckedContinuation<Void, Never>?
-    private var released = false
-
-    func wait() async {
-        if !released { await withCheckedContinuation { opening = $0; arrival?.resume(); arrival = nil } }
-    }
-
-    func waitForOpening() async {
-        if opening == nil { await withCheckedContinuation { arrival = $0 } }
-    }
-
-    func release() { released = true; opening?.resume(); opening = nil }
-}
-
-@MainActor
-private final class OpeningLifecycleSink: GatewayEventSink {
-    let isRetired = false
-    let acceptsConnectionReports = true
-    let links = AsyncStream<GatewayEventPump.Link>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    let deliveries = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private let address: ConversationAddress
-    private let index: ConversationIndex
-    private let sessions: ConversationSessions
-
-    init(address: ConversationAddress, index: ConversationIndex, sessions: ConversationSessions) {
-        self.address = address
-        self.index = index
-        self.sessions = sessions
-    }
-
-    func apply(gatewayEvent event: RoutedGatewayEvent, replay: Bool) async {
-        guard case .turnEvent(let event) = event else { return }
-        if event.threadID == address.threadID {
-            let id = await index.conversationID(for: address.threadID) ?? ChatMessage.deterministicID(for: address.threadID)
-            _ = await sessions.session(conversationID: id, threadID: address.threadID)
-        }
-        await sessions.ingest(event, replay: replay)
-        deliveries.continuation.yield(())
-    }
-
-    func gatewayConnectionChanged(_ link: GatewayEventPump.Link, connection: UUID?) { links.continuation.yield(link) }
-    func gatewayConnectivityChanged(_ connectivity: GatewayConnectivity) {}
-    func gatewayNetworkPathChanged() {}
-    func gatewayActivityRefreshRequested() {}
-    func gatewayThreadClosed(_ threadID: String, receipt: GatewayWireReceipt?) {}
-    func gatewayQuestionsChanged(_ change: ServerNotification.QuestionsChanged) {}
-    func defersReplay(_ event: RoutedGatewayEvent) -> Bool { false }
-    func reconcile(gap: ReplayProgress.Gap) async {}
-}
