@@ -1331,6 +1331,7 @@ final class TranscriptVisibility {
     fileprivate func setReadingEdge(bottom: CGFloat, height: CGFloat) {
         readingEdge = (bottom, height)
         updateFarFromLatest()
+        AppLogger(category: "LT").notice("LT edge bottom=\(bottom) height=\(height) latest=\(self.latestTail?.end ?? -1) far=\(self.isFarFromLatest)")
     }
 
     private func updateFarFromLatest() {
