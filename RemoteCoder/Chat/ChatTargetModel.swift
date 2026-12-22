@@ -93,7 +93,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         #if os(macOS) && RC_PERF_HARNESS
         case preparation
         #endif
-        case lifecycle, metadataStatus, metadataAction, inventoryRefresh, scheduledActivityRead
+        case launchOpening, lifecycle, metadataStatus, metadataAction, inventoryRefresh, scheduledActivityRead
         case conversationActivity, historyAutoRefresh, historyInvalidation(String), warmConversations
         case routeMove, codexModelCacheLoad, codexModelRefresh, takeOver, marksSync, historyHeaderRecovery, historyRetry
         case titleRegeneration(String), titleRename(String), createdThreadHistory(String), switchHeaderRead(String)
@@ -1302,6 +1302,17 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     func didWarm(_ snapshot: ConversationSnapshot, session: ConversationSession) {
         recentConversations.recordWarmed(snapshot, session: session)
         renderedMessages.ensureRendered(snapshot.messages)
+    }
+
+    func readLaunchConversation(_ thread: ConversationHeader) {
+        ownedTasks.startConcurrent(.launchOpening) { [conversations, historyService] in
+            async let stored = historyService.cachedConversation(header: thread)
+            let session = await conversations.session(threadID: thread.id)
+            guard (try? await session.restore()) != nil else { return }
+            let read = await session.beginHistoryRead()
+            guard let stored = await stored else { return }
+            _ = await session.merge(stored, read: read)
+        }
     }
 
     var htmlVisualPreparationContext: HTMLVisualPreparationContext? {

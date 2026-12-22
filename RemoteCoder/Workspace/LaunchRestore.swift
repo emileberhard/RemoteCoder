@@ -50,6 +50,12 @@ final class LaunchRestore {
         phase = .awaitingBootstrap(Self.recorded(in: defaults))
     }
 
+    func readAhead(using host: any LaunchRestoreHost) {
+        guard case .awaitingBootstrap(.conversation(let recorded)) = phase,
+              let header = recordedHeader(for: recorded) else { return }
+        host.launchOwner(of: recorded)?.readLaunchConversation(header)
+    }
+
     func restore(using host: any LaunchRestoreHost) {
         guard case .awaitingBootstrap(let location) = phase else { return }
         if case .newChat(let draft) = location, !host.hasPendingNotificationTap {
