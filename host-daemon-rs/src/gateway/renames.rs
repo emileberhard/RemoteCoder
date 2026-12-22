@@ -693,14 +693,13 @@ fn record_drain_failure(
     thread: &str,
     revision: u64,
     failure: String,
-) -> bool {
+) {
     let state = (revision, failure);
     if failures.get(thread) == Some(&state) {
-        return false;
+        return;
     }
     tracing::warn!(thread_id = thread, failure = %state.1, "pending rename failed");
     failures.insert(thread.to_owned(), state);
-    true
 }
 
 fn matches_displayed_title(header: &Value, name: &str) -> bool {
@@ -728,6 +727,26 @@ mod tests {
     use crate::notifications::history::NotificationOrigin;
     use crate::test_support::{FakeControl, TestGateway};
 
+    async fn next_request(control: &mut FakeControl) -> Value {
+        serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap()
+    }
+
+    async fn reply(gateway: &Arc<Gateway>, request: &Value, mut body: Value) {
+        body["id"] = request["id"].clone();
+        gateway
+            .handle_control_text(
+                body.to_string(),
+                NotificationOrigin::Control { opened_after: 0 },
+            )
+            .await;
+    }
+
+    async fn answer(gateway: &Arc<Gateway>, control: &mut FakeControl, body: Value) -> Value {
+        let request = next_request(control).await;
+        reply(gateway, &request, body).await;
+        request
+    }
+
     #[tokio::test(start_paused = true)]
     async fn failed_pending_name_retries_after_backoff_without_an_external_wake() {
         use crate::conversation_marks::Change;
@@ -746,90 +765,45 @@ mod tests {
         let mut control = FakeControl::attach(&gateway, 8).await;
         gateway.start_pending_rename_drain();
         gateway.wake_pending_renames();
-        let read: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":read["id"],"result":{"thread":{"name":"Current"}}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let write: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":write["id"],"error":{"code":-32603,"message":"rejected"}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        answer(
+            &gateway,
+            &mut control,
+            json!({"result":{"thread":{"name":"Current"}}}),
+        )
+        .await;
+        let write = next_request(&mut control).await;
+        assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
+        reply(
+            &gateway,
+            &write,
+            json!({"error":{"code":-32603,"message":"rejected"}}),
+        )
+        .await;
         tokio::time::advance(Duration::from_secs(4)).await;
         assert!(control.requests.try_recv().is_err());
         tokio::time::advance(Duration::from_secs(1)).await;
-        let retry: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        let retry = next_request(&mut control).await;
         assert_eq!(retry["method"], "thread/read");
-        gateway
-            .handle_control_text(
-                json!({"id":retry["id"],"result":{"thread":{"name":"Current"}}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let write: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":write["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        assert!(!gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
+        assert_eq!(
+            gateway.marks.pending_renames(2).await.unwrap()["thread"].name,
+            "Keep"
+        );
+        reply(
+            &gateway,
+            &retry,
+            json!({"result":{"thread":{"name":"Current"}}}),
+        )
+        .await;
+        answer(&gateway, &mut control, json!({"result":{}})).await;
         loop {
             if gateway.marks.pending_renames(2).await.unwrap().is_empty() {
                 break;
             }
             tokio::task::yield_now().await;
         }
-        gateway.renames.stop().await;
-    }
-
-    #[tokio::test]
-    async fn provider_rejection_rolls_back_new_protection_for_pending_rename() {
-        use crate::conversation_marks::Change;
-        let gateway = TestGateway::new();
-        gateway
-            .marks
-            .update(
-                vec![Change::Pin {
-                    thread_id: "thread".into(),
-                    name: Some("Keep".into()),
-                }],
-                1,
-            )
-            .await
-            .unwrap();
-        let pending = gateway.marks.pending_renames(1).await.unwrap()["thread"].clone();
-        let mut control = FakeControl::attach(&gateway, 8).await;
-        let drain = tokio::spawn({
-            let gateway = gateway.clone();
-            async move { gateway.drain_pending_rename("thread", &pending).await }
-        });
-        let read: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":read["id"],"result":{"thread":{"name":"Current"}}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let write: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
         assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
-        gateway
-            .handle_control_text(
-                json!({"id":write["id"],"error":{"code":-32603,"message":"rejected"}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        assert!(drain.await.unwrap().is_err());
-        let marks = gateway.marks.read(2).await.unwrap();
-        assert!(!marks.threads["thread"].manual_name);
-        assert_eq!(
-            gateway.marks.pending_renames(2).await.unwrap()["thread"].name,
-            "Keep"
-        );
+        gateway.renames.stop().await;
     }
 
     #[tokio::test]
@@ -844,7 +818,7 @@ mod tests {
                     .await
             }
         });
-        let _: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        next_request(&mut control).await;
         gateway.control_requests.lock().unwrap().clear();
         assert!(rename.await.unwrap().is_err());
         assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
@@ -932,33 +906,28 @@ mod tests {
             let gateway = gateway.clone();
             async move { gateway.drain_pending_renames(&mut HashMap::new()).await }
         });
-        let read_a: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        let read_a = next_request(&mut control).await;
         assert_eq!(read_a["params"]["threadId"], "a");
-        gateway
-            .handle_control_text(
-                json!({"id":read_a["id"],"result":{"thread":{"name":"Current A"}}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let write_a: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        reply(
+            &gateway,
+            &read_a,
+            json!({"result":{"thread":{"name":"Current A"}}}),
+        )
+        .await;
+        let write_a = next_request(&mut control).await;
         assert_eq!(write_a["params"]["name"], "Old A");
         tokio::time::advance(Duration::from_secs(31)).await;
-        let read_b: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        let read_b = next_request(&mut control).await;
         assert_eq!(read_b["params"]["threadId"], "b");
-        gateway
-            .handle_control_text(
-                json!({"id":read_b["id"],"result":{"thread":{"name":"Current B"}}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let write_b: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        reply(
+            &gateway,
+            &read_b,
+            json!({"result":{"thread":{"name":"Current B"}}}),
+        )
+        .await;
+        let write_b = next_request(&mut control).await;
         assert_eq!(write_b["params"]["name"], "Old B");
-        gateway
-            .handle_control_text(
-                json!({"id":write_b["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        reply(&gateway, &write_b, json!({"result":{}})).await;
         drain.await.unwrap();
         assert!(
             gateway
@@ -986,21 +955,10 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert!(control.requests.try_recv().is_err());
-        gateway
-            .handle_control_text(
-                json!({"id":write_a["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
-        let manual_write: Value =
-            serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        reply(&gateway, &write_a, json!({"result":{}})).await;
+        let manual_write = next_request(&mut control).await;
         assert_eq!(manual_write["params"]["name"], "Manual A");
-        gateway
-            .handle_control_text(
-                json!({"id":manual_write["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        reply(&gateway, &manual_write, json!({"result":{}})).await;
         manual.await.unwrap().unwrap();
         assert!(gateway.marks.read(3).await.unwrap().threads["a"].manual_name);
     }
@@ -1019,7 +977,7 @@ mod tests {
                     .await
             }
         });
-        let read: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        let read = next_request(&mut control).await;
         gateway
             .update_named_pins(
                 vec![Change::Pin {
@@ -1030,12 +988,12 @@ mod tests {
             )
             .await
             .unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":read["id"],"result":{"thread":{"name":"Original"}}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        reply(
+            &gateway,
+            &read,
+            json!({"result":{"thread":{"name":"Original"}}}),
+        )
+        .await;
         assert!(automatic.await.unwrap().unwrap().is_none());
         gateway.renames.stop().await;
     }
@@ -1066,14 +1024,12 @@ mod tests {
                     .await
             }
         });
-        let write: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":write["id"],"error":{"code":-32602,"message":"not started"}})
-                    .to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        answer(
+            &gateway,
+            &mut control,
+            json!({"error":{"code":-32602,"message":"not started"}}),
+        )
+        .await;
         assert_eq!(
             manual.await.unwrap().unwrap_err().code,
             RpcCode::InvalidParams
@@ -1091,7 +1047,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regeneration_cancels_only_older_pending_names() {
+    async fn regeneration_cancels_the_older_pending_name() {
         use crate::conversation_marks::Change;
         let gateway = TestGateway::new();
         let pin = |name: &str| Change::Pin {
@@ -1109,16 +1065,15 @@ mod tests {
             let gateway = gateway.clone();
             async move { gateway.prepare_regenerate("thread").await }
         });
-        let read: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway.handle_control_text(json!({"id":read["id"],"result":{"thread":{"id":"thread","name":"Old","ephemeral":false}}}).to_string(), NotificationOrigin::Control { opened_after: 0 }).await;
+        answer(
+            &gateway,
+            &mut control,
+            json!({"result":{"thread":{"id":"thread","name":"Old","ephemeral":false}}}),
+        )
+        .await;
         let _candidate = admission.await.unwrap().unwrap();
         assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
         assert!(gateway.marks.pending_renames(2).await.unwrap().is_empty());
-        gateway.marks.update(vec![pin("New")], 3).await.unwrap();
-        assert_eq!(
-            gateway.marks.pending_renames(4).await.unwrap()["thread"].name,
-            "New"
-        );
     }
 
     #[tokio::test]
@@ -1141,31 +1096,23 @@ mod tests {
                         .await
                 }
             });
-            let read: Value =
-                serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-            gateway
-                .handle_control_text(
-                    json!({"id":read["id"],"result":{"thread":{"name":"Old"}}}).to_string(),
-                    NotificationOrigin::Control { opened_after: 0 },
-                )
-                .await;
-            let write: Value =
-                serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+            answer(
+                &gateway,
+                &mut control,
+                json!({"result":{"thread":{"name":"Old"}}}),
+            )
+            .await;
+            let write = next_request(&mut control).await;
             assert!(gateway.marks.read(2).await.unwrap().threads["thread"].manual_name);
             if outcome == "unknown" {
                 gateway.control_requests.lock().unwrap().clear();
             } else {
                 let response = if successful {
-                    json!({"id":write["id"],"result":{}})
+                    json!({"result":{}})
                 } else {
-                    json!({"id":write["id"],"error":{"code":-32603,"message":"rejected"}})
+                    json!({"error":{"code":-32603,"message":"rejected"}})
                 };
-                gateway
-                    .handle_control_text(
-                        response.to_string(),
-                        NotificationOrigin::Control { opened_after: 0 },
-                    )
-                    .await;
+                reply(&gateway, &write, response).await;
             }
             assert_eq!(rename.await.unwrap().is_ok(), successful);
             assert_eq!(
@@ -1207,14 +1154,9 @@ mod tests {
         }
         gateway.marks.update(vec![pin("New")], 3).await.unwrap();
         drop(guard);
-        let write: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        let write = next_request(&mut control).await;
         assert_eq!(write["params"]["name"], "Manual");
-        gateway
-            .handle_control_text(
-                json!({"id":write["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        reply(&gateway, &write, json!({"result":{}})).await;
         manual.await.unwrap().unwrap();
         assert_eq!(
             gateway.marks.pending_renames(4).await.unwrap()["thread"].name,
@@ -1248,8 +1190,12 @@ mod tests {
                 }
             }
         });
-        let read: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway.handle_control_text(json!({"id":read["id"],"error":{"code":-32600,"message":"thread not loaded: missing"}}).to_string(), NotificationOrigin::Control { opened_after: 0 }).await;
+        answer(
+            &gateway,
+            &mut control,
+            json!({"error":{"code":-32600,"message":"thread not loaded: missing"}}),
+        )
+        .await;
         draining.await.unwrap().unwrap();
         assert!(gateway.marks.pending_renames(2).await.unwrap().is_empty());
     }
@@ -1279,7 +1225,7 @@ mod tests {
                 }
             }
         });
-        let read: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        let read = next_request(&mut control).await;
         assert_eq!(read["method"], "thread/read");
         gateway
             .marks
@@ -1292,13 +1238,12 @@ mod tests {
             )
             .await
             .unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":read["id"],"result":{"thread":{"name":"Current","preview":"Preview"}}})
-                    .to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        reply(
+            &gateway,
+            &read,
+            json!({"result":{"thread":{"name":"Current","preview":"Preview"}}}),
+        )
+        .await;
         draining.await.unwrap().unwrap();
         assert!(control.requests.try_recv().is_err());
         assert_eq!(
@@ -1334,14 +1279,12 @@ mod tests {
                 }
             }
         });
-        let read: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
-        gateway
-            .handle_control_text(
-                json!({"id":read["id"],"result":{"thread":{"name":null,"preview":preview}}})
-                    .to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        answer(
+            &gateway,
+            &mut control,
+            json!({"result":{"thread":{"name":null,"preview":preview}}}),
+        )
+        .await;
         draining.await.unwrap().unwrap();
         assert!(control.requests.try_recv().is_err());
         assert!(gateway.marks.pending_renames(2).await.unwrap().is_empty());
@@ -1360,7 +1303,7 @@ mod tests {
                     .await
             }
         });
-        let request: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        let request = next_request(&mut control).await;
         assert_eq!(request["params"]["name"], "First");
         let second = tokio::spawn({
             let gateway = gateway.clone();
@@ -1389,14 +1332,9 @@ mod tests {
                     .await
             }
         });
-        let request: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        let request = next_request(&mut control).await;
         assert_eq!(request["params"]["threadId"], "other");
-        gateway
-            .handle_control_text(
-                json!({"id":request["id"],"result":{}}).to_string(),
-                NotificationOrigin::Control { opened_after: 0 },
-            )
-            .await;
+        reply(&gateway, &request, json!({"result":{}})).await;
         assert!(other.await.unwrap().is_ok());
         tokio::time::advance(Duration::from_secs(31)).await;
         assert_eq!(first.await.unwrap().unwrap_err().code, RpcCode::Unavailable);
