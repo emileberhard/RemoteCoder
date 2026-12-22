@@ -551,21 +551,25 @@ struct ChatWorkspaceLifecycleTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func reactivatingDuringABackgroundPassLeavesEveryHostForeground() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
+        let gateway = try FakeGatewayServer()
+        await gateway.serveVisuals()
+        await gateway.holdRequest("visual/state/write")
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let mini = try #require(fixture.workspace.screen(for: fixture.mini.id))
         let book = try #require(fixture.workspace.screen(for: fixture.book.id))
         try #require(fixture.workspace.models.map(\.hostID) == [fixture.mini.id, fixture.book.id])
         fixture.workspace.select(hostID: fixture.book.id)
+        let visual = VisualID(conversation: .init(hostID: fixture.mini.id, threadID: "thread"), title: "Plan")
+        let save = try await mini.target.visualStates.stageSave("{}", for: visual, from: UUID())
 
         let background = Task { await fixture.workspace.handleScenePhaseBackground() }
-        await Task.yield()
-        try #require(mini.target.isSceneLive == false && book.target.isSceneLive,
-                     "The background pass is suspended inside the first host")
-
+        await gateway.waitForRequest("visual/state/write")
         await fixture.workspace.handleScenePhaseActive()
+        await gateway.releaseRequest()
         await background.value
 
+        #expect(try await save.value().json == "{}")
         #expect(mini.target.isSceneLive)
         #expect(book.target.isSceneLive)
     }
