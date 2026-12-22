@@ -1192,7 +1192,9 @@ fn silent_wake_turn(turn_id: &str) -> RuntimeTurn {
     )
 }
 
-pub(crate) async fn runtime_stderr_frame(thread_id: &str) -> Value {
+#[tokio::test]
+async fn provider_stderr_is_reported_on_its_own_conversation() {
+    let thread_id = "claude_a";
     let (tx, mut rx) = mpsc::channel(2);
     let (_home, agent) = isolated_agent(tx);
     let (mut runtime, mut placeholder) = placeholder_runtime(&request(thread_id, false)).await;
@@ -1223,7 +1225,9 @@ pub(crate) async fn runtime_stderr_frame(thread_id: &str) -> Value {
     assert!(child.wait().await.unwrap().success());
     agent.runtimes.lock().await.remove(thread_id);
     placeholder.kill().await.unwrap();
-    frame
+    assert_eq!(frame["method"], "daemon/claudeStderr");
+    assert_eq!(frame["params"]["threadId"], thread_id);
+    assert_eq!(frame["params"]["line"], "provider diagnostic");
 }
 
 /// A stdout stream carrying one init line that reports metered billing.

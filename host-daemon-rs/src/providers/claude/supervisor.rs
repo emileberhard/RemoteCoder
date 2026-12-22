@@ -1238,4 +1238,4 @@ fn annotate_agent_initiated(notification: &mut Value, reason: Option<&Value>) {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;
