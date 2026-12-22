@@ -661,6 +661,7 @@ actor GatewayHistoryService {
         let generation = generations[header.id]
         let readStartedAt = ContinuousClock.now
         do {
+            let reading = PerfBuild.span("history.items")
             var page: NativePage<ItemsResponse> = try await nativePage(header: header, method: "thread/items/list",
                 cursor: cursor, direction: direction, priority: priority, limit: Self.itemPageLimit,
                 settled: { $0.data.allSatisfy { $0.isComplete == true } })
@@ -671,6 +672,7 @@ actor GatewayHistoryService {
                     cursor: cursor, direction: direction, priority: priority, limit: Self.itemPageLimit, bypassCache: true,
                     settled: { $0.data.allSatisfy { $0.isComplete == true } })
             }
+            reading.end()
             guard page.value.nextCursor != cursor else { throw GatewayClient.ClientError.invalidMessage }
             let placement: HistoryWindow.Placement = direction == .desc ? .older(cursor) : .newer(cursor)
             var update = HistoryWindow.Update(items: Self.measured(HistoryWindow.ItemPage(page.value.data, next: page.value.nextCursor,
@@ -678,7 +680,9 @@ actor GatewayHistoryService {
                 placement: placement, metadata: [])
             var window = base
             window.apply(update)
+            let covering = PerfBuild.span("history.metadata")
             try await coverMetadata(&update, window: &window, header: header, priority: priority, newer: direction == .asc)
+            covering.end()
             try Task.checkCancellation()
             guard epoch == readEpoch, generations[header.id] == generation else { throw HistoryReadFailure.invalidated }
             let snapshot = ConversationSnapshot(header: header, window: window, update: update, fetchedAt: page.fetchedAt, source: page.source)

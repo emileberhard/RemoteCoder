@@ -25,6 +25,7 @@ final class TranscriptScrollContainer: UIScrollView {
         static let loaded: CGFloat = 10
         static let loadedConservingEnergy: CGFloat = 4
         static let loadedSeconds: CGFloat = 3
+        static let keptBehind: CGFloat = 5
         static let hostLimit = 96
         static let movingBudget: CFTimeInterval = 0.004
         static let restingBudget: CFTimeInterval = 0.006
@@ -60,6 +61,7 @@ final class TranscriptScrollContainer: UIScrollView {
     private var insets = UIEdgeInsets.zero
     private var columnWidth: CGFloat = 0
     private var geometryIsStale = false
+    private var joinsOlderPage = false
     private var motion: Animation?
     private var destination: Destination?
     private var phase = ScrollPhase.idle
@@ -126,6 +128,7 @@ final class TranscriptScrollContainer: UIScrollView {
         let reorders = next != order
         let estimateWidth = columnWidth > 0 ? columnWidth : 360
         if reorders {
+            joinsOlderPage = order.first.flatMap { rows[$0]?.inputs.row }.map { $0.isHistoryEdge && $0 != inputs.first?.row } ?? false
             let ids = Set(next)
             for id in order where !ids.contains(id) { forget(id) }
             if animatesChanges, follow.isFollowingLatest, isAtRest, next.last != order.last, !order.isEmpty { motion = AppControlMotion.move }
@@ -323,15 +326,28 @@ final class TranscriptScrollContainer: UIScrollView {
         func survives(_ row: TranscriptRowIndex.Row) -> Bool { rows[row.id] != nil && !isEdge(row.id) }
         if case .row(let id, _) = destination, let row = index.row(for: id), survives(row) { return row }
         let visible = index.rows(in: bounds)
-        if let row = visible.first(where: { hosts[$0.id]?.isPlaced == true && survives($0) }) { return row }
+        let placed = visible.filter { hosts[$0.id]?.isPlaced == true && survives($0) }
+        if joinsOlderPage, let row = topOfUnbrokenRun(placed) { return row }
+        if let row = placed.first { return row }
         if travel < 0, let row = index.row(after: bounds.maxY), survives(row) { return row }
         return visible.first(where: survives)
+    }
+
+    private func topOfUnbrokenRun(_ visible: [TranscriptRowIndex.Row]) -> TranscriptRowIndex.Row? {
+        guard var top = visible.last, var position = order.lastIndex(of: top.id) else { return nil }
+        for row in visible.dropLast().reversed() {
+            guard position > 0, order[position - 1] == row.id else { break }
+            position -= 1
+            top = row
+        }
+        return top
     }
 
     private func commitGeometry() {
         let span = PerfBuild.span("rows.geometry"); defer { span.end() }
         geometryIsStale = false
         let still = stillRow()
+        joinsOlderPage = false
         let heights = order.map { pixelAligned(rows[$0]?.height ?? 0) }
         var top = index?.first?.minY ?? 0
         var above: CGFloat = 0
@@ -503,7 +519,7 @@ final class TranscriptScrollContainer: UIScrollView {
         let above = bounds.minY - first.minY
         let below = last.maxY - bounds.maxY
         func isShort(_ runway: CGFloat, opposite: CGFloat, isTowards: Bool) -> Bool {
-            runway < reach && (hasHistoryRoom || opposite > reach || (isTowards && runway < bounds.height))
+            runway < reach && (hasHistoryRoom || (isTowards && (opposite > bounds.height * Reach.keptBehind || runway < bounds.height)))
         }
         if hasOlderEdge, !follow.isFollowingLatest, isShort(above, opposite: below, isTowards: travel <= 0) {
             events.needsHistory(.older)
@@ -586,9 +602,21 @@ final class TranscriptScrollContainer: UIScrollView {
         return unplaced + max(0, -loadedAboveForBench)
     }
 
-    var placedRowsForBench: [String: CGFloat] {
+    var waitsForRenderForBench: Bool {
+        index?.rows(in: readingViewport).contains { hosts[$0.id]?.isPlaced != true && !isReady($0.id) } == true
+    }
+
+    struct PlacedRowForBench {
+        let minY: CGFloat
+        let height: CGFloat
+        let kind: String
+    }
+
+    var placedRowsForBench: [String: PlacedRowForBench] {
         guard let index else { return [:] }
-        return Dictionary(uniqueKeysWithValues: index.rows(in: bounds).filter { hosts[$0.id]?.isPlaced == true && !isEdge($0.id) }.map { ($0.id, $0.minY) })
+        return Dictionary(uniqueKeysWithValues: index.rows(in: bounds).filter { hosts[$0.id]?.isPlaced == true && !isEdge($0.id) }.map {
+            ($0.id, PlacedRowForBench(minY: $0.minY, height: $0.maxY - $0.minY, kind: String(String(describing: rows[$0.id]?.inputs.row.kind).prefix(60))))
+        })
     }
     #endif
 

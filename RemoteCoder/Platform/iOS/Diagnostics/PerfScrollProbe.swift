@@ -9,9 +9,11 @@ final class PerfScrollProbe {
         let arm: String
         let seconds: Double
         let screensTravelled: Double
+        let screensAbove: Double
         let nearEdgeMs: Double
         let atEdgeMs: Double
         let blankMs: Double
+        let unrenderedMs: Double
         let largestShift: Double
         let frames: Int
         let lateFrames: Int
@@ -20,6 +22,7 @@ final class PerfScrollProbe {
         let olderRemains: Bool
         let mounted: Int
         let spans: [String: Span]
+        let shifts: [String]
     }
 
     struct Span: Encodable {
@@ -34,16 +37,19 @@ final class PerfScrollProbe {
     private let container: TranscriptScrollContainer?
     private let hasOlder: () -> Bool
     private var link: UIUpdateLink?
+    private var above: CGFloat = 0
     private var last: TimeInterval?
     private var fromEnd: CGFloat?
     private var travelled: CGFloat = 0
     private var nearEdge = 0.0
     private var atEdge = 0.0
     private var blank = 0.0
+    private var unrendered = 0.0
     private var frames = 0
     private var late = 0
     private var largestShift: CGFloat = 0
-    private var placed: [String: CGFloat] = [:]
+    private var placed: [String: TranscriptScrollContainer.PlacedRowForBench] = [:]
+    private var shifts: [String] = []
 
     init(window: UIWindow, hasOlder: @escaping () -> Bool) throws(Failure) {
         guard let found = Self.transcript(in: window) else { throw .noTranscript }
@@ -56,6 +62,7 @@ final class PerfScrollProbe {
 
     func start() {
         PerfBuild.resetSpans()
+        above = container?.loadedAboveForBench ?? scrollView.contentOffset.y
         let link = UIUpdateLink(view: scrollView)
         link.addAction(to: .beforeCADisplayLinkDispatch) { [weak self] _, info in self?.sample(at: info.modelTime) }
         link.requiresContinuousUpdates = true
@@ -65,7 +72,7 @@ final class PerfScrollProbe {
 
     func finish(thread: String, arm: String, seconds: Double, rowsBefore: Int, rowsAfter: Int) -> Report {
         link?.isEnabled = false
-        let names = ["rows.mount", "rows.measure", "rows.layout", "rows.geometry", "rows.update", "chat.reveal", "layout.measureMiss"]
+        let names = ["rows.mount", "rows.measure", "rows.layout", "rows.geometry", "rows.update", "history.items", "history.metadata", "history.apply", "chat.reveal", "layout.measureMiss"]
         var spans: [String: Span] = [:]
         let records = PerfBuild.spanSnapshot().records
         for name in names {
@@ -74,9 +81,11 @@ final class PerfScrollProbe {
             spans[name] = Span(count: values.count, p50: values[values.count / 2], p95: values[values.count * 95 / 100], max: largest, total: values.reduce(0, +))
         }
         return Report(thread: String(thread.suffix(8)), arm: arm, seconds: seconds, screensTravelled: travelled / scrollView.bounds.height,
-            nearEdgeMs: nearEdge * 1000, atEdgeMs: atEdge * 1000, blankMs: blank * 1000, largestShift: largestShift, frames: frames,
+            screensAbove: above / scrollView.bounds.height,
+            nearEdgeMs: nearEdge * 1000, atEdgeMs: atEdge * 1000, blankMs: blank * 1000, unrenderedMs: unrendered * 1000,
+            largestShift: largestShift, frames: frames,
             lateFrames: late, rowsBefore: rowsBefore, rowsAfter: rowsAfter, olderRemains: hasOlder(), mounted: PerfBuild.gauges["transcriptSubviews"] ?? 0,
-            spans: spans)
+            spans: spans, shifts: shifts)
     }
 
     private func sample(at time: TimeInterval) {
@@ -94,9 +103,19 @@ final class PerfScrollProbe {
             if edge <= 1 { atEdge += elapsed }
         }
         guard let container else { return }
-        if container.blankHeightForBench > 40 { blank += elapsed }
+        if edge > 0 || hasOlder(), container.blankHeightForBench > 40 {
+            blank += elapsed
+            if container.waitsForRenderForBench { unrendered += elapsed }
+        }
         let next = container.placedRowsForBench
-        for (id, y) in next { if let previous = placed[id] { largestShift = max(largestShift, abs(y - previous)) } }
+        let moved = next.filter { id, row in placed[id].map { abs(row.minY - $0.minY) > 1 } == true }
+        for (id, row) in moved { largestShift = max(largestShift, abs(row.minY - (placed[id]?.minY ?? row.minY))) }
+        if !moved.isEmpty, shifts.count < 8 {
+            let arrived = next.filter { placed[$0.key] == nil }.map { "+\($0.value.kind) \($0.value.height)" }
+            let left = placed.filter { next[$0.key] == nil }.map { "-\($0.value.kind) \($0.value.height)" }
+            let grown = next.compactMap { id, row in placed[id].flatMap { row.height == $0.height ? nil : "\(row.kind) \($0.height)>\(row.height)" } }
+            shifts.append("\(moved.count) of \(next.count) moved; \((grown + arrived + left).joined(separator: " | "))")
+        }
         placed = next
     }
 

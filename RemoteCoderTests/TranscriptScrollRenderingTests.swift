@@ -444,6 +444,31 @@ struct TranscriptScrollRenderingTests {
         #expect(TranscriptLayout.isFarFromLatest(latestEnd: 800, visibleBottom: visibleBottom, viewportHeight: 400) == showsJump)
     }
 
+    @Test func anOlderPageThatFillsInTheTurnAtTheEdgeLeavesTheRowsBelowInPlace() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let fixture = TranscriptScrollFixture()
+        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
+            .environment(AppThemeStore()).environment(\.scenePhase, .active))
+        hosted.show(controller)
+        defer { hosted.close() }
+        let turn = conversation("Edge", turns: 1)
+        let later = conversation("Later", turns: 10)
+        let missing = (0..<3).map { ChatMessage(role: .codex, text: "Step \($0)") }
+        await fixture.store.prepare(turn + later + missing)
+        fixture.items = [.historyEdge(HistoryEdge(kind: .older, cursor: "in-turn"))] + (turn + later).map(ChatStreamItem.message)
+        let scroll = try await waitForScroll(in: controller.view)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(turn[0]).id, anchor: .top, motion: .instant)
+        try await settle(scroll)
+        let reply = ChatStreamItem.message(turn[1]).id
+        let before = try top(of: reply, in: scroll)
+        let height = loadedHeight(in: scroll)
+        fixture.items = [.historyEdge(HistoryEdge(kind: .older, cursor: "older"))] + ([turn[0]] + missing + [turn[1]] + later).map(ChatStreamItem.message)
+        try #require(await waitUntil { loadedHeight(in: scroll) > height + 40 })
+        try await settle(scroll)
+        #expect(abs(try top(of: reply, in: scroll) - before) < 1)
+    }
+
     @Test func aVisualInATallMessageCountsAsVisibleOnlyWhileItIsOnScreen() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)

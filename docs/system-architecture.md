@@ -1983,8 +1983,7 @@ starts one; while the opening still owns the conversation the reader refuses,
 and the transcript demands again when the screen's read target becomes
 available rather than retrying on every update.
 `HistoryEdgeReader` owns those reads and, after opening, a prefetch of up to
-eight pages that stops once a batch of turns is loaded or the window is half
-full. The tail read takes 50 items and later pages up to
+eight pages that stops once 150 rows are loaded or the window is half full. The tail read takes 50 items and later pages up to
 100. At 2,000 entries or 16 MiB of measured page data,
 eviction is away from the requested edge, so reading older evicts the newest
 pages and exposes a newer edge. A page a merge changes is measured again before
