@@ -1573,6 +1573,7 @@ actor ConversationCheckpointStore {
 
     private func stopWALReclamation() async {
         walReclamationTask?.cancel()
+        pendingWALCheckpoints.removeAll()
         await walReclamationTask?.value
         finishWALReclamation()
     }
