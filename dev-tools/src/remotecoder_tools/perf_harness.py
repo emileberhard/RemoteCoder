@@ -332,7 +332,7 @@ def build(args) -> None:
     log = ROOT / f"build/{device.derived.name}-build.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     status = 0
-    with source_lease() as lease, build_capacity(background=True) as capacity:
+    with source_lease() as lease, build_capacity(background=isinstance(device, Simulator)) as capacity:
         identity = build_source_identity()
         commands = build_commands(device)
         toolchain = output(["xcodebuild", "-version"])
