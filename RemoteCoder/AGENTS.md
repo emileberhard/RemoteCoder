@@ -812,7 +812,8 @@ entrypoint linked above.
   The final assistant bubble of a completed turn, with its history tail loaded,
   forks through that turn and offers, beside it, **Count Changes from Here**
   (hidden on the current start point). In a conversation whose host advertises
-  item forks for its provider (`host/info.claudeItemFork`, `host/info.codexItemFork`),
+  item forks for its provider (`host/info.claudeItemFork`, `host/info.codexItemFork`,
+  `host/info.antigravityItemFork`, which also stands for every switched chat),
   every other settled assistant bubble with canonical turn and item identity, also
   in a running turn, forks through its item; `ChatScreenModel.forkBoundaries` drops
   those for other hosts, whose cutoff includes the whole turn, so their
@@ -834,7 +835,11 @@ entrypoint linked above.
   source thread and that previous turn; the first message gets a plain new chat
   with the same folder and settings. Nothing forks on tap: the send passes
   `TurnDispatcher.ThreadTarget.fork`, which calls `thread/fork` through that turn
-  and starts the turn on the fork. A fork draft's folder and provider are fixed.
+  and starts the turn on the fork. A fork draft's folder is fixed, and so is its
+  provider unless the source is a switched chat. There the draft starts with the
+  model that answered the edited message (`GatewayClient.answeringSelection`), and
+  the send saves the draft's choice in the fork before submitting. A refused
+  choice keeps the fork and leaves the message Not sent in it.
   A failed or refused fork leaves the row Not sent and the draft keeps its fork
   point, so the next send forks again; it never falls back to `thread/start` and
   is never retried automatically. `ChatScreenModel.shownDraftForkSource` exposes
@@ -1416,7 +1421,8 @@ entrypoint linked above.
   Antigravity before the catalog loads. Each host's Antigravity status
   advertises title regeneration, compaction, whole-chat forks, changes, queue,
   voice and agents when available. `ChatTargetModel` gates these actions from
-  that status. Gemini has no turn-boundary forks or async questions.
+  that status. Gemini forks at turns and items only on a host with
+  `antigravityItemFork`, and has no async questions.
 - **Model defaults and restoration.**
   - `NewChatDefaults` owns independent new-chat model and reasoning policies:
     last manually selected (the default) or a fixed choice in Settings.
@@ -1477,7 +1483,8 @@ entrypoint linked above.
     `actionUnavailable`, a listed one on a switched chat is allowed, and an
     unswitched chat leaves it to its harness. The projection computes fork and
     edit points for every thread; `ConversationSwitchDirectory.forksAtTurnBoundaries`
-    decides them by the `fork` action for switched chats and the harness otherwise. Activity, questions, route labels
+    decides them by the `fork` action for switched chats and the harness otherwise,
+    and a host's item-fork flag adds Gemini. Activity, questions, route labels
     and the desktop link read the header too.
   - The picker offers every harness when the header lists `switch`, marks
     choices that hand off with `arrow.triangle.swap`, shows

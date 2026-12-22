@@ -52,6 +52,8 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
         }
 
         var speed: ConversationSpeed? { CodexAppServerV2.ServiceTier.speedSelection(for: serviceTier) }
+
+        var reasoning: ReasoningSelection { effort.flatMap(ReasoningEffort.init(rawValue:)).map(ReasoningSelection.effort) ?? .automatic }
     }
 
     struct Execution: Codable, Equatable, Sendable {
@@ -225,10 +227,6 @@ extension ConversationSwitchHeader.Selection {
         }
         self.init(provider: model.provider, model: model.id, effort: settings.effort, route: model.modelProvider?.id,
                   serviceTier: serviceTier, summary: model.provider == current.provider ? current.summary : nil)
-    }
-
-    func answersLike(_ other: Self) -> Bool {
-        provider == other.provider && model == other.model && effort == other.effort && serviceTier == other.serviceTier
     }
 }
 

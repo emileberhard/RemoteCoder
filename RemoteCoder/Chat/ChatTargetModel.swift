@@ -1214,16 +1214,16 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func forksAtTurnBoundaries(threadID: String) -> Bool {
-        switchDirectory.forksAtTurnBoundaries(threadID: threadID)
+        switchDirectory.forksAtTurnBoundaries(threadID: threadID) || supportsItemForks(threadID: threadID)
     }
 
     func supportsItemForks(threadID: String) -> Bool {
         let header = switchDirectory.header(for: threadID)
         if header?.allows(.fork) == false { return false }
-        switch header.flatMap({ $0.switched ? $0.selection.provider : nil }) ?? AgentProvider.provider(forThreadID: threadID) {
+        switch header?.switched == true ? .antigravity : AgentProvider.provider(forThreadID: threadID) {
         case .codex: return directories.information?.codexItemFork == true
         case .claude: return directories.information?.claudeItemFork == true
-        case .antigravity: return false
+        case .antigravity: return directories.information?.antigravityItemFork == true
         }
     }
 

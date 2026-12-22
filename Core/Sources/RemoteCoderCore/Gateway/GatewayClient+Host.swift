@@ -10,6 +10,7 @@ extension GatewayClient {
         var claudeQueue: Bool? = nil
         var claudeItemFork: Bool? = nil
         var codexItemFork: Bool? = nil
+        var antigravityItemFork: Bool? = nil
         var hostId: UUID? = nil
         var conversationSearchOwnerId: UUID? = nil
         var conversationSearch: Bool? = nil

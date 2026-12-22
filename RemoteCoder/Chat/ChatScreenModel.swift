@@ -1593,13 +1593,25 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         case .threadStart: nil
         case .afterTurn(let turnID): NewChatSetup.ForkPoint(threadID: threadID, lastTurnID: turnID)
         }
-        let setup = NewChatSetup(workingDirectory: workingDirectory, modelID: selectedModel?.id,
-                                 reasoning: reasoningSelection, speed: speedState.selection, forkPoint: forkPoint)
         let address = UnsentDraftAddress(target: executionTarget, draftID: UUID())
+        let answered = await answeringSelection(of: message, in: threadID)
+        let setup = NewChatSetup(workingDirectory: workingDirectory, modelID: answered?.model ?? selectedModel?.id,
+                                 reasoning: answered.map(\.reasoning) ?? reasoningSelection,
+                                 speed: answered.map(\.speed) ?? speedState.selection, forkPoint: forkPoint)
         guard let draft = await drafts.draft(for: .newChat(address.draftID)), target.acceptsWork else { return nil }
         drafts.setNewChatSetup(setup, in: draft)
         drafts.setContent(content, in: draft)
         return address
+    }
+
+    private func answeringSelection(of message: ChatMessage, in threadID: String) async -> ConversationSwitchHeader.Selection? {
+        guard target.switchedConversation(threadID: threadID) != nil, let turnID = message.canonicalTurnID else { return nil }
+        do {
+            return try await target.gatewayClient.answeringSelection(threadID: threadID, turnID: turnID)
+        } catch {
+            logger.notice("Could not read who answered turn=\(turnID) thread=\(threadID): \(error.localizedDescription)")
+            return nil
+        }
     }
 
     private var draftForkPoint: NewChatSetup.ForkPoint? {
@@ -2292,8 +2304,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard let option = target.modelCatalog.option(id: selection.model, provider: selection.provider, modelProvider: route,
                                                       effort: selection.effort, reportedSpeed: selection.speed) else { return }
         activeModelProvider = route
-        let reasoning = selection.effort.flatMap(ReasoningEffort.init(rawValue:)).map(ReasoningSelection.effort) ?? .automatic
-        pickerSelection.observe(model: option, reasoning: reasoning, speedState: .selection(selection.speed))
+        pickerSelection.observe(model: option, reasoning: selection.reasoning, speedState: .selection(selection.speed))
         refreshReasoningVisibility()
     }
 
@@ -2489,7 +2500,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if let threadID, let header = target.switchDirectory.header(for: threadID) {
             return header.allowsSwitching || header.selection.provider == provider
         }
-        return (threadID ?? draftForkPoint?.threadID).map { AgentProvider.provider(forThreadID: $0) == provider } ?? true
+        guard let source = threadID ?? draftForkPoint?.threadID, target.switchedConversation(threadID: source) == nil else { return true }
+        return AgentProvider.provider(forThreadID: source) == provider
     }
 
     func selectReasoning(_ selection: ReasoningSelection, for threadID: String?) {

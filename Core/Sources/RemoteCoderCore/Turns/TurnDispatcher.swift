@@ -544,7 +544,7 @@ final class TurnDispatcher {
                 if case .fork(let point) = target {
                     thread = try await gateway.forkThread(threadID: point.threadID, through: .turnEnd(point.lastTurnID),
                                                           serviceTier: settings.serviceTier).thread
-                    if provider == .claude { await metadata.sync() }
+                    if AgentProvider.provider(forThreadID: thread.id) == .claude { await metadata.sync() }
                 } else {
                     thread = try await gateway.startOrResumeThread(
                         threadID: sessionID,
@@ -567,11 +567,15 @@ final class TurnDispatcher {
                     host.turnsChanged(turns.lockThread(threadID))
                 }
                 let switched = thread.rcConversation.flatMap { $0.switched ? $0 : nil }
-                if let switched { thread.rcConversation = try await choose(settings, in: switched) }
+                var refusedChoice: (any Error)?
+                if let switched {
+                    do { thread.rcConversation = try await choose(settings, in: switched) } catch { refusedChoice = error }
+                }
                 await host.threadStarted(thread, session: session, settingsRevision: settings.selectionRevision,
                                          requestedServiceTier: settings.serviceTier, admittedSettings: sessionID == nil ? settings : nil)
                 await sessionIndex.record(sessionID: threadID, conversationID: conversationID)
                 guard !isClosed else { return }
+                if let refusedChoice { throw refusedChoice }
                 dispatchAttempted = true
                 if switched != nil {
                     let receipt = try await submitToSwitchedChat(threadID: threadID, submission: submission, ifActive: .queue,
@@ -633,7 +637,7 @@ final class TurnDispatcher {
         let update = ConversationSettingsUpdate(threadID: header.threadId, model: settings.model, reasoning: settings.reasoning,
                                                 speedState: settings.speedState)
         let selection = ConversationSwitchHeader.Selection(update, model: settings.model, replacing: header.selection)
-        guard !selection.answersLike(header.selection) else { return header }
+        guard selection != header.selection else { return header }
         let result = try await gateway.saveConversationSelection(ConversationSelectionSave(threadId: header.threadId,
             requestId: UUID().uuidString, expectedRevision: header.revision, selection: selection))
         guard result.status == .saved else { throw GatewayClient.ClientError.invalidMessage }
