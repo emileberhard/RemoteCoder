@@ -1541,9 +1541,9 @@ shown page. A page that changed while it was away updates from its inputs when i
 returns. A view outside a window never updates, and the pager relies on that: a
 page leaves in the update that shows the next one, because one more pass would
 draw it from the next chat's state and discard its rows. A left page keeps its
-mounted rows: remounting them on return doubled the main-thread work of a switch
-to save 3 MB a page. A dropped page retires its container, because the row
-content and environment it holds refer back to it.
+mounted rows, so a return mounts none of them again. A dropped page retires its
+container, because the row content and environment the container holds refer back
+to it.
 `TranscriptCrossfade` owns the change of messages. When the destination's page
 is at its latest message and its saved rows still match, `leave(for:)` attaches
 that page in the frame of the tap, before the switch commits to the models.
