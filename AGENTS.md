@@ -236,7 +236,8 @@ Public hosted CI compiles both apps, their extensions, hosted tests and the Mac
 performance harness and runs the existing logic/tooling/gateway checks. It never
 boots a simulator, which hung or lost hosted runners. A lane can skip when a main push or
 same-repository pull request already passed its exact inputs. The `reuse` job
-uses the shared Rust selector for `gateway`, `gateway-linux` and `gateway-lint`.
+uses the shared Rust selector for `gateway` and `gateway-linux`; Clippy runs on
+Linux only, so `just gateway-check` owns lints in macOS-only gateway code.
 Swift tooling reads the whole tree. App keys omit standalone Core tests.
 The iOS key includes SharedSupport and both Xcode test targets. Update
 `app_inputs` when target membership changes. Each lane publishes its own
