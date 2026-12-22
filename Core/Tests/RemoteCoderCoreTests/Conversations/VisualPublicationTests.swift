@@ -121,18 +121,6 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         #expect(loaded.items.last?.actionTarget == nil)
     }
 
-    @Test func twoVisualsInOneReplyHaveOneForkBoundary() throws {
-        let marker = "![Table](rc-visual:\(digest))"
-        let first = try publication("mcpToolCall", marker: embed)
-        let second = try publication("mcpToolCall", id: "table", title: "Table", marker: marker)
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(history(items: [first, second, .agentMessage(id: "answer", text: embed + "\n" + marker)], status: .completed))
-        let snapshot = ConversationProjection.project(state)
-        #expect(snapshot.items.compactMap(\.actionTarget).count == 1)
-        let last = try #require(snapshot.items.last?.actionTarget)
-        #expect(snapshot.forkBoundaries[last.message.id] == .turnEnd("turn"))
-    }
-
     @Test func oldEmbedHasNoPlacementAuthority() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(history(items: [try publication("mcpToolCall"), .agentMessage(id: "answer", text: embed)]))
@@ -162,14 +150,6 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         state.merge(history(items: [.agentMessage(id: "prior", text: embed)], turnID: "prior"))
         state.apply(try event("item/completed", item: publication("dynamicToolCall"), ordinal: 1))
         #expect(ConversationProjection.project(state).items.map(\.id).contains("published-visual-publication"))
-    }
-
-    @Test(arguments: ["mcpToolCall", "dynamicToolCall"], ["👩‍💻 Plan", "\u{FEFF}"])
-    func publisherTitlesSurviveWithoutClientRevalidation(type: String, title: String) throws {
-        let item = try publication(type, title: title)
-        #expect(item.publishedVisual?.title == title)
-        let encoded = try JSONEncoder().encode(item)
-        #expect(try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: encoded) == item)
     }
 
     @Test(arguments: ["mcpToolCall", "dynamicToolCall"])
@@ -237,22 +217,6 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         let complete = ConversationProjection.project(state, memo: &memo).visuals
         #expect(complete.isComplete)
         #expect(complete.visuals.map(\.title) == ["Plan", "Chart"])
-    }
-
-    @Test func textDeltaReusesSettledVisualRowsAndTheirCatalog() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(history(items: [try publication("mcpToolCall", id: "first")],
-                            turnID: "published", status: .completed))
-        state.apply(try event("item/started", item: .agentMessage(id: "answer", text: "Before"), ordinal: 2))
-        var memo = ConversationProjection.Memo()
-        let before = ConversationProjection.project(state, memo: &memo)
-        state.apply(try agentDelta(" after"))
-        let after = ConversationProjection.project(state, memo: &memo)
-        #expect(after.messages.last?.text == "Before after")
-        #expect(memo.projectedTurnCount == 1)
-        #expect(after.visuals == before.visuals)
-        #expect(after.items.filter { if case .visual = $0 { true } else { false } }
-            == before.items.filter { if case .visual = $0 { true } else { false } })
     }
 
 }

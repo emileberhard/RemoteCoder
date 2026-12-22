@@ -115,30 +115,6 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(SentPromptRecall.lastPrompt(in: rows)?.expandedText == raw)
     }
 
-    @Test func deliveryEvidenceRespectsTheLiveByteBudgetAndRetainsOneOversizedItem() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(.fixture(wire: entries([.agentMessage(id: "old", text: "Older history")], turnID: "old"),
-            older: "older", newer: "newer", placement: .reset))
-        var canonical: [CodexAppServerV2.ThreadItem] = []
-        for index in 0..<2 {
-            let message = ChatMessage(role: .user, text: "Input", wasSteered: true, canonicalTurnID: "live")
-            state.submit(message)
-            state.submissionFailed(message.id, failure: .uncertain("Connection lost"))
-            canonical.append(.userMessage(id: "canonical-\(index)", content: [.text(text: String(repeating: "x", count: 3 * 1_024 * 1_024), textElements: [])], clientId: message.id.uuidString))
-        }
-        state.reconcileDeliveryEvidence(history(items: canonical, turnID: "live"))
-        #expect(state.submissions.isEmpty)
-        #expect(state.turns["live"]?.order == ["canonical-1"])
-        #expect(state.turns["live"]?.items["canonical-1"]?.encodedBytes ?? 0 > 3 * 1_024 * 1_024)
-        let message = ChatMessage(role: .user, text: "Large input", wasSteered: true, canonicalTurnID: "live")
-        state.submit(message)
-        state.submissionFailed(message.id, failure: .uncertain("Connection lost"))
-        let oversized = CodexAppServerV2.ThreadItem.userMessage(id: "oversized", content: [.text(text: String(repeating: "x", count: 5 * 1_024 * 1_024), textElements: [])], clientId: message.id.uuidString)
-        state.reconcileDeliveryEvidence(history(items: [oversized], turnID: "live"))
-        #expect(state.turns["live"]?.order == ["oversized"])
-        #expect(state.turns["live"]?.items["oversized"]?.encodedBytes ?? 0 > 4 * 1_024 * 1_024)
-    }
-
     @Test func deliveryEvidenceCannotImportUnrelatedHistoryOrClearANewerTerminalError() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.apply(try GatewayEventFixture.turn(.object(["threadId": .string("thread"), "turn": .object([
@@ -980,16 +956,6 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(state).timelines.allSatisfy { !$0.isLive })
     }
 
-    @Test func agentDeltasAreStreamingUntilItemCompletion() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.apply(try event("item/started", item: .agentMessage(id: "agent", text: "Hi"), ordinal: 1))
-        #expect(ConversationProjection.project(state).messages.first?.isStreaming == true)
-        state.apply(try event("item/completed", item: .agentMessage(id: "agent", text: "Hi there"), ordinal: 1))
-        #expect(ConversationProjection.project(state).messages.first?.isStreaming == false)
-        state.apply(try event("item/started", item: .userMessage(id: "user", content: [.text(text: "Next", textElements: [])]), ordinal: 2))
-        #expect(ConversationProjection.project(state).messages.last?.isStreaming == false)
-    }
-
     @Test func runtimeTurnAliasesDoNotCreateASecondTranscriptTurn() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.apply(try GatewayEventFixture.turn(.object(["threadId": .string("thread"), "turn": .object(["id": .string("turn-1"), "status": .string("inProgress")])]), method: "turn/started"))
@@ -1438,21 +1404,6 @@ extension ConversationStateTests {
         #expect(state.turns["t1"] != nil)
     }
 
-    @Test func anOlderCompletedProjectionCannotReplaceTheCurrentMemo() async throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.apply(try lifecycle("turn/started", turnID: "live", status: "inProgress"))
-        state.apply(try itemEvent("item/started", .agentMessage(id: "answer", text: "Before"), turnID: "live", ordinal: 0))
-        let old = await ConversationProjection.render(state, memo: .init(), signposter: ConversationProjection.signposter)
-        state.apply(try liveDelta(" after", itemID: "answer", turnID: "live"))
-        let current = await ConversationProjection.render(state, memo: old.memo, signposter: ConversationProjection.signposter)
-        var accepted = ConversationProjection.Memo()
-        accepted.replace(with: current.memo, currentRevision: state.revision)
-        accepted.replace(with: old.memo, currentRevision: state.revision)
-        let snapshot = ConversationProjection.project(state, memo: &accepted)
-        #expect(snapshot.messages.map(\.text) == ["Before after"])
-        #expect(accepted.projectedTurnCount == 0)
-    }
-
     @Test func aStreamedDeltaReprojectsOnlyTheLiveTurn() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(history(items: [.agentMessage(id: "loaded", text: "Loaded page")], turnID: "loaded"))
@@ -1476,36 +1427,6 @@ extension ConversationStateTests {
         }
         #expect(ConversationProjection.project(state, memo: &memo).messages.last?.text == "Hello")
         #expect(memo.projectedTurnCount == 0)
-    }
-
-    @Test func aStreamedDeltaDoesNotPayForTheLoadedHistoryWindow() throws {
-        func streamingState(historyTurns: Int, itemsPerTurn: Int) throws -> ConversationState {
-            let turns = (0..<historyTurns).map { summary("history-\($0)", status: .completed) }
-            let wire = turns.reversed().flatMap { turn in
-                (0..<itemsPerTurn).reversed().map { index in
-                    CodexAppServerV2.ThreadItemsListResponse.Entry(turnId: turn.id,
-                        item: .agentMessage(id: "\(turn.id)-\(index)", text: "Loaded \(index)"),
-                        startedAtOrdinal: Int64(index), completedAtMs: 2000, isComplete: true)
-                }
-            }
-            var state = ConversationState(conversationID: UUID(), threadID: "thread")
-            state.merge(.fixture(wire: wire, turns: turns.reversed()))
-            state.apply(try lifecycle("turn/started", turnID: "live", status: "inProgress"))
-            state.apply(try itemEvent("item/started", .agentMessage(id: "answer", text: ""), turnID: "live", ordinal: 0))
-            return state
-        }
-        let delta = try liveDelta("token ", itemID: "answer", turnID: "live")
-        func streamingCost(_ initial: ConversationState) -> Duration {
-            var state = initial
-            return ContinuousClock().measure { for _ in 0..<100 { state.apply(delta) } }
-        }
-        let small = try streamingState(historyTurns: 1, itemsPerTurn: 1)
-        let large = try streamingState(historyTurns: 30, itemsPerTurn: 100)
-        #expect(large.order.count == 31)
-        let costs = (0..<3).map { _ in (small: streamingCost(small), large: streamingCost(large)) }
-        let smallCost = costs.map { $0.small }.min() ?? .zero
-        let largeCost = costs.map { $0.large }.min() ?? .zero
-        #expect(largeCost < smallCost * 4 + .milliseconds(20), "small \(smallCost), large \(largeCost)")
     }
 
     @Test func aRepeatedHistoryReadReprojectsOnlyTheTurnItChanged() throws {

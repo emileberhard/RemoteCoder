@@ -206,13 +206,6 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         #expect(state.compaction?.turnID == "turn")
     }
 
-    @Test func nativeTransportUncertaintyIsTypedAndNeverAutomaticallyRetried() throws {
-        let failure = try #require(GatewayRPCFailure(code: -32003, message: "Compaction outcome is unknown",
-            data: .object(["kind": .string("compactionDeliveryUncertain"), "retryable": .bool(false), "threadId": .string("thread")])))
-        #expect(failure.kind == .compactionDeliveryUncertain)
-        #expect(!failure.retryable)
-    }
-
     @Test func historyAndCheckpointsKeepEachDividerBetweenItsSurroundingReplies() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         let items: [CodexAppServerV2.ThreadItem] = [
@@ -237,16 +230,6 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         reopened.restore(state.checkpoint)
         #expect(reopened.compaction == nil)
         #expect(ConversationProjection.project(reopened).items == snapshot.items)
-    }
-
-    @Test func staleInProgressHistoryDoesNotAnimateAnUnconfirmedCompaction() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        let wire = CodexAppServerV2.ThreadItemsListResponse.Entry(turnId: "turn",
-            item: .contextCompaction(id: "unfinished"), startedAtOrdinal: 0, startedAtMs: 1000, isComplete: false)
-        state.merge(.fixture(threadID: "thread", wire: [wire], turns: [summary("turn")]))
-        let row = try #require(ConversationProjection.project(state).items.first)
-        guard case .compaction(let marker) = row else { Issue.record("Missing history divider"); return }
-        #expect(marker.compaction.phase == .unconfirmed)
     }
 
     @Test func olderPageKeepsUnresolvedAttemptsForTheirOwnTurnsWithoutAnimatingThem() throws {

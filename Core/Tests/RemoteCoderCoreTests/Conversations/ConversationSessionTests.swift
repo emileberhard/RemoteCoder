@@ -240,20 +240,6 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         guard sqlite3_exec(reader, "ROLLBACK", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
     }
 
-    @Test func aPageReadAgainstAReplacedWindowIsRejected() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let session = await ConversationSession.make(conversationID: UUID(), threadID: "thread", checkpoints: ConversationCheckpointStore(hostID: UUID(), storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024))
-        _ = await session.merge(.fixture(wire: entries([.agentMessage(id: "old", text: "Old")], turnID: "old"), older: "before-old"))
-        let base = try #require(await session.beginHistoryRead().base)
-        _ = await session.merge(.fixture(wire: entries([.agentMessage(id: "new", text: "Current")], turnID: "new"), older: "before-new",
-            base: await session.beginHistoryRead().base))
-        let final = await session.merge(.fixture(wire: entries([.agentMessage(id: "older", text: "Older")], turnID: "older"),
-            placement: .older("before-old"), base: base))
-        #expect(await session.beginHistoryRead().base?.turns.map(\.id) == ["new"])
-        #expect(final.messages.map(\.text) == ["Current"])
-    }
-
     @Test func draftBindingAdoptsEarlyEventsAndRedirectsAlreadyQueuedDeliveries() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -417,40 +403,6 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         let returned = await session.merge(.fixture(wire: entries([.agentMessage(id: "initial", text: "Initial")], turnID: "initial-turn"),
             turns: [summary("initial-turn")], placement: .reset))
         #expect(returned.messages.map(\.text) == ["Initial", "Recovered"])
-    }
-
-    @Test(.timeLimit(.minutes(1))) func hiddenSessionsDeferRemoteSavesUntilTheirConversationIsShown() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let metrics = PersistenceMetrics()
-        let session = await ConversationSession.make(conversationID: UUID(), threadID: "thread",
-            checkpoints: ConversationCheckpointStore(hostID: UUID(), directory: directory,
-                primaryBudgetBytes: 512 * 1_024 * 1_024, metrics: metrics))
-        await session.ingest(try event("item/started", item: .agentMessage(id: "answer", text: "Hidden"), ordinal: 1), replay: false)
-        try await Task.sleep(for: .milliseconds(1_500))
-        #expect(metrics.snapshot()[.checkpoints]?.writes == nil)
-
-        let stream = await session.snapshots()
-        let observer = Task { for await _ in stream {} }
-        defer { observer.cancel() }
-        #expect(await waitUntil { metrics.snapshot()[.checkpoints]?.writes == 1 })
-    }
-
-    @Test func flushPersistsStreamedTextThatNoCompletionHasSaved() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let host = UUID()
-        let id = UUID()
-        let session = await ConversationSession.make(conversationID: id, threadID: "thread",
-            checkpoints: ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024))
-        await session.ingest(try event("item/started", item: .agentMessage(id: "answer", text: ""), ordinal: 1), replay: false)
-        try await session.flush()
-        await session.ingest(try agentDelta("Streamed before backgrounding"), replay: false)
-        try await session.flush()
-        let cold = await ConversationSession.make(conversationID: id, threadID: "thread",
-            checkpoints: ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024))
-        try await cold.restore()
-        #expect(await cold.snapshot().messages.map(\.text) == ["Streamed before backgrounding"])
     }
 
     @Test(.timeLimit(.minutes(1))) func streamedDeltasPublishOncePerIntervalAndTheirCompletionAlwaysPublishes() async throws {

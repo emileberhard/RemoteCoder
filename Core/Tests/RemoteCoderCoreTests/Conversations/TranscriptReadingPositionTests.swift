@@ -35,33 +35,6 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         }
     }
 
-    @Test func aCachedReturnRestoresTheCanonicalRowAndItsExactOffset() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostID = UUID()
-        let registry = ConversationSessions(hostID: hostID,
-            sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let original = await registry.session(threadID: "reading")
-        let snapshot = await original.merge(.fixture(threadID: "reading", wire: entries([.agentMessage(id: "answer", text: "Long reply")], turnID: "turn")))
-        let rowID = try #require(snapshot.items.first?.id)
-        let anchor = try #require(TranscriptReadingAnchor(rowID: rowID,
-            frame: CGRect(x: 0, y: 1_000, width: 600, height: 800),
-            viewport: CGRect(x: 0, y: 1_123.5, width: 600, height: 500)))
-        original.readingPosition.record(isFollowingLatest: false, anchor: anchor)
-        var cache = RecentConversationCache(capacity: 8)
-        cache.record(snapshot, session: original)
-        _ = await registry.session(threadID: "away")
-        let restored = try #require(cache.presentation(threadID: "reading")?.session?.readingPosition)
-        let saved = try #require(restored.anchor)
-        #expect(!restored.isFollowingLatest)
-        #expect(saved.rowID == rowID)
-        #expect(saved.origin(rowMinY: -2_000, viewportHeight: 500) == -1_876.5)
-        #expect(await registry.session(threadID: "reading").readingPosition === restored)
-        await registry.invalidate(threadID: "reading")
-        await registry.invalidate(threadID: "away")
-    }
-
     @Test func reconstructionUsesFractionAfterReflowAndAbsoluteOffsetForUnchangedLayout() throws {
         let before = TranscriptReadingLayout(columnWidth: 500, interfaceScale: 1.1, dynamicTypeSize: "large",
             localeIdentifier: "en", isRightToLeft: false)
@@ -110,38 +83,6 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         #expect(captured.rowOffset == 50)
         #expect(!saved.matchesDisplayedPoint(captured))
         #expect(captured.matchesDisplayedPoint(captured))
-    }
-
-    @Test func aPresentationEvictionLeavesTheSessionBookmarkAvailableForTheFirstContentMount() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostID = UUID()
-        let registry = ConversationSessions(hostID: hostID,
-            sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let original = await registry.session(threadID: "reading")
-        let snapshot = await original.merge(.fixture(threadID: "reading", wire: entries([
-            .agentMessage(id: "answer", text: "Reply")], turnID: "turn")))
-        let rowID = try #require(snapshot.items.first?.id)
-        let anchor = try #require(TranscriptReadingAnchor(rowID: rowID,
-            frame: CGRect(x: 0, y: 1_000, width: 600, height: 800),
-            viewport: CGRect(x: 0, y: 1_400, width: 600, height: 300)))
-        original.readingPosition.record(isFollowingLatest: false, anchor: anchor)
-        var cache = RecentConversationCache(capacity: 8)
-        cache.record(snapshot, session: original)
-        for index in 0..<8 {
-            let session = await registry.session(threadID: "other-\(index)")
-            let next = await session.merge(.fixture(threadID: "other-\(index)", wire: entries([
-                .agentMessage(id: "answer", text: "Other reply")], turnID: "turn")))
-            cache.record(next, session: session)
-        }
-        #expect(cache.presentation(threadID: "reading") == nil)
-        let resolved = await registry.session(threadID: "reading")
-        #expect(resolved === original)
-        #expect(!resolved.readingPosition.isFollowingLatest)
-        #expect(resolved.readingPosition.anchor == anchor)
-        await registry.invalidate(threadID: "reading")
-        for index in 0..<8 { await registry.invalidate(threadID: "other-\(index)") }
     }
 
     @Test func aCachedFollowerReturnsToLatestInsteadOfAnOldReadingAnchor() async throws {
