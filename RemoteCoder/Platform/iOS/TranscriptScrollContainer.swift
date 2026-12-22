@@ -190,10 +190,6 @@ final class TranscriptScrollContainer: UIScrollView {
         rowContent = nil
     }
 
-    func applyRowChanges() {
-        for host in hosts.values { host.applyChanges() }
-    }
-
     func showLatest(animated: Bool) {
         stopScrollingAndZooming()
         follow.followLatest()

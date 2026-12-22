@@ -211,19 +211,10 @@ class InstallIPhoneTests(unittest.TestCase):
         DELIVERY.direct_install_lease.assert_called_once_with("com.example.RemoteCoder", "UDID-1")
         run.assert_not_called()
 
-    def test_a_direct_only_install_leaves_an_unreachable_iphone_to_a_later_attempt(self):
-        with (
-            patch.object(module, "install_iphone_directly", return_value="installed directly") as direct,
-            patch.object(module.subprocess, "run") as run,
-        ):
-            self.assertEqual(
-                module.install_reachable_iphone(self.ipa),
-                "skipped, no unlocked iPhone is directly reachable",
-            )
-            self.assertFalse((self.ipa.parent / "iphone-install.txt").exists())
-            run.assert_not_called()
-            self.paired = ["core-1", "UDID-1", "Test iPhone"]
-            self.assertEqual(module.install_reachable_iphone(self.ipa), "installed directly")
+    def test_a_retry_skips_an_iphone_an_earlier_attempt_reached(self):
+        self.paired = ["core-1", "UDID-1", "Test iPhone"]
+        with patch.object(module, "install_iphone_directly", return_value="installed directly") as direct:
+            self.assertEqual(module.install_iphone(self.ipa), "installed directly")
             self.assertEqual(
                 module.install_iphone(self.ipa), "skipped, an earlier attempt installed directly"
             )

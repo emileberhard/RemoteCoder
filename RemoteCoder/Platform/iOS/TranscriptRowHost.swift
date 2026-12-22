@@ -51,13 +51,6 @@ final class TranscriptRowHost {
         view.isHidden = false
     }
 
-    func applyChanges() {
-        for _ in 0..<2 {
-            view.setNeedsLayout()
-            view.layoutIfNeeded()
-        }
-    }
-
     func remove() {
         onHeightChange = { _ in }
         controller.willMove(toParent: nil)

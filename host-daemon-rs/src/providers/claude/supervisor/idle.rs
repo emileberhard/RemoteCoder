@@ -1,8 +1,9 @@
 use super::{
-    ClaudeRuntime, ClaudeSupervisor, IDLE_WARM_RUNTIME_CAP, IdleArm, IdleEligibility, IdlePolicy,
-    IdleRetirement, IdleRuntime, RUNTIME_IDLE_TIMEOUT, RUNTIME_START_TIMEOUT, StoppedTurn,
-    WAKE_EVIDENCE_RETRY, WakeEvidence, suspend,
+    ClaudeNotification, ClaudeRuntime, ClaudeSupervisor, IDLE_WARM_RUNTIME_CAP, IdleArm,
+    IdleEligibility, IdlePolicy, IdleRetirement, IdleRuntime, RUNTIME_IDLE_TIMEOUT,
+    RUNTIME_START_TIMEOUT, StoppedTurn, WAKE_EVIDENCE_RETRY, WakeEvidence, suspend,
 };
+use crate::providers::InputActivity;
 use nix::unistd::Pid;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -96,7 +97,7 @@ impl ClaudeSupervisor {
             .refresh_wakes(&idle.thread_id, idle.process_group_id)
             .await;
         let now = tokio::time::Instant::now();
-        {
+        let runtime = {
             let mut runtimes = self.runtimes.lock().await;
             let Some(runtime) = runtimes.get(&idle.thread_id).filter(|runtime| {
                 runtime.process_group_id == idle.process_group_id
@@ -141,8 +142,8 @@ impl ClaudeSupervisor {
                 }
                 IdleEligibility::Eligible => {}
             }
-            runtimes.remove(&idle.thread_id);
-        }
+            runtimes.remove(&idle.thread_id)
+        };
         let idle_seconds = now.duration_since(idle.since).as_secs();
         info!(thread_id = %idle.thread_id, idle_seconds, reason, "retiring idle Claude runtime");
         self.journal.runtime(
@@ -157,6 +158,9 @@ impl ClaudeSupervisor {
         );
         self.terminate_group(Pid::from_raw(idle.process_group_id))
             .await;
+        if let Some(runtime) = runtime {
+            self.release_ended_input(&idle.thread_id, &runtime).await;
+        }
         IdleRetirement::Retired
     }
 
@@ -263,6 +267,56 @@ impl ClaudeSupervisor {
         }
     }
 
+    pub(super) async fn track_session_state(
+        self: &Arc<Self>,
+        thread_id: &str,
+        process_group_id: i32,
+        working: bool,
+    ) {
+        let idle_generation = {
+            let mut runtimes = self.runtimes.lock().await;
+            let Some(runtime) = runtimes
+                .get_mut(thread_id)
+                .filter(|runtime| runtime.process_group_id == process_group_id)
+            else {
+                return;
+            };
+            let worked = std::mem::replace(&mut runtime.session_working, working);
+            if working || !worked || runtime.active_turn.is_some() {
+                return;
+            }
+            runtime.is_idle().then_some(runtime.lifecycle_generation)
+        };
+        if let Some(generation) = idle_generation {
+            self.schedule_runtime_idle_timeout(thread_id.to_string(), process_group_id, generation)
+                .await;
+        }
+        self.request_queue_drain(thread_id);
+        self.release_input(thread_id, Vec::new()).await;
+    }
+
+    async fn release_ended_input(&self, thread_id: &str, ended: &ClaudeRuntime) {
+        let unhandled = ended
+            .input
+            .unconsumed()
+            .pending()
+            .into_iter()
+            .filter_map(|input| input.client_id)
+            .collect::<Vec<_>>();
+        if !unhandled.is_empty() || ended.activity() == InputActivity::Pending {
+            self.release_input(thread_id, unhandled).await;
+        }
+    }
+
+    async fn release_input(&self, thread_id: &str, unhandled: Vec<String>) {
+        let _ = self
+            .deliver_notification(ClaudeNotification::InputReleased {
+                thread: thread_id.to_owned(),
+                unhandled,
+            })
+            .await;
+    }
+
     pub(super) async fn fail_runtime(
         &self,
         thread_id: &str,
@@ -312,6 +366,7 @@ impl ClaudeSupervisor {
         self.terminate_group(Pid::from_raw(process_group_id)).await;
         let Some(stopped_turn) = stopped_turn else {
             self.record_runtime_stop(thread_id, process_group_id, status, &runtime, None);
+            self.release_ended_input(thread_id, &runtime).await;
             return;
         };
         self.publish(stopped_turn.completed).await;
@@ -323,6 +378,7 @@ impl ClaudeSupervisor {
             &runtime,
             stopped_turn.message.as_deref(),
         );
+        self.release_ended_input(thread_id, &runtime).await;
     }
 
     fn record_runtime_stop(

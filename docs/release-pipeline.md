@@ -45,13 +45,14 @@ one reservation artifact per run. Archives, verified exports and signed entitlem
 checks run on hosted macOS. This keeps public repositories free of personal
 runners and avoids billed hosted builds in the private deployment repository.
 
-The private workflow independently checks tag identity, main ancestry, ordering
-and the public release run, then runs the release checks on its own hosts:
-`verify-all` on the Mac and `scripts/gateway-check.py cargo` on Linux. Hosted CI
-took 14 to 27 minutes and the same checks take about six on the Mac, so waiting
-for it was most of the time from tag to device. Hosted CI still gates the store
-track, which means a release can reach the operator's hosts while its store
-upload fails; the next patch fixes that. Only the private workflow may use personal runners. The Linux lane uses a private
+The private workflow independently checks tag identity, main ancestry, ordering,
+the public release run and the commit's green main CI. It repeats none of those
+checks: the gateway deploy, the Linux host and the direct apps start together as
+soon as the tag is admitted. The operator's release command waits for the same CI
+result before it creates the tag, and runs `just simulator-suites` beside that wait
+when app inputs changed since the last release, so a failure shows before the tag.
+Repeating the checks on the operator's hosts after the tag took 5 to 15 minutes and
+held back the gateway deploy. Only the private workflow may use personal runners. The Linux lane uses a private
 runner and the public `scripts/build-linux-host.py` bundle contract: one native
 gateway, the target-approved complete Codex package, the verified Claude
 executable, licenses and the user systemd unit. The tag supplies the same version

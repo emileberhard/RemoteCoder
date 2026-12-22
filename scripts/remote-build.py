@@ -93,7 +93,6 @@ KINDS = (
     "gateway-test",
     "tools-test",
     "verify",
-    "verify-all",
 )
 SSH = [
     "ssh",
@@ -106,11 +105,9 @@ SSH = [
     "-o",
     "ServerAliveCountMax=3",
 ]
-SIMULATOR_KINDS = frozenset(
-    ("ios-simulator-test", "ios-ui-test", "verify-all")
-)
+SIMULATOR_KINDS = frozenset(("ios-simulator-test", "ios-ui-test"))
 GATEWAY_ARTIFACT_KINDS = frozenset(("gateway", "gateway-release"))
-CARGO_KINDS = GATEWAY_ARTIFACT_KINDS | {"gateway-check", "gateway-test", "verify", "verify-all"}
+CARGO_KINDS = GATEWAY_ARTIFACT_KINDS | {"gateway-check", "gateway-test", "verify"}
 IOS_KINDS = frozenset(
     (
         "ios-install",
@@ -123,7 +120,6 @@ IOS_KINDS = frozenset(
         "ios-ui-test",
         "core-test",
         "verify",
-        "verify-all",
     )
 )
 UNSIGNED_WORKER_KINDS = frozenset(KINDS) - {"ios-install"}
@@ -132,7 +128,7 @@ UNSIGNED_WORKER_KINDS = frozenset(KINDS) - {"ios-install"}
 def selected_build_host(kind: str, environment) -> str:
     variable = (
         "RC_IOS_BUILD_HOST"
-        if kind.startswith("ios-") or kind == "verify-all"
+        if kind.startswith("ios-")
         else "RC_GATEWAY_BUILD_HOST"
     )
     if kind == "mac-install":
@@ -265,8 +261,6 @@ def build_command(kind: str, arguments: list[str]) -> list[str]:
         return ["just", "gateway-release-local"]
     if kind in ("core-test", "gateway-check", "gateway-test", "tools-test"):
         return ["just", kind + "-local", *arguments]
-    if kind == "verify-all":
-        return ["just", kind + "-local"]
     if kind == "verify":
         return ["just", "verify-local"]
     raise ValueError(f"Unsupported build kind: {kind}")
@@ -533,7 +527,7 @@ def worker(run: Path) -> dict:
     artifact.parent.mkdir(parents=True, exist_ok=True)
     environment = build_environment(manifest["kind"], os.environ, run)
     environment.update(manifest["environment"])
-    environment.setdefault("RUST_TEST_THREADS", environment.get("EMIL_BUILD_JOBS", "4"))
+    environment.setdefault("NEXTEST_TEST_THREADS", environment.get("EMIL_BUILD_JOBS", "4"))
     developer = environment.get("RC_XCODE_DEVELOPER_DIR") or environment.get(
         "DEVELOPER_DIR"
     )
@@ -800,7 +794,7 @@ def compiler_paths(kind: str, environment: dict[str, str]) -> list[Path]:
         if kind in {"mac-install", "mac-bench"}:
             derived = derived.with_name(derived.name + "-mac-optimized")
         paths.append(derived)
-    if kind in {"core-test", "verify", "verify-all"}:
+    if kind in {"core-test", "verify"}:
         paths.append(Path(environment["RC_SWIFT_BUILD_PATH"]))
     if kind in CARGO_KINDS:
         paths.append(Path(environment["CARGO_TARGET_DIR"]))

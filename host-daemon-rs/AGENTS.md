@@ -1793,7 +1793,8 @@ Claude. The `RC_CLAUDE_*` settings are in
     The CLI has taken the input once it echoes the uuid or an `assistant` or
     `result` frame lists it (synthetic inputs are only listed, never echoed),
     or once it takes any input written after it, since stdin is FIFO; a steer
-    can therefore close the turn. `consumed_input_ids` and
+    can therefore close the turn. `system` frames list the inputs of the
+    request they announce and prove nothing. `consumed_input_ids` and
     `UnconsumedInputs::take` own that evidence for turn boundaries and the
     carried-input queue alike. `--resume` after a Stop or kill emits a
     `result` for background tasks the previous process left unfinished
@@ -2646,6 +2647,8 @@ gateway side keeps these invariants:
   relabels running work.
 - **History.** Keep public order, native identity and the switch marker in the
   timeline. Bind the exact turn, claim and member coverage transactionally.
+  A claim's `through` is the position its handoff was read to; coverage never
+  passes another member's turn beyond it.
   Native members own turn contents, status, errors and times. Use native
   paging for a single member even after an effort or model change. Mark a confirmed gap separately from native status. An inconclusive scan fails the page.
 - **Lists.** A secondary member never appears in its provider's thread list
@@ -2678,8 +2681,14 @@ gateway side keeps these invariants:
   Only explicit Start now may retry a proven, non-transient refusal.
   Native queue mutations and conversion use the same chat lock. Select and
   claim a queued entry under this lock so removal cannot race dispatch.
-  Unconsumed Claude input holds admission between results. Index the previous
-  stream through the notification barrier before packing a cross-harness note.
+  `ClaudeRuntime::activity` alone decides whether Claude is busy: a turn,
+  unconsumed input, or a session whose last `session_state_changed` was not
+  `idle`. That report covers background results and scheduled
+  wakes, which announce nothing before their first output. When the session
+  goes idle or its process ends, `InputReleased` wakes the chat queue; input
+  the process never took is reconciled against its transcript first. Index the
+  previous stream through the notification barrier before packing a
+  cross-harness note.
 
 ## Agent tools (`src/agents/tools/`)
 

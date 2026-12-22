@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a release's direct exports on this Mac, or on the iPhone directly or through SimpleMDM. `ios-direct` installs only on an unlocked iPhone that is directly reachable."""
+"""Install a release's direct exports on this Mac, or on the iPhone directly or through SimpleMDM."""
 
 import argparse
 import contextlib
@@ -39,29 +39,13 @@ def version(info: dict) -> str:
 
 
 def install_iphone(ipa: Path) -> str:
-    return install_once(ipa, deliver_iphone)
-
-
-def install_reachable_iphone(ipa: Path) -> str:
-    return install_once(ipa, deliver_reachable_iphone)
-
-
-def install_once(ipa: Path, deliver) -> str:
     completed = ipa.with_name("iphone-install.txt")
     if completed.exists():
         return "skipped, an earlier attempt " + completed.read_text().strip()
-    result, installed = deliver(ipa)
+    result, installed = deliver_iphone(ipa)
     if installed:
         completed.write_text(result + "\n")
     return result
-
-
-def deliver_reachable_iphone(ipa: Path) -> tuple[str, bool]:
-    delivery = load_script("deliver_ios_app", "deliver-ios-app.py")
-    paired = delivery.automatic_route("")[2]
-    if not paired:
-        return "skipped, no unlocked iPhone is directly reachable", False
-    return install_on_paired_iphone(delivery, ipa, paired), True
 
 
 def install_on_paired_iphone(delivery, ipa: Path, paired) -> str:
@@ -279,12 +263,11 @@ def replace_mac_app(app: Path, target: Path) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("platform", choices=("ios", "ios-direct", "mac"))
+    parser.add_argument("platform", choices=("ios", "mac"))
     parser.add_argument("release", type=Path)
     args = parser.parse_args()
     name, install = {
         "ios": ("iPhone", lambda: install_iphone(args.release / "RemoteCoder-direct.ipa")),
-        "ios-direct": ("iPhone", lambda: install_reachable_iphone(args.release / "RemoteCoder-direct.ipa")),
         "mac": ("Mac", lambda: install_mac_release(args.release / "RemoteCoderMac-direct.app", MAC_APP)),
     }[args.platform]
     try:

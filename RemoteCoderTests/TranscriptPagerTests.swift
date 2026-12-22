@@ -15,15 +15,13 @@ struct TranscriptPagerTests {
         #expect(pager.pagesBuilt == 2)
     }
 
-    @Test func aLeftPageLetsGoOfItsPicturesAndGetsThemBack() async throws {
+    @Test func aLeftPageKeepsItsOwnMessages() async throws {
         let pager = try HostedPager()
         defer { pager.close() }
         let first = try await pager.open("first")
-        try #require(await waitUntil { first.pictureCount > 1 })
         try await pager.open("second")
-        #expect(await waitUntil { first.pictureCount == 0 })
-        try await pager.open("first")
-        #expect(await waitUntil { first.pictureCount > 1 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(first.shownThread == "first")
     }
 
     @Test func aPageOfARemovedHostIsNotKept() async throws {
@@ -41,9 +39,9 @@ private final class HostedPager {
     private let hosted: HostedWindow
     private let hostID = UUID()
     private let crossfade = TranscriptCrossfade()
-    private let controller = UIHostingController(rootView: AnyView(EmptyView()))
-    private var chats: [String: [ChatStreamItem]] = [:]
+    private let chat = SharedChat()
     private let themeStore = AppThemeStore()
+    private let controller = UIHostingController(rootView: AnyView(EmptyView()))
     private var store = RenderedMessageStore()
     private(set) var pagesBuilt = 0
     private weak var shown: PageProbe?
@@ -62,15 +60,12 @@ private final class HostedPager {
     @discardableResult
     func open(_ thread: String) async throws -> PageProbe {
         shown = nil
-        let items = chats[thread] ?? (0..<40).map { .message(ChatMessage(role: .user, text: "\(thread) \($0)")) }
-        chats[thread] = items
-        let rows = TranscriptRow.make(items)
-        await store.prepare(rows.compactMap(\.message))
+        chat.thread = thread
         controller.rootView = AnyView(
             TranscriptPager(conversation: ConversationAddress(hostID: hostID, threadID: thread), visit: TranscriptReadingPosition(),
-                            items: items, renderedMessages: store,
+                            items: [.message(ChatMessage(role: .user, text: thread))], renderedMessages: store,
                             content: TranscriptPageContent { [unowned self] in
-                                PageProbeView(rows: rows, renderedMessages: store, makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
+                                PageProbeView(chat: chat, renderedMessages: store, makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
                             })
                 .environment(themeStore)
                 .environment(\.transcriptCrossfade, crossfade)
@@ -83,21 +78,14 @@ private final class HostedPager {
 }
 
 @MainActor
-private final class PageProbe {
-    final class Picture {}
-    private let pictures = NSHashTable<Picture>.weakObjects()
+@Observable
+private final class SharedChat { var thread = "" }
 
-    var pictureCount: Int { pictures.allObjects.count }
-
-    func load() -> Picture {
-        let picture = Picture()
-        pictures.add(picture)
-        return picture
-    }
-}
+@MainActor
+private final class PageProbe { var shownThread = "" }
 
 private struct PageProbeView: View {
-    let rows: [TranscriptRow]
+    let chat: SharedChat
     let renderedMessages: RenderedMessageStore
     let makeProbe: () -> PageProbe
     let appeared: (PageProbe) -> Void
@@ -107,34 +95,23 @@ private struct PageProbeView: View {
 
     var body: some View {
         ZStack {
+            Text(chat.thread)
             if let transcript, let probe {
-                TranscriptScrollSurface(container: transcript, rows: rows.map(inputs), items: [], presentations: presentations,
-                                        renderedMessages: renderedMessages, reservedBottom: 0, hasHistoryRoom: false, events: TranscriptScrollEvents()) { _ in
-                    AnyView(PictureRow(probe: probe))
-                }
+                TranscriptScrollSurface(container: transcript, rows: TranscriptRow.make([.message(ChatMessage(role: .user, text: chat.thread))]).map(inputs),
+                                        items: [], presentations: presentations, renderedMessages: renderedMessages, reservedBottom: 0,
+                                        hasHistoryRoom: false, events: TranscriptScrollEvents()) { _ in AnyView(Text(probe.shownThread)) }
             }
         }
         .onAppear {
             let probe = probe ?? makeProbe()
             self.probe = probe
+            probe.shownThread = chat.thread
             appeared(probe)
         }
+        .onChange(of: chat.thread) { probe?.shownThread = chat.thread }
     }
 
     private func inputs(_ row: TranscriptRow) -> TranscriptRowInputs {
         TranscriptRowInputs(row: row, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil, canSendQueuedMessage: false)
-    }
-}
-
-private struct PictureRow: View {
-    let probe: PageProbe
-    @Environment(\.transcriptRowVisibility) private var visibility
-    @State private var picture: PageProbe.Picture?
-
-    var body: some View {
-        let isAttached = visibility?.isAttached ?? true
-        Color.blue
-            .frame(height: 200)
-            .onChange(of: isAttached, initial: true) { picture = isAttached ? probe.load() : nil }
     }
 }
