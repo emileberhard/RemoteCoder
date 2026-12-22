@@ -22,6 +22,11 @@ from build_support import (
 )
 
 
+ADMISSION_RECLAMATION_SECONDS = 20
+MAINTENANCE_RECLAMATION_SECONDS = 300
+CACHE_INVENTORY_SECONDS = 600
+
+
 @dataclass(frozen=True)
 class CachePolicy:
     max_runs: int
@@ -366,7 +371,7 @@ def cache_inventory(root: Path) -> CacheInventory:
     try:
         measured = subprocess.run(
             ["du", "-kx", "-d", "4", str(root)], capture_output=True,
-            timeout=120, check=True,
+            timeout=CACHE_INVENTORY_SECONDS, check=True,
         )
         output = measured.stdout
     except subprocess.TimeoutExpired as failure:
@@ -432,7 +437,7 @@ def _cache_maintenance(root: Path, policy: CachePolicy, *, preview: bool) -> dic
             entries = compilation_directories(root, [], Path.home() / "Library/Developer/Xcode/DerivedData")
             if root_bytes is None or root_bytes > policy.compilation_budget_bytes or shutil.disk_usage(root).free < policy.eviction_target_free_bytes:
                 entries += shared_compilation_directories(root)
-            manifest = _compilation_admission(root, policy, entries, set(), maintenance=maintenance, preview=preview, root_bytes=root_bytes, directory_bytes=inventory.directories)
+            manifest = _compilation_admission(root, policy, entries, set(), maintenance=maintenance, preview=preview, root_bytes=root_bytes, directory_bytes=inventory.directories, reclamation_seconds=MAINTENANCE_RECLAMATION_SECONDS)
             if inventory.error:
                 manifest["rootAllocationError"] = inventory.error
             manifest["evidenceRetention"] = _prune_caches(root, policy, "", "", maintenance=maintenance, preview=preview)
@@ -1049,6 +1054,7 @@ def compilation_admission(
         return _compilation_admission(
             root, policy, entries, current, maintenance=maintenance, preview=preview,
             root_bytes=root_bytes, directory_bytes=directory_bytes,
+            reclamation_seconds=ADMISSION_RECLAMATION_SECONDS,
         )
 
 
@@ -1280,6 +1286,7 @@ def _compilation_admission(
     preview: bool,
     root_bytes: int | None = None,
     directory_bytes: dict[Path, int] | None = None,
+    reclamation_seconds: float,
 ) -> dict:
     current = {canonical_path(path) for path in current}
     root_inventory_incomplete = root_bytes is None and directory_bytes is not None
@@ -1559,7 +1566,7 @@ def _compilation_admission(
             ]
         }
         projected = result["allocatedBytes"]
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + reclamation_seconds
         for entry, size, completion in sorted(
             ordered,
             key=lambda item: (
