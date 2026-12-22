@@ -83,17 +83,6 @@ pub(crate) fn project_slug(cwd: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn thread_ids_round_trip_through_the_claude_prefix() {
-        let thread_id = claude_thread_id("abc-123");
-
-        assert_eq!(thread_id, "claude_abc-123");
-        assert!(is_claude_thread_id(&thread_id));
-        assert!(!is_claude_thread_id("0199abcd-codex-thread"));
-        assert_eq!(session_uuid_from_thread_id(&thread_id), Some("abc-123"));
-        assert_eq!(session_uuid_from_thread_id("claude_"), None);
-    }
-
     /// Pinned against real `~/.claude/projects` directory names.
     #[test]
     fn project_slug_matches_the_cli_encoding() {

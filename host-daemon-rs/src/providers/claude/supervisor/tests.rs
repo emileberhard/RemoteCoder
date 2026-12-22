@@ -622,9 +622,28 @@ async fn the_mcp_token_travels_in_a_private_file_never_in_argv() {
         settings["modelOverrides"],
         json!({"claude-fixture-1":"fixture"})
     );
+    let executable = crate::providers::claude::notification_hook::validated_executable(
+        &std::env::current_exe().unwrap(),
+    )
+    .unwrap();
+    let notification = settings["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(notification.len(), 1);
     assert_eq!(
-        settings["hooks"]["PreToolUse"][0]["matcher"],
+        notification[0]["matcher"],
         "^mcp__remotecoder__notify_user$"
+    );
+    assert_eq!(notification[0]["hooks"][0]["command"], json!(executable));
+    assert_eq!(
+        notification[0]["hooks"][0]["args"][2],
+        json!(access.config_path)
+    );
+    let session_start = &settings["hooks"]["SessionStart"][0];
+    assert!(session_start.get("matcher").is_none());
+    assert_eq!(session_start["hooks"].as_array().unwrap().len(), 2);
+    assert_eq!(session_start["hooks"][0]["command"], json!(executable));
+    assert_eq!(
+        session_start["hooks"][0]["args"],
+        json!(["claude-session-context"])
     );
     assert_eq!(
         settings["hooks"]["SessionStart"][0]["hooks"][1]["args"],

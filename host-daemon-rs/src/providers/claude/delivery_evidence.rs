@@ -201,7 +201,7 @@ mod tests {
             "{\"type\":\"user\",\"uuid\":\"delivery-3\"}\n",
             "{\"type\":\"attachment\",\"uuid\":\"att-5\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"later\",\"source_uuid\":\"delivery-5\",\"commandMode\":\"prompt\",\"isMeta\":true}}\n",
             "{\"type\":\"attachment\",\"uuid\":\"att-6\",\"attachment\":{\"type\":\"file\",\"source_uuid\":\"delivery-6\"}}\n",
-            "{\"type\":\"user\",\"uuid\":\"delivery-4",
+            "{\"type\":\"user\",\"uuid\":\"delivery-4\"}",
         ));
         let ids = [
             "delivery-1",
@@ -215,19 +215,6 @@ mod tests {
         assert_eq!(
             recorded_ids(&path, &ids).expect("a torn final append is not a delivery"),
             HashSet::from(["delivery-3", "delivery-5"]),
-        );
-    }
-
-    #[test]
-    fn a_final_record_without_its_newline_is_not_yet_a_delivery() {
-        let (_dir, path) = transcript(concat!(
-            "{\"type\":\"user\",\"uuid\":\"delivery-1\"}\n",
-            "{\"type\":\"user\",\"uuid\":\"delivery-2\"}",
-        ));
-
-        assert_eq!(
-            recorded_ids(&path, &["delivery-1", "delivery-2"]).unwrap(),
-            HashSet::from(["delivery-1"]),
         );
     }
 

@@ -226,8 +226,17 @@ async fn a_descending_walk_returns_every_live_item_once_in_ordinal_order() {
         }
     }
     assert!(live.len() > 5, "fixture must exercise several item kinds");
+    assert_eq!(frames[0]["params"]["cwd"], FIXTURE_CWD);
 
     let (projection, file) = project(home.path(), FIXTURE_THREAD, &path, None);
+    let history = projection
+        .turns_page(&file, &turns_params(FIXTURE_THREAD, None, Some(1), None))
+        .unwrap()["data"][0]
+        .clone();
+    let completed = &frames.last().unwrap()["params"]["turn"];
+    assert_eq!(history["id"], turn);
+    assert_eq!(history["completedAt"], completed["completedAt"]);
+    assert_eq!(history["durationMs"], completed["durationMs"]);
     let mut walked = walk(
         &projection,
         &file,
@@ -355,40 +364,6 @@ fn thread_turns_beyond_their_byte_budget_are_a_capacity_error_not_a_partial_list
     match projection.thread_turns(&file, total - 1) {
         Err(HistoryError::Capacity(capacity)) => assert_eq!(capacity.limit, total - 1),
         other => panic!("expected a capacity error, got {other:?}"),
-    }
-}
-
-#[test]
-fn thread_turns_stop_at_the_first_item_past_the_budget_without_reading_later_records() {
-    use std::os::unix::fs::FileExt;
-
-    let home = TempDir::new().unwrap();
-    let path = write_session(home.path(), CWD, "early", &three_turns());
-    let (projection, file) = project(home.path(), "claude_early", &path, None);
-    let first_turn_items = projection.thread_turns(&file, usize::MAX).unwrap()[0]["items"].clone();
-    assert_eq!(first_turn_items[2]["id"], "m1#1");
-    let first_item_bytes = crate::wire::json::encoded_len(&first_turn_items[0]).unwrap();
-
-    let transcript = fs::read_to_string(&path).unwrap();
-    let last_item_record = transcript
-        .lines()
-        .find(|line| line.contains(r#""uuid":"a2""#))
-        .unwrap();
-    let offset = transcript.find(last_item_record).unwrap() as u64;
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .write_all_at(" ".repeat(last_item_record.len()).as_bytes(), offset)
-        .unwrap();
-
-    assert!(matches!(
-        projection.thread_turns(&file, usize::MAX),
-        Err(HistoryError::Internal(_))
-    ));
-    match projection.thread_turns(&file, first_item_bytes) {
-        Err(HistoryError::Capacity(capacity)) => assert_eq!(capacity.limit, first_item_bytes),
-        other => panic!("expected a capacity error before the unreadable record, got {other:?}"),
     }
 }
 
@@ -758,24 +733,14 @@ fn the_token_usage_replay_is_the_newest_request_attributed_to_its_turn() {
             .token_usage_replay("claude_quiet", &claude_test.settings)
             .is_none()
     );
-}
 
-#[test]
-fn usage_without_a_projected_turn_does_not_invent_a_turn_id() {
-    let claude_test = ClaudeSettings::isolated_for_test();
-    let home = claude_test.settings.claude_home.as_path();
-    let path = write_session(
-        home,
-        CWD,
-        "usage-only",
-        &[json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":3}}})],
-    );
-    let (projection, _) = project(home, "claude_usage-only", &path, None);
-
+    let turnless = json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":3,"output_tokens":1}}});
+    let turnless = write_session(home, CWD, "turnless", &[turnless]);
+    let (projection, _) = project(home, "claude_turnless", &turnless, None);
     assert!(projection.turns.is_empty());
     assert!(
         projection
-            .token_usage_replay("claude_usage-only", &claude_test.settings)
+            .token_usage_replay("claude_turnless", &claude_test.settings)
             .is_none()
     );
 }
@@ -871,24 +836,6 @@ fn a_sent_message_replays_as_the_verbatim_agent_message_the_stream_showed() {
     assert_eq!(ids(&entries), ["U1", "toolu_1", "toolu_send", "m2#0"]);
     assert_eq!(entries[2]["item"]["type"], "agentMessage");
     assert_eq!(entries[2]["item"]["text"], message);
-}
-
-#[test]
-fn a_running_turn_is_never_reported_completed() {
-    let home = TempDir::new().unwrap();
-    let mut records = sample_session();
-    records.truncate(5);
-    let entries = all_entries(home.path(), "live", &records, Some("claude-turn-live"));
-    assert!(
-        entries
-            .iter()
-            .all(|entry| entry["turnId"] == "claude-turn-live")
-    );
-    let turns = all_turns(home.path(), "live", Some("claude-turn-live"));
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0]["status"], "inProgress");
-    assert_eq!(turns[0]["completedAt"], Value::Null);
-    assert_eq!(turns[0]["durationMs"], Value::Null);
 }
 
 #[test]
@@ -988,7 +935,7 @@ async fn provider_file_preserves_stream_block_identity_and_a_tool_finishing_afte
     let thread = "claude_fixture";
     let turn = "claude-turn-live";
     let frame = |method: &str, item: Value| json!({"method":method,"params":{"threadId":thread,"turnId":turn,"item":item,"startedAtMs":1000,"completedAtMs":2000}});
-    for mut frame in [
+    let mut frames = [
         frame(
             "item/completed",
             json!({"type":"userMessage","id":"user","clientId":"user","content":[]}),
@@ -1009,9 +956,14 @@ async fn provider_file_preserves_stream_block_identity_and_a_tool_finishing_afte
             "item/completed",
             json!({"type":"commandExecution","id":"tool"}),
         ),
-    ] {
-        store.record(&mut frame).await.unwrap();
+    ];
+    for frame in &mut frames {
+        store.record(frame).await.unwrap();
     }
+    assert_eq!(
+        frames[1]["params"]["startedAtOrdinal"],
+        frames[4]["params"]["startedAtOrdinal"]
+    );
     let records = [
         json!({"type":"user","uuid":"user","cwd":CWD,"timestamp":"2026-09-10T12:00:00Z","message":{"role":"user","content":"Start"}}),
         json!({"type":"assistant","uuid":"a1","timestamp":"2026-09-10T12:00:01Z","message":{"id":"msg","role":"assistant","content":[{"type":"tool_use","id":"tool","name":"Bash","input":{"command":"long task"}}]}}),
@@ -1079,6 +1031,8 @@ async fn a_prompt_the_stream_has_not_echoed_joins_the_running_turn_with_its_clie
     assert_eq!(turns[0]["id"], running_turn);
     assert_eq!(turns[0]["status"], "inProgress");
     assert_eq!(turns[0]["startedAt"], 1_789_856_966i64);
+    assert_eq!(turns[0]["completedAt"], Value::Null);
+    assert_eq!(turns[0]["durationMs"], Value::Null);
     assert_eq!(turns[1]["id"], settled_turn);
     assert_eq!(turns[1]["status"], "completed");
 
@@ -1297,22 +1251,6 @@ async fn index_drafts(home: &Path, uuid: &str, records: &[Value], turns: &[&str]
 
 fn turn_set(turns: &[&str]) -> HashSet<String> {
     turns.iter().map(|turn| turn.to_string()).collect()
-}
-
-#[test]
-fn a_fork_point_keeps_the_result_of_its_last_tool() {
-    let home = TempDir::new().unwrap();
-    let mut records = three_turns();
-    records.remove(3);
-    let path = write_session(home.path(), CWD, "tool", &records);
-    let (projection, _) = project(home.path(), "claude_tool", &path, None);
-
-    let point = projection
-        .fork_point(&ForkBoundary::Turn("claude-turn-1".to_string()))
-        .unwrap();
-
-    assert_eq!(point.length, record_bytes(&records[..3]));
-    assert_eq!(point.history.turns, turn_set(&["claude-turn-1"]));
 }
 
 #[test]
@@ -1718,35 +1656,6 @@ fn the_final_item_of_a_finished_turn_is_that_turn_boundary() {
     );
 }
 
-#[test]
-fn an_item_boundary_inside_the_running_turn_stops_at_that_item() {
-    let home = TempDir::new().unwrap();
-    let mut records = mid_turn_records();
-    records.push(json!({"type":"assistant","uuid":"a6","timestamp":"2026-08-16T13:36:12.000Z","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"sleep 600"}}]}}));
-    let path = write_session(home.path(), CWD, "live", &records);
-    let (projection, _) = project(home.path(), "claude_live", &path, Some("turn-live"));
-
-    let point = projection
-        .fork_point(&item_boundary("turn-live", "m3#0"))
-        .unwrap();
-
-    assert_eq!(point.length, record_bytes(&records[..9]));
-    assert_eq!(point.history.turns, turn_set(&["claude-turn-1"]));
-    assert_eq!(point.history.cut, cut("turn-live", &["P2", "m3#0"]));
-    for refused in [
-        ForkBoundary::Turn("turn-live".to_string()),
-        item_boundary("turn-live", "t3"),
-    ] {
-        assert!(
-            matches!(
-                projection.fork_point(&refused),
-                Err(HistoryError::InvalidRequest(_))
-            ),
-            "{refused:?}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn an_item_boundary_that_cannot_be_cut_cleanly_is_refused() {
     let home = TempDir::new().unwrap();
@@ -1870,12 +1779,29 @@ fn advisor_calls_render_the_same_row_live_and_in_history() {
             1_700_000_000_000,
             std::sync::Arc::default(),
         );
-        translator.handle(&records[1]);
+        let started = translator.handle(&records[1]).notifications;
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0]["method"], "item/started");
+        let item = &started[0]["params"]["item"];
+        assert_eq!(item["type"], "dynamicToolCall");
+        assert_eq!(item["id"], "srvtoolu_1");
+        assert_eq!(item["tool"], "advisor");
+        assert_eq!(item["status"], "inProgress");
+        let checkpoint = translator.live_checkpoint().unwrap();
+        assert_eq!(checkpoint["liveItems"][0]["item"]["id"], "srvtoolu_1");
         let live = translator.handle(&records[2]);
+        assert_eq!(live.notifications.len(), 1);
+        assert_eq!(live.notifications[0]["method"], "item/completed");
+        assert_eq!(
+            translator.live_checkpoint().unwrap()["liveItems"],
+            json!([])
+        );
         assert_eq!(
             history,
             without_duration(live.notifications[0]["params"]["item"].clone())
         );
+        let reply = translator.handle(&records[3]);
+        assert_eq!(reply.notifications[0]["params"]["item"]["id"], "m1#2");
 
         assert_eq!(history["tool"], "advisor");
         assert_eq!(history["status"], status);

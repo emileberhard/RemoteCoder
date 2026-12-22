@@ -1753,7 +1753,7 @@ Claude. The `RC_CLAUDE_*` settings are in
   to 4 KiB, message blocks to 4,096, pending tools to 256 and their retained
   inputs to 16 MiB of estimated memory. Completed tool results release their
   input budget. The header LRU retains at
-  most 4,096 entries and 16 MiB of estimated memory; an oversized header is
+  most 8,192 entries and 32 MiB of estimated memory; an oversized header is
   served without caching. Bulk list scans never evict resident headers to
   admit a miss, so repeated listings rebuild only uncached or changed files.
   Header reads and full scans do filesystem work outside the header-owner
@@ -1763,7 +1763,7 @@ Claude. The `RC_CLAUDE_*` settings are in
   pagination workers retain their permits inside blocking work too, so cancelled
   searches cannot accumulate workers holding header snapshots. Scans
   merge under a generation fence and preserve entries changed by concurrent
-  reads. At most 4,096 changed paths are retained; beyond that, the scan result
+  reads. At most 8,192 changed paths are retained; beyond that, the scan result
   is served without merging its cache. A scan journals header rebuild counts
   at debug level.
   These are capacity limits, never turn time limits.
