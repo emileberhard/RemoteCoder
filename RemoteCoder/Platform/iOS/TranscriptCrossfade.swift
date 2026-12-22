@@ -27,10 +27,11 @@ final class TranscriptCrossfade {
 
     func leave(for destination: Destination?) {
         if !PerfBuild.isDisabled("pageTurn"), let destination, pages?.turn(to: destination, fadingOutFor: Self.leavingDuration) == true {
+            CATransaction.flush()
             #if RC_PERF_HARNESS
             PerfHarness.shared.transcriptTurned()
             #endif
-            return CATransaction.flush()
+            return
         }
         fade(from: messages?.layer.presentation()?.opacity ?? 1, to: 0, duration: Self.leavingDuration, holds: true)
         CATransaction.flush()

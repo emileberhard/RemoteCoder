@@ -70,6 +70,8 @@ final class PerfMeter {
         loop.stampNextFrame()
     }
 
+    func markCommitted() { loop.stampNow() }
+
     private func watchFrames() {
         guard frameLink == nil, let scene = window()?.windowScene else { return }
         let link = UIUpdateLink(windowScene: scene)
@@ -203,6 +205,8 @@ private final class PerfMainLoop {
     }
 
     func stampNextFrame() { if stamp == nil { stampsNextFrame = true } }
+
+    func stampNow() { if stamp == nil { stamp = Self.now() } }
 
     func quiet(for duration: Duration, limit: Duration) async -> Bool {
         let clock = ContinuousClock()

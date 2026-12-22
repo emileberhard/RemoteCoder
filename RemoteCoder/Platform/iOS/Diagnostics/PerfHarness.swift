@@ -309,7 +309,7 @@ final class PerfHarness {
         switchAddress = nil
     }
 
-    func transcriptTurned() { journeyRun?.meter.mark() }
+    func transcriptTurned() { journeyRun?.meter.markCommitted() }
 
     func transcriptAppeared(host: UUID, thread: String) {
         journeyRun?.meter.mark()
