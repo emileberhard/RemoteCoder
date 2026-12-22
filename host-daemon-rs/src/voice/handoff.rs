@@ -644,31 +644,6 @@ mod tests {
         assert_eq!(state.requested_count, 0);
     }
 
-    #[test]
-    fn speaking_after_joining_binds_the_existing_turn_and_keeps_one_completion() {
-        let mut state = VoiceDelegations::new();
-        state.observe_turn("running-turn", 1.0);
-        let started = state.begin("spoken-request", "spoken-request", 2.0);
-        assert_eq!(started.inherited_turn_id.as_deref(), Some("running-turn"));
-        assert!(started.superseded_handoff_id.is_none());
-        state.observe_turn("running-turn", 3.0);
-        state.bind_input("spoken-request", "running-turn");
-        let update = state
-            .append_delta("running-turn", "The transcripts are ready.", 4.0)
-            .expect("handoff update");
-        assert_eq!(update.target.handoff_id(), Some("spoken-request"));
-        let completion = state
-            .complete_turn("running-turn", "completed", None, 5.0)
-            .expect("handoff completion");
-        assert_eq!(completion.target.handoff_id(), Some("spoken-request"));
-        assert_eq!(state.completed_count, 1);
-        assert!(
-            state
-                .complete_turn("running-turn", "completed", None, 6.0)
-                .is_none()
-        );
-    }
-
     /// Four delegations steer one turn, followed by a status message and the
     /// real answer. The newest delegation must receive the answer and nothing
     /// may fabricate a failure.
@@ -676,9 +651,11 @@ mod tests {
     fn turn_17_regression_answer_lands_on_the_newest_delegation() {
         let mut state = VoiceDelegations::new();
 
-        // The first request starts the turn.
+        // The first request joins a turn that is already running.
+        state.observe_turn("turn-17", 0.0);
         let first = state.begin("request-1", "request-1", 0.0);
         assert_eq!(first.superseded_handoff_id, None);
+        assert_eq!(first.inherited_turn_id.as_deref(), Some("turn-17"));
         state.bind_input("request-1", "turn-17");
         // Follow-up requests steer the same turn.
         let second = state.begin("request-2", "request-2", 85.0);
@@ -749,6 +726,17 @@ mod tests {
         state.observe_turn("turn-arrived-first", 1.4);
         assert!(!state.bind_input("unrelated-input", "turn-arrived-first"));
         assert!(state.bind_input("handoff-1", "turn-arrived-first"));
+        assert!(state.append_delta("turn-stale", "wrong", 1.5).is_none());
+        assert!(
+            state
+                .note_agent_message("turn-stale", "wrong", 1.5)
+                .is_none()
+        );
+        assert!(
+            state
+                .complete_turn("turn-stale", "completed", None, 1.6)
+                .is_none()
+        );
         let append = state
             .append_delta("turn-arrived-first", "hello", 2.0)
             .expect("consumed input binds the turn");
@@ -757,46 +745,6 @@ mod tests {
             .complete_turn("turn-arrived-first", "completed", None, 3.0)
             .expect("bound turn completes");
         assert_eq!(completion.text, "hello");
-    }
-
-    #[test]
-    fn stale_turn_notifications_are_ignored() {
-        let mut state = VoiceDelegations::new();
-        state.begin("handoff-1", "handoff-1", 1.0);
-        state.bind_input("handoff-1", "turn-current");
-
-        assert!(state.append_delta("turn-stale", "wrong", 2.0).is_none());
-        assert!(
-            state
-                .note_agent_message("turn-stale", "wrong", 2.0)
-                .is_none()
-        );
-        assert!(
-            state
-                .complete_turn("turn-stale", "completed", None, 3.0)
-                .is_none()
-        );
-        assert_eq!(
-            state
-                .append_delta("turn-current", "current", 4.0)
-                .unwrap()
-                .target
-                .handoff_id(),
-            Some("handoff-1")
-        );
-    }
-
-    #[test]
-    fn failed_turn_without_text_completes_with_error_framing() {
-        let mut state = VoiceDelegations::new();
-        state.begin("handoff-1", "handoff-1", 1.0);
-        state.bind_input("handoff-1", "turn-1");
-
-        let completion = state
-            .complete_turn("turn-1", "failed", Some("billing guard: api key"), 5.0)
-            .expect("failed completion");
-        assert!(completion.text.contains("hit an error"));
-        assert!(completion.text.contains("billing guard"));
     }
 
     #[test]
@@ -810,7 +758,7 @@ mod tests {
                 .expect("terminal outcome is spoken");
             assert!(!completion.text.contains("Checking the deployment"));
             assert!(completion.text.contains(if status == "failed" {
-                "error"
+                "hit an error before finishing (connection closed)"
             } else {
                 "interrupted"
             }));
