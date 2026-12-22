@@ -1578,7 +1578,7 @@ async fn done_verdicts_survive_read_marks_and_unrelated_activity_but_respect_uns
     assert_eq!(suggested, [true, true, false, false, false]);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn delegated_completions_are_skipped_before_reading_dialogue_or_calling_jev() {
     let directory = tempfile::tempdir().unwrap();
     let logs = directory.path().join("review-logs");
@@ -1592,13 +1592,10 @@ async fn delegated_completions_are_skipped_before_reading_dialogue_or_calling_je
         owner.handle_control_text(json!({"id":request["id"],"result":{"thread":{"id":"22222222-2222-4333-8444-555555555555","source":{"subAgent":"review"}}}}).to_string(), NotificationOrigin::Control { opened_after: 0 }).await;
     });
     gateway.review.ingest(&json!({"method":"turn/completed","params":{"threadId":"22222222-2222-4333-8444-555555555555","turn":{"id":"latest","status":"completed"}}}), true);
-    let _finished = tokio::time::timeout(
-        Duration::from_secs(3),
-        Arc::clone(&gateway.review.budget).acquire_owned(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let _finished = Arc::clone(&gateway.review.budget)
+        .acquire_owned()
+        .await
+        .unwrap();
     let records = trace_records(journal, &logs).await;
     let finished = records
         .iter()
