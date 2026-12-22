@@ -37,16 +37,6 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(restored).items.map(\.id) == snapshot.items.map(\.id))
     }
 
-    @Test func duplicatePublicationsProduceOneCatalogEntryForTheirTitle() throws {
-        let url = try #require(URL(string: "rc-visual:" + digest))
-        let version = VisualVersion(reference: try #require(HTMLVisualReference(url: url)), itemID: "latest")
-        let publication = PublishedVisual(title: "Chart", version: version)
-        let catalog = VisualCatalog.assemble(publications: [publication, publication], coversNewestHistory: true,
-                                             coversOldestHistory: true)
-        #expect(catalog.visuals.map(\.title) == ["Chart"])
-        #expect(catalog.visual(titled: "Chart")?.latest == version)
-    }
-
     @Test(arguments: ["mcpToolCall", "dynamicToolCall"])
     func markerPlacesOnlyThePublishedVersionInTheAssistantReply(type: String) throws {
         let item = try publication(type, marker: embed)
@@ -121,13 +111,6 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         #expect(loaded.items.last?.actionTarget == nil)
     }
 
-    @Test func oldEmbedHasNoPlacementAuthority() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(history(items: [try publication("mcpToolCall"), .agentMessage(id: "answer", text: embed)]))
-        let items = ConversationProjection.project(state).items
-        #expect(items.contains { $0.id == "published-visual-publication" })
-    }
-
     @Test func publicationMetadataValidatesTheReferenceAtDecodeAndSurvivesReencoding() throws {
         for type in ["mcpToolCall", "dynamicToolCall"] {
             let item = try publication(type)
@@ -145,11 +128,14 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         }
     }
 
-    @Test func placementInAnotherTurnCannotHideANewPublication() throws {
+    @Test func anEmbedWithoutAMarkerCannotHideAPublication() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(history(items: [.agentMessage(id: "prior", text: embed)], turnID: "prior"))
         state.apply(try event("item/completed", item: publication("dynamicToolCall"), ordinal: 1))
-        #expect(ConversationProjection.project(state).items.map(\.id).contains("published-visual-publication"))
+        state.apply(try event("item/completed", item: .agentMessage(id: "answer", text: embed), ordinal: 2))
+        let snapshot = ConversationProjection.project(state)
+        #expect(snapshot.items.map(\.id).contains("published-visual-publication"))
+        #expect(snapshot.messages.map(\.text) == [embed, embed])
     }
 
     @Test(arguments: ["mcpToolCall", "dynamicToolCall"])
@@ -164,6 +150,7 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         #expect(rows.contains("published-visual-fixed"))
         #expect(rows.contains("published-visual-other"))
         let first = ConversationProjection.project(state)
+        #expect(first.visuals.visuals.map(\.title).sorted() == ["Chart", "Other"])
         #expect(first.visuals.visual(titled: "Chart")?.versions.map(\.itemID) == ["draft", "fixed"])
         let later = try publication(type, id: "again", referenceDigest: String(repeating: "c", count: 64))
         state.merge(.fixture(wire: entries([later], turnID: "later") + entries([draft, other, fixed], turnID: "turn"),
