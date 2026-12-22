@@ -347,7 +347,7 @@ struct HistoryServiceTests {
             Issue.record("Expected failed read")
         } catch HistoryGatewayFixture.Failure.offline { }
         let pagedIDs = paged.window.items.pages.flatMap { $0.elements.map(\.id) }
-        let saved = await waitUntil(timeout: .seconds(30)) {
+        let saved = await waitUntil {
             let service = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory), now: { date })
             return await service.cachedConversation(header: gateway.header)?.window.items.pages.flatMap { $0.elements.map(\.id) } == pagedIDs
         }

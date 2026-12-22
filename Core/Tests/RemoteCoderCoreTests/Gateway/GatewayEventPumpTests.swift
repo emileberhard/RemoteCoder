@@ -100,7 +100,7 @@ struct GatewayEventPumpTests {
             try await socket.send(.notification(.init(method: "daemon/ready",
                 params: .object(["notificationEpoch": .string("fixture"), "notificationSequence": .number(5)]))))
             await socket.stallExistingConnections()
-            #expect(await waitUntil(timeout: .seconds(10)) {
+            #expect(await waitUntil {
                 await socket.recordedRequests.contains { $0.method == "daemon/replayNotifications" }
             })
             let replay = await socket.recordedRequests.first { $0.method == "daemon/replayNotifications" }
@@ -134,9 +134,9 @@ struct GatewayEventPumpTests {
             for sequence in 1...600 {
                 try await socket.sendFrame(#"{"method":"item/completed","rcSequence":\#(sequence),"params":{"threadId":"t","turnId":"u"}}"#)
             }
-            #expect(await waitUntil(timeout: .seconds(10)) { sink.gaps > 0 })
+            #expect(await waitUntil { sink.gaps > 0 })
             sink.releaseWarnings()
-            #expect(await waitUntil(timeout: .seconds(10)) {
+            #expect(await waitUntil {
                 await socket.recordedRequests.contains { $0.method == "daemon/replayNotifications" }
             })
             try await socket.sendFrame(warning)
@@ -154,14 +154,14 @@ struct GatewayEventPumpTests {
             await socket.closeBeforeReady(code: .privateCode(4012))
             await socket.closeConnections(code: .privateCode(4012))
             #expect(await waitUntil { sink.connectivity.last == .restarting })
-            #expect(await waitUntil(timeout: .seconds(10)) { await socket.acceptedConnections >= 3 })
+            #expect(await waitUntil { await socket.acceptedConnections >= 3 })
             #expect(sink.connectivity.last == .restarting)
 
             await socket.advertiseProviders(.object([
                 "codex": .object(["state": .string("unavailable"), "reason": .string("Codex sign-in needed")]),
                 "claude": .object(["state": .string("ready")])]))
             await socket.admitConnections()
-            #expect(await waitUntil(timeout: .seconds(10)) { sink.connectivity.last == .connected(.configured) })
+            #expect(await waitUntil { sink.connectivity.last == .connected(.configured) })
             #expect(await waitUntil {
                 sink.healths.last == ProviderHealth([.codex: .unavailable(reason: "Codex sign-in needed"), .claude: .ready])
             })
@@ -179,7 +179,7 @@ struct GatewayEventPumpTests {
             await socket.closeConnections(code: .privateCode(4012))
             #expect(await events.next() == .restarting)
             #expect((await events.next())?.failureCause == .noAnswer)
-            try #require(await waitUntil(timeout: .seconds(30)) { sink.connectivity.last?.failureCause != nil })
+            try #require(await waitUntil { sink.connectivity.last?.failureCause != nil })
             #expect(sink.connectivity.contains(.restarting))
             #expect(await socket.acceptedConnections >= 2)
         }
@@ -199,7 +199,7 @@ struct GatewayEventPumpTests {
             #expect(await socket.acceptedConnections - before <= 3)
 
             await socket.admitConnections()
-            try #require(await waitUntil(timeout: .seconds(20)) { sink.connectivity.last == .connected(.configured) })
+            try #require(await waitUntil { sink.connectivity.last == .connected(.configured) })
             var events = await client.connectionEvents().makeAsyncIterator()
             await client.disconnect()
             #expect(await events.next() == .disconnected)

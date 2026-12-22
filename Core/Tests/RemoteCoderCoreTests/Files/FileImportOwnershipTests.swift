@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import RemoteCoderCore
 
+@Suite(.timeLimit(.minutes(1)))
 @MainActor
 struct FileImportOwnershipTests {
     @Test func stagingAndUploadKeepOneCancellationHandleAndRejectDuplicateRetries() async throws {

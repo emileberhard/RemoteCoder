@@ -165,6 +165,17 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(state).messages.last?.delivery == .queued)
     }
 
+    @Test func removingAQueuedMessageDropsItsPlaceholderTurn() throws {
+        var state = try runningState()
+        let message = ChatMessage(role: .user, text: "Later")
+        state.submitToQueue(message, input: ConversationInput(message.text))
+        state.queued(message.id, submission: queued(message, as: "q1"))
+        let removed = state.queueRemoved(message.id)
+
+        #expect(removed)
+        #expect(state.order == ["turn"])
+    }
+
     @Test func aStartedQueuedMessageReadsAsTheFirstMessageOfItsTurn() throws {
         var state = try runningState()
         state.apply(try completed("turn"))
