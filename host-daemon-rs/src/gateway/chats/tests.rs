@@ -133,6 +133,11 @@ impl PinnedChat {
         use std::os::unix::fs::PermissionsExt;
 
         let gateway = TestGateway::new();
+        std::fs::write(
+            gateway.codex_home().unwrap().join("installation_id"),
+            "117b9bbd-26ba-47fd-a853-86c09d2279f6",
+        )
+        .unwrap();
         let mut requests = FakeControl::attach(&gateway, 16).await.requests;
         let owner = Arc::clone(&gateway);
         let control = tokio::spawn(async move {

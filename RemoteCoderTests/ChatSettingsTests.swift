@@ -176,24 +176,20 @@ struct ChatSettingsTests {
         #expect(model.reasoningSelection == .effort(.xhigh))
     }
 
-    @Test func manualEditInAnExistingChatWinsOverItsPendingRestoreAndSeedsNewChats() async throws {
+    @Test func aModelChoiceWaitsForConfirmedSettings() async throws {
         let fixture = await WorkspaceFixture()
         await fixture.restoreCachedModels()
         defer { fixture.workspace.teardown(); await fixture.cleanUp() }
         let model = try #require(fixture.workspace.selectedScreen)
-        fixture.workspace.modelPickerPreferences.show(only: [.low, .medium, .high, .xhigh, .max])
         var thread = try fixture.thread("editing", updatedAt: 100)
-        thread.model = "gpt-6-astra"
-        thread.reasoningEffort = .low
+        thread.model = CodexModelFixtures.astraID
+        let luna = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
         model.resumeConversation(thread)
-        model.selectModel(try CodexModelFixtures.option(CodexModelFixtures.lunaID), for: thread.id)
-        model.selectReasoning(.effort(.max), for: thread.id)
-        #expect(await waitUntil { model.loadingTranscriptID == nil && !model.isUpdatingSettings(for: thread.id) })
-        #expect(model.selectedModel?.id == "gpt-5.6-luna")
-        #expect(model.reasoningSelection == .effort(.max))
-        model.startNewConversation()
-        #expect(model.selectedModel?.id == "gpt-5.6-luna")
-        #expect(model.reasoningSelection == .effort(.max))
+        model.selectModel(luna, for: thread.id)
+        #expect(model.selectedModel?.id == CodexModelFixtures.astraID)
+        model.restorePicker(from: thread, saved: nil)
+        model.selectModel(luna, for: thread.id)
+        #expect(model.selectedModel?.id == CodexModelFixtures.lunaID)
     }
 
     @Test func unknownConversationSettingsDoNotInheritThePreviousChat() async throws {
@@ -412,6 +408,7 @@ struct ChatSettingsTests {
         thread.model = CodexModelFixtures.astraID
         model.resumeConversation(thread)
         #expect(await waitUntil { model.loadingTranscriptID == nil })
+        model.restorePicker(from: thread, saved: nil)
         #expect(model.fastModeSelection == nil)
         #expect(model.serviceTierOverride == nil)
         model.selectReasoning(.effort(.medium), for: thread.id)
@@ -457,7 +454,7 @@ struct ChatSettingsTests {
         var thread = try fixture.thread("switched-changes", updatedAt: 100)
         func header(revision: UInt64, actions: Set<ConversationSwitchHeader.Action>) -> ConversationSwitchHeader {
             .init(threadId: thread.id, cwd: thread.cwd, revision: revision,
-                selection: .init(provider: .claude, model: "opus", effort: nil, route: nil, serviceTier: nil, summary: nil),
+                selection: .init(provider: .claude, model: "opus", effort: nil, serviceTier: nil, summary: nil),
                 observationMode: .gateway, switched: true, actions: actions, active: nil, switchDisabledReason: nil, inputHold: nil)
         }
 

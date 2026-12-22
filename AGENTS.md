@@ -179,10 +179,11 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
     only for a change spanning that coverage or an explicit user request. State
     the reason and select the smallest relevant suite; it is never a routine
     prerequisite for a gateway change, cleanup, merge, or release.
-  - **Releases:** tag without waiting for CI. The store track requires green
-    main CI on the exact tagged commit and maintainer delivery runs its own
-    checks (see [Releasing](#releasing)). Run any relevant targeted iOS tests and live
-    probes according to the changed behavior above before tagging.
+  - **Releases:** open a draft pull request when the release candidate's review
+    starts, so hosted CI runs beside the review. After merging, tag once main CI is
+    green on that commit; it reuses every lane whose inputs the pull request already
+    passed. Hosted CI runs no simulator, so run the relevant targeted iOS tests and
+    live probes for the changed behavior above before tagging.
 - `scripts/build_cache.py` owns the total RemoteCoder-Build cap, including pinned
   data and every sub-owner. Reclaim only proven rebuildable payloads under their
   existing leases; publish unmet or unknown totals for the disk-pressure owner
@@ -231,8 +232,9 @@ the cause, using a narrowly scoped `@diagnose(..., as: ignored, reason: "...")`
 only when a justified exception cannot be removed.
 
 Public hosted CI compiles both apps, their extensions, hosted tests and the Mac
-performance harness, runs the existing logic/tooling/gateway checks and targeted
-hosted rendering/history suites. A lane can skip when a main push or
+performance harness and runs the existing logic/tooling/gateway checks. It never
+boots a simulator, which hung or lost hosted runners; `just verify-all` runs those
+suites. A lane can skip when a main push or
 same-repository pull request already passed its exact inputs. The `reuse` job
 uses the shared Rust selector for `gateway`, `gateway-linux` and `gateway-lint`.
 Swift tooling reads the whole tree. App keys omit standalone Core tests.
@@ -245,7 +247,8 @@ without changing the host's default Xcode.
 
 A tag starts two public workflows. `Delivery` admits the tag and hands it to
 maintainer delivery at once; it shares no concurrency group, so a new release
-never waits behind an earlier one's store track. `Release` waits for green main
+never waits behind an earlier one's store track. A newer tag cancels the running
+`Release`, which then ends cancelled, not failed. `Release` waits for green main
 CI before any store credential is used. It reserves the next global App Store Connect build
 number shared by both platforms, retains the exact reservation for retries, archives iOS and macOS on
 hosted runners and cloud-signs checked App Store exports. `Config/entitlements-*.json`

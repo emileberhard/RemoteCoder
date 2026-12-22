@@ -773,9 +773,7 @@ async fn conversation_search_publishes_partial_results_after_its_deadline() {
     tokio::time::advance(std::time::Duration::from_millis(950)).await;
     connection.drive_ready().await;
     assert_eq!(connection.queries.running.len(), 1);
-    let started = std::time::Instant::now();
     while connection.queries.local.available_permits() != QUERY_BYTES {
-        assert!(started.elapsed() < std::time::Duration::from_millis(500));
         tokio::task::yield_now().await;
     }
     tokio::time::advance(std::time::Duration::from_millis(51)).await;

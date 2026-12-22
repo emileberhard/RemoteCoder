@@ -235,12 +235,17 @@ pub(crate) struct TestGateway {
 
 impl TestGateway {
     pub(crate) fn new() -> Self {
-        Self::with_codex(
-            Arc::new(CodexAppServer::new(
-                PathBuf::from("/bin/true"),
-                HashMap::new(),
-            )),
-            None,
+        let claude_settings = Arc::new(ClaudeSettings::isolated_for_test());
+        let codex_home = claude_settings.root_path().join("codex");
+        std::fs::create_dir(&codex_home).expect("Codex home");
+        let codex = CodexAppServer::new(
+            PathBuf::from("/bin/true"),
+            HashMap::from([("CODEX_HOME".into(), codex_home.display().to_string())]),
+        );
+        Self::with_settings(
+            Arc::new(codex),
+            claude_settings.settings.clone(),
+            claude_settings,
         )
     }
 

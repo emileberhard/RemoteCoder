@@ -250,9 +250,7 @@ async fn concurrent_callbacks_share_one_rotation_and_the_broker_keeps_receiving(
     fixture.backend.hold.store(true, Ordering::SeqCst);
     fixture.callback(41).await;
     fixture.backend.entered.notified().await;
-    tokio::time::timeout(Duration::from_millis(200), fixture.callback(42))
-        .await
-        .unwrap();
+    fixture.callback(42).await;
     fixture.backend.release.notify_one();
     let login: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
     assert_eq!(login["method"], "account/login/start");

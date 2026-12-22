@@ -15,18 +15,17 @@ successful job records its input key immediately so later pushes can reuse
 a result without waiting for unrelated work. A marker from a fork, a failed
 or unfinished job, or an unavailable lookup cannot skip a check.
 
-Hosted CI creates an iPhone 17 Pro on iOS 27.0, builds both iOS test schemes
-with the same ad hoc signing settings, and verifies the app and extensions
-before boot. Both hosts wait for simulator readiness before running the
-generated test manifest on the exact UUID. Letting Xcode boot the hosted
-simulator during test execution stalled on the device service. Destination
-discovery gets 120 seconds because hosted Xcode sometimes listed only
-placeholders after boot. Hosted execution has a 20-minute step limit so a
-stalled run can report failure and upload diagnostics within the job budget.
-The private build host boots the simulator and waits for readiness
-before launching its concurrent lanes. Deferring first boot until test execution
-there failed to launch the app under concurrent load. The build-only path keeps
-the generic simulator destination and needs no running simulator.
+A release candidate gets a draft pull request when its review starts, so hosted
+CI runs beside the review. The tag follows green main CI, which reuses the lanes
+the pull request already passed on the same inputs.
+
+Hosted CI compiles the iOS app and both test schemes for the generic simulator
+and never boots one. From 2026-12-17 to 2026-12-22 the hosted simulator run hung
+or lost its runner in 20 of 49 `apps-ios` jobs, once after every test had passed,
+and no other lane lost a runner. The private build host runs those suites: it
+boots the simulator and waits for readiness before launching its concurrent
+lanes. Deferring first boot until test execution there failed to launch the app
+under concurrent load. The build-only path needs no running simulator.
 
 A tag starts two public workflows.
 `Delivery` hands the admitted tag to private delivery at once and has no
@@ -35,7 +34,12 @@ release's store track; the private workflow serializes delivery and re-admits
 the tag. `Release` admits
 the exact green main commit before exposing signing credentials. Admission
 has a 90-minute bound covering runner queueing and the longest CI job
-(60 minutes). A failed CI verdict or newer tag ends the wait early. It reserves
+(60 minutes). A failed CI verdict ends the wait early. A newer tag cancels the
+older run through the shared concurrency group, so an overtaken release ends
+cancelled instead of failed. Never rerun an overtaken release: GitHub applies the
+same cancellation to reruns, so it would stop the newer one before being refused
+itself. Every upload and store change still rechecks the tag and fails if it is
+no longer the highest. It reserves
 one ASC build number shared by both platforms and persists
 one reservation artifact per run. Archives, verified exports and signed entitlement
 checks run on hosted macOS. This keeps public repositories free of personal
@@ -141,5 +145,4 @@ in [both attempts of the baseline run](https://github.com/emileberhard/RemoteCod
 Each attempt passed 69 of 70 tests; the first history fixture reported localhost
 WebSocket timeouts. The cause is not established. The same seven history tests
 and two jump-control tests passed on the existing iPhone 17 Pro / iOS 27.0
-worker, so hosted CI creates that exact baseline instead of adopting the image's
-precreated device profile. CI keeps that exact device profile while Xcode starts it.
+worker.

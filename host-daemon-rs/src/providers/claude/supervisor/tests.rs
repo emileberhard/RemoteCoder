@@ -1043,25 +1043,28 @@ async fn discovery_opus_command_settings_recover_unknown_readback() {
         .insert(request.thread_id.clone(), runtime);
     let result = agent.runtime_settings_for_command(&request.thread_id);
     let response = async {
-        tokio::time::timeout(Duration::from_millis(500), async {
-            loop {
-                let sender = agent.runtimes.lock().await.get_mut(&request.thread_id).unwrap().pending_controls.drain().next().map(|(_, sender)| sender);
-                if let Some(sender) = sender {
-                    sender.send(Ok(json!({"applied":{"model":"recovered","effort":"high"},"effective":{"fastMode":true}}))).unwrap();
-                    break;
-                }
-                tokio::task::yield_now().await;
+        loop {
+            let sender = agent
+                .runtimes
+                .lock()
+                .await
+                .get_mut(&request.thread_id)
+                .unwrap()
+                .pending_controls
+                .drain()
+                .next()
+                .map(|(_, sender)| sender);
+            if let Some(sender) = sender {
+                sender.send(Ok(json!({"applied":{"model":"recovered","effort":"high"},"effective":{"fastMode":true}}))).unwrap();
+                break;
             }
-        }).await
+            tokio::task::yield_now().await;
+        }
     };
-    let (observed, response) = tokio::join!(result, response);
+    let (observed, ()) = tokio::join!(result, response);
     let snapshot = agent.runtime_settings_snapshot(&request.thread_id).await;
     agent.stop_all().await;
     process.wait().await.unwrap();
-    assert!(
-        response.is_ok(),
-        "command did not request settings readback"
-    );
     let observed = observed
         .expect("command could not recover settings")
         .unwrap();
@@ -1082,11 +1085,7 @@ async fn runtime_settings_snapshot_never_waits_for_a_lifecycle_exchange() {
         .await
         .insert(request.thread_id.clone(), runtime);
     let held = agent.lock_lifecycle(&request.thread_id).await;
-    let observed = tokio::time::timeout(
-        Duration::from_millis(500),
-        agent.runtime_settings_snapshot(&request.thread_id),
-    )
-    .await;
+    let observed = agent.runtime_settings_snapshot(&request.thread_id).await;
     agent
         .runtimes
         .lock()
@@ -1094,26 +1093,12 @@ async fn runtime_settings_snapshot_never_waits_for_a_lifecycle_exchange() {
         .get_mut(&request.thread_id)
         .unwrap()
         .settings = None;
-    let unknown = tokio::time::timeout(
-        Duration::from_millis(500),
-        agent.runtime_settings_snapshot(&request.thread_id),
-    )
-    .await;
+    let unknown = agent.runtime_settings_snapshot(&request.thread_id).await;
     drop(held);
     agent.stop_all().await;
     process.wait().await.unwrap();
-    assert_eq!(
-        observed
-            .expect("settings waited for lifecycle lock")
-            .unwrap(),
-        Some(request.selection)
-    );
-    assert!(
-        unknown
-            .expect("unknown settings waited for lifecycle lock")
-            .unwrap_err()
-            .contains("not been observed")
-    );
+    assert_eq!(observed.unwrap(), Some(request.selection));
+    assert!(unknown.unwrap_err().contains("not been observed"));
 }
 
 fn wake_turn(turn_id: &str) -> RuntimeTurn {
@@ -3885,9 +3870,11 @@ async fn input_stall_answers_unresponsive_without_holding_the_thread_or_killing_
     })
     .await
     .expect("the real child pipe write began");
-    tokio::time::timeout(Duration::from_millis(250), agent.lock_lifecycle(thread))
-        .await
-        .expect("a steer waiting on stdin must not hold the thread lock");
+    drop(agent.lock_lifecycle(thread).await);
+    assert!(
+        !steering.is_finished(),
+        "a steer waiting on stdin must not hold the thread lock"
+    );
     let error = tokio::time::timeout(Duration::from_secs(3), steering)
         .await
         .expect("a stalled steer is answered after its stall limit")

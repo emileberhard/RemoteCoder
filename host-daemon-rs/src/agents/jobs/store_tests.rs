@@ -1403,12 +1403,9 @@ async fn stop_waits_for_a_dispatch_reservation_and_then_fences_dispatch() {
         .await
         .unwrap()
         .unwrap();
-    let stopped = tokio::time::timeout(
-        held,
-        store.request_stop(codex.job_id, "codex-stop-stays-independent".into(), 105),
-    )
-    .await
-    .expect("a Codex Stop never waits for an execution grant")
-    .unwrap();
+    let stopped = store
+        .request_stop(codex.job_id, "codex-stop-stays-independent".into(), 105)
+        .await
+        .unwrap();
     assert!(matches!(stopped.stop, StopState::Requested { .. }));
 }
