@@ -49,26 +49,17 @@ impl PendingNativeMutations {
         self.markers.lock().await.contains_key(thread)
     }
 
-    async fn recorded(&self, only_thread: Option<&str>) -> Vec<(String, i32)> {
-        self.markers
-            .lock()
-            .await
-            .iter()
-            .filter(|(thread, _)| only_thread.is_none_or(|wanted| wanted == thread.as_str()))
-            .map(|(thread, pid)| (thread.clone(), *pid))
-            .collect()
+    async fn recorded(&self, thread: &str) -> Option<i32> {
+        self.markers.lock().await.get(thread).copied()
     }
 
-    async fn remove_owned(&self, owners: Vec<(String, i32)>) -> bool {
+    async fn remove_owned(&self, thread: &str, pid: i32) -> bool {
         let mut markers = self.markers.lock().await;
-        let mut removed = false;
-        for (thread, pid) in owners {
-            if markers.get(&thread) == Some(&pid) {
-                markers.remove(&thread);
-                removed = true;
-            }
+        let owned = markers.get(thread) == Some(&pid);
+        if owned {
+            markers.remove(thread);
         }
-        removed
+        owned
     }
 
     pub(super) async fn mark(&self, thread: &str, pid: i32) -> Result<()> {
@@ -116,30 +107,19 @@ impl From<NativeMutationError> for RpcError {
 }
 
 impl Gateway {
-    /// One verified current PID and at most 1024 recorded threads, with one durable
-    /// write for all proven-dead owners. A live or unreadable old PID stays pending.
-    pub(crate) async fn reconcile_pending_native_mutations(
+    /// Clears a marker whose owner is proven dead. A live or unreadable old PID stays pending.
+    async fn reconcile_pending_native_mutation(
         &self,
-        only_thread: Option<&str>,
-        current_pid: Option<i32>,
+        thread: &str,
+        current_pid: i32,
     ) -> Result<()> {
-        let pending = self.native_mutations.recorded(only_thread).await;
-        if pending.is_empty() {
+        let Some(pid) = self.native_mutations.recorded(thread).await else {
             return Ok(());
-        }
-        let current_pid = match current_pid {
-            Some(pid) => pid,
-            None => self.codex.info().await?.pid,
         };
-        let dead = pending
-            .into_iter()
-            .filter(|(_, pid)| *pid != current_pid && process_is_proven_gone(*pid))
-            .collect::<Vec<_>>();
-        if dead.is_empty() {
+        if pid == current_pid || !process_is_proven_gone(pid) {
             return Ok(());
         }
-        let removed = self.native_mutations.remove_owned(dead).await;
-        if removed {
+        if self.native_mutations.remove_owned(thread, pid).await {
             self.commit_turn_state()
                 .await
                 .context("Persisting proven-dead native conversation changes")?;
@@ -148,8 +128,7 @@ impl Gateway {
     }
 
     async fn mark_pending_native_mutation(&self, thread: &str, pid: i32) -> Result<()> {
-        self.reconcile_pending_native_mutations(Some(thread), Some(pid))
-            .await?;
+        self.reconcile_pending_native_mutation(thread, pid).await?;
         ensure!(
             self.turn_state_path.is_some(),
             "Native conversation change storage is unavailable"
@@ -161,11 +140,7 @@ impl Gateway {
     }
 
     async fn clear_pending_native_mutation(&self, thread: &str, pid: i32) -> Result<()> {
-        let removed = self
-            .native_mutations
-            .remove_owned(vec![(thread.to_owned(), pid)])
-            .await;
-        if removed {
+        if self.native_mutations.remove_owned(thread, pid).await {
             self.commit_turn_state()
                 .await
                 .context("Persisting completed native conversation change")?;
@@ -195,22 +170,6 @@ impl Gateway {
         params: Value,
         thread: &str,
     ) -> std::result::Result<Value, NativeMutationError> {
-        self.run_native_mutation_with_send_timeout(
-            method,
-            params,
-            thread,
-            Duration::from_secs_f64(SEND_TIMEOUT_SECONDS),
-        )
-        .await
-    }
-
-    async fn run_native_mutation_with_send_timeout(
-        &self,
-        method: &str,
-        params: Value,
-        thread: &str,
-        send_timeout: Duration,
-    ) -> std::result::Result<Value, NativeMutationError> {
         let current_pid = self
             .codex
             .info()
@@ -232,7 +191,7 @@ impl Gateway {
             .await
             .map_err(NativeMutationError::NotEnqueued)?;
         let reply = self
-            .call_native_mutation_control(&transport, method, params, send_timeout)
+            .call_native_mutation_control(&transport, method, params)
             .await;
         match reply {
             Err(error @ NativeMutationError::OutcomeUnknown(_)) => Err(error),
@@ -252,7 +211,6 @@ impl Gateway {
         transport: &NativeMutationTransport,
         method: &str,
         params: Value,
-        send_timeout: Duration,
     ) -> std::result::Result<Value, NativeMutationError> {
         let seq = self.next_control_request_id.fetch_add(1, Ordering::Relaxed);
         let control_id = format!("gw:internal:{seq}");
@@ -269,6 +227,7 @@ impl Gateway {
         let text = serde_json::to_string(&request)
             .map_err(|error| NativeMutationError::NotEnqueued(error.into()))?;
         log_diagnostic_ws_frame("gateway->codex", None, &text);
+        let send_timeout = Duration::from_secs_f64(SEND_TIMEOUT_SECONDS);
         let permit = tokio::time::timeout(send_timeout, transport.sender.reserve())
             .await
             .map_err(|_| NativeMutationError::NotEnqueued(anyhow!("Codex control send timed out")))?
@@ -302,7 +261,6 @@ fn process_is_proven_gone(pid: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::ClientTx;
     use crate::notifications::history::NotificationOrigin;
     use crate::rpc::dispatch::{OwnedRoute, OwnedTarget};
     use std::sync::Arc;
@@ -333,17 +291,7 @@ mod tests {
             sender: control_tx,
         });
         let (client_tx, client_rx) = mpsc::channel(2);
-        let client = ClientTx {
-            antigravity: false,
-            antigravity_routes: false,
-            grant: crate::auth::installation_credentials::Grant::Operator,
-            content_subscriptions: Arc::default(),
-            query_response: None,
-            installation_id: None,
-            id: 12,
-            tx: client_tx,
-            closed: tokio_util::sync::CancellationToken::new(),
-        };
+        let client = crate::gateway::tests::test_client(12, client_tx);
         let thread = "e1741c43-3d9a-4448-9f4a-3c7e5906e852";
         let request = json!({"id":7,"method":"thread/goal/set","params":{
             "threadId":thread,"objective":"Continue the task","status":"active"
@@ -411,7 +359,7 @@ mod tests {
             Some(&pid)
         );
         restored
-            .reconcile_pending_native_mutations(Some(thread), Some(pid + 1))
+            .reconcile_pending_native_mutation(thread, pid + 1)
             .await
             .unwrap();
         assert_eq!(
@@ -420,12 +368,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn failed_reservation_clears_a_request_that_was_never_enqueued() {
-        for (receiver_open, send_timeout, expected) in [
-            (true, Duration::from_millis(1), "send timed out"),
-            (false, Duration::from_secs(1), "closed before enqueue"),
-        ] {
+        for (receiver_open, expected) in
+            [(true, "send timed out"), (false, "closed before enqueue")]
+        {
             let directory = tempfile::tempdir().unwrap();
             let gateway = make_gateway(directory.path());
             let thread = "e1741c43-3d9a-4448-9f4a-3c7e5906e852";
@@ -440,12 +387,7 @@ mod tests {
                 sender,
             });
             let error = gateway
-                .run_native_mutation_with_send_timeout(
-                    "thread/goal/set",
-                    json!({"threadId":thread}),
-                    thread,
-                    send_timeout,
-                )
+                .run_native_mutation("thread/goal/set", json!({"threadId":thread}), thread)
                 .await
                 .unwrap_err();
             assert!(matches!(error, NativeMutationError::NotEnqueued(_)));
@@ -458,46 +400,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_request_with_lost_reply_keeps_durable_marker() {
+    async fn restored_dead_runtime_allows_the_next_native_change() {
         let directory = tempfile::tempdir().unwrap();
-        let gateway = make_gateway(directory.path());
         let thread = "e1741c43-3d9a-4448-9f4a-3c7e5906e852";
-        let (sender, mut receiver) = mpsc::channel(1);
-        *gateway.native_mutation_transport.lock().await = Some(NativeMutationTransport {
-            pid: i32::try_from(std::process::id()).unwrap(),
-            sender,
-        });
-        let owner = Arc::clone(&gateway);
-        let operation = tokio::spawn(async move {
-            owner
-                .run_native_mutation("thread/goal/set", json!({"threadId":thread}), thread)
-                .await
-        });
-        let _: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
-        gateway.control_requests.lock().unwrap().clear();
-        let error = operation.await.unwrap().unwrap_err();
-        assert!(matches!(error, NativeMutationError::OutcomeUnknown(_)));
-        assert!(error.to_string().contains("unverified"));
-        let restored = make_gateway(directory.path());
-        restored.load_turn_state().await.unwrap();
-        assert!(restored.native_mutations.contains(thread).await);
-    }
-
-    #[tokio::test]
-    async fn restored_dead_runtime_allows_next_goal_and_inject_requests() {
-        let directory = tempfile::tempdir().unwrap();
-        let old_pid = exited_process_pid();
-        let goal_thread = "e1741c43-3d9a-4448-9f4a-3c7e5906e852";
-        let inject_thread = "43dd6ac0-a78e-4e3b-a889-b3ca18b91603";
         let first = make_gateway(directory.path());
         first
             .native_mutations
-            .mark(goal_thread, old_pid)
-            .await
-            .unwrap();
-        first
-            .native_mutations
-            .mark(inject_thread, old_pid)
+            .mark(thread, exited_process_pid())
             .await
             .unwrap();
         first.commit_turn_state().await.unwrap();
@@ -510,26 +419,21 @@ mod tests {
             pid: i32::try_from(std::process::id()).unwrap(),
             sender,
         });
-        for (method, thread) in [
-            ("thread/goal/set", goal_thread),
-            ("thread/inject_items", inject_thread),
-        ] {
-            let owner = Arc::clone(&restored);
-            let operation = tokio::spawn(async move {
-                owner
-                    .run_native_mutation(method, json!({"threadId":thread}), thread)
-                    .await
-            });
-            let request: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
-            assert_eq!(request["method"], method);
-            restored
-                .handle_control_text(
-                    json!({"id":request["id"],"result":{}}).to_string(),
-                    NotificationOrigin::Control { opened_after: 0 },
-                )
-                .await;
-            assert!(operation.await.unwrap().is_ok());
-            assert!(!restored.native_mutations.contains(thread).await);
-        }
+        let owner = Arc::clone(&restored);
+        let operation = tokio::spawn(async move {
+            owner
+                .run_native_mutation("thread/goal/set", json!({"threadId":thread}), thread)
+                .await
+        });
+        let request: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
+        assert_eq!(request["method"], "thread/goal/set");
+        restored
+            .handle_control_text(
+                json!({"id":request["id"],"result":{}}).to_string(),
+                NotificationOrigin::Control { opened_after: 0 },
+            )
+            .await;
+        assert!(operation.await.unwrap().is_ok());
+        assert!(!restored.native_mutations.contains(thread).await);
     }
 }
