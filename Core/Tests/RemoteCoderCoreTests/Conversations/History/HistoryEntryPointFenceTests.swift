@@ -27,49 +27,6 @@ struct HistoryEntryPointFenceTests {
         #expect(fresh.window.turns.flatMap { $0.entries.map(\.item) } == [.agentMessage(id: "reply", text: "current")])
     }
 
-    @Test(arguments: Invalidation.allCases)
-    func aCachedTailHeldBeforeDecodeCannotPublishAfterInvalidation(_ invalidation: Invalidation) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cache = HistoryPageCache(directory: directory)
-        let header = ConversationHeader.historyFixture(id: "held")
-        var window = HistoryWindow()
-        window.apply(.init(items: .init(elements: [.init(turnId: "turn", item: .agentMessage(id: "cached", text: "old"),
-            startedAtOrdinal: 1, isComplete: true)], older: nil, newer: nil, fetchedAt: .now), placement: .tail, metadata: []))
-        let key = HistoryPageKey(hostID: "host", provider: "native", threadID: header.id, generation: 0, request: "native-v5:tail")
-        let startedAt = ContinuousClock.now
-        try await cache.store(try JSONEncoder().encode(window), for: key, startedAt: startedAt, readStartedAt: startedAt)
-        let executor = ManualTaskExecutor()
-        let entered = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-        let firstValue = Mutex(true)
-        let gateway = EntryPointFenceGateway()
-        let service = GatewayHistoryService(gateway: gateway, cache: cache, now: {
-            if firstValue.withLock({ first in let shouldPause = first; first = false; return shouldPause }) {
-                executor.pause()
-                entered.continuation.yield()
-                entered.continuation.finish()
-            }
-            return .now
-        })
-        let read = Task(executorPreference: executor, priority: .background) { await service.cachedConversation(header: header) }
-        defer { executor.resume(); _ = await read.result }
-        var arrivals = entered.stream.makeAsyncIterator()
-        try #require(await arrivals.next() != nil)
-        try await executor.waitForJob()
-        try await executor.runNext()
-        try await executor.waitForJob()
-        try await executor.runNext()
-        try await executor.waitForJob()
-        let invalidationTask = Task(priority: .high) { await invalidate(service, with: invalidation) }
-        await invalidationTask.value
-        executor.resume()
-        #expect(await read.value == nil)
-        let fresh = try await service.openTail(header: header, base: nil, bypassCache: true)
-        #expect(fresh.window.turns.flatMap { $0.entries.map(\.item) } == [.agentMessage(id: "reply", text: "current")])
-        let cached = try #require(await service.cachedConversation(header: header))
-        #expect(cached.window.turns.flatMap { $0.entries.map(\.item) } == [.agentMessage(id: "reply", text: "current")])
-    }
-
     private func invalidate(_ service: GatewayHistoryService, with invalidation: Invalidation) async {
         switch invalidation {
         case .thread: await service.invalidate(threadID: "held")

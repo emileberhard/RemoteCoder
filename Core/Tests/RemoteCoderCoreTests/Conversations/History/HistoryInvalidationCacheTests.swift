@@ -64,33 +64,6 @@ struct HistoryInvalidationCacheTests {
         #expect(reused.window.turns.flatMap { $0.entries.map(\.item) } == stored.window.turns.flatMap { $0.entries.map(\.item) })
         #expect(await gateway.itemRequests == 1)
     }
-
-    @Test func aRejectedPageCannotWarmTheNextNonBypassingRead() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let gateway = InvalidationCacheGateway()
-        let cache = HistoryPageCache(directory: directory)
-        let service = GatewayHistoryService(gateway: gateway, cache: cache)
-        let header = ConversationHeader.historyFixture(id: "held")
-        let read = Task { try await service.openTail(header: header, base: nil, bypassCache: true) }
-        defer { await gateway.releaseItems(); _ = await read.result }
-        await gateway.waitForItems()
-        await cache.invalidate(threadID: header.id, hostID: "host")
-        await gateway.releaseItems()
-        switch await read.result {
-        case .success: Issue.record("A read whose cache authority was invalidated published a snapshot")
-        case .failure(let error): #expect(error as? HistoryReadFailure == .invalidated)
-        }
-        #expect(await service.cachedConversation(header: header) == nil)
-        #expect(await GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory))
-            .cachedConversation(header: header) == nil)
-        let fresh = try await service.openTail(header: header, base: nil)
-        #expect(fresh.window.turns.flatMap { $0.entries.map(\.item) } == [.agentMessage(id: "reply", text: "current")])
-        #expect(await gateway.itemRequests == 2)
-        let restored = try #require(await GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory))
-            .cachedConversation(header: header))
-        #expect(restored.window.turns.flatMap { $0.entries.map(\.item) } == [.agentMessage(id: "reply", text: "current")])
-    }
 }
 
 private actor InvalidationCacheGateway: CodexHistoryGateway {

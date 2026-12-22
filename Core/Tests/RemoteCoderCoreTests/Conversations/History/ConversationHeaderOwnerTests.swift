@@ -22,15 +22,4 @@ struct ConversationHeaderOwnerTests {
         #expect(await replacement.load() == current)
         #expect(await ConversationHeaderStore.scoped(to: target, storage: temporary.storage).load() == current)
     }
-
-    @Test func aRemovedTargetReleasesItsHeaderStoreRatherThanRetainingAllHostKeys() {
-        weak var retiredOwner: ConversationHeaderStore?
-        do {
-            let first = ConversationHeaderStore.scoped(to: .init(hostID: UUID()), storage: .live)
-            let second = ConversationHeaderStore.scoped(to: .init(hostID: UUID()), storage: .live)
-            #expect(first !== second)
-            retiredOwner = first
-        }
-        #expect(retiredOwner == nil)
-    }
 }

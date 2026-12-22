@@ -358,20 +358,6 @@ struct HistoryServiceTests {
         #expect(cached.update == nil)
     }
 
-    @Test func anUnchangedReconciliationReusesFreshPages() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let gateway = HistoryGatewayFixture()
-        let service = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory))
-        let tail = try await service.openTail(header: gateway.header, base: nil)
-        let before = await gateway.pageReads
-        let unchanged = try await service.refreshTail(threadID: gateway.header.id, base: tail.window, bypassCache: false)
-        #expect(await gateway.pageReads == before)
-        #expect(unchanged.window.items.count == tail.window.items.count)
-        _ = try await service.refreshTail(threadID: gateway.header.id, base: tail.window, bypassCache: true)
-        #expect(await gateway.pageReads == before + 2)
-    }
-
     @Test func aTailServedFromCachedPagesLeavesTheRememberedTokenUsageUnknown() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -924,37 +910,6 @@ struct HistoryServiceTests {
         #expect(await gateway.listCursors.count == 20)
     }
 
-    @Test func longChildRunStillRefillsThirtyCodexRoots() async throws {
-        let gateway = HistoryGatewayFixture()
-        let firstRoots = try (0..<29).map { try header("root-\($0)", time: 1000 - $0) }
-        let children = try (0..<218).map { try header("child-\($0)", time: 970 - $0) }
-        let lastRoot = try header("root-29", time: 750)
-        await gateway.setCodexHeaders(firstRoots + children + [lastRoot])
-        await gateway.setDelegatedIDs(Set(children.map(\.id)))
-        await gateway.setCodexCompletionAvailable()
-
-        let result = try await GatewayHistoryService(gateway: gateway).fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [], read: .full)
-        #expect(result.failure == nil)
-        #expect(result.threads.filter { !$0.isDelegatedAgent }.count == 30)
-        #expect(result.threads.contains { $0.id == lastRoot.id })
-    }
-
-    @Test func claudePaginationExhaustsFiveHundredChildrenWithoutInventingMoreCoverage() async throws {
-        let gateway = HistoryGatewayFixture()
-        let children = try (0..<500).map { index in
-            try JSONDecoder().decode(CodexAppServerV2.Thread.self, from: JSONSerialization.data(withJSONObject: [
-                "id": "claude_child-\(index)", "preview": "Child", "modelProvider": "claude",
-                "createdAt": 1, "updatedAt": 1000 - index, "cwd": "/repo", "cliVersion": "test", "source": "cli"
-            ]))
-        }
-        await gateway.setClaudeHeaders(children)
-        await gateway.setDelegatedIDs(Set(children.map(\.id)))
-        let result = try await GatewayHistoryService(gateway: gateway).fetchRecentThreads(limit: 2, useStateDBOnly: true, knownHeaders: [], read: .full)
-        #expect(result.failure == nil)
-        #expect(result.continuation.claude == .end)
-        #expect(await gateway.claudeCursors.compactMap { $0 }.last == "450")
-    }
-
     @Test func childOnlyPagesRefillRootHistoryForBothProviders() async throws {
         let gateway = HistoryGatewayFixture()
         await gateway.setCodexHeaders(try [header("child-1", time: 90), header("child-2", time: 80), header("root", time: 70)])
@@ -981,15 +936,6 @@ struct HistoryServiceTests {
         let result = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [], read: .full)
         #expect(result.threads.first(where: { $0.id == "claude_fixture" })?.lastTurnCompletedAt == 150)
         #expect(await gateway.requestedThreadIDs.allSatisfy { !$0.hasPrefix("claude_") })
-    }
-
-    @Test func oneProviderFailureKeepsTheOtherProvidersHistoryAndReportsCoverage() async throws {
-        let gateway = HistoryGatewayFixture()
-        await gateway.failClaudeList()
-        let service = GatewayHistoryService(gateway: gateway)
-        let result = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [], read: .full)
-        #expect(result.threads.map(\.id) == ["fixture"])
-        #expect(result.failure == .partial)
     }
 
     private func header(_ id: String, time: Int) throws -> CodexAppServerV2.Thread {

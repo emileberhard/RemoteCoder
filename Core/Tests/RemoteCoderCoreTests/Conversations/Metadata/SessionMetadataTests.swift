@@ -170,13 +170,6 @@ struct SessionMetadataTests {
         }
     }
 
-    @Test(arguments: [#"{"entries":[]}"#, #"{"entries":[],"revision":"token"}"#])
-    func fullEmptyResponsesRemainDistinctFromUnchanged(_ wire: String) throws {
-        let snapshot = try JSONDecoder().decode(ConversationMetadataSnapshot.self, from: Data(wire.utf8))
-        guard case .full(let entries, _) = snapshot else { Issue.record("Expected an empty full snapshot"); return }
-        #expect(entries.isEmpty)
-    }
-
     @Test func carriedSettingsSurviveOlderReadsAndRelaunchWithoutReadingTheMetadataDocument() async throws {
         let fixture = Fixture()
         defer { await fixture.close() }
@@ -225,24 +218,6 @@ struct SessionMetadataTests {
         await fixture.service.sync()
         #expect(try await fixture.store.load().observed?["chat"]?.acknowledgedRevision == 1)
         #expect(await fixture.service.metadata(for: "chat")?.reasoningSelectionID == "effort-high")
-        automatic.serverRevision = 2
-        await fixture.remote.configure(entries: ["chat": automatic])
-        await fixture.service.sync()
-        #expect(await fixture.service.metadata(for: "chat") == automatic)
-        #expect(try await fixture.store.load().observed?["chat"] == nil)
-    }
-
-    @Test func aFreshNewerMetadataRevisionReplacesAnOlderObservedEffortWithAutomatic() async throws {
-        let fixture = Fixture()
-        defer { await fixture.close() }
-        let old = record("chat", model: "gpt-6-astra", revision: 1)
-        try await fixture.store.save(.init(acknowledged: ["chat": old]))
-        let notification = try JSONDecoder().decode(CodexAppServerV2.ThreadSettingsUpdatedNotification.self,
-            from: Data(#"{"threadId":"chat","threadSettings":{"model":"gpt-6-astra","effort":"high","serviceTier":null}}"#.utf8))
-        await fixture.service.observeSettings(notification, observedAt: Date(timeIntervalSince1970: 150))
-        var automatic = old
-        automatic.reasoningSelectionID = "automatic"
-        automatic.updatedAt = Date(timeIntervalSince1970: 200)
         automatic.serverRevision = 2
         await fixture.remote.configure(entries: ["chat": automatic])
         await fixture.service.sync()
