@@ -111,50 +111,6 @@ pub(crate) enum AccountState {
 }
 
 #[cfg(test)]
-impl Enrollment {
-    pub(crate) fn unbound(id: AccountId, label: &str) -> Self {
-        Self {
-            id,
-            provider: Provider::Codex,
-            label: label.into(),
-            enabled: true,
-            generation: 1,
-            identity: None,
-            router_account_id: None,
-            voice_account_id: None,
-        }
-    }
-}
-
-#[cfg(test)]
-impl AccountSnapshot {
-    pub(crate) fn pending(entry: &Enrollment) -> Self {
-        Self {
-            id: entry.id.as_str().to_owned(),
-            provider: entry.provider,
-            label: entry.label.clone(),
-            enabled: entry.enabled,
-            generation: entry.generation,
-            is_default: false,
-            identity: entry.identity.clone(),
-            plan: None,
-            state: if entry.enabled {
-                AccountState::Unavailable
-            } else {
-                AccountState::Disabled
-            },
-            windows: Vec::new(),
-            resets: None,
-            observed_at: None,
-            stale: true,
-            error: None,
-            active_turns: 0,
-            incoming_call_routing_id: None,
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

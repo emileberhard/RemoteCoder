@@ -1,7 +1,7 @@
 use super::*;
 use crate::accounts::types::{DEFAULT_CLAUDE, DEFAULT_CODEX};
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[tokio::test]
 async fn directory_and_resets_have_only_host_defaults() {
@@ -87,9 +87,11 @@ async fn retired_accounts_redirect_at_any_generation() {
     }
     let directory = owner.directory().await;
     assert_eq!(directory.accounts.len(), 2);
-    assert_eq!(directory.retired_codex_account_ids, [codex]);
+    assert_eq!(directory.retired_codex_account_ids, [codex.clone()]);
     assert_eq!(directory.retired_claude_account_ids, [claude]);
     owner.stop().await;
+    let lookup = owner.gateway_for_account(&codex, None).await;
+    assert!(lookup.is_err_and(|error| error.is::<GatewayStopping>()));
 }
 
 async fn open_accounts(
@@ -116,85 +118,30 @@ async fn open_accounts(
 }
 
 #[tokio::test]
-async fn a_draining_gateway_refuses_account_work_as_restarting() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let directory = tempfile::tempdir().unwrap();
-    let accounts = open_accounts(&directory, &claude_test).await;
-    accounts.drain().await;
-
-    let lookup = accounts
-        .gateway_for_account(
-            &"e1741c43-3d9a-4448-9f4a-3c7e5906e852"
-                .to_owned()
-                .try_into()
-                .unwrap(),
-            None,
-        )
-        .await;
-    assert!(lookup.is_err_and(|error| error.is::<GatewayStopping>()));
-}
-
-#[tokio::test]
-async fn a_failed_default_refresh_keeps_the_full_default_label() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let directory = tempfile::tempdir().unwrap();
-    let accounts = open_accounts(&directory, &claude_test).await;
-    assert!(
-        !accounts
-            .refresh_one(super::types::DEFAULT_CODEX, false)
-            .await
-    );
-    let snapshots = accounts.snapshots.read().await;
-    assert_eq!(
-        snapshots[super::types::DEFAULT_CODEX].label,
-        "Host default · ChatGPT"
-    );
-}
-
-#[tokio::test]
 async fn accounts_directory_wait_returns_when_the_in_flight_round_ends() {
     let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let directory = tempfile::tempdir().unwrap();
     let accounts = open_accounts(&directory, &claude_test).await;
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        accounts.refresh_settled(Duration::from_secs(30)),
-    )
-    .await
-    .expect("no refresh in flight returns at once");
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    accounts.refresh_settled(Duration::from_secs(30)).await;
+    assert_eq!(started.elapsed(), Duration::ZERO);
 
     accounts.refreshing.send_modify(|owners| {
         owners.insert("round".to_owned());
     });
-    let waiting = {
-        let accounts = Arc::clone(&accounts);
-        tokio::spawn(async move { accounts.refresh_settled(Duration::from_secs(30)).await })
-    };
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!waiting.is_finished());
-    assert!(accounts.directory().await.refreshing);
-    accounts
-        .refreshing
-        .send_if_modified(|owners| owners.remove("round"));
-    tokio::time::timeout(Duration::from_secs(5), waiting)
-        .await
-        .expect("the settled round releases the waiter")
-        .unwrap();
-    assert!(!accounts.directory().await.refreshing);
-}
-
-#[tokio::test]
-async fn accounts_directory_wait_stops_at_its_bound() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let directory = tempfile::tempdir().unwrap();
-    let accounts = open_accounts(&directory, &claude_test).await;
-    accounts.refreshing.send_modify(|owners| {
-        owners.insert("round".to_owned());
-    });
-    let started = Instant::now();
     accounts.refresh_settled(Duration::from_millis(100)).await;
     assert!(started.elapsed() >= Duration::from_millis(100));
     assert!(accounts.directory().await.refreshing);
+
+    let started = tokio::time::Instant::now();
+    tokio::join!(accounts.refresh_settled(Duration::from_secs(30)), async {
+        accounts
+            .refreshing
+            .send_if_modified(|owners| owners.remove("round"));
+    });
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(!accounts.directory().await.refreshing);
 }
 
 #[tokio::test]

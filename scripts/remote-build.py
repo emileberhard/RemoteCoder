@@ -226,7 +226,6 @@ def source_manifest(root: Path, kind: str, arguments: list[str]) -> dict:
                 "RC_IOS_SIMULATOR",
                 "RC_FORCE_CHECKS",
                 "RC_RELEASE_VERSION",
-                "RC_CLAUDE_MIGRATION_FIXTURE_HOME",
                 "RC_LIVE_GATEWAY",
                 "COMPILATION_CACHE_ENABLE_CACHING_DEFAULT",
                 "COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS",

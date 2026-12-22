@@ -270,7 +270,8 @@ mod tests {
             "voice": " cove ",
             "initialItems": [{"role": "user", "text": " Earlier question "}]
         });
-        let request: RealtimeVoiceStartRequest = serde_json::from_value(raw).expect("request DTO");
+        let request: RealtimeVoiceStartRequest =
+            serde_json::from_value(raw.clone()).expect("request DTO");
         let request = request.validate().expect("valid request");
         assert_eq!(request.conversation_thread_id, "claude_thread");
         assert_eq!(request.realtime_session_id, "session-1");
@@ -278,15 +279,13 @@ mod tests {
         assert_eq!(request.sdp, "v=0\r\no=remote-coder\r\n");
         assert_eq!(request.initial_items[0].text, "Earlier question");
 
-        let unknown = json!({
-            "conversationThreadId": "thread",
-            "realtimeSessionId": "session-1",
-            "replaceExistingSession": true,
-            "cwd": "/tmp/project",
-            "model": "sonnet",
-            "sdp": "v=0",
-            "unexpected": true
-        });
+        let mut unbounded = raw.clone();
+        unbounded["initialItems"][0]["text"] = "x".repeat(32_769).into();
+        let unbounded: RealtimeVoiceStartRequest = serde_json::from_value(unbounded).unwrap();
+        assert!(unbounded.validate().is_err());
+
+        let mut unknown = raw;
+        unknown["unexpected"] = true.into();
         assert!(serde_json::from_value::<RealtimeVoiceStartRequest>(unknown).is_err());
     }
 
@@ -302,44 +301,17 @@ mod tests {
             set.expect("set").service_tier,
             Some(Some("fast".to_owned()))
         );
+        assert_eq!(parse(base).unwrap().route, None);
+        for (route, expected) in [
+            (json!(null), None),
+            (json!("vertex"), Some("vertex".into())),
+        ] {
+            let update = parse(json!({"threadId": "t", "route": route})).unwrap();
+            assert_eq!(update.route, Some(expected));
+        }
+        assert!(parse(json!({"threadId": "t", "route": 42})).is_err());
         assert!(parse(json!({"threadId": "", "model": "m"})).is_err());
         assert!(parse(json!({"threadId": "t", "model": "m", "extra": 1})).is_err());
-    }
-
-    #[test]
-    fn settings_route_is_tri_state_and_can_be_changed_by_itself() {
-        let parse = ConversationSettingsUpdate::from_params;
-        assert_eq!(
-            parse(json!({"threadId":"t","model":"m"})).unwrap().route,
-            None
-        );
-        assert_eq!(
-            parse(json!({"threadId":"t","route":null})).unwrap().route,
-            Some(None)
-        );
-        assert_eq!(
-            parse(json!({"threadId":"t","route":"vertex"}))
-                .unwrap()
-                .route,
-            Some(Some("vertex".into()))
-        );
-        assert!(parse(json!({"threadId":"t","route":42})).is_err());
-    }
-
-    #[test]
-    fn start_request_rejects_unbounded_initial_context() {
-        let raw = json!({
-            "conversationThreadId": "thread",
-            "realtimeSessionId": "session-1",
-            "replaceExistingSession": true,
-            "cwd": "/tmp/project",
-            "model": "sonnet",
-            "sdp": "v=0",
-            "initialItems": [{"role": "user", "text": "x".repeat(32_769)}]
-        });
-        let request: RealtimeVoiceStartRequest = serde_json::from_value(raw).expect("request DTO");
-
-        assert!(request.validate().is_err());
     }
 }
 

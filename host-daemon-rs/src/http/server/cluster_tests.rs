@@ -542,6 +542,9 @@ async fn cluster_fault_remove_revokes_open_sockets_and_tombstones_delayed_join()
             json!({"jsonrpc":"2.0","id":1,"method":"cluster/list","params":{}}).to_string(),
         ))
         .await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
+    tokio::time::resume();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while let Some(Ok(message)) = peer.next().await {
             if let Message::Text(text) = message {

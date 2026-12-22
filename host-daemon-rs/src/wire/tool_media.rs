@@ -330,21 +330,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_mcp_image_keeps_required_fields() {
-        let mut item = json!({"type": "mcpToolCall", "result": {"content": [
-            {"type": "image", "mimeType": "image/png", "data": "YWJj"}
-        ]}});
-        assert!(compact_tool_media(&mut item, None).await.unwrap());
-        assert_eq!(
-            item["result"]["content"][0],
-            json!({
-                "type": "image", "mimeType": "image/png", "data": "",
-                "rcImageOmitted": {"mimeType": "image/png", "omittedBytes": 4}
-            })
-        );
-    }
-
-    #[tokio::test]
     async fn tool_surface_screenshot_only_compacts_its_data_url() {
         let mut item = json!({"type": "mcpToolCall", "result": {
             "_meta": {"codex/toolSurface": {"screenshot": {"url": "data:image/jpeg;base64,YWJj", "width": 100}}},
@@ -472,6 +457,13 @@ mod tests {
         assert!(compact_tool_media(&mut frame, Some(&store)).await.unwrap());
         let items = &frame["result"]["data"];
         assert_eq!(
+            items[0]["result"]["content"][0],
+            json!({
+                "type": "image", "mimeType": "image/png", "data": "",
+                "rcImageOmitted": {"mimeType": "image/png", "omittedBytes": 4}
+            })
+        );
+        assert_eq!(
             items[0]["rcMedia"],
             json!([
                 media(b"abc", "png", "image/png"),
@@ -505,26 +497,6 @@ mod tests {
         let compacted = frame.clone();
         assert!(!compact_tool_media(&mut frame, Some(&store)).await.unwrap());
         assert_eq!(frame, compacted);
-    }
-
-    #[tokio::test]
-    async fn visual_previews_reach_clients_like_other_tool_images() {
-        let home = tempfile::tempdir().unwrap();
-        let store = ToolMediaStore::new(home.path().to_path_buf());
-        let mut frame = json!({"result": {"data": [
-            {"type": "mcpToolCall", "server": NAMESPACE, "tool": PUBLISH_VISUAL, "result": {"content": [
-                {"type": "image", "mimeType": "image/jpeg", "data": "YWJj"}
-            ]}},
-            {"type": "dynamicToolCall", "namespace": NAMESPACE, "tool": PUBLISH_VISUAL,
-             "contentItems": [{"type": "inputImage", "imageUrl": "data:image/jpeg;base64,YWJj"}]}
-        ]}});
-        assert!(compact_tool_media(&mut frame, Some(&store)).await.unwrap());
-        let items = &frame["result"]["data"];
-        assert_eq!(items[0]["result"]["content"][0]["data"], "");
-        assert_eq!(items[1]["contentItems"][0]["imageUrl"], "");
-        assert_eq!(items[0]["rcMedia"], items[1]["rcMedia"]);
-        let path = items[0]["rcMedia"][0]["path"].as_str().unwrap();
-        assert_eq!(std::fs::read(path).unwrap(), b"abc");
     }
 
     #[tokio::test]

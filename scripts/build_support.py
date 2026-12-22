@@ -81,7 +81,6 @@ BUILD_ENV_NAMES = frozenset(
         "RC_IOS_DEVICE_VARIANT_SET",
         "RC_DEPLOY_LOG_DIR",
         "RC_IOS_BUILD_LOG",
-        "RC_CLAUDE_MIGRATION_FIXTURE_HOME",
         "RC_LIVE_GATEWAY",
         "RC_IOS_SIMULATOR",
         "RC_FORCE_CHECKS",
