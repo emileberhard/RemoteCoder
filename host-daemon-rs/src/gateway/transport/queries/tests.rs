@@ -338,45 +338,16 @@ async fn connection_controls_bypass_full_read_admission_and_preserve_replacement
         .map(|_| gateway.request_budgets.status.try_acquire(1).unwrap())
         .collect();
     assert!(gateway.request_budgets.status.try_acquire(1).is_none());
+    connection
+        .send(json!({"id":105,"method":"turn/interrupt","params":{}}))
+        .await;
+    let stop = connection.response().await;
+    assert_eq!(stop["id"], 105);
+    assert_eq!(stop["error"]["code"], -32602, "{stop}");
     assert_eq!(connection.queries.queue_depth(), 64);
     gateway.command_tasks.stop().await;
     connection.requests.queries.stop().await;
     drop((permits, core));
-}
-
-#[tokio::test]
-async fn status_burst_preserves_stop_admission() {
-    let mut connection = Connection::new();
-    for id in 1..=16 {
-        let method = if id % 2 == 0 {
-            "host/info"
-        } else {
-            "daemon/liveActivity"
-        };
-        connection.send(json!({"id":id,"method":method})).await;
-    }
-    connection
-        .send(json!({"id":100,"method":"turn/interrupt","params":{}}))
-        .await;
-    let mut responses = Vec::new();
-    for _ in 0..17 {
-        responses.push(connection.response().await);
-    }
-    let stop = responses
-        .iter()
-        .find(|response| response["id"] == 100)
-        .unwrap();
-    assert_eq!(stop["error"]["code"], -32602, "{stop}");
-    assert_eq!(
-        responses
-            .iter()
-            .filter(|response| response["id"] == 100)
-            .count(),
-        1
-    );
-    for response in responses.iter().filter(|response| response["id"] != 100) {
-        assert!(response.get("result").is_some(), "{response}");
-    }
 }
 
 #[tokio::test]
