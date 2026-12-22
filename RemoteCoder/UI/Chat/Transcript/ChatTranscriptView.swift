@@ -823,8 +823,8 @@ enum TranscriptAnchor {
 final class TranscriptVisibility {
     @ObservationIgnored private var rowStates: [String: TranscriptRowVisibilityState] = [:]
     @ObservationIgnored private(set) var visibleRowIDs: Set<String> = []
-    private(set) var isFarFromLatest = false
     var isAttached = true
+    private(set) var isFarFromLatest = false
     @ObservationIgnored private var scrollPhase = ScrollPhase.idle
     @ObservationIgnored fileprivate private(set) var hasScrolled = false
     @ObservationIgnored private var motion: MotionSignpost?
@@ -1174,8 +1174,8 @@ struct TranscriptRowVisibility: Equatable {
     }
 
     @MainActor var hasScrolled: Bool { transcript.hasScrolled }
-
     @MainActor var isAttached: Bool { transcript.isAttached }
+
     @MainActor var isVisible: Bool { state.isVisible }
     @MainActor var isScrolling: Bool { state.isScrolling }
     @MainActor var isMoving: Bool { state.isMoving }
