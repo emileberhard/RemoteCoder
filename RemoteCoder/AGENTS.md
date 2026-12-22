@@ -1473,7 +1473,9 @@ entrypoint linked above.
   advertising `capabilities.conversationSwitching`, an existing chat's provider,
   model, route and actions come from its gateway header
   (`ConversationSwitchHeader`, contract in `docs/model-switching.md`), owned per
-  host by `ChatTargetModel.switchDirectory`. Restore cached headers immediately.
+  host by `ChatTargetModel.switchDirectory`. Accept a thread's cached header before
+  making the chat active, so observation and change review never ask for what it
+  rules out.
   Gating a fresh resolve uses the connected client’s negotiated capability,
   independent of when the event pump reaches the main actor. Rows, reads, `conversation/resolve`,
   saves and `conversation/changed` feed it; a lower revision never replaces a

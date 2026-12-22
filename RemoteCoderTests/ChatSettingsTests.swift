@@ -450,6 +450,31 @@ struct ChatSettingsTests {
         #expect(model.serviceTierOverride == .set(.fast))
     }
 
+    @Test func theChangesPillFollowsWhatTheSwitchHeaderAllows() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        var thread = try fixture.thread("switched-changes", updatedAt: 100)
+        func header(revision: UInt64, actions: Set<ConversationSwitchHeader.Action>) -> ConversationSwitchHeader {
+            .init(threadId: thread.id, cwd: thread.cwd, revision: revision,
+                selection: .init(provider: .claude, model: "opus", effort: nil, route: nil, serviceTier: nil, summary: nil),
+                observationMode: .gateway, switched: true, actions: actions, active: nil, switchDisabledReason: nil, inputHold: nil)
+        }
+
+        screen.resumeConversation(thread)
+        #expect(screen.changeSummary != nil)
+        screen.target.acceptSwitchHeader(header(revision: 1, actions: [.start]), authoritative: true)
+        #expect(screen.changeSummary == nil)
+        screen.target.acceptSwitchHeader(header(revision: 2, actions: [.start, .changes]), authoritative: true)
+        #expect(screen.changeSummary != nil)
+
+        screen.startNewConversation()
+        thread.switching = header(revision: 3, actions: [.start])
+        screen.resumeConversation(thread)
+        #expect(screen.changeSummary == nil)
+        #expect(screen.target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id))
+    }
+
     @Test func pendingReasoningEditRetainsRememberedFastChoiceAcrossConversationSwitch() async throws {
         let fixture = await WorkspaceFixture()
         await fixture.restoreCachedModels()

@@ -279,12 +279,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         changeSummary?.refresh()
     }
 
-    private func followChangeSummary() {
-        guard changeSummary?.summarizes(conversation: activeSessionID, directory: workingDirectory) != true else { return }
+    func followChangeSummary() {
+        let reviewable = activeSessionID.flatMap { target.supports(.changes, threadID: $0) ? $0 : nil }
+        guard changeSummary?.summarizes(conversation: reviewable, directory: workingDirectory) != true else { return }
         changeSummary?.stop()
-        changeSummary = activeSessionID.flatMap { conversation in
-            guard target.supports(.changes, threadID: conversation) else { return nil }
-            return workingDirectory.map {
+        changeSummary = reviewable.flatMap { conversation in
+            workingDirectory.map {
                 ChangeSummaryModel(conversation: conversation, directory: $0, client: target.gatewayClient,
                                    views: changesViews(of: conversation),
                                    lastRead: target.recentConversations.changes(threadID: conversation),
@@ -1409,6 +1409,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         cancelResumeConversationLoad()
         dismissAlert()
         activeConversation = thread
+        if let cached = thread.switching { target.acceptSwitchHeader(cached, authoritative: false) }
         setActiveSessionID(thread.id)
         adoptModelProvider(thread.modelProvider, threadID: thread.id)
         showKnownSettings(of: thread)
@@ -2284,7 +2285,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 refreshReasoningVisibility()
             }
         }
-        if let cached = thread.switching { target.acceptSwitchHeader(cached, authoritative: false) }
         if restorePendingConversationSettings(for: thread.id) { return nil }
         if let cached = target.switchDirectory.header(for: thread.id) { adoptSwitchHeader(cached) }
         do {
