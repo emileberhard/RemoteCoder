@@ -1537,11 +1537,21 @@ keeps it; layout changes do not change follow mode. No single automatic update
 mounts the whole transcript. An explicit row request prioritizes its own target
 and waits for its current measurement before positioning.
 The transcript owns viewport and bottom-bar heights. A new transcript identity
-replaces the content instantly on the Mac. On iOS `TranscriptCrossfade` fades the
-old messages out before the switch commits and the new ones in once their view is
-in the window, each as one Core Animation opacity animation on the message
-container. The two never overlap, so only one transcript exists at a time, and
-the scroll view, header and composer around them, which hold glass, never fade.
+replaces the content instantly on the Mac. On iOS each conversation has its own
+page, a hosting controller owned by `TranscriptPager`. The five chats shown most
+recently keep their pages, detached from the window, so a return attaches a
+finished view tree instead of building one. A memory warning drops all but the
+shown page. A page that changed while it was away updates from its inputs when it
+returns.
+`TranscriptCrossfade` owns the change of messages. When the destination's page
+is at its latest message and its saved rows still match, `leave(for:)` attaches
+that page in the frame of the tap, before the switch commits to the models.
+`turnBack()` restores the previous page if the switch is then refused. Otherwise
+the old messages start to fade and the page changes with the commit. In both
+cases a snapshot of the old messages stays underneath and finishes fading when
+the new ones arrive, so the screen is never blank between two loaded chats. Only
+one live transcript is attached at a time, and the scroll view, header and
+composer, which hold glass, never fade.
 Send requests animate; find and reveal are instant.
 
 An ordinary iOS switch starts a new visit at the bottom, including a return to
