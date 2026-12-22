@@ -11,6 +11,7 @@ struct PerfJourney: Decodable {
     let repeats: Int
     let arms: [String]
     let graphTraceLevel: UInt32?
+    let lingerSeconds: Double?
 
     static let requested: PerfJourney? = {
         let arguments = ProcessInfo.processInfo.arguments
@@ -64,6 +65,7 @@ final class PerfJourneyRun {
             print("PERF-DONE")
         } catch { print("PERF-FAILED \(error)") }
         fflush(stdout)
+        try? await Task.sleep(for: .seconds(journey.lingerSeconds ?? 0))
         exit(0)
     }
 

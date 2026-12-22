@@ -335,6 +335,10 @@ measurably beat SwiftUI.
   render version. Never make that comparison content-based, and never use the
   version as `ForEach` identity. Clocks, timelines and animations stop when
   nothing is moving.
+- A closure never compares equal, so a fresh one makes its child's body run
+  again on every parent update. `ChatScreen` gives the transcript, composer and
+  drawer its one `ChatScreenActions` object instead; add an action there. This
+  cut a chat switch's main-thread instructions by 10%.
 - New state that changes while the transcript or drawer stays mounted goes
   through an `@Observable` owner behind an identity-compared environment
   value, as `SurfaceVisibility` does, and views read it only where they
@@ -394,6 +398,9 @@ measurably beat SwiftUI.
   require one.
 
 **Measuring**
+- Start a before/after comparison with the scripted in-app journeys described in
+  the [performance-audit skill](.agents/skills/performance-audit/SKILL.md). They
+  repeat within about 1% and take a minute; record a trace to explain a result.
 - Measure before and after on the cabled test iPhone, not in the simulator; the
   test iPad is the second device for its layout and for parallel traces.
   Compare traces only from the same device.
