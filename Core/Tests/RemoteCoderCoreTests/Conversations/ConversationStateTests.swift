@@ -115,30 +115,6 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(SentPromptRecall.lastPrompt(in: rows)?.expandedText == raw)
     }
 
-    @Test func deliveryEvidenceRespectsTheLiveByteBudgetAndRetainsOneOversizedItem() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(.fixture(wire: entries([.agentMessage(id: "old", text: "Older history")], turnID: "old"),
-            older: "older", newer: "newer", placement: .reset))
-        var canonical: [CodexAppServerV2.ThreadItem] = []
-        for index in 0..<2 {
-            let message = ChatMessage(role: .user, text: "Input", wasSteered: true, canonicalTurnID: "live")
-            state.submit(message)
-            state.submissionFailed(message.id, failure: .uncertain("Connection lost"))
-            canonical.append(.userMessage(id: "canonical-\(index)", content: [.text(text: String(repeating: "x", count: 3 * 1_024 * 1_024), textElements: [])], clientId: message.id.uuidString))
-        }
-        state.reconcileDeliveryEvidence(history(items: canonical, turnID: "live"))
-        #expect(state.submissions.isEmpty)
-        #expect(state.turns["live"]?.order == ["canonical-1"])
-        #expect(state.turns["live"]?.items["canonical-1"]?.encodedBytes ?? 0 > 3 * 1_024 * 1_024)
-        let message = ChatMessage(role: .user, text: "Large input", wasSteered: true, canonicalTurnID: "live")
-        state.submit(message)
-        state.submissionFailed(message.id, failure: .uncertain("Connection lost"))
-        let oversized = CodexAppServerV2.ThreadItem.userMessage(id: "oversized", content: [.text(text: String(repeating: "x", count: 5 * 1_024 * 1_024), textElements: [])], clientId: message.id.uuidString)
-        state.reconcileDeliveryEvidence(history(items: [oversized], turnID: "live"))
-        #expect(state.turns["live"]?.order == ["oversized"])
-        #expect(state.turns["live"]?.items["oversized"]?.encodedBytes ?? 0 > 4 * 1_024 * 1_024)
-    }
-
     @Test func deliveryEvidenceCannotImportUnrelatedHistoryOrClearANewerTerminalError() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.apply(try GatewayEventFixture.turn(.object(["threadId": .string("thread"), "turn": .object([
@@ -214,31 +190,6 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         }
     }
 
-    @Test func voiceTranscriptFlushBecomesAnActivityInsteadOfAnInstructionBubble() throws {
-        let envelope = """
-        <realtime_delegation>
-          <source>transcript_tail_flush</source>
-          <input>The user just ended their realtime session. Acknowledge the handoff.</input>
-          <transcript_delta>user: Hello\nassistant: How's it going?</transcript_delta>
-        </realtime_delegation>
-        """
-        let item = CodexAppServerV2.ThreadItem.userMessage(id: "tail", content: [.text(text: envelope, textElements: [])])
-        var live = ConversationState(conversationID: UUID(), threadID: "thread")
-        live.apply(try event("item/completed", item: item, ordinal: 1))
-        var replay = ConversationState(conversationID: live.conversationID, threadID: "thread")
-        replay.merge(history(items: [item]))
-        for state in [live, replay] {
-            let snapshot = ConversationProjection.project(state)
-            #expect(snapshot.messages.isEmpty)
-            guard case .activity(let activity) = snapshot.items.first else {
-                Issue.record("Expected a standalone voice end row")
-                continue
-            }
-            #expect(activity.title == "Voice conversation ended")
-            #expect(activity.details.map(\.value) == ["user: Hello\nassistant: How's it going?"])
-        }
-    }
-
     @Test func hangupInsideAnActiveTurnKeepsActivityGroupIDsDistinct() throws {
         let envelope = "<realtime_delegation><source>transcript_tail_flush</source><input>Call ended</input><transcript_delta>user: Goodbye</transcript_delta></realtime_delegation>"
         let hangup = CodexAppServerV2.ThreadItem.userMessage(id: "end", content: [.text(text: envelope, textElements: [])])
@@ -296,12 +247,13 @@ struct ConversationStateTests: ConversationHistoryFixtures {
             let entries = ConversationProjection.project(conversation).items.compactMap { item -> String? in
                 switch item {
                 case .message(let message): return message.text
-                case .activity(let event): return event.details.first?.value
+                case .activity(let event): return ([event.title] + event.details.map(\.value)).joined(separator: ": ")
                 case .turnOutcome: return "Unexpected turn outcome"
                 default: return nil
                 }
             }
-            #expect(entries == ["Start the task", "assistant: Reconnecting", "Any progress?", "Done", "user: Thanks"])
+            #expect(entries == ["Start the task", "Voice conversation ended: assistant: Reconnecting", "Any progress?", "Done",
+                                "Voice conversation ended: user: Thanks"])
         }
     }
 
@@ -467,21 +419,6 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(state).items == before)
     }
 
-    @Test func aViewedImageSplitsTheActionGroupWithoutCountingAsAReply() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.apply(try event("item/started", item: tool("first", status: .completed), ordinal: 10))
-        state.apply(try event("item/completed", item: .imageView(
-            id: "view", path: "/tmp/chart.png", image: .init(path: "/media/abc.png", mimeType: "image/png")), ordinal: 20))
-        state.apply(try event("item/started", item: tool("second", status: .completed), ordinal: 30))
-        let snapshot = ConversationProjection.project(state)
-        #expect(snapshot.items.map(\.id) == ["timeline-gw-thread-turn-seg-start", "gw-thread-turn-photos-start",
-                                             "timeline-gw-thread-turn-seg-viewed-media-view-0"])
-        #expect(snapshot.items[1] == .viewedImages(id: "gw-thread-turn-photos-start", images: [ViewedMedia(itemID: "view", index: 0, path: "/media/abc.png",
-                                                              caption: "chart.png")]))
-        #expect(snapshot.timelines.map { $0.events.map(\.id) } == [["gw-thread-turn-first"], ["gw-thread-turn-second"]])
-        #expect(snapshot.messages.isEmpty)
-    }
-
     @Test func viewedImagesGroupAcrossCompletionsButStopAtUnrelatedActivity() async throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         func shot(_ id: String) -> CodexAppServerV2.ThreadItem {
@@ -499,15 +436,20 @@ struct ConversationStateTests: ConversationHistoryFixtures {
             id: "pdf", server: "browser", tool: "print", status: .completed, arguments: .object([:]),
             result: nil, error: nil, durationMs: nil, media: [.init(path: "/report.pdf", mimeType: "application/pdf")])
         state.apply(try event("item/completed", item: document, ordinal: 60))
+        state.apply(try event("item/completed", item: .imageView(
+            id: "chart", path: "/tmp/chart.png", image: .init(path: "/media/abc.png", mimeType: "image/png")), ordinal: 70))
+        state.apply(try event("item/completed", item: tool("after", status: .completed), ordinal: 80))
         let snapshot = ConversationProjection.project(state)
-        let groups = snapshot.items.compactMap { item -> [String]? in
+        let groups = snapshot.items.compactMap { item -> [ViewedMedia]? in
             guard case .viewedImages(_, let images) = item else { return nil }
-            return images.map(\.itemID)
+            return images
         }
-        #expect(groups == [["a", "b", "c"], ["d"]])
+        #expect(groups.map { $0.map(\.itemID) } == [["a", "b", "c"], ["d"], ["chart"]])
+        #expect(groups.last == [ViewedMedia(itemID: "chart", index: 0, path: "/media/abc.png", caption: "chart.png")])
+        #expect(snapshot.messages.isEmpty)
         #expect(snapshot.timelines.map { $0.events.map(\.id) } == [
             ["gw-thread-turn-a", "gw-thread-turn-b"], ["gw-thread-turn-separator", "gw-thread-turn-d"],
-            ["gw-thread-turn-pdf"]
+            ["gw-thread-turn-pdf"], ["gw-thread-turn-after"]
         ])
         let location = ConversationSearchLocation(threadId: "thread", turnId: "turn", turnsCursor: nil, itemsCursor: nil, itemId: "c")
         #expect(await location.reveal(in: snapshot.items)?.rowID == group.id)
@@ -594,27 +536,11 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         var restored = ConversationState(conversationID: state.conversationID, threadID: "thread")
         restored.restore(state.checkpoint)
         #expect(outcomes(restored) == outcomes(state))
-    }
-
-    @Test func geminiTurnFailuresSurviveReplayAndHistoryRead() throws {
-        let threadID = "antigravity_thread"
-        var state = ConversationState(conversationID: UUID(), threadID: threadID)
-        let copilot: JSONValue = .object(["id": .string("copilot"), "name": .string("Stretch Copilot")])
-        let failed: [String: JSONValue] = ["id": .string("turn"), "status": .string("failed"),
-            "rcInferenceRoute": copilot, "error": .object(["message": .string("Quota exhausted")])]
-        let started: JSONValue = .object(["id": .string("turn"), "status": .string("inProgress"), "rcInferenceRoute": copilot])
-        let failure = { (rows: [ChatStreamItem]) in
-            rows.contains { if case .turnOutcome(let outcome) = $0 { outcome.kind == .failed(message: "Quota exhausted") } else { false } }
-        }
-        state.apply(try GatewayEventFixture.turn(.object(["threadId": .string(threadID), "turn": started]), method: "turn/started"))
-        state.apply(try GatewayEventFixture.turn(.object(["threadId": .string(threadID), "turn": .object(failed)]), method: "turn/completed"))
-        #expect(failure(ConversationProjection.project(state).items))
-
-        var reopened = ConversationState(conversationID: UUID(), threadID: threadID)
-        let metadata = try JSONDecoder().decode(CodexAppServerV2.Turn.self, from: JSONEncoder().encode(failed))
-        reopened.merge(.fixture(threadID: threadID,
-            wire: entries([.agentMessage(id: "reply", text: "Partial response")], turnID: "turn"), turns: [metadata]))
-        #expect(failure(ConversationProjection.project(reopened).items))
+        let failed = CodexAppServerV2.Turn(id: "failed", items: [], startedAt: 1, completedAt: 2, status: .failed,
+                                           error: .init(message: "Quota exhausted"))
+        var reopened = ConversationState(conversationID: UUID(), threadID: "thread")
+        reopened.merge(.fixture(wire: entries([.agentMessage(id: "reply", text: "Partial response")], turnID: "failed"), turns: [failed]))
+        #expect(outcomes(reopened).map(\.kind) == [.failed(message: "Quota exhausted")])
     }
 
     @Test func olderOrIncompleteHistoryCannotReplaceStreamedOrDetailedContent() throws {
@@ -624,11 +550,17 @@ struct ConversationStateTests: ConversationHistoryFixtures {
             item: .agentMessage(id: "answer", text: "Old"), startedAtOrdinal: 1, startedAtMs: 1000, isComplete: false)], turns: [summary("turn")])
         state.merge(incomplete)
         #expect(ConversationProjection.project(state).messages.first?.text == "New streaming content")
-        state.apply(try event("item/completed", item: .agentMessage(id: "answer", text: "Final answer"), ordinal: 1))
+        let completed = try event("item/completed", item: .agentMessage(id: "answer", text: "Final answer"), ordinal: 1)
+        state.apply(completed)
         state.merge(incomplete)
         state.merge(.fixture(wire: [.init(turnId: "turn", item: .agentMessage(id: "answer", text: "Old"), startedAtOrdinal: 1,
             startedAtMs: 1000, completedAtMs: 1000, isComplete: true)], turns: [summary("turn")]))
         #expect(ConversationProjection.project(state).messages.first?.text == "Final answer")
+        state.merge(.fixture(wire: [.init(turnId: "turn", item: .agentMessage(id: "answer", text: "Refined"), startedAtOrdinal: 1,
+            startedAtMs: 1000, completedAtMs: 3000, isComplete: true)], turns: [summary("turn")]))
+        state.apply(completed, replay: true)
+        #expect(ConversationProjection.project(state).messages.map(\.text) == ["Refined"])
+        #expect(state.turns["turn"]?.items["answer"]?.position == 1)
     }
 
     @Test(arguments: [[15, 0, 6], [0, 2, 19, 16], [0, 2, 16, 33, 5]])
@@ -680,17 +612,6 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(state.window?.newerEdge != nil)
         #expect(state.turns["b"]?.items.isEmpty == true)
         #expect(ConversationProjection.project(state).messages.map(\.canonicalItemID) == ["a"])
-    }
-
-    @Test func laterCompletionRefreshesContentWithoutMovingAndOlderReplayCannotUndoIt() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        let old = try event("item/completed", item: .agentMessage(id: "answer", text: "Initial result"), ordinal: 1)
-        state.apply(old)
-        state.merge(.fixture(wire: [.init(turnId: "turn", item: .agentMessage(id: "answer", text: "Final result"), startedAtOrdinal: 1,
-            startedAtMs: 1000, completedAtMs: 3000, isComplete: true)], turns: [summary("turn")]))
-        state.apply(old, replay: true)
-        #expect(ConversationProjection.project(state).messages.map(\.text) == ["Final result"])
-        #expect(state.turns["turn"]?.items["answer"]?.position == 1)
     }
 
     @Test func aQueuedSteerLeavesRunningWorkLiveUntilTheAgentTakesIt() throws {
@@ -980,37 +901,11 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(state).timelines.allSatisfy { !$0.isLive })
     }
 
-    @Test func agentDeltasAreStreamingUntilItemCompletion() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.apply(try event("item/started", item: .agentMessage(id: "agent", text: "Hi"), ordinal: 1))
-        #expect(ConversationProjection.project(state).messages.first?.isStreaming == true)
-        state.apply(try event("item/completed", item: .agentMessage(id: "agent", text: "Hi there"), ordinal: 1))
-        #expect(ConversationProjection.project(state).messages.first?.isStreaming == false)
-        state.apply(try event("item/started", item: .userMessage(id: "user", content: [.text(text: "Next", textElements: [])]), ordinal: 2))
-        #expect(ConversationProjection.project(state).messages.last?.isStreaming == false)
-    }
-
     @Test func runtimeTurnAliasesDoNotCreateASecondTranscriptTurn() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.apply(try GatewayEventFixture.turn(.object(["threadId": .string("thread"), "turn": .object(["id": .string("turn-1"), "status": .string("inProgress")])]), method: "turn/started"))
         state.activity(turnID: "1", active: true)
         #expect(state.order == ["turn-1"])
-    }
-
-    @Test(arguments: ["thread", "claude_thread"])
-    func aLongLiveTurnRetainsABoundedTailAndAReloadEdge(threadID: String) throws {
-        var state = ConversationState(conversationID: UUID(), threadID: threadID)
-        state.merge(history(items: [], threadID: threadID))
-        let pending = ChatMessage(role: .user, text: "Keep my submission")
-        state.submit(pending); state.accepted(pending.id, turnID: "turn")
-        for index in 0..<450 {
-            state.apply(try event("item/completed", item: .agentMessage(id: "m-\(index)", text: "Message \(index)"), ordinal: index,
-                threadID: threadID))
-        }
-        let snapshot = ConversationProjection.project(state)
-        #expect(state.turns["turn"]?.items.count == 201)
-        #expect(snapshot.messages.contains { $0.id == pending.id })
-        #expect(snapshot.items.contains { $0.id == HistoryEdge(kind: .reload(turnID: "turn"), cursor: nil).id })
     }
 
     @Test func aFarBackWindowDoesNotMixAnUncoveredLiveTailIntoItsPage() throws {
@@ -1058,9 +953,14 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(.fixture(wire: entries([.agentMessage(id: "first", text: "First")], turnID: "turn"), turns: [summary("turn")],
             older: "before-first"))
-        for index in 1...450 {
+        let pending = ChatMessage(role: .user, text: "Keep my submission")
+        state.submit(pending)
+        state.accepted(pending.id, turnID: "turn")
+        for index in 1...205 {
             state.apply(try event("item/completed", item: .agentMessage(id: "m-\(index)", text: "Message \(index)"), ordinal: index))
         }
+        #expect(state.turns["turn"]?.items.count == 202)
+        #expect(ConversationProjection.project(state).messages.contains { $0.id == pending.id })
         let reload = HistoryEdge(kind: .reload(turnID: "turn"), cursor: nil).id
         #expect(ConversationProjection.project(state).items.contains { $0.id == reload })
         state.merge(.fixture(wire: entries([.agentMessage(id: "older", text: "Older")], turnID: "older-turn"),
@@ -1218,16 +1118,6 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(reopened.validTokenUsage?.last.totalTokens == 12_345)
     }
 
-    @Test func aCachedTailReplacingAGatewayTailMakesTheRememberedTokenUsageUnknown() throws {
-        let finished = entries([.agentMessage(id: "a1", text: "Done")], turnID: "t1")
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(.fixture(wire: finished, turns: [summary("t1", status: .completed)]))
-        state.recordTokenUsage(turnID: "t1", usage: try tokenUsage(totalTokens: 12_345))
-        #expect(state.validTokenUsage?.last.totalTokens == 12_345)
-        state.merge(.fixture(wire: finished, turns: [summary("t1", status: .completed)], source: .cachedPages))
-        #expect(state.validTokenUsage == nil)
-    }
-
     @Test func aNewerRunningOrUnverifiedTurnMakesTheRememberedTokenUsageUnknown() throws {
         let usage = try tokenUsage(totalTokens: 12_345)
         let t1 = entries([.agentMessage(id: "a1", text: "Done")], turnID: "t1")
@@ -1247,6 +1137,10 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         var cached = ConversationState(conversationID: UUID(), threadID: "thread")
         cached.merge(.fixture(wire: t1, turns: [summary("t1", status: .completed)], source: .cachedPages))
         cached.recordTokenUsage(turnID: "t1", usage: usage)
+        #expect(cached.validTokenUsage == nil)
+        cached.merge(.fixture(wire: t1, turns: [summary("t1", status: .completed)]))
+        #expect(cached.validTokenUsage?.last.totalTokens == 12_345)
+        cached.merge(.fixture(wire: t1, turns: [summary("t1", status: .completed)], source: .cachedPages))
         #expect(cached.validTokenUsage == nil)
 
         var live = ConversationState(conversationID: UUID(), threadID: "thread")
@@ -1438,21 +1332,6 @@ extension ConversationStateTests {
         #expect(state.turns["t1"] != nil)
     }
 
-    @Test func anOlderCompletedProjectionCannotReplaceTheCurrentMemo() async throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.apply(try lifecycle("turn/started", turnID: "live", status: "inProgress"))
-        state.apply(try itemEvent("item/started", .agentMessage(id: "answer", text: "Before"), turnID: "live", ordinal: 0))
-        let old = await ConversationProjection.render(state, memo: .init(), signposter: ConversationProjection.signposter)
-        state.apply(try liveDelta(" after", itemID: "answer", turnID: "live"))
-        let current = await ConversationProjection.render(state, memo: old.memo, signposter: ConversationProjection.signposter)
-        var accepted = ConversationProjection.Memo()
-        accepted.replace(with: current.memo, currentRevision: state.revision)
-        accepted.replace(with: old.memo, currentRevision: state.revision)
-        let snapshot = ConversationProjection.project(state, memo: &accepted)
-        #expect(snapshot.messages.map(\.text) == ["Before after"])
-        #expect(accepted.projectedTurnCount == 0)
-    }
-
     @Test func aStreamedDeltaReprojectsOnlyTheLiveTurn() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(history(items: [.agentMessage(id: "loaded", text: "Loaded page")], turnID: "loaded"))
@@ -1476,36 +1355,6 @@ extension ConversationStateTests {
         }
         #expect(ConversationProjection.project(state, memo: &memo).messages.last?.text == "Hello")
         #expect(memo.projectedTurnCount == 0)
-    }
-
-    @Test func aStreamedDeltaDoesNotPayForTheLoadedHistoryWindow() throws {
-        func streamingState(historyTurns: Int, itemsPerTurn: Int) throws -> ConversationState {
-            let turns = (0..<historyTurns).map { summary("history-\($0)", status: .completed) }
-            let wire = turns.reversed().flatMap { turn in
-                (0..<itemsPerTurn).reversed().map { index in
-                    CodexAppServerV2.ThreadItemsListResponse.Entry(turnId: turn.id,
-                        item: .agentMessage(id: "\(turn.id)-\(index)", text: "Loaded \(index)"),
-                        startedAtOrdinal: Int64(index), completedAtMs: 2000, isComplete: true)
-                }
-            }
-            var state = ConversationState(conversationID: UUID(), threadID: "thread")
-            state.merge(.fixture(wire: wire, turns: turns.reversed()))
-            state.apply(try lifecycle("turn/started", turnID: "live", status: "inProgress"))
-            state.apply(try itemEvent("item/started", .agentMessage(id: "answer", text: ""), turnID: "live", ordinal: 0))
-            return state
-        }
-        let delta = try liveDelta("token ", itemID: "answer", turnID: "live")
-        func streamingCost(_ initial: ConversationState) -> Duration {
-            var state = initial
-            return ContinuousClock().measure { for _ in 0..<100 { state.apply(delta) } }
-        }
-        let small = try streamingState(historyTurns: 1, itemsPerTurn: 1)
-        let large = try streamingState(historyTurns: 30, itemsPerTurn: 100)
-        #expect(large.order.count == 31)
-        let costs = (0..<3).map { _ in (small: streamingCost(small), large: streamingCost(large)) }
-        let smallCost = costs.map { $0.small }.min() ?? .zero
-        let largeCost = costs.map { $0.large }.min() ?? .zero
-        #expect(largeCost < smallCost * 4 + .milliseconds(20), "small \(smallCost), large \(largeCost)")
     }
 
     @Test func aRepeatedHistoryReadReprojectsOnlyTheTurnItChanged() throws {

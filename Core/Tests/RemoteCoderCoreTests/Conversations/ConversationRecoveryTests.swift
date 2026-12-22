@@ -44,29 +44,6 @@ struct ConversationRecoveryTests {
         #expect(await session.snapshot().messages.count == 2)
     }
 
-    @Test func aRemovedMessageThatWasNotSentStaysRemovedAfterReopening() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        let id = UUID()
-        let session = await ConversationSession.make(conversationID: id, threadID: "thread", checkpoints: store)
-        let message = ChatMessage(role: .user, text: "Refused")
-        _ = try await session.submitDurably(message)
-        await session.submissionFailed(message.id, failure: .rejected("Open in another client"))
-        let failed = try #require(await session.snapshot().messages.first { $0.id == message.id })
-        #expect(failed.delivery == .notSent)
-        #expect(failed.deliveryError == "Open in another client")
-
-        try await session.removeNotSent(message.id)
-        try await session.flush()
-        #expect(await session.snapshot().messages.isEmpty)
-
-        let cold = ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
-        let reopened = await ConversationSession.make(conversationID: id, threadID: "thread", checkpoints: cold)
-        try await reopened.restore()
-        #expect(await reopened.snapshot().messages.isEmpty)
-    }
-
     @Test func restoringDropsRetiredLocalErrorNotices() {
         var saved = ConversationState(conversationID: UUID(), threadID: "thread")
         let kept = ChatMessage(role: .user, text: "Kept")
@@ -102,6 +79,9 @@ struct ConversationRecoveryTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         await session.submissionFailed(message.id, failure: .rejected("Open in another client"))
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let failed = try #require(await session.snapshot().messages.first)
+        #expect(failed.delivery == .notSent)
+        #expect(failed.deliveryError == "Open in another client")
 
         try await session.removeNotSent(message.id)
         try await session.flush()

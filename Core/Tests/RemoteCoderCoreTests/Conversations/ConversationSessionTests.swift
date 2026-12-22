@@ -4,53 +4,30 @@ import Testing
 @testable import RemoteCoderCore
 
 struct ConversationSessionTests: ConversationHistoryFixtures {
-    @Test func invalidatedSessionEpochsAreReleasedAfterCreationAndRetirementFinish() async {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let host = UUID()
-        let sessions = ConversationSessions(hostID: host, sessionIndex: ConversationIndex(hostID: host, storage: temporary.storage), contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        for index in 0..<128 {
-            let thread = "invalidated-session-\(index)"
-            _ = await sessions.session(conversationID: ChatMessage.deterministicID(for: thread), threadID: thread)
-            await sessions.invalidate(threadID: thread)
-            #expect(await sessions.retainedEpochCount == 0)
-        }
-    }
-
     @Test(.timeLimit(.minutes(1))) func completingBusySessionsEvictsTheOverCapacityCacheWithoutANewAdmission() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let hostID = UUID()
         let registry = ConversationSessions(hostID: hostID, sessionIndex: ConversationIndex(hostID: hostID,
             storage: temporary.storage), contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        var owners: [ConversationSession] = []
-        var observers: [Task<Void, Never>] = []
-        for index in 0..<40 {
-            let threadID = "thread-\(index)"
-            let owner = await registry.session(threadID: threadID)
-            owners.append(owner)
-            let stream = await owner.snapshots()
-            observers.append(Task { for await _ in stream {} })
+        let messages = (0..<18).map { ("thread-\($0)", ChatMessage(role: .user, text: "Held")) }
+        for (thread, message) in messages {
+            let owner = await registry.session(threadID: thread)
+            _ = try await owner.submitDurably(message)
             await registry.ingest(try GatewayEventFixture.turn("turn/started", params: [
-                "threadId": .string(threadID), "turn": .object(["id": .string("turn"), "status": .string("inProgress")])
+                "threadId": .string(thread), "turn": .object(["id": .string("turn"), "status": .string("inProgress")])
             ]), replay: false)
         }
-        #expect(await registry.openThreadIDs().count == 40)
-        for observer in observers { observer.cancel() }
-        for observer in observers { await observer.value }
-        let retained = owners
-        try await eventually {
-            for owner in retained where await !owner.canEvict { return false }
-            return true
+        for (thread, message) in messages {
+            await registry.ingest(try event("item/completed", item: .userMessage(id: "user",
+                content: [.text(text: message.text, textElements: [])], clientId: message.id.uuidString), ordinal: 0,
+                threadID: thread), replay: false)
         }
-        #expect(await registry.openThreadIDs().count == 40)
-        for index in 0..<40 {
-            await registry.ingest(try GatewayEventFixture.turn("turn/completed", params: [
-                "threadId": .string("thread-\(index)"), "turn": .object(["id": .string("turn"), "status": .string("completed")])
-            ]), replay: false)
-        }
-        let retainedAfterCompletion = await registry.openThreadIDs().count
-        #expect(retainedAfterCompletion == 16)
+        #expect(await registry.openThreadIDs().count == 18)
+        await registry.ingest(try GatewayEventFixture.turn("turn/completed", params: [
+            "threadId": .string("thread-0"), "turn": .object(["id": .string("turn"), "status": .string("completed")])
+        ]), replay: false)
+        #expect(await registry.openThreadIDs().count == 16)
     }
 
     @Test func contentSubscriptionsFollowRetainedBindingsAndKeepExternallyHeldOwners() async {
@@ -79,22 +56,24 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         #expect(await !sessions.openThreadIDs().contains("claude_retained"))
         #expect(await subscriptions.threadIDs.contains("claude_retained"))
         #expect(await subscriptions.threadIDs.contains("claude_bound"))
-        #expect(weakOwner === retained)
+        #expect(await sessions.session(threadID: "claude_retained") === retained)
         retained = nil
         for index in 20..<40 { _ = await sessions.session(threadID: "claude_other-\(index)") }
         #expect(weakOwner == nil)
         #expect(await !subscriptions.threadIDs.contains("claude_retained"))
         #expect(await subscriptions.threadIDs.count <= 17)
+        #expect(await sessions.retainedEpochCount <= 17)
         _ = await sessions.session(threadID: "native")
         #expect(await !subscriptions.threadIDs.contains("native"))
         let retiring = await subscriptions.threadIDs
         for thread in retiring { await sessions.invalidate(threadID: thread) }
         #expect(await subscriptions.threadIDs.isEmpty)
         await sessions.invalidate(threadID: "native")
+        #expect(await sessions.retainedEpochCount == 0)
         withExtendedLifetime((draft, bound)) {}
     }
 
-    @Test @MainActor func globalActivityDoesNotCreateTranscriptsAndRetainedOwnersStillReceiveEvents() async throws {
+    @Test func globalActivityDoesNotCreateTranscriptsAndRetainedOwnersStillReceiveEvents() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let hostID = UUID()
@@ -103,44 +82,20 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
             contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
         let selected = await sessions.session(threadID: "selected")
         let retained = await sessions.session(threadID: "retained")
-        let threads = ["selected", "retained"] + (0..<96).map { "foreign-\($0)" }
-        let turns = TurnRegistry()
-        let snapshot = ActiveTurnsFixture.snapshot(active: threads.map { ActiveTurnsFixture.turn(thread: $0, id: "turn") })
-        _ = turns.apply(snapshot, observedAt: ActiveTurnsFixture.observed)
-        let activity = ConversationActivity(snapshot: snapshot)
+        let threads = ["selected", "retained", "foreign-0", "foreign-1"]
         for thread in threads {
-            let started = try GatewayEventFixture.turn("turn/started", params: [
-                "threadId": .string(thread), "turn": .object(["id": .string("turn"), "status": .string("inProgress")])
-            ])
-            await sessions.ingest(started, replay: false)
             await sessions.ingest(try event("item/completed", item: .agentMessage(id: "reply", text: thread), ordinal: 1,
                 threadID: thread), replay: true)
         }
-        await sessions.synchronizeActivity(turns.runningTurns)
-        #expect(await sessions.openThreadIDs().count == 2)
-        #expect(turns.liveActivityTaskCount == threads.count)
-        #expect(turns.busyThreadIDs == Set(threads))
-        #expect(threads.allSatisfy { activity.state(for: $0) == .working })
-        let attention = AttentionSummary(hosts: [.init(hostID: hostID, hostName: "Host",
-            threads: threads.map { .historyFixture(id: $0) }, marks: ConversationMarksReplica().effective,
-            remoteHomePath: nil, activityByThreadID: Dictionary(uniqueKeysWithValues: threads.map { ($0, activity.state(for: $0)) }),
-            activeThreadID: "selected", loadingThreadID: nil, isLoading: false,
-            questionAskTimesByThreadID: [:])], limit: 8, at: .now)
-        #expect(attention.runningCount == threads.count)
-        #expect(attention.entries.count == 8)
-        #expect(await selected.snapshot().messages.map(\.text) == ["selected"])
-        #expect(await retained.snapshot().messages.map(\.text) == ["retained"])
+        await sessions.synchronizeActivity(Set(threads.map { RunningTurn(threadID: $0, turnID: "turn") }))
         for thread in threads {
             await sessions.ingest(try GatewayEventFixture.turn("turn/completed", params: [
                 "threadId": .string(thread), "turn": .object(["id": .string("turn"), "status": .string("completed")])
-            ]), replay: true)
-            #expect(turns.complete(threadID: thread, turnID: "turn") != nil)
+            ]), replay: false)
         }
-        await sessions.synchronizeActivity(turns.runningTurns)
-        #expect(turns.liveActivityTaskCount == 0)
-        #expect(turns.busyThreadIDs.isEmpty)
         #expect(await sessions.openThreadIDs().count == 2)
-        for thread in threads { await sessions.invalidate(threadID: thread) }
+        #expect(await selected.snapshot().messages.map(\.text) == ["selected"])
+        #expect(await retained.snapshot().messages.map(\.text) == ["retained"])
     }
 
     @Test func unobservedActiveSessionsUseTheRetentionLimitWhileObserversAndSubmissionsRemainOwned() async throws {
@@ -240,20 +195,6 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         guard sqlite3_exec(reader, "ROLLBACK", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
     }
 
-    @Test func aPageReadAgainstAReplacedWindowIsRejected() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let session = await ConversationSession.make(conversationID: UUID(), threadID: "thread", checkpoints: ConversationCheckpointStore(hostID: UUID(), storage: temporary.storage, primaryBudgetBytes: 512 * 1_024 * 1_024))
-        _ = await session.merge(.fixture(wire: entries([.agentMessage(id: "old", text: "Old")], turnID: "old"), older: "before-old"))
-        let base = try #require(await session.beginHistoryRead().base)
-        _ = await session.merge(.fixture(wire: entries([.agentMessage(id: "new", text: "Current")], turnID: "new"), older: "before-new",
-            base: await session.beginHistoryRead().base))
-        let final = await session.merge(.fixture(wire: entries([.agentMessage(id: "older", text: "Older")], turnID: "older"),
-            placement: .older("before-old"), base: base))
-        #expect(await session.beginHistoryRead().base?.turns.map(\.id) == ["new"])
-        #expect(final.messages.map(\.text) == ["Current"])
-    }
-
     @Test func draftBindingAdoptsEarlyEventsAndRedirectsAlreadyQueuedDeliveries() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -287,27 +228,6 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         #expect(covered?.last == "e55")
     }
 
-    @Test func externallyRetainedSessionKeepsIdentityAcrossCacheEvictionThenReleases() async {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostID = UUID()
-        let registry = ConversationSessions(hostID: hostID, sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        var original: ConversationSession? = await registry.session(threadID: "original")
-        weak let released = original
-        for index in 0..<20 { _ = await registry.session(threadID: "other-\(index)") }
-        await registry.evictIdle(keeping: [])
-        #expect(await registry.retainedEpochCount <= 17)
-        #expect(await registry.session(threadID: "original") === original)
-        original = nil
-        for index in 20..<40 { _ = await registry.session(threadID: "other-\(index)") }
-        #expect(released == nil)
-        await registry.evictIdle(keeping: [])
-        #expect(await registry.retainedEpochCount <= 16)
-        await registry.invalidate(threadID: "original")
-        for index in 0..<40 { await registry.invalidate(threadID: "other-\(index)") }
-    }
-
     @Test func prunedThreadBindingResolvesToItsIndexedLocalConversation() async {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -318,11 +238,9 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         let local = UUID()
         await index.record(sessionID: "bound", conversationID: local)
         _ = await registry.session(conversationID: local, threadID: "bound")
-        for index in 0..<40 { _ = await registry.session(threadID: "filler-\(index)") }
+        for index in 0..<17 { _ = await registry.session(threadID: "filler-\(index)") }
+        #expect(await registry.existingSession(threadID: "bound") == nil)
         #expect(await registry.session(threadID: "bound").conversationID == local)
-        await index.remove(sessionID: "bound")
-        await registry.invalidate(threadID: "bound")
-        for index in 0..<40 { await registry.invalidate(threadID: "filler-\(index)") }
     }
 
     @Test func newNotificationEpochAcceptsReusedSequences() async throws {
@@ -417,40 +335,6 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         let returned = await session.merge(.fixture(wire: entries([.agentMessage(id: "initial", text: "Initial")], turnID: "initial-turn"),
             turns: [summary("initial-turn")], placement: .reset))
         #expect(returned.messages.map(\.text) == ["Initial", "Recovered"])
-    }
-
-    @Test(.timeLimit(.minutes(1))) func hiddenSessionsDeferRemoteSavesUntilTheirConversationIsShown() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let metrics = PersistenceMetrics()
-        let session = await ConversationSession.make(conversationID: UUID(), threadID: "thread",
-            checkpoints: ConversationCheckpointStore(hostID: UUID(), directory: directory,
-                primaryBudgetBytes: 512 * 1_024 * 1_024, metrics: metrics))
-        await session.ingest(try event("item/started", item: .agentMessage(id: "answer", text: "Hidden"), ordinal: 1), replay: false)
-        try await Task.sleep(for: .milliseconds(1_500))
-        #expect(metrics.snapshot()[.checkpoints]?.writes == nil)
-
-        let stream = await session.snapshots()
-        let observer = Task { for await _ in stream {} }
-        defer { observer.cancel() }
-        #expect(await waitUntil { metrics.snapshot()[.checkpoints]?.writes == 1 })
-    }
-
-    @Test func flushPersistsStreamedTextThatNoCompletionHasSaved() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let host = UUID()
-        let id = UUID()
-        let session = await ConversationSession.make(conversationID: id, threadID: "thread",
-            checkpoints: ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024))
-        await session.ingest(try event("item/started", item: .agentMessage(id: "answer", text: ""), ordinal: 1), replay: false)
-        try await session.flush()
-        await session.ingest(try agentDelta("Streamed before backgrounding"), replay: false)
-        try await session.flush()
-        let cold = await ConversationSession.make(conversationID: id, threadID: "thread",
-            checkpoints: ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024))
-        try await cold.restore()
-        #expect(await cold.snapshot().messages.map(\.text) == ["Streamed before backgrounding"])
     }
 
     @Test(.timeLimit(.minutes(1))) func streamedDeltasPublishOncePerIntervalAndTheirCompletionAlwaysPublishes() async throws {

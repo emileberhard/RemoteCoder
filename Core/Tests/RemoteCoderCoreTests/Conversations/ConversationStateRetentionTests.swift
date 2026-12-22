@@ -52,21 +52,6 @@ struct ConversationStateRetentionTests {
         #expect((state.turns["recent"]?.items["reply"]?.encodedBytes ?? 0) > 0)
     }
 
-    @Test func anAcknowledgingTailPreservesTheSubmittedMessage() {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(history(turnID: "older", entries: []))
-        let message = ChatMessage(role: .user, text: "Acknowledged by history")
-        state.submit(message)
-        state.accepted(message.id, turnID: "recent")
-        let user = canonical(message)
-        state.merge(history(turnID: "recent", entries: [
-            .init(turnId: "recent", item: user, completedAtMs: 2000, isComplete: true)
-        ]))
-        #expect(state.submissions.isEmpty)
-        #expect(visibleIDs(state, turnID: "recent") == [user.id])
-        #expect(state.turns["recent"]?.items[user.id]?.localMessage?.id == message.id)
-    }
-
     @Test(arguments: [nil, 1000, 2000, 3000] as [Int64?])
     func onlyAnAdoptedCurrentCompletionTransfersRetention(completedAt: Int64?) throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")

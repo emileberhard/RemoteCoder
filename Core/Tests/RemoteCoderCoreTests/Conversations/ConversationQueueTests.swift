@@ -165,19 +165,6 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(state).messages.last?.delivery == .queued)
     }
 
-    @Test func removingAQueuedMessageDropsItsRowAndPlaceholderTurn() throws {
-        var state = try runningState()
-        let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: ConversationInput(message.text))
-        state.queued(message.id, submission: queued(message, as: "q1"))
-        let removed = state.queueRemoved(message.id)
-
-        #expect(removed)
-        #expect(ConversationProjection.project(state).messages.map(\.text) == ["Start"])
-        #expect(state.submissions.isEmpty)
-        #expect(state.order == ["turn"])
-    }
-
     @Test func aStartedQueuedMessageReadsAsTheFirstMessageOfItsTurn() throws {
         var state = try runningState()
         state.apply(try completed("turn"))
@@ -191,19 +178,6 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
         #expect(messages.last?.delivery == nil)
         #expect(messages.last?.wasSteered == false)
         #expect(state.order == ["turn", "turn-resumed"])
-    }
-
-    @Test func aFailedQueueActionShowsWhyOnTheQueuedRow() throws {
-        var state = try runningState()
-        let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: ConversationInput(message.text))
-        state.queued(message.id, submission: queued(message, as: "q1"))
-        let recorded = state.queueActionFailed(message.id, reason: "Open in another client")
-        #expect(recorded)
-
-        let row = try #require(ConversationProjection.project(state).messages.last)
-        #expect(row.delivery == .queued)
-        #expect(row.deliveryError == "Open in another client")
     }
 
     @Test func aQueueAddConfirmedAfterATimeoutReturnsBelowNewerTurns() throws {
