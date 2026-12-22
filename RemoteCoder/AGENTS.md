@@ -1619,6 +1619,13 @@ entrypoint linked above.
     (`WindowActivations`) or becomes visible after occlusion. Visibility does
     not require key status: uncovering a non-key window refreshes its rows too.
     Rows keep their captured order while you are looking at them.
+- While a finger drags the drawer, only its panels move. `presentation.isOpen`
+  changes after the release, once the slide is handed to the render server, in a
+  drag as in a tap, and everything that opening starts hangs on it: arranging the
+  list, the sidebar's safe areas, dismissing the keyboard. Set at the start of
+  the drag, it held the drawer still for 25 to 40 ms from 4.88.0 to 4.91.0
+  ([#2079](https://github.com/emileberhard/tracker/issues/2079)). The `swipe`
+  journey checks it on the test iPhone before each release.
 - The drawer stays mounted while closed, so every chat model change would
   otherwise rerun its projection over the whole history.
   `ConversationHistoryView` reads `ChatWorkspaceModel.sidebarSnapshot(arrangedBy:in:)`
