@@ -35,12 +35,12 @@ and timing. Subsequent picker changes commit only at the execution gateway.
 The editor resolves the effective model from that host. A linked rule can stay
 paused while its chat changes.
 
-Adopt legacy targets with one revision-checked group save after resolving any
-overrides. Keep existing execution receipts under their original identities.
-New runs use the run ID for submission and receipt lookup. The scheduler holds
-a waiting occurrence until claimed, with the original prompt and event. A
-steering receipt establishes delivery to an exact turn. A lost acknowledgment
-requires reading the same submission before any retry.
+Setting a provider, model or effort on a linked rule with `automations set`
+switches the chat through `conversation/settings/update`; the rule itself keeps
+no choice. New runs use the run ID for submission and receipt lookup. The
+scheduler holds a waiting occurrence until claimed, with the original prompt and
+event. A steering receipt establishes delivery to an exact turn. A lost
+acknowledgment requires reading the same submission before any retry.
 
 ## Definition history
 

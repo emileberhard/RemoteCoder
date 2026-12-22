@@ -912,6 +912,34 @@ class CacheAdmissionTests(unittest.TestCase):
             for entry in entries:
                 self.assertTrue((entry.path / "Build/Intermediates.noindex/object.o").exists())
 
+    def test_scheduled_maintenance_reclaims_past_the_admission_deadline(self):
+        import build_cache
+
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            root = home / "Library/Caches/RemoteCoder-Build"
+            entries = [
+                self.entry(root, "derived-first", time.time() - 86400),
+                self.entry(root, "derived-second", time.time() - 80000, tree="other"),
+            ]
+            clock = [0]
+
+            def slow_open_probe(path, snapshot):
+                clock[0] += build_cache.ADMISSION_RECLAMATION_SECONDS + 1
+                return False
+
+            with (
+                patch.object(Path, "home", return_value=home),
+                patch("build_cache.compilation_directories", return_value=entries),
+                patch("build_cache.shared_compilation_directories", return_value=[]),
+                patch("build_cache.time.monotonic", side_effect=lambda: clock[0]),
+                patch("build_cache._open_files", side_effect=slow_open_probe),
+            ):
+                result = build_cache.maintain_cache(root, self.policy())
+            self.assertNotIn("reclamation-deadline", {item["reason"] for item in result["protected"]})
+            for entry in entries:
+                self.assertFalse((entry.path / "Build/Intermediates.noindex").exists())
+
     def test_real_open_file_protects_a_cache_without_any_held_lease(self):
         from build_cache import compilation_admission
 

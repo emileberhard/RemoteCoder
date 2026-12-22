@@ -680,11 +680,13 @@ never blocks a build. The existing 15 GiB free-space floor remains the only disk
 rejection threshold. Below it, direct app builds try the cache owner's expired
 mirror pass once under the nonblocking maintenance lease. The same 48-hour
 hold and source, lease and open-file checks apply. Admission remeasures free
-space even when retirement was deferred. Inventory and reclamation each have a separate 20-second
+space even when retirement was deferred. During build admission, inventory and reclamation each have a separate 20-second
 budget, starting after maintenance-lock acquisition, so waiting for another
 owner cannot consume inventory's turn and inventory cannot consume reclamation's
 turn. A skipped reclamation check reports `reclamation-deadline`; incomplete inventory preserves unknown
-values. Expired-mirror retention also starts a fresh reclamation budget after
+values. The scheduled `cache-maintain` pass delays no build admission, so it may spend
+ten minutes on each root measurement and five minutes reclaiming. A build that starts in
+an idle worktree during that pass waits for its lease. Expired-mirror retention also starts a fresh reclamation budget after
 candidate discovery and its shared open-file snapshot. Owned lease descriptors
 are excluded from retirement activity checks. Operators can schedule
 `cache-maintain` independently of builds. That owner also retires operational rollback and detached deploy snapshots after seven days without any descendant modification. Installed/current/previous references, active or unknown installers, leases, open files, symlinks and unknown layouts preserve a snapshot. Receipts remain protected for this full seven-day snapshot lifetime. The maintenance receipt reports allocation and retention separately for each known top-level class; unknown classes remain counted and protected.
