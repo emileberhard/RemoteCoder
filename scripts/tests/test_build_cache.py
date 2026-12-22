@@ -728,6 +728,22 @@ class CacheAdmissionTests(unittest.TestCase):
                     "product",
                 )
 
+    def test_open_file_probe_suppresses_lsof_warnings_that_would_protect_every_build(self):
+        import subprocess
+
+        import build_cache
+
+        with patch(
+            "build_cache.subprocess.run",
+            side_effect=lambda command, **_: subprocess.CompletedProcess(
+                command,
+                0,
+                stdout=b"p1\nn/Cache/Open\n",
+                stderr=b"" if "-w" in command else b"lsof: WARNING: can't stat() overlay file system\n",
+            ),
+        ):
+            self.assertEqual(build_cache._open_file_snapshot(), (["/cache/open"], None))
+
     def test_native_inventory_timeout_reclaims_safe_payloads_without_claiming_a_root_total(self):
         import subprocess
 

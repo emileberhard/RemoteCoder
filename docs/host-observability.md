@@ -9,14 +9,14 @@ there is no flag that turns any of this off.
 
 | Surface | Path | What it holds |
 | --- | --- | --- |
-| Gateway journal | `journal/gateway-YYYYMMDD.jsonl` | Every frame in or out of a client, Claude runtime lifecycle, every push attempt (30 days, 4 GiB in total: each rotation and startup deletes the oldest past days, never today's file, and records `journal` `cap_evicted` or `cap_unmet`) |
+| Gateway journal | `journal/gateway-YYYYMMDD.jsonl` | Every frame in or out of a client, Claude runtime lifecycle, every push attempt (30 days, 1 GiB in total: each rotation and startup deletes the oldest past days, never today's file, and records `journal` `cap_evicted` or `cap_unmet`) |
 | Gateway tracing | `codex-gateway.YYYY-MM-DD.log` | The `RUST_LOG` stream (INFO by default) |
 | Managed app-server stderr | `~/.codex/app-server-daemon/app-server.stderr.log` | Codex/app-server errors, including persistence and tool failures |
 | Desktop decisions | `desktop/desktop-YYYYMMDD.jsonl` | Every ChatGPT reconciliation: what it observed, the reason it chose, and every signal or relaunch that followed |
 | Desktop helper | `chatgpt-shared-codex.log` / `.error.log` | The launcher's stdout/stderr — a bare startup banner, and the final error when a check fails |
 | App logs | `app-logs/<device>/YYYYMMDD-<segment>.jsonl.gz` | The iOS OSLog stream, versioned MetricKit reports and [field telemetry](#field-telemetry), uploaded from the phone (7 days, 1 GiB in total) |
 | Voice sessions | `voice-sessions/<started>-<thread>.jsonl` | Per-call transcripts, delegation lifecycle, latencies, close summary (newest 100) |
-| Deployments | `deployments/*.log` | Install runs with their git commit (each app install keeps the newest 5 per-run entries of each kind plus each platform's newest installed symbols, within 4 GiB; release symbols keep their own 7-day, 5 GiB rule) |
+| Deployments | `deployments/*.log` | Install runs with their git commit (each app install keeps the newest 3 per-run entries of each kind plus each platform's newest installed symbols, within 4 GiB; release symbols keep their own 7-day, 5 GiB rule) |
 | launchd redirect (macOS) | `codex-gateway.out.log` / `.err.log` | Startup banner and panics only |
 | Relay tunnel (macOS) | `relay-tunnel.log` | SSH errors from this Mac's relay tunnel; Linux logs to the journal ([relay route](relay-route.md#logs)) |
 
