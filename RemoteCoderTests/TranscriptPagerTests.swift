@@ -37,10 +37,8 @@ struct TranscriptPagerTests {
 @MainActor
 private final class HostedPager {
     private let hosted: HostedWindow
-    private let hostID = UUID()
     private let crossfade = TranscriptCrossfade()
     private let chat = SharedChat()
-    private let controller = UIHostingController(rootView: AnyView(EmptyView()))
     private var store = RenderedMessageStore()
     private(set) var pagesBuilt = 0
     private weak var shown: PageProbe?
@@ -48,7 +46,10 @@ private final class HostedPager {
     init() throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         hosted = HostedWindow(scene: scene)
-        hosted.show(controller)
+        let content = TranscriptPageContent { [unowned self] in
+            PageProbeView(chat: chat, makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
+        }
+        hosted.show(UIHostingController(rootView: PagerScreen(chat: chat, content: content).environment(\.transcriptCrossfade, crossfade)))
     }
 
     func replaceStore() {
@@ -59,15 +60,7 @@ private final class HostedPager {
     @discardableResult
     func open(_ thread: String) async throws -> PageProbe {
         shown = nil
-        chat.thread = thread
-        controller.rootView = AnyView(
-            TranscriptPager(conversation: ConversationAddress(hostID: hostID, threadID: thread), visit: TranscriptReadingPosition(),
-                            items: [.message(ChatMessage(role: .user, text: thread))], renderedMessages: store,
-                            content: TranscriptPageContent { [unowned self] in
-                                PageProbeView(chat: chat, makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
-                            })
-                .environment(\.transcriptCrossfade, crossfade)
-        )
+        chat.show(thread, in: store)
         try #require(await waitUntil { self.shown != nil })
         return try #require(shown)
     }
@@ -77,7 +70,33 @@ private final class HostedPager {
 
 @MainActor
 @Observable
-private final class SharedChat { var thread = "" }
+private final class SharedChat {
+    struct Shown {
+        let conversation: ConversationAddress
+        let store: RenderedMessageStore
+    }
+
+    private let hostID = UUID()
+    private(set) var shown: Shown?
+    var thread: String { shown?.conversation.threadID ?? "" }
+
+    func show(_ thread: String, in store: RenderedMessageStore) {
+        shown = Shown(conversation: ConversationAddress(hostID: hostID, threadID: thread), store: store)
+    }
+}
+
+private struct PagerScreen: View {
+    let chat: SharedChat
+    let content: TranscriptPageContent
+
+    var body: some View {
+        if let shown = chat.shown {
+            TranscriptPager(conversation: shown.conversation, visit: TranscriptReadingPosition(),
+                            items: [.message(ChatMessage(role: .user, text: shown.conversation.threadID))],
+                            renderedMessages: shown.store, content: content)
+        }
+    }
+}
 
 @MainActor
 private final class PageProbe { var shownThread = "" }
