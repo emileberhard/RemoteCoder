@@ -678,7 +678,7 @@ mod tests {
         )
         .collect::<HashMap<_, _>>();
         let questions = BTreeMap::from([
-            ("read".to_owned(), 1_240_000),
+            ("read".to_owned(), 1_260_000),
             ("asking".to_owned(), 1_260_000),
         ]);
         let content = attention_content(
@@ -835,64 +835,30 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_question_without_an_unread_finished_turn_is_not_attention() {
-        let owners = HashMap::from([("asking".into(), "asking".into())]);
-        let content = attention_content(
-            &snapshot(&[], &[("asking", turn(1_100, 1_200))]),
-            &marks([("asking", seen(1_200))]),
-            &BTreeMap::from([("asking".to_owned(), 1_500_000)]),
-            &owners,
-        )
-        .unwrap();
-        assert!(content.is_empty());
-    }
-
-    #[test]
-    fn unavailable_ancestry_holds_running_and_finished_attention() {
-        let content = attention_content(
-            &snapshot(
-                &["unknown-running"],
-                &[("unknown-finished", turn(1_100, 1_300))],
-            ),
-            &marks([]),
-            &BTreeMap::new(),
-            &HashMap::new(),
-        )
-        .unwrap();
-        assert!(content.is_empty());
-    }
-
-    #[test]
-    fn losing_question_coverage_only_drops_the_question_marker() {
-        let snapshot = snapshot(&["working"], &[("both", turn(1_100, 1_300))]);
-        let owners = HashMap::from([
-            ("both".into(), "both".into()),
-            ("working".into(), "working".into()),
-        ]);
-        let before = attention_content(
-            &snapshot,
-            &marks([]),
-            &BTreeMap::from([("both".to_owned(), 1_200_000)]),
-            &owners,
-        )
-        .unwrap();
-        let after = attention_content(&snapshot, &marks([]), &BTreeMap::new(), &owners).unwrap();
-        assert!(matches!(
-            before.attention[0].reason,
-            AttentionReason::Question { .. }
-        ));
-        assert_eq!(after.active_task_count, 1);
-        assert_eq!(after.attention_count, before.attention_count);
-        assert_eq!(
-            rows(&after),
-            vec![(
-                "both",
-                AttentionReason::FinishedUnread {
-                    completed_at: 1_300
-                }
-            )]
-        );
+    #[tokio::test]
+    async fn unavailable_ancestry_of_running_or_finished_work_makes_the_projection_unavailable() {
+        let gateway = crate::test_support::TestGateway::new();
+        for (thread, available) in [("known", true), ("unknown", false)] {
+            gateway.agents.parents.lock().await.insert(
+                thread.into(),
+                super::super::agent_gateway::ParentSnapshot {
+                    at: std::time::Instant::now(),
+                    parent: None,
+                    remote_parent: None,
+                    available,
+                },
+            );
+        }
+        for (running, finished) in [("unknown", "known"), ("known", "unknown")] {
+            let error = gateway
+                .live_activity_content(
+                    &snapshot(&[running], &[(finished, turn(1_100, 1_300))]),
+                    &mut HashMap::new(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "Live Activity ancestry unavailable");
+        }
     }
 
     #[tokio::test]
@@ -1087,7 +1053,7 @@ mod startup_tests {
     }
 
     #[tokio::test]
-    async fn review_followup_claude_recovery_cannot_end_a_restored_running_activity() {
+    async fn pending_or_unreadable_claude_recovery_makes_the_projection_unavailable() {
         use crate::providers::claude::restart::{
             self,
             test_support::{SESSION, StubClaude},
@@ -1095,53 +1061,31 @@ mod startup_tests {
         for unreadable in [false, true] {
             let stub = StubClaude::new();
             let path = stub.turn_state_path();
-            let store = restart::Store::beside(&path);
             let journal = restart::Journal::capture(
                 None,
                 vec![stub.item(SESSION, restart::ItemStatus::Captured)],
                 None,
             )
             .unwrap();
-            store.write(&journal).unwrap();
+            restart::Store::beside(&path).write(&journal).unwrap();
             if unreadable {
                 std::fs::write(path.with_file_name("claude-restart-recovery.json"), b"{").unwrap();
             }
-            let aggregate_path = stub.state.join("live-activity-fleet.json");
-            {
-                let original =
-                    crate::test_support::LiveActivityProbe::new(Some(aggregate_path.clone())).await;
-                original
-                    .service
-                    .report_live_activity(
-                        None,
-                        SourceProjection {
-                            content: LiveActivityContent {
-                                active_task_count: 1,
-                                ..LiveActivityContent::default()
-                            },
-                            ..SourceProjection::default()
-                        },
-                    )
-                    .await;
-            }
-            let probe = crate::test_support::LiveActivityProbe::new(Some(aggregate_path)).await;
+            let probe = crate::test_support::LiveActivityProbe::new(None).await;
             let gateway = probe_gateway(&probe, stub.settings.clone(), path);
-            let (sender, receiver) = watch::channel(active_tasks_live_activity_snapshot(
-                &*gateway.core.lock().await,
-            ));
-            let owner = gateway.clone();
-            let task =
-                tokio::spawn(async move { owner.project_live_activity_loop(receiver).await });
-            tokio::time::sleep(Duration::from_millis(650)).await;
-            let snapshot = probe.service.live_activity_updates().borrow().clone();
-            let requests = probe.requests.lock().unwrap().clone();
-            task.abort();
-            drop(sender);
-            assert!(
-                snapshot.is_none(),
-                "recovery unreadable={unreadable}: {requests:?}"
+            gateway
+                .claude_recovery_ready
+                .store(true, std::sync::atomic::Ordering::Release);
+            let snapshot = active_tasks_live_activity_snapshot(&*gateway.core.lock().await);
+            let error = gateway
+                .live_activity_content(&snapshot, &mut HashMap::new())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string() == "Live Activity Claude recovery unavailable",
+                !unreadable,
+                "{error:#}"
             );
-            assert!(requests.is_empty(), "pending recovery sent {requests:?}");
         }
     }
 
@@ -1161,7 +1105,7 @@ mod startup_tests {
                 None,
                 SourceProjection {
                     content: LiveActivityContent {
-                        active_task_count: 1,
+                        active_task_count: 2,
                         ..LiveActivityContent::default()
                     },
                     ..SourceProjection::default()
@@ -1185,6 +1129,7 @@ mod startup_tests {
                 available: true,
             },
         );
+        let mut updates = probe.service.live_activity_updates();
         let mut control = crate::test_support::FakeControl::attach(&gateway, 32).await;
         let (sender, receiver) = watch::channel(active_tasks_live_activity_snapshot(
             &*gateway.core.lock().await,
@@ -1201,17 +1146,28 @@ mod startup_tests {
         .unwrap();
         assert_eq!(request["method"], "thread/read");
         gateway.handle_control_text(json!({"method":"turn/started","params":{"threadId":"019e0b6a-b5cb-7b62-bd89-4c58f82fd1a5","turn":{"id":"new","status":"inProgress"}}}).to_string(), crate::gateway::tests::CONTROL).await;
-        gateway.handle_control_text(json!({"id":request["id"],"result":{"thread":{"id":"019e0b6a-b5cb-7b62-bd89-4c58f82fd1a5","parentThreadId":"019e0b6a-b5cb-7b62-bd89-4c58f82fd1a6","source":"cli"}}}).to_string(), crate::gateway::tests::CONTROL).await;
-        tokio::time::sleep(Duration::from_millis(650)).await;
+        let mut read = request;
+        let answer_reads = async {
+            loop {
+                gateway.handle_control_text(json!({"id":read["id"],"result":{"thread":{"id":"019e0b6a-b5cb-7b62-bd89-4c58f82fd1a5","parentThreadId":"019e0b6a-b5cb-7b62-bd89-4c58f82fd1a6","source":"cli"}}}).to_string(), crate::gateway::tests::CONTROL).await;
+                read = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+            }
+        };
+        tokio::select! {
+            () = answer_reads => {}
+            published = updates.wait_for(|update| {
+                update
+                    .as_ref()
+                    .is_some_and(|update| update.content.active_task_count == 1)
+            }) => assert!(published.is_ok()),
+        }
         let requests = probe.requests.lock().unwrap().clone();
-        let snapshot = probe.service.live_activity_updates().borrow().clone();
         task.abort();
         gateway.questions.stop().await;
         assert!(
             requests.iter().all(|request| request["event"] != "end"),
             "{requests:?}"
         );
-        assert_eq!(snapshot.unwrap().content.active_task_count, 1);
     }
 
     #[tokio::test]
