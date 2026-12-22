@@ -28,6 +28,10 @@ fn listing() -> Value {
     ]})
 }
 
+fn rows<T: serde::de::DeserializeOwned>(table: Value) -> Vec<T> {
+    serde_json::from_value(table).unwrap()
+}
+
 fn providers(state: &Path) -> Arc<ExternalProviders> {
     configured(state, vec![provider()])
 }
@@ -240,62 +244,10 @@ fn a_model_without_responses_or_a_prompt_cap_is_never_projected() {
 }
 
 #[tokio::test]
-async fn nested_and_per_turn_selections_get_the_same_checks() {
-    let state = tempfile::tempdir().unwrap();
-    let external = providers_behind_a_fallback(state.path());
-    let foreign = json!({"mode": "default", "settings": {"model": "gpt-x"}});
-    let ours = json!({"mode": "default", "settings": {"model": MODEL}});
-
-    for method in ["turn/start", "thread/settings/update"] {
-        let mut params = json!({"threadId": "t", "collaborationMode": foreign});
-        assert!(ExternalProviders::thread_to_inspect(method, &params).is_some());
-        let error = external
-            .admit(method, &mut params, Some("relay"), None)
-            .await
-            .unwrap_err();
-        assert!(error.message.contains("stays on Relay"), "{method}");
-
-        let mut params = json!({"threadId": "t", "collaborationMode": ours});
-        let error = external
-            .admit(method, &mut params, Some("openai"), None)
-            .await
-            .unwrap_err();
-        assert!(error.message.contains("runs on Relay"), "{method}");
-
-        let mut params = json!({"threadId": "t", "model": MODEL, "collaborationMode": ours});
-        assert!(
-            !external
-                .admit(method, &mut params, Some("relay"), None)
-                .await
-                .unwrap()
-        );
-    }
-
-    let mut params = json!({"threadId": "t", "serviceTierForTurn": "priority"});
-    assert!(ExternalProviders::thread_to_inspect("turn/start", &params).is_some());
-    let error = external
-        .admit("turn/start", &mut params, Some("relay"), None)
-        .await
-        .unwrap_err();
-    assert!(error.message.contains("no service tiers"));
-
-    for key in ["serviceTier", "serviceTierForTurn"] {
-        let mut standard = json!({"threadId": "t", "model": MODEL, key: "default"});
-        assert!(
-            !external
-                .admit("turn/start", &mut standard, Some("relay"), None)
-                .await
-                .unwrap(),
-            "{key}"
-        );
-    }
-}
-
-#[tokio::test]
 async fn a_new_conversation_on_the_provider_gets_its_definition_and_catalog() {
     let state = tempfile::tempdir().unwrap();
     let external = providers(state.path());
-    let mut params = json!({"model": MODEL, "modelProvider": "relay", "config": {"model_reasoning_effort": "high"}});
+    let mut params = json!({"model": MODEL, "modelProvider": "relay", "config": {"model_reasoning_effort": "xhigh"}});
 
     assert!(
         external
@@ -344,85 +296,53 @@ async fn a_new_conversation_on_the_provider_gets_its_definition_and_catalog() {
 async fn unsupported_selections_fail_instead_of_changing_provider() {
     let state = tempfile::tempdir().unwrap();
     let external = providers_behind_a_fallback(state.path());
-    let admit = |method: &'static str, mut params: Value, source: Option<&'static str>| {
-        let external = Arc::clone(&external);
-        async move {
-            external
-                .admit(method, &mut params, source, None)
-                .await
-                .unwrap_err()
-                .message
-        }
-    };
-
-    assert!(
-        admit("thread/start", json!({"modelProvider": "relay"}), None)
+    let foreign = json!({"mode": "default", "settings": {"model": "gpt-x"}});
+    let ours = json!({"mode": "default", "settings": {"model": MODEL}});
+    for (method, mut params, source, expected) in rows::<(String, Value, Option<String>, String)>(
+        json!([
+            ["thread/start", {"modelProvider": "relay"}, null, "Choose a Relay model"],
+            ["thread/start", {"modelProvider": "relay", "model": "gpt-x"}, null, "not available on Relay"],
+            ["thread/start", {"modelProvider": "relay", "model": MODEL, "serviceTier": "priority"}, null, "no service tiers"],
+            ["thread/resume", {"modelProvider": "relay"}, "openai", "runs on ChatGPT"],
+            ["thread/resume", {"modelProvider": "openai", "model": MODEL}, "relay", "runs on Relay"],
+            ["thread/fork", {"modelProvider": "openai"}, "relay", "runs on Relay"],
+            ["thread/fork", {"model": MODEL}, "openai", "runs on Relay"],
+            ["turn/start", {"model": "gpt-x"}, "relay", "stays on Relay"],
+            ["turn/start", {"collaborationMode": foreign}, "relay", "stays on Relay"],
+            ["thread/settings/update", {"collaborationMode": foreign}, "relay", "stays on Relay"],
+            ["turn/start", {"collaborationMode": ours}, "openai", "runs on Relay"],
+            ["thread/settings/update", {"collaborationMode": ours}, "openai", "runs on Relay"],
+            ["thread/settings/update", {"serviceTier": "priority"}, "relay", "no service tiers"],
+            ["turn/start", {"serviceTierForTurn": "priority"}, "relay", "no service tiers"],
+        ]),
+    ) {
+        params["threadId"] = json!("t");
+        let error = external
+            .admit(&method, &mut params, source.as_deref(), None)
             .await
-            .contains("Choose a Relay model")
-    );
-    assert!(
-        admit(
-            "thread/start",
-            json!({"modelProvider": "relay", "model": "gpt-x"}),
-            None
-        )
-        .await
-        .contains("not available on Relay")
-    );
-    assert!(
-        admit(
-            "thread/start",
-            json!({"modelProvider": "relay", "model": MODEL, "serviceTier": "priority"}),
-            None
-        )
-        .await
-        .contains("no service tiers")
-    );
-    assert!(
-        admit(
-            "thread/resume",
-            json!({"threadId": "t", "modelProvider": "relay"}),
-            Some("openai")
-        )
-        .await
-        .contains("runs on ChatGPT")
-    );
-    assert!(
-        admit(
-            "thread/fork",
-            json!({"threadId": "t", "modelProvider": "openai"}),
-            Some("relay")
-        )
-        .await
-        .contains("runs on Relay")
-    );
-    assert!(
-        admit(
-            "thread/fork",
-            json!({"threadId": "t", "model": MODEL}),
-            Some("openai")
-        )
-        .await
-        .contains("runs on Relay")
-    );
-    assert!(
-        admit(
-            "turn/start",
-            json!({"threadId": "t", "model": "gpt-x"}),
-            Some("relay")
-        )
-        .await
-        .contains("stays on Relay")
-    );
-    assert!(
-        admit(
-            "thread/settings/update",
-            json!({"threadId": "t", "serviceTier": "priority"}),
-            Some("relay")
-        )
-        .await
-        .contains("no service tiers")
-    );
+            .unwrap_err();
+        assert!(
+            error.message.contains(&expected),
+            "{method} {params}: {error:?}"
+        );
+    }
+
+    for (method, mut params) in rows::<(String, Value)>(json!([
+        ["turn/start", {"collaborationMode": ours}],
+        ["thread/settings/update", {"collaborationMode": ours}],
+        ["turn/start", {"serviceTier": "default"}],
+        ["turn/start", {"serviceTierForTurn": "default"}],
+    ])) {
+        params["threadId"] = json!("t");
+        params["model"] = json!(MODEL);
+        assert!(
+            !external
+                .admit(&method, &mut params, Some("relay"), None)
+                .await
+                .unwrap(),
+            "{method} {params}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -470,115 +390,64 @@ async fn config_overrides_cannot_choose_the_provider_model_or_tier() {
 async fn resumes_and_forks_keep_the_source_provider() {
     let state = tempfile::tempdir().unwrap();
     let external = providers(state.path());
-
-    let mut resume = json!({"threadId": "t", "model": MODEL});
-    assert!(
-        external
-            .admit("thread/resume", &mut resume, Some("relay"), None)
+    for (method, mut params, source, configured, provider) in rows::<(
+        String,
+        Value,
+        String,
+        bool,
+        Option<Value>,
+    )>(json!([
+        ["thread/resume", {"model": MODEL}, "relay", true, "relay"],
+        ["thread/resume", {"model": MODEL, "modelProvider": null}, "relay", true, "relay"],
+        ["thread/fork", {"model": MODEL}, "relay", true, null],
+        ["thread/restart/recover", {"turnId": "u", "capability": "c"}, "relay", true, null],
+        ["thread/fork", {"ephemeral": true, "experimentalPredictionMode": true}, "relay", false, null],
+        ["thread/resume", {"model": "gpt-native"}, NATIVE_PROVIDER, false, null],
+        ["thread/fork", {"model": "gpt-x"}, NATIVE_PROVIDER, false, null],
+        ["thread/restart/recover", {"turnId": "u", "capability": "c"}, NATIVE_PROVIDER, false, null],
+    ])) {
+        params["threadId"] = json!("t");
+        let changed = external
+            .admit(&method, &mut params, Some(&source), None)
             .await
-            .unwrap()
-    );
-    assert!(resume["config"]["model_providers.relay"].is_object());
-    assert_eq!(resume["modelProvider"], "relay");
-
-    let mut unset = json!({"threadId": "t", "model": MODEL, "modelProvider": null});
-    external
-        .admit("thread/resume", &mut unset, Some("relay"), None)
-        .await
-        .unwrap();
-    assert_eq!(unset["modelProvider"], "relay");
-
-    let mut conflicting = json!({"threadId": "t", "model": MODEL, "modelProvider": "openai"});
-    let refusal = external
-        .admit("thread/resume", &mut conflicting, Some("relay"), None)
-        .await
-        .unwrap_err();
-    assert!(refusal.message.contains("runs on Relay"));
-
-    let mut native = json!({"threadId": "t", "model": "gpt-native"});
-    external
-        .admit("thread/resume", &mut native, Some(NATIVE_PROVIDER), None)
-        .await
-        .unwrap();
-    assert!(native.get("modelProvider").is_none());
-
-    let mut fork = json!({"threadId": "t", "model": MODEL});
-    assert!(
-        external
-            .admit("thread/fork", &mut fork, Some("relay"), None)
-            .await
-            .unwrap()
-    );
-    assert!(fork.get("modelProvider").is_none());
-
-    let mut recover = json!({"threadId": "t", "turnId": "u", "capability": "c"});
-    assert!(
-        external
-            .admit("thread/restart/recover", &mut recover, Some("relay"), None)
-            .await
-            .unwrap()
-    );
-    assert!(recover["config"]["model_providers.relay"].is_object());
-    assert!(recover["config"]["provider_model_catalog_json"].is_string());
-    assert!(recover.get("modelProvider").is_none());
-
-    let mut inheriting =
-        json!({"threadId": "t", "ephemeral": true, "experimentalPredictionMode": true});
-    assert!(
-        !external
-            .admit("thread/fork", &mut inheriting, Some("relay"), None)
-            .await
-            .unwrap()
-    );
-    assert!(inheriting.get("config").is_none());
-
-    let mut native = json!({"threadId": "t", "model": "gpt-x"});
-    assert!(
-        !external
-            .admit("thread/fork", &mut native, Some("openai"), None)
-            .await
-            .unwrap()
-    );
-    assert!(native.get("config").is_none());
-
-    let mut native_recover = json!({"threadId": "t", "turnId": "u", "capability": "c"});
-    assert!(
-        !external
-            .admit(
-                "thread/restart/recover",
-                &mut native_recover,
-                Some("openai"),
-                None
-            )
-            .await
-            .unwrap()
-    );
-    assert!(native_recover.get("config").is_none());
+            .unwrap();
+        assert_eq!(changed, configured, "{method} {params}");
+        assert_eq!(
+            params.get("modelProvider"),
+            provider.as_ref(),
+            "{method} {params}"
+        );
+        if configured {
+            assert!(params["config"]["model_providers.relay"].is_object());
+            assert!(params["config"]["provider_model_catalog_json"].is_string());
+        } else {
+            assert!(params.get("config").is_none(), "{method} {params}");
+        }
+    }
 }
 
 #[test]
 fn only_selection_changes_need_the_threads_provider() {
-    let inspect = |method, params: Value| ExternalProviders::thread_to_inspect(method, &params);
-
-    assert_eq!(
-        inspect("thread/resume", json!({"threadId": "t"})).as_deref(),
-        Some("t")
-    );
-    assert_eq!(
-        inspect("turn/start", json!({"threadId": "t", "input": []})),
-        None
-    );
-    assert_eq!(
-        inspect("turn/start", json!({"threadId": "t", "model": "m"})).as_deref(),
-        Some("t")
-    );
-    assert_eq!(
-        inspect(
-            "thread/fork",
-            json!({"threadId": "claude_aaaaaaaa-1111-4222-8333-444444444444"})
-        ),
-        None
-    );
+    let nested = json!({"threadId": "t", "collaborationMode": {"settings": {"model": "m"}}});
+    let effort = json!({"threadId": "t", "effort": "xhigh"});
+    for (method, params, expected) in rows::<(String, Value, Option<String>)>(json!([
+        ["thread/resume", {"threadId": "t"}, "t"],
+        ["turn/start", {"threadId": "t", "input": []}, null],
+        ["turn/start", {"threadId": "t", "model": "m"}, "t"],
+        ["turn/start", nested, "t"],
+        ["thread/settings/update", nested, "t"],
+        ["turn/start", {"threadId": "t", "serviceTierForTurn": "priority"}, "t"],
+        ["turn/start", effort, "t"],
+        ["thread/settings/update", effort, "t"],
+        ["turn/settings/update", effort, "t"],
+        ["thread/fork", {"threadId": "claude_aaaaaaaa-1111-4222-8333-444444444444"}, null],
+    ])) {
+        assert_eq!(
+            ExternalProviders::thread_to_inspect(&method, &params),
+            expected,
+            "{method} {params}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -667,82 +536,6 @@ fn configuration_rejects_ambiguous_providers() {
 }
 
 #[tokio::test]
-async fn native_selections_on_a_fallback_thread_move_to_its_matching_model() {
-    let state = tempfile::tempdir().unwrap();
-    let external = providers(state.path());
-    for method in [
-        "turn/start",
-        "thread/settings/update",
-        "turn/settings/update",
-    ] {
-        let mut params = json!({"threadId": "thr_fallback", "model": "model-a",
-            "serviceTier": "fast", "collaborationMode": {"settings": {"model": "model-a"}}});
-        assert!(
-            external
-                .admit(method, &mut params, Some("relay"), None)
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            params,
-            json!({"threadId": "thr_fallback", "model": MODEL,
-                "collaborationMode": {"settings": {"model": MODEL}}}),
-            "{method}"
-        );
-    }
-
-    let mut resume = json!({"threadId": "thr_fallback", "model": "model-a", "serviceTier": "fast"});
-    external
-        .admit("thread/resume", &mut resume, Some("relay"), None)
-        .await
-        .unwrap();
-    assert_eq!(resume["model"], MODEL);
-    assert_eq!(resume["modelProvider"], "relay");
-    assert!(resume.get("serviceTier").is_none());
-}
-
-#[tokio::test]
-async fn a_native_model_without_a_fallback_counterpart_keeps_the_threads_model() {
-    let state = tempfile::tempdir().unwrap();
-    let external = providers(state.path());
-    for method in [
-        "thread/resume",
-        "thread/fork",
-        "turn/start",
-        "thread/settings/update",
-    ] {
-        let mut params =
-            json!({"threadId": "thr_fallback", "model": "gpt-9", "serviceTierForTurn": "fast"});
-        assert!(
-            external
-                .admit(method, &mut params, Some("relay"), None)
-                .await
-                .unwrap(),
-            "{method}"
-        );
-        assert!(params.get("model").is_none(), "{method}");
-        assert!(params.get("serviceTierForTurn").is_none(), "{method}");
-    }
-
-    let mut tier_only = json!({"threadId": "thr_fallback", "serviceTier": "default"});
-    assert!(
-        external
-            .admit("turn/start", &mut tier_only, Some("relay"), None)
-            .await
-            .unwrap()
-    );
-    assert_eq!(tier_only, json!({"threadId": "thr_fallback"}));
-
-    let mut nested =
-        json!({"threadId": "thr_fallback", "collaborationMode": {"settings": {"model": "gpt-9"}}});
-    let refusal = external
-        .admit("turn/start", &mut nested, Some("relay"), None)
-        .await
-        .unwrap_err();
-    assert!(refusal.message.contains("stays on Relay"));
-}
-
-#[tokio::test]
 async fn a_new_fallback_conversation_takes_the_matching_or_first_model() {
     let state = tempfile::tempdir().unwrap();
     let external = providers(state.path());
@@ -750,69 +543,20 @@ async fn a_new_fallback_conversation_takes_the_matching_or_first_model() {
     external.start_on_fallback(&mut matching).await.unwrap();
     assert_eq!(matching, json!({"model": MODEL, "modelProvider": "relay"}));
 
-    let mut unmatched =
-        json!({"model": "gpt-9", "collaborationMode": {"settings": {"model": "gpt-9"}}});
+    let mut unmatched = json!({"model": "gpt-9", "config": {"model_reasoning_effort": "xhigh"},
+        "collaborationMode": {"settings": {"model": "gpt-9"}}});
     external.start_on_fallback(&mut unmatched).await.unwrap();
     assert_eq!(
         unmatched,
         json!({"model": MODEL, "modelProvider": "relay",
+            "config": {"model_reasoning_effort": "high"},
             "collaborationMode": {"settings": {"model": MODEL}}})
     );
 
     let mut chosen = json!({"model": "gpt-9", "modelProvider": "openai-compatible"});
     external.start_on_fallback(&mut chosen).await.unwrap();
     assert_eq!(chosen["model"], "gpt-9");
-}
 
-#[tokio::test]
-async fn native_fallback_effort_follows_the_effective_models_capabilities() {
-    let state = tempfile::tempdir().unwrap();
-    let external = providers(state.path());
-    let mut start = json!({"model": "gpt-9", "config": {"model_reasoning_effort": "xhigh"}});
-    external.start_on_fallback(&mut start).await.unwrap();
-    assert_eq!(start["config"]["model_reasoning_effort"], "high");
-
-    for requested_model in ["model-a", "gpt-9"] {
-        let mut turn = json!({"threadId": "t", "model": requested_model, "effort": "xhigh"});
-        external
-            .admit("turn/start", &mut turn, Some("relay"), Some(MODEL))
-            .await
-            .unwrap();
-        assert_eq!(turn["effort"], "high");
-    }
-    let mut supported = json!({"threadId": "t", "model": "model-a", "effort": "low"});
-    external
-        .admit("turn/start", &mut supported, Some("relay"), Some(MODEL))
-        .await
-        .unwrap();
-    assert_eq!(supported["effort"], "low");
-
-    let mut explicit = json!({"threadId": "t", "model": MODEL, "effort": "xhigh"});
-    assert!(
-        external
-            .admit("turn/start", &mut explicit, Some("relay"), Some(MODEL))
-            .await
-            .unwrap()
-    );
-    assert_eq!(explicit["effort"], "high");
-
-    let mut collaboration = json!({"threadId": "t", "collaborationMode": {"settings": {
-        "model": "model-a", "reasoning_effort": "xhigh"
-    }}});
-    external
-        .admit("turn/start", &mut collaboration, Some("relay"), Some(MODEL))
-        .await
-        .unwrap();
-    assert_eq!(
-        collaboration["collaborationMode"]["settings"]["reasoning_effort"],
-        "high"
-    );
-}
-
-#[tokio::test]
-async fn a_fallback_without_reasoning_removes_the_config_override() {
-    let state = tempfile::tempdir().unwrap();
-    let external = providers(state.path());
     let mut models = project(&provider(), &listing()).unwrap();
     models[0]["supported_reasoning_levels"] = json!([]);
     external.publish(&provider(), models).unwrap();
@@ -823,31 +567,55 @@ async fn a_fallback_without_reasoning_removes_the_config_override() {
 }
 
 #[tokio::test]
-async fn explicit_fallback_starts_and_effort_only_updates_are_adapted() {
+async fn fallback_threads_map_native_model_tier_and_effort() {
     let state = tempfile::tempdir().unwrap();
     let external = providers(state.path());
-    let mut start = json!({"model": MODEL, "config": {"model_reasoning_effort": "xhigh"}});
-    external
-        .admit("thread/start", &mut start, None, None)
-        .await
-        .unwrap();
-    assert_eq!(start["config"]["model_reasoning_effort"], "high");
-    for method in [
+    let updates = json!([
         "turn/start",
         "thread/settings/update",
-        "turn/settings/update",
-    ] {
-        let mut update = json!({"threadId": "t", "effort": "xhigh"});
-        assert_eq!(
-            ExternalProviders::thread_to_inspect(method, &update).as_deref(),
-            Some("t")
-        );
-        assert!(
-            external
-                .admit(method, &mut update, Some("relay"), Some(MODEL))
-                .await
-                .unwrap()
-        );
-        assert_eq!(update["effort"], "high");
+        "turn/settings/update"
+    ]);
+    for (methods, before, mut after) in rows::<(Vec<String>, Value, Value)>(json!([
+        [updates, {"model": "model-a", "serviceTier": "fast", "collaborationMode": {"settings": {"model": "model-a"}}},
+            {"model": MODEL, "collaborationMode": {"settings": {"model": MODEL}}}],
+        [["thread/resume"], {"model": "model-a", "serviceTier": "fast"}, {"model": MODEL, "modelProvider": "relay"}],
+        [["thread/resume"], {"model": "gpt-9", "serviceTierForTurn": "fast"}, {"modelProvider": "relay"}],
+        [["thread/fork", "turn/start", "thread/settings/update"], {"model": "gpt-9", "serviceTierForTurn": "fast"}, {}],
+        [["turn/start"], {"serviceTier": "default"}, {}],
+        [updates, {"effort": "xhigh"}, {"effort": "high"}],
+        [["turn/start"], {"model": "model-a", "effort": "xhigh"}, {"model": MODEL, "effort": "high"}],
+        [["turn/start"], {"model": "gpt-9", "effort": "xhigh"}, {"effort": "high"}],
+        [["turn/start"], {"model": "model-a", "effort": "low"}, {"model": MODEL, "effort": "low"}],
+        [["turn/start"], {"model": MODEL, "effort": "xhigh"}, {"model": MODEL, "effort": "high"}],
+        [["turn/start"], {"collaborationMode": {"settings": {"model": "model-a", "reasoning_effort": "xhigh"}}},
+            {"collaborationMode": {"settings": {"model": MODEL, "reasoning_effort": "high"}}}],
+    ])) {
+        after["threadId"] = json!("t");
+        for method in &methods {
+            let mut params = before.clone();
+            params["threadId"] = json!("t");
+            assert!(
+                external
+                    .admit(method, &mut params, Some("relay"), Some(MODEL))
+                    .await
+                    .unwrap(),
+                "{method} {before}"
+            );
+            let config = params.as_object_mut().unwrap().remove("config");
+            assert_eq!(
+                config.is_some(),
+                matches!(method.as_str(), "thread/resume" | "thread/fork"),
+                "{method} {before}"
+            );
+            assert_eq!(params, after, "{method} {before}");
+        }
     }
+
+    let mut unmatched =
+        json!({"threadId": "t", "collaborationMode": {"settings": {"model": "gpt-9"}}});
+    let refusal = external
+        .admit("turn/start", &mut unmatched, Some("relay"), None)
+        .await
+        .unwrap_err();
+    assert!(refusal.message.contains("stays on Relay"));
 }
