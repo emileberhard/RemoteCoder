@@ -40,9 +40,11 @@ struct HistoryGenerationTests {
 
     @Test func invalidationBetweenPagesCannotPublishAMixedCheckpoint() async throws {
         let betweenPages = Mutex<GatewayHistoryService?>(nil)
+        let invalidation = Mutex<Task<Void, Never>?>(nil)
         try await withService(now: {
             betweenPages.withLock { $0.take() }?.assumeIsolated { service in
-                _ = Task.immediate { await service.invalidate(threadID: "fixture") }
+                let task = Task.immediate { await service.invalidate(threadID: "fixture") }
+                invalidation.withLock { $0 = task }
             }
             return Date(timeIntervalSince1970: 1_000)
         }) { service, gateway in
@@ -53,6 +55,7 @@ struct HistoryGenerationTests {
                 try await service.observationCheckpoint(header: gateway.header, checkpoint: checkpoint, previous: nil)
             }
             #expect(await gateway.pageReads == 1)
+            await invalidation.withLock { $0 }?.value
             let fresh = try await service.observationCheckpoint(header: gateway.header, checkpoint: checkpoint, previous: nil)
             #expect(fresh.entries.count == 60)
         }

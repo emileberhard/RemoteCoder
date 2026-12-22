@@ -128,14 +128,13 @@ struct GatewayBusyStateTests {
 
     private func snapshot(
         revision: UInt64 = 1,
-        active: [CodexGatewayDaemon.ActiveTurn] = [],
-        codexCovered: Bool = true
+        active: [CodexGatewayDaemon.ActiveTurn] = []
     ) -> CodexGatewayDaemon.ActiveTurnsResponse {
         CodexGatewayDaemon.ActiveTurnsResponse(
             epoch: "epoch",
             revision: revision,
             activeTurns: active,
-            coverage: .init(codex: codexCovered, claude: true),
+            coverage: .init(codex: true, claude: true),
             externalActivity: .init(sessions: [], claudeAvailable: true, codexAvailable: true),
             agentOwners: [:]
         )
