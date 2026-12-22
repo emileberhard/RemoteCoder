@@ -520,7 +520,8 @@ final class TranscriptScrollContainer: UIScrollView {
         let above = bounds.minY - first.minY
         let below = last.maxY - bounds.maxY
         func isShort(_ runway: CGFloat, opposite: CGFloat, isTowards: Bool) -> Bool {
-            runway < reach && (hasHistoryRoom || (isTowards && (opposite > bounds.height * Reach.keptBehind || runway < bounds.height)))
+            guard runway < reach, !hasHistoryRoom else { return runway < reach }
+            return isTowards && (runway < bounds.height || (!isAtRest && opposite > bounds.height * Reach.keptBehind))
         }
         if hasOlderEdge, !follow.isFollowingLatest, isShort(above, opposite: below, isTowards: travel <= 0) {
             events.needsHistory(.older)

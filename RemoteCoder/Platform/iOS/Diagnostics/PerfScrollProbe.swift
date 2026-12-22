@@ -23,6 +23,7 @@ final class PerfScrollProbe {
         let mounted: Int
         let spans: [String: Span]
         let shifts: [String]
+        let timeline: [String]
     }
 
     struct Span: Encodable {
@@ -50,6 +51,8 @@ final class PerfScrollProbe {
     private var largestShift: CGFloat = 0
     private var placed: [String: TranscriptScrollContainer.PlacedRowForBench] = [:]
     private var shifts: [String] = []
+    private var began: UInt64 = 0
+    private var edges: [Double] = []
 
     init(window: UIWindow, hasOlder: @escaping () -> Bool) throws(Failure) {
         guard let found = Self.transcript(in: window) else { throw .noTranscript }
@@ -62,6 +65,7 @@ final class PerfScrollProbe {
 
     func start() {
         PerfBuild.resetSpans()
+        began = PerfBuild.uptimeNanoseconds()
         above = container?.loadedAboveForBench ?? scrollView.contentOffset.y
         let link = UIUpdateLink(view: scrollView)
         link.addAction(to: .beforeCADisplayLinkDispatch) { [weak self] _, info in self?.sample(at: info.modelTime) }
@@ -80,12 +84,16 @@ final class PerfScrollProbe {
             guard let largest = values.last else { continue }
             spans[name] = Span(count: values.count, p50: values[values.count / 2], p95: values[values.count * 95 / 100], max: largest, total: values.reduce(0, +))
         }
+        func milliseconds(_ time: UInt64) -> Int { Int((Double(time) - Double(began)) / 1e6) }
+        let timeline = records.filter { "\($0.name)".hasPrefix("history.") && "\($0.name)" != "history.metadata" }
+            .map { "\("\($0.name)" == "history.items" ? "read" : "apply") \(milliseconds($0.startNanoseconds))-\(milliseconds($0.endNanoseconds))" }
+            + edges.map { "edge \(Int($0))" }
         return Report(thread: String(thread.suffix(8)), arm: arm, seconds: seconds, screensTravelled: travelled / scrollView.bounds.height,
             screensAbove: above / scrollView.bounds.height,
             nearEdgeMs: nearEdge * 1000, atEdgeMs: atEdge * 1000, blankMs: blank * 1000, unrenderedMs: unrendered * 1000,
             largestShift: largestShift, frames: frames,
             lateFrames: late, rowsBefore: rowsBefore, rowsAfter: rowsAfter, olderRemains: hasOlder(), mounted: PerfBuild.gauges["transcriptSubviews"] ?? 0,
-            spans: spans, shifts: shifts)
+            spans: spans, shifts: shifts, timeline: timeline)
     }
 
     private func sample(at time: TimeInterval) {
@@ -100,7 +108,10 @@ final class PerfScrollProbe {
         let edge = container?.loadedAboveForBench ?? scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         if hasOlder() || container == nil {
             if edge < scrollView.bounds.height { nearEdge += elapsed }
-            if edge <= 1 { atEdge += elapsed }
+            if edge <= 1 {
+                atEdge += elapsed
+                if edges.count < 60 { edges.append(Double(PerfBuild.uptimeNanoseconds() - began) / 1e6) }
+            }
         }
         guard let container else { return }
         if edge > 0 || hasOlder(), container.blankHeightForBench > 40 {
