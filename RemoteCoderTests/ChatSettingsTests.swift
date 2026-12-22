@@ -80,32 +80,28 @@ struct ChatSettingsTests {
 
     @Test(arguments: [nil, ConversationMetadata.Source.selection])
     func switchingFromClaudeRestoresAstraWithoutSavingTheProviderDefault(source: ConversationMetadata.Source?) async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
+        // Simulates metadata corrupted by the previous provider-switch bug.
+        let saved = ConversationMetadata(sessionID: "astra-thread", modelID: CodexModelFixtures.solID,
+            reasoningSelectionID: "effort-high", fastModeEnabled: true, source: source,
+            updatedAt: Date(timeIntervalSince1970: 200), serverRevision: 1)
+        let gateway = try await settingsGateway(threadID: "astra-thread", model: CodexModelFixtures.astraID, effort: "xhigh", saved: saved)
+        await gateway.serveThreadTier("priority")
+        let fixture = try await connectedFixture(gateway)
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let model = try #require(fixture.workspace.selectedScreen)
         let fable = try #require(ClaudeModelCatalog.model(for: "fable"))
         model.selectModel(fable, for: nil)
         model.selectReasoning(.effort(.medium), for: nil)
-        var thread = try fixture.thread("astra-thread", updatedAt: 100)
-        thread.model = "gpt-6-astra"
-        thread.reasoningEffort = .xhigh
-        thread.extra = .init(serviceTier: "priority")
-        // Simulates metadata corrupted by the previous provider-switch bug.
-        let saved = ConversationMetadata(sessionID: thread.id, modelID: CodexModelFixtures.solID,
-            reasoningSelectionID: "effort-high", fastModeEnabled: true, source: source, updatedAt: Date(timeIntervalSince1970: 200))
-        let store = ConversationMetadataStore(hostID: fixture.mini.id, storage: fixture.temporaryStorage.storage)
-        try await store.save(SessionMetadataLocalState(acknowledged: [thread.id: saved]))
 
-        model.resumeConversation(thread)
-        #expect(await waitUntil { model.loadingTranscriptID == nil })
+        model.resumeConversation(try fixture.thread("astra-thread", updatedAt: 100))
+        try #require(await waitUntil { model.loadingTranscriptID == nil && model.areConversationSettingsReady })
 
-        #expect(model.selectedModel?.id == "gpt-6-astra")
+        #expect(model.selectedModel?.id == CodexModelFixtures.astraID)
         #expect(model.reasoningSelection == .effort(.xhigh))
-        #expect(model.fastModeSelection == nil)
-        model.restorePicker(from: thread, saved: saved)
         #expect(model.fastModeEnabled)
-        #expect(try await store.load().acknowledged[thread.id] == saved)
+        let store = ConversationMetadataStore(hostID: fixture.mini.id, storage: fixture.temporaryStorage.storage)
+        #expect(try await store.load().acknowledged[saved.sessionID] == saved)
+        #expect(await gateway.requests("conversation/metadata/update").isEmpty)
         model.startNewConversation()
         #expect(model.selectedModel?.id == "fable")
         #expect(model.reasoningSelection == .effort(.medium))
@@ -113,21 +109,19 @@ struct ChatSettingsTests {
     }
 
     @Test func switchingToClaudePreservesTheLastManualFastSelection() async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
+        let gateway = try await settingsGateway(threadID: "claude_existing", model: "opus", effort: "low",
+            saved: ConversationMetadata(sessionID: "claude_existing", modelID: "opus",
+                reasoningSelectionID: "effort-low", fastModeEnabled: false, updatedAt: .now, serverRevision: 1))
+        let fixture = try await connectedFixture(gateway)
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let model = try #require(fixture.workspace.selectedScreen)
         let astra = try CodexModelFixtures.option(CodexModelFixtures.astraID)
         model.selectModel(astra, for: nil)
         model.selectReasoning(.effort(.xhigh), for: nil)
         model.selectSpeed(.fast, for: nil)
-        let thread = try fixture.thread("claude_existing", updatedAt: 100)
-        let saved = ConversationMetadata(sessionID: thread.id, modelID: "opus",
-            reasoningSelectionID: "effort-low", fastModeEnabled: false, updatedAt: .now)
-        try await ConversationMetadataStore(hostID: fixture.mini.id, storage: fixture.temporaryStorage.storage).save(SessionMetadataLocalState(acknowledged: [thread.id: saved]))
 
-        model.resumeConversation(thread)
-        #expect(await waitUntil { model.loadingTranscriptID == nil })
+        model.resumeConversation(try fixture.thread("claude_existing", updatedAt: 100))
+        try #require(await waitUntil { model.loadingTranscriptID == nil && model.areConversationSettingsReady })
         #expect(model.selectedModel?.id == "opus")
         #expect(model.reasoningSelection == .effort(.low))
         #expect(!model.fastModeEnabled)
@@ -138,18 +132,14 @@ struct ChatSettingsTests {
     }
 
     @Test func configuredIdleClaudeSelectionSurvivesReopeningBeforeItsNextTurn() async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
+        let gateway = try await settingsGateway(threadID: "claude_waiting", model: "claude-sonnet-5", effort: "low",
+            saved: ConversationMetadata(sessionID: "claude_waiting", modelID: "opus", reasoningSelectionID: "effort-xhigh",
+                fastModeEnabled: false, source: .selection, updatedAt: Date(timeIntervalSince1970: 200), serverRevision: 1))
+        let fixture = try await connectedFixture(gateway)
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let model = try #require(fixture.workspace.selectedScreen)
-        var thread = try fixture.thread("claude_waiting", updatedAt: 100)
-        thread.model = "claude-sonnet-5"
-        thread.reasoningEffort = .low
-        let configured = ConversationMetadata(sessionID: thread.id, modelID: "opus", reasoningSelectionID: "effort-xhigh",
-            fastModeEnabled: false, source: .selection, updatedAt: Date(timeIntervalSince1970: 200))
-        try await ConversationMetadataStore(hostID: fixture.mini.id, storage: fixture.temporaryStorage.storage).save(SessionMetadataLocalState(acknowledged: [thread.id: configured]))
-        model.resumeConversation(thread)
-        #expect(await waitUntil { model.loadingTranscriptID == nil })
+        model.resumeConversation(try fixture.thread("claude_waiting", updatedAt: 100))
+        try #require(await waitUntil { model.loadingTranscriptID == nil && model.areConversationSettingsReady })
         #expect(model.selectedModel?.id == "opus")
         #expect(model.reasoningSelection == .effort(.xhigh))
     }
@@ -774,9 +764,9 @@ struct ChatSettingsTests {
     }
 
     @Test func unrelatedSettingsEventDoesNotStrandConversationRestore() async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
+        let gateway = try await settingsGateway(threadID: "restoring-a", model: CodexModelFixtures.astraID)
+        let fixture = try await connectedFixture(gateway)
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let model = try #require(fixture.workspace.selectedScreen)
         var thread = try fixture.thread("restoring-a", updatedAt: 100)
         thread.model = CodexModelFixtures.astraID
@@ -792,9 +782,11 @@ struct ChatSettingsTests {
 
     @Test(arguments: [false, true])
     func cacheMissObservationCannotInheritPreviousThreadsRememberedFastChoice(savedFast: Bool) async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
+        let gateway = try await settingsGateway(threadID: "uncached-a", model: CodexModelFixtures.astraID,
+            saved: ConversationMetadata(sessionID: "uncached-a", modelID: CodexModelFixtures.astraID,
+                reasoningSelectionID: "automatic", fastModeEnabled: savedFast, source: .selection, updatedAt: .now, serverRevision: 1))
+        let fixture = try await connectedFixture(gateway)
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let model = try #require(fixture.workspace.selectedScreen)
         let astra = try CodexModelFixtures.option(CodexModelFixtures.astraID)
         model.selectModel(astra, for: nil)
@@ -803,10 +795,6 @@ struct ChatSettingsTests {
         #expect(model.speedState.remembered == ConversationSpeed(accelerated: !savedFast))
         var thread = try fixture.thread("uncached-a", updatedAt: 100)
         thread.model = astra.id
-        try await ConversationMetadataStore(hostID: fixture.mini.id, storage: fixture.temporaryStorage.storage).save(.init(acknowledged: [
-            thread.id: ConversationMetadata(sessionID: thread.id, modelID: astra.id,
-                reasoningSelectionID: "automatic", fastModeEnabled: savedFast, source: .selection, updatedAt: .now)
-        ]))
         model.resumeConversation(thread)
         #expect(!model.areConversationSettingsReady)
         #expect(model.selectedModel?.id == astra.id)
@@ -824,6 +812,22 @@ struct ChatSettingsTests {
         #expect(model.speedState.remembered == ConversationSpeed(accelerated: savedFast))
         #expect(try await ConversationMetadataStore(hostID: fixture.mini.id, storage: fixture.temporaryStorage.storage)
             .load().acknowledged[thread.id]?.fastModeEnabled == savedFast)
+    }
+
+    private func settingsGateway(threadID: String, model: String, effort: String? = nil,
+                                 saved: ConversationMetadata? = nil) async throws -> FakeGatewayServer {
+        let gateway = try FakeGatewayServer(threadID: threadID, model: model, modelProvider: "openai")
+        await gateway.serveHistory([])
+        await gateway.serveThreadSettings(model: model, effort: effort)
+        try await gateway.serveMetadata(saved.map { [$0] } ?? [])
+        return gateway
+    }
+
+    private func connectedFixture(_ gateway: FakeGatewayServer) async throws -> WorkspaceFixture {
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        await fixture.restoreCachedModels()
+        await fixture.workspace.selectedScreen?.target.metadataService.sync()
+        return fixture
     }
 
     private func settingsEvent(threadID: String, model: String, effort: String,

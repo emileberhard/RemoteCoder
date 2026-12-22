@@ -580,13 +580,13 @@ struct ChatWorkspaceLifecycleTests {
         defer { await fixture.cleanUp(); await gateway.stop() }
         let book = try #require(fixture.workspace.screen(for: fixture.book.id))
         try #require(book.target.isVisible == false)
+        let launchReads = await gateway.connectionCount
 
         await book.target.handleScenePhaseActive()
-        #expect(await waitUntil(timeout: .seconds(1)) { await gateway.connectionCount > 0 } == false)
-        #expect(await gateway.routerHTTPRequests.isEmpty)
+        #expect(await gateway.connectionCount == launchReads)
 
         fixture.workspace.select(hostID: fixture.book.id)
-        #expect(await waitUntil { await gateway.connectionCount > 0 })
+        await gateway.waitForRequest("initialize")
     }
 
     @Test func retirementJoinsCleanupEvenWhenTheWorkspaceAlreadyFencedTheModel() async throws {
@@ -608,9 +608,10 @@ struct ChatWorkspaceLifecycleTests {
         }
     }
 
-    @Test func simultaneousSendsAdmitOnlyOneCopyOfAnUnchangedDraft() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
+    @Test(.timeLimit(.minutes(1))) func simultaneousSendsAdmitOnlyOneCopyOfAnUnchangedDraft() async throws {
+        let gateway = try FakeGatewayServer()
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        defer { await fixture.cleanUp(); await gateway.stop() }
         let model = try #require(fixture.workspace.selectedScreen)
         #expect(await model.prepareDraft())
         model.input = "Exactly one user message"
@@ -619,9 +620,9 @@ struct ChatWorkspaceLifecycleTests {
         let accepted = await [first, second]
         #expect(accepted.filter { $0 }.count == 1)
         #expect(model.messages.filter { $0.role == .user }.count == 1)
+        await gateway.waitForRequest("turn/start")
+        #expect(await gateway.turnStarts.map(\.text) == ["Exactly one user message"])
     }
-
-    // MARK: - One authoritative registry (observation)
 
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func editingADraftWhileItsSendConnectsNeitherLosesNorRepeatsText(sendsAgain: Bool) async throws {
@@ -651,6 +652,8 @@ struct ChatWorkspaceLifecycleTests {
         #expect(await gateway.turnStarts.map(\.text) == ["First and more"])
         #expect(model.messages.filter { $0.role == .user }.map(\.text) == ["First and more"])
     }
+
+    // MARK: - One authoritative registry (observation)
 
     @Test func replacingAHostsModelInvalidatesTheViewsBoundToIt() async throws {
         let fixture = await WorkspaceFixture()
