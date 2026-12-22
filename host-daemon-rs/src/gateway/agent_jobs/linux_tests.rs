@@ -50,4 +50,3 @@ async fn capture_passes_linux_birth_to_codex_and_rejects_stale_or_missing_proof(
             .is_err()
     );
 }
-

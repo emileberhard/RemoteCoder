@@ -686,20 +686,21 @@ async fn job_owner_rejects_invalid_external_claude_starts_and_continuations_befo
         None,
         None,
     );
-    let start_id = JobId::for_mutation(Provider::Claude, "valid-external-start").unwrap();
-    let admitted = gateway
-        .jobs
-        .start(
+    const ARGON: &str = "copilot/gemini-4-argon";
+    let claude = |model: &str, effort: &str, fast| ExecutionSettings::Claude {
+        model: model.into(),
+        effort: Some(effort.into()),
+        fast,
+    };
+    let id = |label| JobId::for_mutation(Provider::Claude, label).unwrap();
+    let start = |label, settings| {
+        gateway.jobs.start(
             StartParams {
-                job_id: start_id.clone(),
+                job_id: id(label),
                 spec: JobSpec {
                     prompt: "Read fixture".into(),
                     cwd: stub.cwd.clone().into(),
-                    settings: ExecutionSettings::Claude {
-                        model: "copilot/gemini-4-argon".into(),
-                        effort: Some("high".into()),
-                        fast: false,
-                    },
+                    settings,
                     tool_scope: ToolScope::Full,
                     title: None,
                 },
@@ -707,65 +708,34 @@ async fn job_owner_rejects_invalid_external_claude_starts_and_continuations_befo
             },
             Origin::TopLevel,
         )
+    };
+    let start_id = id("valid-external-start");
+    let admitted = start("valid-external-start", claude(ARGON, "high", false))
         .await
         .unwrap();
     for (label, invalid_start, expected_error) in [
         (
             "invalid-start-effort",
-            ExecutionSettings::Claude {
-                model: "copilot/gemini-4-argon".into(),
-                effort: Some("xhigh".into()),
-                fast: false,
-            },
+            claude(ARGON, "xhigh", false),
             "unsupported effort for copilot/gemini-4-argon",
         ),
         (
             "invalid-start-fast",
-            ExecutionSettings::Claude {
-                model: "copilot/gemini-4-argon".into(),
-                effort: Some("high".into()),
-                fast: true,
-            },
+            claude(ARGON, "high", true),
             "Copilot has no Fast mode",
         ),
         (
             "invalid-start-harness",
-            ExecutionSettings::Claude {
-                model: "copilot/codex-only".into(),
-                effort: Some("high".into()),
-                fast: false,
-            },
+            claude("copilot/codex-only", "high", false),
             "copilot/codex-only is not configured for Claude",
         ),
         (
             "invalid-start-unconfigured",
-            ExecutionSettings::Claude {
-                model: "copilot/unconfigured".into(),
-                effort: Some("high".into()),
-                fast: false,
-            },
+            claude("copilot/unconfigured", "high", false),
             "Claude model provider is unavailable for copilot/unconfigured",
         ),
     ] {
-        let error = gateway
-            .jobs
-            .start(
-                StartParams {
-                    job_id: JobId::for_mutation(Provider::Claude, label).unwrap(),
-                    spec: JobSpec {
-                        prompt: "Read fixture".into(),
-                        cwd: stub.cwd.clone().into(),
-                        settings: invalid_start,
-                        tool_scope: ToolScope::Full,
-                        title: None,
-                    },
-                    caller: Caller::Operator,
-                },
-                Origin::TopLevel,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = start(label, invalid_start).await.unwrap_err().to_string();
         assert!(error.contains(expected_error), "{label}: {error}");
     }
     let store = gateway.jobs.store().await.unwrap();
@@ -801,59 +771,44 @@ async fn job_owner_rejects_invalid_external_claude_starts_and_continuations_befo
         )
         .await
         .unwrap();
+    let resume = |label, settings| {
+        gateway.jobs.continue_job(
+            ContinueParams {
+                job_id: id(label),
+                agent_id: admitted.job.agent_id.clone(),
+                prompt: "Follow up".into(),
+                settings: Some(settings),
+                expected_previous_job_id: Some(start_id.clone()),
+                intent: ContinueIntent::Explicit,
+                recipient: ContinueRecipient::Current,
+                caller: Caller::Operator,
+            },
+            Origin::TopLevel,
+        )
+    };
     for (label, invalid_continue, expected_error) in [
         (
             "unsupported-effort",
-            ExecutionSettings::Claude {
-                model: "copilot/gemini-4-argon".into(),
-                effort: Some("xhigh".into()),
-                fast: false,
-            },
+            claude(ARGON, "xhigh", false),
             "unsupported effort for copilot/gemini-4-argon",
         ),
         (
             "fast-tier",
-            ExecutionSettings::Claude {
-                model: "copilot/gemini-4-argon".into(),
-                effort: Some("high".into()),
-                fast: true,
-            },
+            claude(ARGON, "high", true),
             "External models have no service tiers",
         ),
         (
             "switch-to-native",
-            ExecutionSettings::Claude {
-                model: "opus".into(),
-                effort: Some("high".into()),
-                fast: false,
-            },
+            claude("opus", "high", false),
             "Continue cannot change the conversation's model provider",
         ),
         (
             "switch-external-model",
-            ExecutionSettings::Claude {
-                model: "copilot/other-model".into(),
-                effort: Some("high".into()),
-                fast: false,
-            },
+            claude("copilot/other-model", "high", false),
             "Continue cannot change the conversation's model provider",
         ),
     ] {
-        let error = gateway
-            .jobs
-            .continue_job(
-                ContinueParams {
-                    job_id: JobId::for_mutation(Provider::Claude, label).unwrap(),
-                    agent_id: admitted.job.agent_id.clone(),
-                    prompt: "Follow up".into(),
-                    settings: Some(invalid_continue),
-                    expected_previous_job_id: Some(start_id.clone()),
-                    intent: ContinueIntent::Explicit,
-                    recipient: ContinueRecipient::Current,
-                    caller: Caller::Operator,
-                },
-                Origin::TopLevel,
-            )
+        let error = resume(label, invalid_continue)
             .await
             .unwrap_err()
             .to_string();
@@ -867,25 +822,7 @@ async fn job_owner_rejects_invalid_external_claude_starts_and_continuations_befo
             .latest_job_id,
         Some(start_id.clone())
     );
-    let continued = gateway
-        .jobs
-        .continue_job(
-            ContinueParams {
-                job_id: JobId::for_mutation(Provider::Claude, "valid-continue").unwrap(),
-                agent_id: admitted.job.agent_id,
-                prompt: "Follow up".into(),
-                settings: Some(ExecutionSettings::Claude {
-                    model: "copilot/gemini-4-argon".into(),
-                    effort: Some("medium".into()),
-                    fast: false,
-                }),
-                expected_previous_job_id: Some(start_id),
-                intent: ContinueIntent::Explicit,
-                recipient: ContinueRecipient::Current,
-                caller: Caller::Operator,
-            },
-            Origin::TopLevel,
-        )
+    let continued = resume("valid-continue", claude(ARGON, "medium", false))
         .await
         .unwrap();
     assert!(matches!(continued.job.execution, ExecutionState::Admitted));
