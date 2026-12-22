@@ -87,6 +87,8 @@ final class PerfJourneyRun {
             try await moveSidebar(open: startsOpen)
         case .swipe:
             if harness.isSidebarOpen { _ = try await harness.performSidebarOpen(false) }
+            harness.outdateSidebar()
+            _ = await meter.rest(.milliseconds(300), limit: .seconds(2))
             try await swipeSidebar(open: true)
             try await swipeSidebar(open: false)
         case .open:
