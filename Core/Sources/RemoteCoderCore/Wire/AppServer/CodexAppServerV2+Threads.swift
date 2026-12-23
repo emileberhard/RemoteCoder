@@ -184,7 +184,7 @@ extension CodexAppServerV2 {
 
     struct ThreadItemsListResponse: Codable, Sendable {
         struct Entry: Codable, Equatable, Sendable {
-            let turnId: String
+            var turnId: String
             let item: ThreadItem
             var startedAtOrdinal: Int64?
             var startedAtMs: Int64?
