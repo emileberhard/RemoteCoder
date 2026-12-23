@@ -148,16 +148,7 @@ pub(super) enum Moment {
     Finished(Option<i64>),
 }
 
-impl Moment {
-    fn title_fields(self) -> &'static [&'static str] {
-        match self {
-            Self::Running(_) => &["name"],
-            Self::Finished(_) => &["name", "preview"],
-        }
-    }
-}
-
-type Titles = HashMap<String, (Moment, Option<String>)>;
+type Titles = HashMap<String, (Moment, String)>;
 
 fn asked_since_read(asked_at_ms: i64, marks: Option<&ThreadMarks>, read_baseline: i64) -> bool {
     let seen = marks
@@ -166,9 +157,8 @@ fn asked_since_read(asked_at_ms: i64, marks: Option<&ThreadMarks>, read_baseline
     asked_at_ms.div_euclid(1000) > read_baseline.max(seen)
 }
 
-fn header_title(header: &Value, moment: Moment) -> Option<String> {
-    moment
-        .title_fields()
+fn header_title(header: &Value) -> Option<String> {
+    ["name", "preview"]
         .iter()
         .filter_map(|field| header[field].as_str())
         .map(str::trim)
@@ -605,23 +595,20 @@ impl Gateway {
             .iter()
             .filter(|(thread, _)| !titles.contains_key(*thread))
             .map(|(thread, &moment)| async move {
-                (
-                    thread,
-                    moment,
-                    self.live_activity_title(thread, moment).await,
-                )
+                (thread, moment, self.live_activity_title(thread).await)
             });
         for (thread, moment, title) in futures_util::future::join_all(reads).await {
             match title {
-                Ok(title) => {
+                Ok(Some(title)) => {
                     titles.insert(thread.clone(), (moment, title));
                 }
+                Ok(None) => {}
                 Err(error) => {
                     warn!(%error, thread_id = %thread, "Live Activity title unavailable");
                 }
             }
         }
-        let title = |thread: &str| titles.get(thread).and_then(|(_, title)| title.clone());
+        let title = |thread: &str| titles.get(thread).map(|(_, title)| title.clone());
         for row in &mut content.running {
             row.title = title(&row.thread_id);
         }
@@ -630,11 +617,11 @@ impl Gateway {
         }
     }
 
-    async fn live_activity_title(&self, chat: &str, moment: Moment) -> Result<Option<String>> {
+    async fn live_activity_title(&self, chat: &str) -> Result<Option<String>> {
         let response = tokio::time::timeout(TITLE_READ_TIMEOUT, self.review_header(chat))
             .await
             .context("the chat's header took too long")??;
-        Ok(header_title(&response["thread"], moment))
+        Ok(header_title(&response["thread"]))
     }
 }
 
@@ -990,24 +977,15 @@ mod tests {
 
     #[test]
     fn a_title_prefers_the_name_then_the_first_prompt() {
-        let finished = Moment::Finished(None);
         assert_eq!(
-            header_title(
-                &json!({"name":" Live Activity ","preview":"first"}),
-                finished
-            ),
+            header_title(&json!({"name":" Live Activity ","preview":"first"})),
             Some("Live Activity".into())
         );
-        let unnamed = json!({"name":null,"preview":"first prompt"});
         assert_eq!(
-            header_title(&unnamed, finished),
+            header_title(&json!({"name":null,"preview":"first prompt"})),
             Some("first prompt".into())
         );
-        assert_eq!(header_title(&unnamed, Moment::Running(0)), None);
-        assert_eq!(
-            header_title(&json!({"name":"","preview":" "}), finished),
-            None
-        );
+        assert_eq!(header_title(&json!({"name":"","preview":" "})), None);
     }
 
     #[test]
