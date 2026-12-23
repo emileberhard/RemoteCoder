@@ -1233,8 +1233,8 @@ web and already installed native builds.
   the host unavailable, but it cannot certify empty or send End, at
   publication or at delivery, until the newer report replaces it. Rows are
   ordered newest completion first. A title is the chat's name from the same header
-  read for every provider, bounded to two seconds; an unnamed attention row falls
-  back to its preview, and an unnamed running row has no title.
+  read for every provider, bounded to two seconds; an unnamed chat falls
+  back to its preview, as in the chat list.
   Name notifications invalidate the cached titles and refresh the projection. Delegated agent threads fold into their proven root,
   including a root on another member: a child names its remote parent address, and an idle
   thread that a peer names as parent reports its own root (`ancestry`, at most
