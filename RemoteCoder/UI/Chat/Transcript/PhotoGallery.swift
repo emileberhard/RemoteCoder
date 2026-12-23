@@ -6,19 +6,17 @@ final class PhotoGallery: Identifiable {
     let id = UUID()
     let images: [ViewedMedia]
     var index: Int { didSet { if oldValue != index { zoomed = false } } }
-    @ObservationIgnored var zoomed = false
+    var zoomed = false
     #if os(macOS)
     var returnsToOverview = false
     #endif
     var surface: Surface
-    let strip: GalleryAnchors
     var page: Int { index / PhotoCollage.pageSize }
 
-    init(images: [ViewedMedia], index: Int, surface: Surface, anchors: GalleryAnchors) {
+    init(images: [ViewedMedia], index: Int, surface: Surface) {
         self.images = images
         self.index = index
         self.surface = surface
-        strip = anchors
     }
 }
 
@@ -27,40 +25,34 @@ struct GalleryPresentation: View {
     @Environment(\.chatImageSource) private var source
 
     var body: some View {
-        #if os(iOS)
-        Color.clear.frame(width: 0, height: 0)
-            .background {
-                if let source {
-                    PhotoZoomPresenter(gallery: gallery?.surface == .photo ? gallery : nil,
-                                       anchors: gallery?.strip, source: source) { closed, overview in
-                        guard gallery === closed else { return }
-                        if overview { closed.surface = .overview } else { gallery = nil }
-                    }
-                }
-            }
-            .sheet(item: Binding(get: { gallery?.surface == .overview ? gallery : nil }, set: { gallery = $0 })) { session in
-                GalleryOverview(gallery: session)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-                    .chatPresentationDiagnostics("sheet-photo-overview")
-            }
-        #else
         Color.clear.frame(width: 0, height: 0)
             .sheet(item: $gallery) { session in
-                Group {
-                    if session.surface == .overview {
-                        GalleryOverview(gallery: session)
-                    } else if let source {
-                        GalleryViewer(gallery: session, source: source) { showGrid in
-                            if showGrid || session.returnsToOverview { session.surface = .overview } else { gallery = nil }
-                        }
-                    }
-                }
-                .frame(minWidth: 360, idealWidth: 780, maxWidth: .infinity,
-                       minHeight: 320, idealHeight: 680, maxHeight: .infinity)
-                .presentationSizing(.fitted)
+                #if os(iOS)
+                NavigationStack { surface(session) }
+                    .animation(.smooth(duration: 0.2), value: session.surface)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .chatPresentationDiagnostics("sheet-photo")
+                #else
+                surface(session)
+                    .frame(minWidth: 360, idealWidth: 780, maxWidth: .infinity,
+                           minHeight: 320, idealHeight: 680, maxHeight: .infinity)
+                    .presentationSizing(.fitted)
+                #endif
             }
-        #endif
+    }
+
+    @ViewBuilder private func surface(_ session: PhotoGallery) -> some View {
+        if session.surface == .overview {
+            GalleryOverview(gallery: session)
+        } else if let source {
+            GalleryViewer(gallery: session, source: source) { showGrid in
+                #if os(macOS)
+                let showGrid = showGrid || session.returnsToOverview
+                #endif
+                if showGrid { session.surface = .overview } else { gallery = nil }
+            }
+        }
     }
 }
 
@@ -68,8 +60,6 @@ private struct GalleryOverview: View {
     let gallery: PhotoGallery
     @Environment(\.chatImageSource) private var source
     @Environment(\.dismiss) private var dismiss
-    @State private var anchors = GalleryAnchors()
-    @State private var showingPhoto = false
     @State private var scope = UUID()
 
     var body: some View {
@@ -83,22 +73,14 @@ private struct GalleryOverview: View {
             }
             #endif
             if let source {
-                GalleryPage(gallery: gallery, page: gallery.page, anchors: anchors, source: source, scope: scope) { index in
+                GalleryPage(gallery: gallery, page: gallery.page, source: source, scope: scope) { index in
                     gallery.index = index
-                    #if os(iOS)
-                    showingPhoto = true
-                    #else
+                    #if os(macOS)
                     gallery.returnsToOverview = true
-                    gallery.surface = .photo
                     #endif
+                    gallery.surface = .photo
                 }
                 .id(gallery.page)
-                #if os(iOS)
-                .background {
-                    PhotoZoomPresenter(gallery: showingPhoto ? gallery : nil,
-                                       anchors: anchors, source: source) { _, _ in showingPhoto = false }
-                }
-                #endif
             }
             if gallery.images.count > PhotoCollage.pageSize {
                 GalleryPaging(index: gallery.page, count: (gallery.images.count - 1) / PhotoCollage.pageSize + 1) { page in
@@ -107,8 +89,18 @@ private struct GalleryOverview: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.top, 24)
         .padding(.bottom, 12)
+        #if os(iOS)
+        .navigationTitle("\(gallery.images.count) images")
+        .inlineNavigationTitle()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Close", systemImage: "xmark") { dismiss() }
+            }
+        }
+        #else
+        .padding(.top, 24)
+        #endif
         .modifier(HostFileNestedPresentation(opener: source?.fileOpener, scope: scope))
         .accessibilityAction(.escape) { dismiss() }
     }
@@ -117,7 +109,6 @@ private struct GalleryOverview: View {
 private struct GalleryPage: View {
     let gallery: PhotoGallery
     let page: Int
-    let anchors: GalleryAnchors
     let source: ChatImageSource
     let scope: UUID
     let open: (Int) -> Void
@@ -159,7 +150,6 @@ private struct GalleryPage: View {
                         .contentShape(.rect)
                     }
                     .appButtonFeedback()
-                    .galleryAnchor(image.rowID, in: anchors)
                     .contextMenu {
                         Button("Open original", systemImage: "arrow.up.forward.square") {
                             source.open(image.url, transition: nil, presentationScope: scope)
@@ -198,27 +188,43 @@ struct GalleryViewer: View {
     @State private var scope = UUID()
 
     var body: some View {
-        VStack(spacing: 0) {
-            #if os(iOS)
-            TabView(selection: $gallery.index) {
-                ForEach(gallery.images.indices, id: \.self) { index in
-                    GalleryPhoto(gallery: gallery, image: gallery.images[index], source: source, selected: gallery.index == index)
-                        .tag(index)
-                }
+        viewer
+            .modifier(HostFileNestedPresentation(opener: source.fileOpener, scope: scope))
+            .accessibilityAction(.escape) { close(false) }
+    }
+
+    #if os(iOS)
+    private var viewer: some View {
+        TabView(selection: $gallery.index) {
+            ForEach(gallery.images.indices, id: \.self) { index in
+                GalleryPhoto(gallery: gallery, image: gallery.images[index], source: source, selected: gallery.index == index)
+                    .tag(index)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            #else
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .interactiveDismissDisabled(gallery.zoomed)
+        .navigationTitle(gallery.images.count > 1 ? "\(gallery.index + 1) of \(gallery.images.count)" : "Image")
+        .inlineNavigationTitle()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Close", systemImage: "xmark") { close(false) }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("gallery-close-photo")
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if gallery.images.count > 1 { showAll }
+                openOriginal
+            }
+        }
+    }
+    #else
+    private var viewer: some View {
+        VStack(spacing: 0) {
             GalleryPhoto(gallery: gallery, image: gallery.images[gallery.index], source: source, selected: true)
                 .id(gallery.index)
-            #endif
             HStack(spacing: 0) {
-                if gallery.images.count > 1 {
-                    Button("All images", systemImage: "square.grid.2x2") { close(true) }
-                        .accessibilityIdentifier("gallery-show-all")
-                }
-                Button("Open original", systemImage: "arrow.up.forward.square") {
-                    source.open(gallery.images[gallery.index].url, transition: nil, presentationScope: scope)
-                }
+                if gallery.images.count > 1 { showAll }
+                openOriginal
                 Spacer(minLength: 0)
                 if gallery.images.count > 1 {
                     GalleryPaging(index: gallery.index, count: gallery.images.count) { gallery.index = $0 }
@@ -234,8 +240,18 @@ struct GalleryViewer: View {
         }
         .background { Color.black.ignoresSafeArea() }
         .foregroundStyle(.white)
-        .modifier(HostFileNestedPresentation(opener: source.fileOpener, scope: scope))
-        .accessibilityAction(.escape) { close(false) }
+    }
+    #endif
+
+    private var showAll: some View {
+        Button("All images", systemImage: "square.grid.2x2") { close(true) }
+            .accessibilityIdentifier("gallery-show-all")
+    }
+
+    private var openOriginal: some View {
+        Button("Open original", systemImage: "arrow.up.forward.square") {
+            source.open(gallery.images[gallery.index].url, transition: nil, presentationScope: scope)
+        }
     }
 }
 

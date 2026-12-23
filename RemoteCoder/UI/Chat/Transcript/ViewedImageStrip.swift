@@ -40,7 +40,6 @@ struct ViewedImageStrip: View {
     @Environment(\.transcriptRowVisibility) private var visibility
     @Environment(\.scenePhase) private var scenePhase
     @State private var width: CGFloat = 360
-    @State private var anchors = GalleryAnchors()
     @State private var thumbnails: [HostFileReference: HostImagePreview] = [:]
     @State private var completed: [HostFileReference?] = []
 
@@ -60,7 +59,6 @@ struct ViewedImageStrip: View {
                             .contentShape(.rect)
                     }
                     .appButtonFeedback()
-                    .galleryAnchor(image.rowID, in: anchors)
                     .contextMenu {
                         Button("Open original", systemImage: "arrow.up.forward.square") {
                             source?.open(image.url, transition: nil, presentationScope: nil)
@@ -83,7 +81,6 @@ struct ViewedImageStrip: View {
                             .contentShape(.rect)
                     }
                     .appButtonFeedback()
-                    .galleryAnchor(GalleryAnchors.overflow, in: anchors)
                     .accessibilityLabel("Show \(metrics.overflow) more images")
                     .offset(x: CGFloat(metrics.columns - 1) * (metrics.edge + metrics.gap), y: metrics.edge + metrics.gap)
                 }
@@ -134,7 +131,7 @@ struct ViewedImageStrip: View {
     }
 
     private func present(_ surface: PhotoGallery.Surface, at index: Int) {
-        source?.present(PhotoGallery(images: images, index: index, surface: surface, anchors: anchors))
+        source?.present(PhotoGallery(images: images, index: index, surface: surface))
     }
 }
 

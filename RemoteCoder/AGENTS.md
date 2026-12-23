@@ -628,9 +628,8 @@ entrypoint linked above.
   original media index. Preserve occurrence identity by item ID and index,
   including duplicate paths. Search resolves every member.
   `ChatScreenModel.gallery` owns the open snapshot across row eviction and
-  clears it on a transcript change. The active surface supplies the current
-  image’s return target. `HostImagePreviews` bounds decodes and cached bytes
-  across sizes. Keep image preparation and collage packing off the main actor.
+  clears it on a transcript change. One system sheet shows its photo or its
+  grid. `HostImagePreviews` bounds decodes and cached bytes across sizes. Keep image preparation and collage packing off the main actor.
   - Do not restore mutable segment anchors, read-baseline message replacement,
     or separate live and history timeline writers.
   - Exact `clientUserMessageId`/`clientId` reconciliation preserves the local

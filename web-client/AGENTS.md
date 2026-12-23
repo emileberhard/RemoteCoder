@@ -319,8 +319,8 @@ transcript-owned `PhotoImages` shares one read, decode and blob URL per host pat
 across strip, overview and viewer, admits four reads into `filePreviews` with
 gallery requests first, and aborts and revokes when the last consumer leaves.
 `Transcript` owns the open gallery's snapshot and closes it on conversation
-switch; dismissal lands on the current tile by data attribute or fades when it is
-gone. Adjacent sent photos wrap as chips; Markdown and generated images keep
+switch. One sheet shows its photo or its grid and owns the opening, drag and
+dismissal motion. Adjacent sent photos wrap as chips; Markdown and generated images keep
 their own preview.
 
 The staging retention owner also pins `frontend-current` and `frontend-previous`

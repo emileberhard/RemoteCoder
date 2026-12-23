@@ -1401,7 +1401,7 @@ tool events stay together before it. Other visible events, documents and
 narrative rows finish the run. The preceding boundary identifies the group,
 while the item ID and original media index distinguish repeated paths.
 An open gallery snapshots that order independently of live projection.
-The current image determines the transition target in the strip or overview.
+It opens as one sheet that switches between the photo and the grid.
 Visible `contextCompaction` items split action and photo groups. Within each
 turn's loaded items, the transcript omits an explicitly unfinished attempt if a
 later compaction follows it. The obsolete start stays in the event history and
