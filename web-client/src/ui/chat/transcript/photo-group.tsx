@@ -100,7 +100,7 @@ export function PhotoStrip({
   const single = group.photos.length === 1 ? group.photos[0] : undefined;
   return (
     <div ref={root} className="photo-strip">
-      <div className="photo-group" data-photo-group={group.id}>
+      <div className="photo-group">
         <div className="photo-group-frame">
           <div
             className="photo-group-tiles"
@@ -112,7 +112,6 @@ export function PhotoStrip({
                   key={photo.id}
                   type="button"
                   className="photo-tile"
-                  data-photo-index={index}
                   aria-label={
                     states[index]?.status === "failed" ? `${photoName(photo)}, unavailable` : photoName(photo)
                   }
@@ -125,7 +124,6 @@ export function PhotoStrip({
                   key="overflow"
                   type="button"
                   className="photo-tile overflow"
-                  data-photo-overflow=""
                   aria-label={`${layout.remaining} more images`}
                   onClick={() => open({ kind: "overview", page: overviewPage(index) })}
                 >
