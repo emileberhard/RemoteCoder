@@ -61,23 +61,29 @@ extension TranscriptScrollRenderingTests {
         #expect(growths == 1)
     }
 
-    @Test(arguments: [9, 14, 19, 24, 29, 34, 39, 44])
-    func anUnchangedListStaysWhereTheReaderLeavesIt(count: Int) async throws {
-        let list = try await HostedList(messages: (0..<count).map {
-            ChatMessage(role: .codex, text: String(repeating: "Message \($0) ", count: 1 + $0 * 7 % 40))
-        })
+    @Test(arguments: [14, 15, 18])
+    func onlyNewContentPullsTheReaderDown(count: Int) async throws {
+        var messages = (0..<count).map { ChatMessage(role: .codex, text: String(repeating: "Message \($0) ", count: 1 + $0 * 7 % 40)) }
+        let list = try await HostedList(messages: messages, opened: 6, lastHeight: 1402 + 1 / 3.0)
         defer { list.close() }
+        list.show(messages)
+        list.container.layoutIfNeeded()
         var growths = 0
         list.container.events.followedGrowth = { growths += 1 }
         for distance in [40, 90, 140, 190, 240, 290] as [CGFloat] {
+            list.container.showLatest(animated: false)
             list.container.scrollViewWillBeginDragging(list.container)
             list.container.contentOffset.y -= distance
             list.container.scrollViewDidEndDragging(list.container, willDecelerate: false)
             list.container.layoutIfNeeded()
             #expect(list.container.follow.waitsForGrowth)
-            list.container.showLatest(animated: false)
         }
         #expect(growths == 0)
+        messages[count - 1].text += "more"
+        list.lastHeight = 1420
+        list.show(messages)
+        list.container.layoutIfNeeded()
+        #expect(growths == 1)
     }
 
     @Test func aTurnsMissingMiddleIsReadWhenItComesIntoView() async throws {
@@ -113,19 +119,23 @@ private final class HostedList {
     let container = TranscriptScrollContainer()
     let store = RenderedMessageStore()
     let messages: [ChatMessage]
+    var lastHeight: CGFloat?
     private let hosted: HostedWindow
     private let presentations = TranscriptRowPresentations()
+    private let projection = TranscriptRowProjection()
+    private var stream = TranscriptStream.empty
     private let themes = AppThemeStore()
 
-    init(messages: [ChatMessage]) async throws {
+    init(messages: [ChatMessage], opened: Int? = nil, lastHeight: CGFloat? = nil) async throws {
         self.messages = messages
+        self.lastHeight = lastHeight
         hosted = HostedWindow(scene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
         await store.prepare(messages)
         let controller = UIViewController()
         controller.view.addSubview(container)
         hosted.show(controller)
         container.frame = controller.view.bounds
-        show(messages)
+        show(messages.suffix(opened ?? messages.count))
         container.layoutIfNeeded()
         try #require(container.restsAtLatest)
     }
@@ -135,11 +145,13 @@ private final class HostedList {
     func show(_ items: [ChatStreamItem]) {
         var environment = EnvironmentValues()
         environment.transcriptScroll = container
-        container.setRows(items.flatMap(TranscriptRow.make).map {
+        stream = TranscriptStream(items, following: stream)
+        container.setRows(projection.rows(for: stream).map {
             TranscriptRowInputs(row: $0, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil, canSendQueuedMessage: false)
         }, presentations: presentations, renderedMessages: store, reservedBottom: 0, animatesChanges: false, environment: environment,
-           environmentInputs: TranscriptHostEnvironment(environment, themeStore: themes, codeExportPresenter: nil)) { [store] input in
-            AnyView(Text(input.row.message.map { store[$0.id]?.sourceText.prefix(400) ?? "" } ?? ""))
+           environmentInputs: TranscriptHostEnvironment(environment, themeStore: themes, codeExportPresenter: nil)) { [store, lastHeight, lastID = messages.last?.id] input in
+            AnyView(Text(input.row.message.map { store[$0.id]?.sourceText.prefix(400) ?? "" } ?? "")
+                .frame(height: input.row.message?.id == lastID ? lastHeight : nil))
         }
     }
 
