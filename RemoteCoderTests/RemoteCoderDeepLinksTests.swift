@@ -78,11 +78,11 @@ struct RemoteCoderDeepLinksTests {
         ])
     }
 
-    @Test func aTapOpensTheLeadAttentionRowElseTheApp() {
+    @Test func aTapOpensTheLeadRowElseTheApp() {
         typealias State = RemoteCoderActiveTasksAttributes.ContentState
-        func state(_ attention: [State.Attention]?) -> State {
-            State(activeTaskCount: 1, attention: attention, attentionCount: attention?.count, unavailableHostIDs: nil,
-                  updatedAtUnixSeconds: 0)
+        func state(_ attention: [State.Attention]?, running: [State.Running]? = nil) -> State {
+            State(activeTaskCount: 1, running: running, attention: attention, attentionCount: attention?.count,
+                  unavailableHostIDs: nil, updatedAtUnixSeconds: 0)
         }
         let attributes = RemoteCoderActiveTasksAttributes(startedAt: .distantPast, coordinatorID: nil)
         let lead = State.Attention(hostID: hostID, threadID: "lead", title: nil, reason: .question,
@@ -94,6 +94,10 @@ struct RemoteCoderDeepLinksTests {
 
         #expect(RemoteCoderDeepLinks.conversation(from: attributes.tapURL(for: state([lead, next])))
             == RemoteCoderConversationLink(hostID: hostID, destination: .thread("lead")))
+        let running = State.Running(hostID: hostID, threadID: "busy", title: nil, startedAtUnixSeconds: 5)
+        #expect(attributes.tapURL(for: state([lead], running: [running])) == attributes.url(for: lead))
+        #expect(RemoteCoderDeepLinks.conversation(from: attributes.tapURL(for: state([], running: [running])))
+            == RemoteCoderConversationLink(hostID: hostID, destination: .thread("busy")))
         #expect(attributes.tapURL(for: state(nil)) == RemoteCoderDeepLinks.openApp)
         #expect(attributes.tapURL(for: state([])) == RemoteCoderDeepLinks.openApp)
         #expect(attributes.tapURL(for: state([hostless])) == RemoteCoderDeepLinks.openApp)

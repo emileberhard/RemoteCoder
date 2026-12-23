@@ -1,10 +1,9 @@
 use super::turn_state::active_tasks_live_activity_snapshot;
 use super::{ActiveTasksLiveActivitySnapshot, Gateway};
 use crate::conversation_marks::{Marks, ThreadMarks};
-use crate::providers::claude::{is_claude_thread_id, session_uuid_from_thread_id};
 use crate::push::{
-    AttentionReason, AttentionRow, Freshness, LiveActivityContent, MAX_ATTENTION_ROWS, PeerOutcome,
-    PeerReport, SourceProjection, attention_title,
+    AttentionReason, AttentionRow, Freshness, LiveActivityContent, MAX_ROWS, PeerOutcome,
+    PeerReport, RunningRow, SourceProjection, attention_title,
 };
 use crate::storage::private_state;
 use crate::wire::cluster::AgentAddress;
@@ -122,6 +121,44 @@ impl FinishedTurns {
     }
 }
 
+impl ActiveTasksLiveActivitySnapshot {
+    fn by_chat(&self, chat: impl Fn(&str) -> String) -> Result<Self> {
+        let mut running = BTreeMap::new();
+        for (thread, &started_at) in &self.running {
+            let earliest = running.entry(chat(thread)).or_insert(started_at);
+            *earliest = started_at.min(*earliest);
+        }
+        let mut finished: BTreeMap<String, FinishedTurn> = BTreeMap::new();
+        for (thread, turn) in self.finished.known()? {
+            let newest = finished.entry(chat(thread)).or_insert_with(|| turn.clone());
+            if turn.completed_at > newest.completed_at {
+                *newest = turn.clone();
+            }
+        }
+        Ok(Self {
+            running,
+            finished: FinishedTurns(Some(finished)),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Moment {
+    Running(i64),
+    Finished(Option<i64>),
+}
+
+impl Moment {
+    fn title_fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Running(_) => &["name"],
+            Self::Finished(_) => &["name", "preview"],
+        }
+    }
+}
+
+type Titles = HashMap<String, (Moment, Option<String>)>;
+
 fn asked_since_read(asked_at_ms: i64, marks: Option<&ThreadMarks>, read_baseline: i64) -> bool {
     let seen = marks
         .and_then(|marks| marks.seen_through)
@@ -129,9 +166,10 @@ fn asked_since_read(asked_at_ms: i64, marks: Option<&ThreadMarks>, read_baseline
     asked_at_ms.div_euclid(1000) > read_baseline.max(seen)
 }
 
-fn header_title(header: &Value) -> Option<String> {
-    ["name", "preview"]
-        .into_iter()
+fn header_title(header: &Value, moment: Moment) -> Option<String> {
+    moment
+        .title_fields()
+        .iter()
         .filter_map(|field| header[field].as_str())
         .map(str::trim)
         .find(|title| !title.is_empty())
@@ -148,10 +186,29 @@ fn source_projection(
 ) -> Result<SourceProjection> {
     let running_roots: BTreeMap<String, String> = snapshot
         .running
-        .iter()
+        .keys()
         .filter_map(|thread| Some((thread.clone(), owners.get(thread)?.clone())))
         .collect();
     let running: BTreeSet<&String> = running_roots.values().collect();
+    let mut started: BTreeMap<&String, i64> = BTreeMap::new();
+    for (thread, root) in &running_roots {
+        if !remote_parents.contains_key(root) {
+            let started_at = snapshot.running[thread];
+            let earliest = started.entry(root).or_insert(started_at);
+            *earliest = started_at.min(*earliest);
+        }
+    }
+    let mut running_rows: Vec<_> = started
+        .into_iter()
+        .map(|(root, started_at)| RunningRow {
+            host_id: None,
+            thread_id: root.clone(),
+            title: None,
+            started_at,
+        })
+        .collect();
+    running_rows.sort_by(RunningRow::newest_first);
+    running_rows.truncate(MAX_ROWS);
     let mut attention: Vec<_> = snapshot
         .finished
         .known()?
@@ -183,7 +240,7 @@ fn source_projection(
         .collect();
     attention.sort_by(AttentionRow::attention_order);
     let attention_count = attention.len();
-    attention.truncate(MAX_ATTENTION_ROWS);
+    attention.truncate(MAX_ROWS);
     let ancestry: BTreeMap<String, String> = ancestry
         .into_iter()
         .filter(|(thread, _)| !running_roots.contains_key(thread))
@@ -205,6 +262,7 @@ fn source_projection(
     Ok(SourceProjection {
         content: LiveActivityContent {
             active_task_count: local_trees + remote_trees.len(),
+            running: running_rows,
             attention,
             attention_count,
         },
@@ -391,7 +449,7 @@ impl Gateway {
             match invalidations {
                 Some(threads) => {
                     for thread in threads {
-                        titles.remove(&thread);
+                        titles.remove(&self.public_thread(&thread));
                     }
                 }
                 None => titles.clear(),
@@ -449,13 +507,21 @@ impl Gateway {
             .referenced_threads()
             .into_iter()
             .filter(|address| {
-                address.host_id == local_host && !snapshot.running.contains(&address.thread_id)
+                address.host_id == local_host && !snapshot.running.contains_key(&address.thread_id)
             })
             .map(|address| address.thread_id)
             .take(MAX_REFERENCED_THREADS)
             .collect();
+        let chats: Vec<String> = referenced
+            .iter()
+            .map(|thread| self.public_thread(thread))
+            .collect();
+        let roots = self.agent_service().thread_roots(&chats).await;
         let mut ancestry = BTreeMap::new();
-        for (thread, root) in self.agent_service().thread_roots(&referenced).await {
+        for (thread, chat) in referenced.into_iter().zip(&chats) {
+            let Some(root) = roots.get(chat).cloned() else {
+                continue;
+            };
             if let Some(parents) = self
                 .agent_service()
                 .remote_parents(std::iter::once(&root))
@@ -471,18 +537,18 @@ impl Gateway {
     async fn live_activity_content(
         &self,
         snapshot: &ActiveTasksLiveActivitySnapshot,
-        titles: &mut HashMap<String, (Option<i64>, Option<String>)>,
+        titles: &mut Titles,
     ) -> Result<SourceProjection> {
-        snapshot.finished.known()?;
+        let snapshot = &snapshot.by_chat(|thread| self.public_thread(thread))?;
         anyhow::ensure!(
             self.claude_recovery_complete().await?,
             "Live Activity Claude recovery unavailable"
         );
         let marks = self.marks.read(crate::time::unix_seconds() as i64).await?;
-        let latest_questions = self.questions.latest_pending_questions().await;
+        let latest_questions = self.latest_chat_questions().await;
         let threads: Vec<String> = snapshot
             .running
-            .iter()
+            .keys()
             .chain(snapshot.finished.known()?.keys())
             .cloned()
             .collect();
@@ -507,46 +573,68 @@ impl Gateway {
             &remote_parents,
             ancestry,
         )?;
-        let content = &mut projection.content;
-
-        titles.retain(|thread, _| content.attention.iter().any(|row| row.thread_id == *thread));
-        for row in &mut content.attention {
-            let completed_at = row.reason.completed_at();
-            let header = match titles.get(&row.thread_id) {
-                Some((cached_at, title)) if *cached_at == completed_at => title.clone(),
-                _ => match self.live_activity_title(&row.thread_id).await {
-                    Ok(title) => {
-                        titles.insert(row.thread_id.clone(), (completed_at, title.clone()));
-                        title
-                    }
-                    Err(error) => {
-                        warn!(%error, thread_id = %row.thread_id, "Live Activity title unavailable");
-                        None
-                    }
-                },
-            };
-            row.title = header;
-        }
+        self.title_rows(&mut projection.content, titles).await;
         Ok(projection)
     }
 
-    async fn live_activity_title(&self, thread: &str) -> Result<Option<String>> {
-        let header = if is_claude_thread_id(thread) {
-            let session =
-                session_uuid_from_thread_id(thread).context("Claude thread id has no session")?;
-            self.claude_history
-                .read_thread_header(session.to_owned())
-                .await?
-        } else {
-            self.call_control_with_timeout(
-                "thread/read",
-                json!({"threadId": thread, "includeTurns": false}),
-                TITLE_READ_TIMEOUT,
-            )
-            .await?["thread"]
-                .take()
-        };
-        Ok(header_title(&header))
+    async fn latest_chat_questions(&self) -> BTreeMap<String, i64> {
+        let mut questions = BTreeMap::new();
+        for (thread, asked_at_ms) in self.questions.latest_pending_questions().await {
+            let chat = self.public_thread(&thread);
+            if self.question_thread(&chat).await.as_ref() == Ok(&thread) {
+                questions.insert(chat, asked_at_ms);
+            }
+        }
+        questions
+    }
+
+    async fn title_rows(&self, content: &mut LiveActivityContent, titles: &mut Titles) {
+        let shown: HashMap<String, Moment> = content
+            .running
+            .iter()
+            .map(|row| (row.thread_id.clone(), Moment::Running(row.started_at)))
+            .chain(content.attention.iter().map(|row| {
+                (
+                    row.thread_id.clone(),
+                    Moment::Finished(row.reason.completed_at()),
+                )
+            }))
+            .collect();
+        titles.retain(|thread, (moment, _)| shown.get(thread) == Some(moment));
+        let reads = shown
+            .iter()
+            .filter(|(thread, _)| !titles.contains_key(*thread))
+            .map(|(thread, &moment)| async move {
+                (
+                    thread,
+                    moment,
+                    self.live_activity_title(thread, moment).await,
+                )
+            });
+        for (thread, moment, title) in futures_util::future::join_all(reads).await {
+            match title {
+                Ok(title) => {
+                    titles.insert(thread.clone(), (moment, title));
+                }
+                Err(error) => {
+                    warn!(%error, thread_id = %thread, "Live Activity title unavailable");
+                }
+            }
+        }
+        let title = |thread: &str| titles.get(thread).and_then(|(_, title)| title.clone());
+        for row in &mut content.running {
+            row.title = title(&row.thread_id);
+        }
+        for row in &mut content.attention {
+            row.title = title(&row.thread_id);
+        }
+    }
+
+    async fn live_activity_title(&self, chat: &str, moment: Moment) -> Result<Option<String>> {
+        let response = tokio::time::timeout(TITLE_READ_TIMEOUT, self.review_header(chat))
+            .await
+            .context("the chat's header took too long")??;
+        Ok(header_title(&response["thread"], moment))
     }
 }
 
@@ -593,7 +681,10 @@ mod tests {
             turns.record(thread, turn.clone());
         }
         ActiveTasksLiveActivitySnapshot {
-            running: running.iter().map(|thread| (*thread).to_owned()).collect(),
+            running: running
+                .iter()
+                .map(|thread| ((*thread).to_owned(), 1_100))
+                .collect(),
             finished: turns,
         }
     }
@@ -870,7 +961,7 @@ mod tests {
         let finished = FinishedTurns::load(&path).await;
         let gateway = crate::test_support::TestGateway::new();
         let snapshot = ActiveTasksLiveActivitySnapshot {
-            running: BTreeSet::new(),
+            running: BTreeMap::new(),
             finished,
         };
         assert!(
@@ -899,15 +990,104 @@ mod tests {
 
     #[test]
     fn a_title_prefers_the_name_then_the_first_prompt() {
+        let finished = Moment::Finished(None);
         assert_eq!(
-            header_title(&json!({"name":" Live Activity ","preview":"first"})),
+            header_title(
+                &json!({"name":" Live Activity ","preview":"first"}),
+                finished
+            ),
             Some("Live Activity".into())
         );
+        let unnamed = json!({"name":null,"preview":"first prompt"});
         assert_eq!(
-            header_title(&json!({"name":null,"preview":"first prompt"})),
+            header_title(&unnamed, finished),
             Some("first prompt".into())
         );
-        assert_eq!(header_title(&json!({"name":"","preview":" "})), None);
+        assert_eq!(header_title(&unnamed, Moment::Running(0)), None);
+        assert_eq!(
+            header_title(&json!({"name":"","preview":" "}), finished),
+            None
+        );
+    }
+
+    #[test]
+    fn members_of_one_chat_project_as_that_chat() {
+        let mut native = snapshot(
+            &["member-a", "member-b", "other"],
+            &[
+                ("member-a", turn(1_100, 1_300)),
+                ("member-b", turn(1_200, 1_250)),
+            ],
+        );
+        native.running.insert("member-b".into(), 1_050);
+        let projected = native
+            .by_chat(|thread| {
+                if thread.starts_with("member-") {
+                    "chat".into()
+                } else {
+                    thread.into()
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            projected.running,
+            BTreeMap::from([("chat".into(), 1_050), ("other".into(), 1_100)])
+        );
+        assert_eq!(
+            projected.finished.known().unwrap(),
+            &BTreeMap::from([("chat".into(), turn(1_100, 1_300))])
+        );
+    }
+
+    #[test]
+    fn running_rows_are_the_newest_local_trees_started_by_their_earliest_turn() {
+        let mut snapshot = snapshot(&[], &[]);
+        snapshot.running = [
+            ("root", 1_400),
+            ("child", 1_300),
+            ("idle-roots-child", 1_350),
+            ("newest", 1_500),
+            ("oldest", 1_000),
+            ("remote", 1_600),
+        ]
+        .map(|(thread, started_at)| (thread.to_owned(), started_at))
+        .into();
+        let owners = [
+            ("root", "root"),
+            ("child", "root"),
+            ("idle-roots-child", "idle"),
+            ("newest", "newest"),
+            ("oldest", "oldest"),
+            ("remote", "remote"),
+        ]
+        .map(|(thread, root)| (thread.to_owned(), root.to_owned()))
+        .into();
+        let remote = HashMap::from([(
+            "remote".to_owned(),
+            AgentAddress {
+                host_id: "ffffffff-0000-4000-8000-000000000001".into(),
+                thread_id: "parent".into(),
+            },
+        )]);
+        let content = source_projection(
+            &snapshot,
+            &marks([]),
+            &BTreeMap::new(),
+            &owners,
+            &remote,
+            BTreeMap::new(),
+        )
+        .unwrap()
+        .content;
+        assert_eq!(content.active_task_count, 5);
+        assert_eq!(
+            content
+                .running
+                .iter()
+                .map(|row| (row.thread_id.as_str(), row.started_at))
+                .collect::<Vec<_>>(),
+            [("newest", 1_500), ("idle", 1_350), ("root", 1_300)]
+        );
     }
 }
 

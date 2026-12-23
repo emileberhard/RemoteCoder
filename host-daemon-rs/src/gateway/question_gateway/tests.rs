@@ -446,6 +446,12 @@ async fn wait_for_quiescent_watch(gateway: &Gateway) {
 
 #[tokio::test]
 async fn a_watched_question_marks_its_unread_row_until_its_coverage_is_lost() {
+    for chat in ["thread", "switched-chat"] {
+        watched_question_marks_the_row_of(chat).await;
+    }
+}
+
+async fn watched_question_marks_the_row_of(chat: &str) {
     let settings = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let root = tempfile::tempdir().unwrap();
     let probe = crate::test_support::LiveActivityProbe::new(None).await;
@@ -470,6 +476,9 @@ async fn a_watched_question_marks_its_unread_row_until_its_coverage_is_lost() {
         },
         probe.service.clone(),
     );
+    if chat != "thread" {
+        switch_chat(&gateway, chat, "thread").await;
+    }
     let later = unix_seconds() as i64 + 100;
     let mut asked = question_entry("pending", 2000);
     asked["startedAtMs"] = json!((later + 1) * 1000);
@@ -490,7 +499,7 @@ async fn a_watched_question_marks_its_unread_row_until_its_coverage_is_lost() {
         },
     );
     gateway.agents.parents.lock().await.insert(
-        "thread".into(),
+        chat.into(),
         super::super::agent_gateway::ParentSnapshot {
             at: Instant::now(),
             parent: None,
@@ -543,11 +552,52 @@ async fn a_watched_question_marks_its_unread_row_until_its_coverage_is_lost() {
     responder.abort();
     assert!(marked, "{requests:?}");
     assert!(unmarked, "{requests:?}");
-    assert_eq!(current.unwrap().content.attention_count, 1);
+    let current = current.unwrap().content;
+    assert_eq!(current.attention_count, 1);
+    assert_eq!(current.attention[0].thread_id, chat);
     assert!(
         requests.iter().all(|request| request["event"] != "end"),
         "{requests:?}"
     );
+}
+
+async fn switch_chat(gateway: &Gateway, chat: &str, member: &str) {
+    use crate::chats::store::SaveRequest;
+    use crate::chats::{Harness, Member, MemberState, Selection};
+    let store = &gateway.chats.store;
+    store
+        .save_selection(SaveRequest {
+            chat: chat.into(),
+            cwd: "/work".into(),
+            origin: Harness::Claude,
+            origin_model_provider: Some("claude:claude".into()),
+            request_id: "save".into(),
+            fingerprint: "save".into(),
+            expected_revision: 0,
+            selection: Selection {
+                provider: Harness::Codex,
+                model: "gpt".into(),
+                effort: None,
+                route: None,
+                service_tier: None,
+                summary: None,
+            },
+            target: Some("codex:openai".into()),
+            switched: true,
+        })
+        .await
+        .unwrap();
+    store
+        .add_member(Member {
+            native: member.into(),
+            chat: chat.into(),
+            harness: Harness::Codex,
+            model_provider: Some("codex:openai".into()),
+            state: MemberState::Resumable,
+            coverage: 0,
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

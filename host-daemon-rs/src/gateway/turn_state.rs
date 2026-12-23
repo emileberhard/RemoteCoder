@@ -683,7 +683,7 @@ pub(super) fn active_tasks_live_activity_snapshot(
         running: core
             .turns
             .active()
-            .map(|turn| turn.thread_id.clone())
+            .map(|turn| (turn.thread_id.clone(), turn.started_at_unix_seconds as i64))
             .collect(),
         finished: core.finished_turns.clone(),
     }
