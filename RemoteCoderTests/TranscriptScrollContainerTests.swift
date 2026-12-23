@@ -61,6 +61,25 @@ extension TranscriptScrollRenderingTests {
         #expect(growths == 1)
     }
 
+    @Test(arguments: [9, 14, 19, 24, 29, 34, 39, 44])
+    func anUnchangedListStaysWhereTheReaderLeavesIt(count: Int) async throws {
+        let list = try await HostedList(messages: (0..<count).map {
+            ChatMessage(role: .codex, text: String(repeating: "Message \($0) ", count: 1 + $0 * 7 % 40))
+        })
+        defer { list.close() }
+        var growths = 0
+        list.container.events.followedGrowth = { growths += 1 }
+        for distance in [40, 90, 140, 190, 240, 290] as [CGFloat] {
+            list.container.scrollViewWillBeginDragging(list.container)
+            list.container.contentOffset.y -= distance
+            list.container.scrollViewDidEndDragging(list.container, willDecelerate: false)
+            list.container.layoutIfNeeded()
+            #expect(list.container.follow.waitsForGrowth)
+            list.container.showLatest(animated: false)
+        }
+        #expect(growths == 0)
+    }
+
     @Test func aTurnsMissingMiddleIsReadWhenItComesIntoView() async throws {
         let list = try await HostedList(messages: (0..<6).map { ChatMessage(role: .codex, text: "Message \($0)") })
         defer { list.close() }

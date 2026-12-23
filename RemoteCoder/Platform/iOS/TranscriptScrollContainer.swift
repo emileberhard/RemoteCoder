@@ -441,14 +441,14 @@ final class TranscriptScrollContainer: UIScrollView {
                                     mountCost: row.mountCost, minY: y, maxY: y + heights[position]))
             y += heights[position] + TranscriptLayout.spacing
         }
-        guard let last = placements.last,
+        guard let last = placements.last, let height = heights.last,
               let next = TranscriptRowIndex(rows: placements, bounds: CGRect(x: 0, y: top, width: bounds.width, height: y - top),
                                              following: index) else {
             index = nil
             return
         }
-        let grew = latest.map { last.id == $0.rowID ? last.maxY - last.minY > $0.height : index?.row(for: last.id) == nil } ?? false
-        latest = (last.id, last.maxY - last.minY)
+        let grew = latest.map { last.id == $0.rowID ? height > $0.height : index?.row(for: last.id) == nil } ?? false
+        latest = (last.id, height)
         index = next
         applyRange()
         settle(afterGrowth: grew)
