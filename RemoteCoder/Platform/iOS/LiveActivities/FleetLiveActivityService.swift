@@ -157,6 +157,7 @@ final class FleetLiveActivityService {
         let attributes = Attributes(startedAt: .now, coordinatorID: coordinator)
         let state = Attributes.ContentState(
             activeTaskCount: content.activeTaskCount,
+            running: content.running,
             attention: content.attention,
             attentionCount: content.attentionCount,
             unavailableHostIDs: content.unavailableHostIDs,
@@ -165,7 +166,7 @@ final class FleetLiveActivityService {
         do {
             let activity = try Activity<Attributes>.request(
                 attributes: attributes,
-                content: ActivityContent(state: state, staleDate: .now.addingTimeInterval(300), relevanceScore: snapshot.relevanceScore),
+                content: ActivityContent(state: state, staleDate: .now.addingTimeInterval(1800), relevanceScore: snapshot.relevanceScore),
                 pushType: .token
             )
             logger.notice("started fleet activity id=\(activity.id) coordinator=\(coordinator.uuidString) count=\(state.activeTaskCount)")
@@ -229,6 +230,7 @@ final class FleetLiveActivityService {
     private static func displayed(_ state: Attributes.ContentState) -> ActiveTasksLiveActivityContent {
         ActiveTasksLiveActivityContent(
             activeTaskCount: state.activeTaskCount,
+            running: state.running,
             attention: state.attention ?? [],
             attentionCount: state.attentionCount ?? 0,
             unavailableHostIDs: state.unavailableHostIDs ?? []
