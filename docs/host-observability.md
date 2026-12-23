@@ -849,7 +849,8 @@ only, never WebKit's processes, and it cannot apportion battery to a feature.
   before: the longest pause while swiping the drawer open, a dictation's text, and
   a chosen chat's messages, apart for a chat the app must build and one it keeps
   built, because a day's mix of the two moves a joint median more than a release
-  does. `app_telemetry_waits.py` owns the rule and reads chat openings from the
+  does. Only readings on the same network are compared. `app_telemetry_waits.py` owns
+  the rule and reads chat openings from the
   samples. It leaves out a sample with several openings or no single matching
   `Conversation opening` line. `app_telemetry_moments.py` owns that line and the two
   behind the other waits; changing one of them silences its wait. The store and journal readers
