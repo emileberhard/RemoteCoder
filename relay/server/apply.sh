@@ -43,6 +43,7 @@ record_config_change "$src/remote-coder-relay-maintenance-recover.service" /etc/
 record_config_change "$src/remote-coder-relay-maintenance-recover.path" /etc/systemd/system/remote-coder-relay-maintenance-recover.path daemon-reload
 record_config_change "$src/remote-coder-relay-maintenance.service" /etc/systemd/system/remote-coder-relay-maintenance.service daemon-reload
 record_config_change "$src/remote-coder-relay-maintenance.timer" /etc/systemd/system/remote-coder-relay-maintenance.timer daemon-reload
+record_config_change "$src/apt-daily-upgrade.conf" /etc/systemd/system/apt-daily-upgrade.service.d/10-relay-refresh-lists.conf daemon-reload
 install -m 0644 "$src/maintenance-firewall.nft" /usr/local/lib/remote-coder-relay/maintenance-firewall.nft
 install -m 0755 "$src/maintenance-startup" /usr/local/lib/remote-coder-relay/maintenance-startup
 install -m 0755 "$src/maintenance-recover" /usr/local/lib/remote-coder-relay/maintenance-recover
@@ -58,6 +59,7 @@ install -m 0644 "$src/remote-coder-relay-maintenance-recover.service" /etc/syste
 install -m 0644 "$src/remote-coder-relay-maintenance-recover.path" /etc/systemd/system/remote-coder-relay-maintenance-recover.path
 install -m 0644 "$src/remote-coder-relay-maintenance.service" /etc/systemd/system/remote-coder-relay-maintenance.service
 install -m 0644 "$src/remote-coder-relay-maintenance.timer" /etc/systemd/system/remote-coder-relay-maintenance.timer
+install -D -m 0644 "$src/apt-daily-upgrade.conf" /etc/systemd/system/apt-daily-upgrade.service.d/10-relay-refresh-lists.conf
 activate_config_change daemon-reload daemon-reload
 systemctl enable --quiet remote-coder-relay-maintenance-recover
 systemctl enable --quiet --now remote-coder-relay-maintenance-recover.path

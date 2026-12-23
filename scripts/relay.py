@@ -176,6 +176,7 @@ def provision(_: argparse.Namespace) -> None:
         "sshd.conf": (RELAY / "server" / "sshd-remote-coder-relay.conf").read_text().replace(
             "@PERMIT_LISTEN@", " ".join(f"127.0.0.1:{entry['port']}" for entry in hosts.values())).encode(),
         "unattended-upgrades.conf": (RELAY / "server" / "unattended-upgrades.conf").read_bytes(),
+        "apt-daily-upgrade.conf": (RELAY / "server" / "apt-daily-upgrade.conf").read_bytes(),
         **{name: (RELAY / "server" / name).read_bytes() for name in MAINTENANCE_FILES},
         "config-activation.sh": (RELAY / "server" / "config-activation.sh").read_bytes(),
         "authorized_keys": authorized_keys.encode(),
