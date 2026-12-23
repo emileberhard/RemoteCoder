@@ -1386,6 +1386,9 @@ record that combines sends keeps its record UUID as the item id and `clientId`
 and names the earlier sends in `mergedClientIds`. The app resolves all of those
 ids, replaces any separate live echoes of the earlier sends, and shows the
 combined server content in one bubble.
+A history read can see a Claude prompt before the gateway opens its turn, and
+files it under a different turn id. When the live or replayed item names the
+real turn, `ConversationState` moves the prompt and its history entry there.
 Lost acknowledgements remain uncertain and never cause an automatic resend.
 Completion is applied once per `(thread, turn)` identity; replayed completion
 frames therefore cannot repeat the state transition or its side effects.
