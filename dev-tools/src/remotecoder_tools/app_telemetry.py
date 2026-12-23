@@ -465,9 +465,10 @@ async def cmd_slowdowns(args: argparse.Namespace) -> int:
     entries, coverage = _select(args, "logs", listings)
     runs = _telemetry(args, listings)[0]
     moments = [tuple(moment) for _, entry in entries for moment in entry.get("moments", [])]
-    moments += [opening for run in runs for opening in openings(sample_intervals(run["records"]))]
+    intervals = [interval for run in runs for interval in sample_intervals(run["records"])]
+    moments += openings(intervals)
     return _emit({"coverage": coverage, "note": WAITS_NOTE,
-                  "slowdowns": [slowdown.as_json() for slowdown in slowdowns(run_spans(runs), moments)]})
+                  "slowdowns": [slowdown.as_json() for slowdown in slowdowns(run_spans(runs), intervals, moments)]})
 
 
 async def cmd_export_cost(args: argparse.Namespace) -> int:

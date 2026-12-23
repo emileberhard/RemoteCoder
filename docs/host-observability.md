@@ -848,7 +848,8 @@ only, never WebKit's processes, and it cannot apportion battery to a feature.
   field report it as unknown.
   `slowdowns` lists the releases on which a wait got longer than on the release
   before: the longest pause while swiping the drawer open, a dictation's text, and
-  a chosen chat's messages. `app_telemetry_waits.py` owns the rule and reads chat
+  a chosen chat's messages. Only readings on the same network are compared.
+  `app_telemetry_waits.py` owns the rule and reads chat
   openings from the samples. `app_telemetry_moments.py` owns the log lines behind the
   other two; changing one of those lines silences its wait. The store and journal readers
   resolve each host's log root from `protocol-fixtures/host-log-roots.json`,
