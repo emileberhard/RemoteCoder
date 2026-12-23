@@ -17,7 +17,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "sessions.v1",
     LIVE_ACTIVITY_CAPABILITY,
 ];
-pub(crate) const LIVE_ACTIVITY_CAPABILITY: &str = "liveActivity.v1";
+pub(crate) const LIVE_ACTIVITY_CAPABILITY: &str = "liveActivity.v2";
 pub(crate) const ULTRAFAST_JOBS_CAPABILITY: &str = "agent.jobs.ultrafast.v1";
 pub(crate) const ANTIGRAVITY_JOBS_CAPABILITY: &str = "agent.jobs.antigravity.v1";
 

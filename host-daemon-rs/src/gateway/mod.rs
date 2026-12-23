@@ -37,7 +37,7 @@ use anyhow::{Context, Result, anyhow};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -233,7 +233,7 @@ struct ApnsSend {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct ActiveTasksLiveActivitySnapshot {
-    running: BTreeSet<String>,
+    running: BTreeMap<String, i64>,
     finished: live_activity::FinishedTurns,
 }
 
@@ -714,6 +714,7 @@ impl Gateway {
             receipt.begin().await;
         }
         self.codex.verify_ready().await?;
+        self.chats.store.load().await?;
         self.load_turn_state().await?;
         self.calls.load().await?;
         self.host_identity().await?;

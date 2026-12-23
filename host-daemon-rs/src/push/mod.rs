@@ -22,11 +22,12 @@ use broker::{
 pub(crate) use broker::{Delivered, DeliveryFailure, DeliveryOutcome};
 pub(crate) use live_activity::{
     AttentionReason, AttentionRow, FleetSnapshot, Freshness, LiveActivityContent,
-    LiveActivitySnapshot, MAX_ATTENTION_ROWS, MAX_FLEET_HOSTS, PeerOutcome, PeerReport,
+    LiveActivitySnapshot, MAX_FLEET_HOSTS, MAX_ROWS, PeerOutcome, PeerReport, RunningRow,
     SourceProjection, attention_title,
 };
 
 const PAYLOAD_KEY: &str = "remoteCoder.taskCompletionPayload";
+const STALE_AFTER_SECONDS: i64 = 30 * 60;
 const ALERT_SOUND: &str = "remote-coder-notification.wav";
 const MAX_CONCURRENT_SENDS: usize = 4;
 const NO_ALERT_DEVICE: &str = "no alert device registered";
@@ -146,7 +147,10 @@ impl ActivityPayload {
             true,
             content.is_certified_empty(),
             &content.content,
-            serde_json::json!({"unavailableHostIDs": content.unavailable_host_ids}),
+            serde_json::json!({
+                "running": content.content.running,
+                "unavailableHostIDs": content.unavailable_host_ids,
+            }),
         )
     }
 
@@ -657,7 +661,11 @@ impl PushService {
                 let (event, stale_date, dismissal_date) = if payload.ends {
                     (LiveActivityEvent::End, None, Some(timestamp))
                 } else {
-                    (LiveActivityEvent::Update, Some(timestamp + 5 * 60), None)
+                    (
+                        LiveActivityEvent::Update,
+                        Some(timestamp + STALE_AFTER_SECONDS),
+                        None,
+                    )
                 };
                 let mut content_state = payload.state.clone();
                 content_state["updatedAtUnixSeconds"] = Value::from(unix_seconds());

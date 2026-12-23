@@ -229,6 +229,14 @@ fn content(running: usize, rows: &[(&str, i64)]) -> SourceProjection {
     SourceProjection {
         content: LiveActivityContent {
             active_task_count: running,
+            running: (0..running.min(MAX_ROWS))
+                .map(|index| RunningRow {
+                    host_id: None,
+                    thread_id: format!("root-{index}"),
+                    title: Some(format!("Root {index}")),
+                    started_at: index as i64,
+                })
+                .collect(),
             attention: rows
                 .iter()
                 .map(|(thread, completed_at)| AttentionRow {
@@ -581,6 +589,7 @@ async fn fleet_subagent_counts_follow_ordered_trees_and_include_remote_children(
         json!({
             "activeTaskCount": 4,
             "activeTaskSubagentCounts": [3, 0, 2, 1],
+            "running": [],
             "attention": [],
             "attentionCount": 0,
             "unavailableHostIDs": []
@@ -1075,15 +1084,111 @@ fn the_largest_supported_fleet_state_fits_the_activity_budget() {
     let content = super::live_activity::FleetContent {
         content: LiveActivityContent {
             active_task_count: usize::MAX,
-            attention: vec![row; MAX_ATTENTION_ROWS],
+            running: vec![],
+            attention: vec![row; MAX_ROWS],
             attention_count: usize::MAX,
         },
         active_task_subagent_counts: vec![],
         unavailable_host_ids: vec![host.to_owned(); MAX_FLEET_HOSTS],
         certifies: false,
     };
-    let mut state = ActivityPayload::fleet(&content).state;
-    state["updatedAtUnixSeconds"] = Value::from(f64::MAX);
-    let encoded = serde_json::to_vec(&state).unwrap().len();
-    assert!(encoded <= 4096 - 512, "{encoded} bytes");
+    let running = super::live_activity::FleetContent {
+        content: LiveActivityContent {
+            running: vec![
+                RunningRow {
+                    host_id: Some(host.into()),
+                    thread_id: "\"".repeat(64),
+                    title: content.content.attention[0].title.clone(),
+                    started_at: i64::MIN,
+                };
+                MAX_ROWS
+            ],
+            attention: vec![],
+            ..content.content.clone()
+        },
+        ..content.clone()
+    };
+    for content in [content, running] {
+        let mut state = ActivityPayload::fleet(&content).state;
+        state["updatedAtUnixSeconds"] = Value::from(f64::MAX);
+        let encoded = serde_json::to_vec(&state).unwrap().len();
+        assert!(encoded <= 4096 - 512, "{encoded} bytes");
+    }
+}
+
+#[tokio::test]
+async fn running_work_fills_only_the_rows_that_attention_leaves_free() {
+    let broker = MockBroker::new(Duration::ZERO, Vec::new());
+    let (service, server) = service(&broker).await;
+    service
+        .devices()
+        .register(fleet_device(2, &[LOCAL, PEER]))
+        .await
+        .unwrap();
+    let rows = || {
+        let state = fleet_requests(&broker, 2).last().unwrap()["content_state"].clone();
+        ["attention", "running"].map(|kind| {
+            state[kind]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| (row["hostID"].clone(), row["threadID"].clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    peer(&service, 1, Some(content(2, &[("done", 30)])));
+    service
+        .report_live_activity(Some(LOCAL), content(4, &[]))
+        .await;
+    assert_eq!(
+        rows(),
+        [
+            vec![(json!(PEER), json!("done"))],
+            vec![
+                (json!(LOCAL), json!("root-2")),
+                (json!(LOCAL), json!("root-1")),
+            ],
+        ]
+    );
+
+    service
+        .report_live_activity(Some(LOCAL), content(4, &[("a", 10), ("b", 20)]))
+        .await;
+    assert_eq!(rows()[0].len(), MAX_ROWS);
+    assert!(rows()[1].is_empty());
+
+    let mut foreign = content(1, &[]);
+    foreign.content.running[0].host_id = Some(LOCAL.into());
+    assert!(matches!(
+        peer(&service, 1, Some(foreign)),
+        PeerOutcome::Rejected(_)
+    ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_cache_from_before_public_chat_rows_is_discarded() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("live-activity-fleet.json");
+    let make = || {
+        PushService::new(
+            crate::push::PushConfiguration::Disabled,
+            Journal::disabled(),
+            Arc::new(DeviceRegistry::temporary()),
+            Some(path.clone()),
+        )
+    };
+    let service = make();
+    peer(&service, 1, Some(content(0, &[("native", 30)])));
+    service
+        .report_live_activity(Some(LOCAL), content(0, &[]))
+        .await;
+    assert_eq!(fleet(&make(), &[PEER]).content.attention_count, 1);
+
+    let mut cached: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    cached["version"] = json!(1);
+    std::fs::write(&path, cached.to_string()).unwrap();
+    let restarted = fleet(&make(), &[PEER]);
+    assert!(restarted.content.attention.is_empty());
+    assert_eq!(restarted.unavailable_host_ids, [PEER]);
 }

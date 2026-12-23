@@ -93,7 +93,6 @@ pub(super) fn supports_chat_route(target: &str) -> bool {
 
 impl Gateway {
     pub(super) async fn start_chats(self: &Arc<Self>) -> Result<()> {
-        self.chats.store.load().await?;
         self.reconcile_chat_inputs().await?;
         for (chat, member) in self.chats.store.unused_codex_members().await? {
             self.retire_unstarted(&chat, &member).await?;
@@ -134,6 +133,11 @@ impl Gateway {
 
     pub(super) fn switched_chat(&self, thread: &str) -> Option<String> {
         self.chats.store.switched_chat(thread)
+    }
+
+    pub(super) fn public_thread(&self, thread: &str) -> String {
+        self.switched_chat(thread)
+            .unwrap_or_else(|| thread.to_owned())
     }
 
     pub(crate) fn is_switched_conversation(&self, thread: &str) -> bool {

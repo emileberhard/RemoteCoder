@@ -1211,9 +1211,15 @@ web and already installed native builds.
   delivery (no answer, or an unreadable success), so a caller can tell a push
   that may have gone out from one that did not.
 - `src/gateway/live_activity.rs` authors the aggregate Live Activity, so it
-  stays current while the app is suspended. Its content is the count of running
-  root conversations and up to three attention rows: root conversations with
-  an unread finished turn and no running turn. A pending async question never
+  stays current while the app is suspended. The turn ledger is native; the
+  projection first folds every switched chat's members into its public chat
+  (`public_thread`), so rows, marks, ancestry and links use the public ID and a
+  chat counts once. The saved chats therefore load before the turn state at
+  startup. Its content is the count of running
+  root conversations, up to three running rows (local root trees, newest first,
+  each timed from its earliest active turn) and up to three attention rows: root conversations with
+  an unread finished turn and no running turn. The fleet merge shows three rows
+  in all, attention first. A pending async question never
   adds a row. It marks an unread row as a question only when its watch is
   ready and it was asked after the thread was last read
   (`docs/async-questions.md`, *Attention*), so lost question coverage drops
@@ -1226,7 +1232,9 @@ web and already installed native builds.
   once a newer snapshot is pending it still shows its rows, without marking
   the host unavailable, but it cannot certify empty or send End, at
   publication or at delivery, until the newer report replaces it. Rows are
-  ordered newest completion first; a title is the native name, then the preview.
+  ordered newest completion first. A title is the chat's name from the same header
+  read for every provider, bounded to two seconds; an unnamed attention row falls
+  back to its preview, and an unnamed running row has no title.
   Name notifications invalidate the cached titles and refresh the projection. Delegated agent threads fold into their proven root,
   including a root on another member: a child names its remote parent address, and an idle
   thread that a peer names as parent reports its own root (`ancestry`, at most
@@ -1256,7 +1264,7 @@ web and already installed native builds.
   for rollback. Restored content stays last known until a fresh projection or
   report.
 - Each member reports only its local projection with
-  `cluster/liveActivity/report` (`liveActivity.v1` capability), a
+  `cluster/liveActivity/report` (`liveActivity.v2` capability), a
   Connection-lifetime request whose exact dispatch spec precedes the
   `cluster/` prefix. The receiver keys the report by the authenticated peer
   grant and binds the member to the newest inbound connection id: an older
@@ -1269,7 +1277,7 @@ web and already installed native builds.
   intervals). `cluster/driver.rs` resends after a local change or member wake;
   dropping an outbound connection (reader end, call timeout or discarded dead
   socket) wakes its member, so a quietly replaced socket is reported on again. It retries every non-accepted outcome with
-  jittered 0.5–30 s backoff, except that a member lacking `liveActivity.v1`
+  jittered 0.5–30 s backoff, except that a member lacking `liveActivity.v2`
   waits for its next wake.
 - The local projection is published unchanged through `daemon/liveActivity`
   and `daemon/liveActivity/changed` and to `liveActivity` tokens, the per-host
@@ -1287,7 +1295,7 @@ web and already installed native builds.
   characters, or with control characters, are omitted but counted, keeping
   the largest state within ActivityKit's 4 KiB. Both kinds are sent to each
   token that has not yet accepted its current content, so a token registered late still receives
-  the latest state. Updates use APNs priority 10 and a five-minute stale date.
+  the latest state. Updates use APNs priority 10 and a 30-minute stale date.
   Relevance is 100 for attention, 25 for running-only work and 0 for empty
   content. Initial app content always uses
   that score. APNs includes `relevance_score` only after the broker's `/healthz`
