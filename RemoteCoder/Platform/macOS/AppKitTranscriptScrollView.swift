@@ -562,15 +562,15 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         let x = Self.pixelAligned((viewportSize.width - width) / 2, scale: scale, .toNearestOrAwayFromZero)
         for (id, host) in rowHosts {
             guard let placement = index?.row(for: id), let measurement = host.measurement,
-                  abs(Self.pixelAligned(measurement.height, scale: scale) - (placement.maxY - placement.minY)) < 0.001,
+                  abs(Self.pixelAligned(measurement.height, scale: scale) - placement.height) < 0.001,
                   host.hasMeasurement(for: width) else { continue }
-            host.place(in: CGRect(x: x, y: placement.minY, width: width, height: placement.maxY - placement.minY))
+            host.place(in: CGRect(x: x, y: placement.minY, width: width, height: placement.height))
         }
         placementSpan.end()
         if let anchor = restoringReadingAnchor, let placement = index?.row(for: anchor.rowID),
            let host = rowHosts[anchor.rowID], let measurement = host.measurement,
            host.hasMeasurement(for: width),
-           abs(Self.pixelAligned(measurement.height, scale: scale) - (placement.maxY - placement.minY)) < 0.001 {
+           abs(Self.pixelAligned(measurement.height, scale: scale) - placement.height) < 0.001 {
             finishReadingRestoration(.completed)
         }
         if let target = reflowAnchor {
@@ -580,7 +580,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                       let host = rowHosts[target.rowID], let measurement = host.measurement,
                       host.hasMeasurement(for: width),
                       abs(Self.pixelAligned(measurement.height, scale: scale)
-                        - (placement.maxY - placement.minY)) < 0.001 {
+                        - placement.height) < 0.001 {
                 reflowAnchor = nil
             }
         }
@@ -629,13 +629,13 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             guard let row = logicalRows[id]?.inputs.row else { return false }
             placements.append(.init(id: id, role: row.isReadingTarget ? .reading : .content,
                                     startsTurn: row.startsTurn, mountCost: row.mountCost,
-                                    minY: y, maxY: y + heights[position]))
+                                    minY: y, height: heights[position]))
             y += heights[position] + TranscriptLayout.spacing
         }
         y += tail
         let documentBottom = y + bottomHeight
         placements.append(.init(id: TranscriptAnchor.bottom, role: .bottom, startsTurn: false, mountCost: 0,
-                                minY: y, maxY: documentBottom))
+                                minY: y, height: bottomHeight))
         let documentSize = CGSize(width: viewportSize.width,
                                   height: max(documentBottom - documentTop, Self.pixelAligned(viewportSize.height, scale: scale)))
         let bounds = CGRect(origin: CGPoint(x: 0, y: documentTop), size: documentSize)
@@ -710,7 +710,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             #if RC_PERF_HARNESS
             if let indexedRow = index.row(for: id) {
                 host.admissionForBench = .init(row: CGRect(x: viewport.minX, y: indexedRow.minY,
-                    width: viewport.width, height: indexedRow.maxY - indexedRow.minY),
+                    width: viewport.width, height: indexedRow.height),
                     viewport: viewport, required: required.contains(id))
             }
             #endif
@@ -812,7 +812,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             readingPoint: readingPositionForBench().map { ($0.rowID, $0.offset) },
             rows: rowHosts.mapValues { host in
                 let frame = index?.row(for: host.inputs.row.id).map {
-                    CGRect(x: viewport.minX, y: $0.minY, width: viewport.width, height: $0.maxY - $0.minY)
+                    CGRect(x: viewport.minX, y: $0.minY, width: viewport.width, height: $0.height)
                 }
                 return host.workForBench(rowFrame: frame)
             })
@@ -870,7 +870,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                                       height: CGFloat, width: CGFloat, scale: CGFloat, reflowPending: Bool)? {
         guard let anchor = readingAnchor(in: documentViewport), let row = index?.row(for: anchor.rowID),
               let columnWidth, let environmentInputs else { return nil }
-        return (anchor.rowID, anchor.rowOffset, anchor.rowFraction, row.maxY - row.minY,
+        return (anchor.rowID, anchor.rowOffset, anchor.rowFraction, row.height,
                 columnWidth, environmentInputs.interfaceScale, reflowAnchor != nil)
     }
 

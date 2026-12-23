@@ -79,7 +79,6 @@ final class TranscriptScrollContainer: UIScrollView {
     private var speed: CGFloat = 0
     private var frameSpent: CFTimeInterval = 0
     private var hasPendingRows = false
-    private var latest: (rowID: String, height: CGFloat)?
     private var reportedViewport = CGSize.zero
     private weak var readingPosition: TranscriptReadingPosition?
     weak var crossfade: TranscriptCrossfade?
@@ -422,8 +421,8 @@ final class TranscriptScrollContainer: UIScrollView {
         for (position, row) in order.enumerated() {
             if let still {
                 if row.id == still.id {
-                    let read = reflows ? max(0, min(1, (readingViewport.minY - still.minY) / max(1, still.maxY - still.minY))) : 0
-                    top = still.minY - above - read * (heights[position] - (still.maxY - still.minY))
+                    let read = reflows ? max(0, min(1, (readingViewport.minY - still.minY) / max(1, still.height))) : 0
+                    top = still.minY - above - read * (heights[position] - still.height)
                     break
                 }
             } else if !row.inputs.row.isHistoryEdge, let previous = index?.row(for: row.id) {
@@ -438,7 +437,7 @@ final class TranscriptScrollContainer: UIScrollView {
         for (position, logical) in order.enumerated() {
             let row = logical.inputs.row
             placements.append(.init(id: row.id, role: row.isReadingTarget ? .reading : .content, startsTurn: row.startsTurn,
-                                    mountCost: row.mountCost, minY: y, maxY: y + heights[position]))
+                                    mountCost: row.mountCost, minY: y, height: heights[position]))
             y += heights[position] + TranscriptLayout.spacing
         }
         guard let last = placements.last,
@@ -447,8 +446,7 @@ final class TranscriptScrollContainer: UIScrollView {
             index = nil
             return
         }
-        let grew = latest.map { last.id == $0.rowID ? last.maxY - last.minY > $0.height : index?.row(for: last.id) == nil } ?? false
-        latest = (last.id, last.maxY - last.minY)
+        let grew = index.map { last.height > $0.row(for: last.id)?.height ?? 0 } ?? false
         index = next
         applyRange()
         settle(afterGrowth: grew)
@@ -562,7 +560,7 @@ final class TranscriptScrollContainer: UIScrollView {
         var moving: [(TranscriptRowHost, CGRect)] = []
         for (id, host) in hosts {
             guard let row = index.row(for: id) else { continue }
-            var frame = CGRect(x: x, y: row.minY, width: columnWidth, height: row.maxY - row.minY)
+            var frame = CGRect(x: x, y: row.minY, width: columnWidth, height: row.height)
             if hasOlderEdge, row.id == index.first?.id { frame.origin.y = min(frame.minY, bounds.midY) }
             if host.isPlaced { moving.append((host, frame)) } else { arriving.append((host, frame)) }
         }
@@ -687,7 +685,7 @@ final class TranscriptScrollContainer: UIScrollView {
     var placedRowsForBench: [String: PlacedRowForBench] {
         guard let index else { return [:] }
         return Dictionary(uniqueKeysWithValues: index.rows(in: bounds).filter { hosts[$0.id]?.isPlaced == true && !isEdge($0.id) }.map {
-            ($0.id, PlacedRowForBench(minY: $0.minY, height: $0.maxY - $0.minY, kind: rows[$0.id]?.inputs.row.message?.role.rawValue ?? "other"))
+            ($0.id, PlacedRowForBench(minY: $0.minY, height: $0.height, kind: rows[$0.id]?.inputs.row.message?.role.rawValue ?? "other"))
         })
     }
     #endif
