@@ -7,8 +7,7 @@ export type ClaudeChoice =
   | Readonly<{ kind: "account"; id: string }>
   | Readonly<{ kind: "route"; route: string }>;
 export type RouterSelection =
-  | Readonly<{ provider: "claude"; choice: ClaudeChoice }>
-  | Readonly<{ provider: "codex"; route: string }>;
+  Readonly<{ provider: "claude"; choice: ClaudeChoice }> | Readonly<{ provider: "codex"; route: string }>;
 export type CopilotBudget = Readonly<{
   limitUsd: number;
   spentUsd?: number;
