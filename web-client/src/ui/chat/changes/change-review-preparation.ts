@@ -2,8 +2,7 @@ import { highlightedHTML, pathLanguage } from "../../../highlighting";
 import { type DiffLine, diffLines } from "../../../workspace/conversation-changes";
 
 export type ReviewFileStatus =
-  | { kind: "added" | "deleted" | "modified" }
-  | { kind: "renamed" | "copied"; from: string };
+  { kind: "added" | "deleted" | "modified" } | { kind: "renamed" | "copied"; from: string };
 export type PreparedRow =
   | { kind: "gap"; key: number; hidden?: number; section: string }
   | {

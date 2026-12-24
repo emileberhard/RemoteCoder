@@ -245,11 +245,7 @@ export function conflictingCommand(shortcut: Shortcut, command: ChatCommand, ove
   });
 }
 export type RecordedKey =
-  | { shortcut: Shortcut }
-  | { clear: true }
-  | { cancel: true }
-  | { invalid: true }
-  | undefined;
+  { shortcut: Shortcut } | { clear: true } | { cancel: true } | { invalid: true } | undefined;
 export function recordedKey(
   event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
 ): RecordedKey {

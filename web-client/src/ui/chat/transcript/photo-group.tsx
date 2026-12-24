@@ -5,8 +5,7 @@ import { overviewPage, stripLayout } from "./photo-layout";
 import type { PhotoGroup, PhotoOccurrence } from "./timeline-segments";
 
 export type GalleryStart =
-  | Readonly<{ kind: "viewer"; index: number }>
-  | Readonly<{ kind: "overview"; page: number }>;
+  Readonly<{ kind: "viewer"; index: number }> | Readonly<{ kind: "overview"; page: number }>;
 
 const loading: PhotoState = { status: "loading" };
 
