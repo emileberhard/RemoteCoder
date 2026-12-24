@@ -2,8 +2,8 @@ use super::package::{copy_tree, sha256_file};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use walkdir::os::unix::PermissionsExt;
 
 pub(super) const NAME: &str = env!("RC_GATEWAY_BUNDLE_NAME");
 pub(super) const BINARY: &str = env!("RC_GATEWAY_EXECUTABLE_NAME");
