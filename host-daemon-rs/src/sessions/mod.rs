@@ -159,7 +159,7 @@ pub(crate) fn error_data(error: &anyhow::Error) -> serde_json::Value {
     } else if let Some(rusqlite::Error::SqliteFailure(code, _)) =
         error.downcast_ref::<rusqlite::Error>()
     {
-        match code.extended_code & 255 {
+        match code.extended_code.get() & 255 {
             rusqlite::ffi::SQLITE_BUSY | rusqlite::ffi::SQLITE_LOCKED => {
                 ("unavailable", "unavailable")
             }
