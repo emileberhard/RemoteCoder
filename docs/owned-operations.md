@@ -813,8 +813,9 @@ signature and public-field allowlist. They copy those inputs into their own run
 before compiling; `/Applications/RemoteCoder.app` is never a signing reference.
 `release-reference.json` records the chosen release. Bench configuration keeps the
 development allowlist and does not replace the copied release configuration.
-Readers and release pruning share `release-reference.lock`; pruning retains three
-versions and protects releases used or modified within 48 hours. After a GUI test
+Readers and release pruning share `release-reference.lock`; pruning, at every
+release admission and `cache-maintain` run, retains three versions and protects
+releases used or modified within 48 hours. After a GUI test
 or bench window, `python3 scripts/release-cache.py restore` restores the newest
 verified public Mac release through the existing app lease and installer. It
 does not install on the iPhone. Run it on the host that ran the test, under the

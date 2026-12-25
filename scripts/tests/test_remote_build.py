@@ -468,6 +468,10 @@ class RemoteBuildTests(unittest.TestCase):
             pinned.parent.mkdir(parents=True)
             pinned.write_bytes(b"p" * 256 * 1024)
             status_path = home / ".local/state/disk-cap-status/remotecoder-build.json"
+            releases = [root / "releases" / version for version in ("4.0.0", "4.1.0", "4.2.0", "4.3.0")]
+            for release in releases:
+                release.mkdir()
+                os.utime(release, (0, 0))
             with (
                 patch.object(Path, "home", return_value=home),
                 patch.object(module, "ROOT", source),
@@ -482,6 +486,7 @@ class RemoteBuildTests(unittest.TestCase):
                 self.assertTrue(status["unmet"])
                 self.assertGreater(status["used_bytes"], status["cap_bytes"])
                 self.assertTrue(pinned.exists())
+                self.assertEqual([release.exists() for release in releases], [False, True, True, True])
                 pinned.unlink()
                 module.main()
                 status = json.loads(status_path.read_text())
