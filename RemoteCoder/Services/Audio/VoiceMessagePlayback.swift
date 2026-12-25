@@ -93,6 +93,7 @@ private actor VoiceMessageEngine {
         loading = true
         task = Task {
             do {
+                await CaptureRelease.shared.wait()
                 try Task.checkCancellation()
                 let length = try await Self.engine.play(id, run: token, recording: recording, at: position, rate: rate)
                 if run == token {

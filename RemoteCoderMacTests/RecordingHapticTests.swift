@@ -44,7 +44,7 @@ struct RecordingHapticTests {
             try await controller.stopRecording { acknowledged = true }
         }
         #expect(recorder.didStop)
-        #expect(recorder.didDeactivate)
+        #expect(!recorder.didDeactivate)
         #expect(!controller.isRecording)
         #expect(!acknowledged)
         #expect(fixture.native.events.isEmpty)
@@ -65,6 +65,43 @@ struct RecordingHapticTests {
         #expect(try await controller.transcribe().transcript.text == "retained")
         #expect(!acknowledged)
         #expect(fixture.native.events.isEmpty)
+    }
+
+    @Test func theNextAudioOwnerWaitsUntilDictationReleasesTheSession() async throws {
+        let recordings = try TemporaryDictationRecordings()
+        defer { recordings.cleanUp() }
+        let release = CaptureRelease()
+        let held = HeldReleaseRecorder()
+        let next = StubVoiceRecorder()
+        let controllers = [held, next].map { (recorder: any VoiceInputRecording) in
+            VoiceInputController(access: .fixture, owner: owner, transcriber: StubTranscriber(text: "test"), recorder: recorder,
+                                 recordings: recordings.store, captureRelease: release, voices: recordings.voiceProfiles)
+        }
+        controllers[0].markRecordingRequested()
+        try await controllers[0].startAsync()
+        controllers[0].markStopRequested()
+        try await controllers[0].stopRecording()
+        try #require(await waitUntil { held.isReleasing })
+        #expect(!controllers[0].isRecording)
+
+        let cancelled = Task { await release.wait() }
+        cancelled.cancel()
+        await cancelled.value
+
+        controllers[1].markRecordingRequested()
+        let start = Task { try await controllers[1].startAsync() }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(!next.didActivate)
+
+        held.release()
+        try await start.value
+        #expect(next.didActivate)
+        controllers[1].markStopRequested()
+        try await controllers[1].stopRecording()
+        await release.wait()
+
+        controllers[1].markStopRequested()
+        await release.wait()
     }
 
     @Test func failedAudioActivationReleasesSuppressionWithoutFalseReadiness() async throws {
@@ -97,6 +134,21 @@ private final class RefusingRecorder: VoiceInputRecording {
     }
     func deactivateSession() async throws {}
     func start(output: PCM16CaptureOutput) async throws {}
+    func stop() {}
+    func levels() -> AsyncStream<[Float]> { AsyncStream { $0.finish() } }
+}
+
+@MainActor
+private final class HeldReleaseRecorder: VoiceInputRecording {
+    private var held: CheckedContinuation<Void, Never>?
+    var isReleasing: Bool { held != nil }
+    func release() { held?.resume(); held = nil }
+    func ensurePermission() async throws {}
+    func activateSession() async throws {}
+    func deactivateSession() async throws { await withCheckedContinuation { held = $0 } }
+    func start(output: PCM16CaptureOutput) async throws {
+        output.receive(Data(repeating: 1, count: 3_200))
+    }
     func stop() {}
     func levels() -> AsyncStream<[Float]> { AsyncStream { $0.finish() } }
 }

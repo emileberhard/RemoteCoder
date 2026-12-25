@@ -445,6 +445,8 @@ final class VoiceCall {
 
     private func begin(_ callID: UUID, using model: any VoiceCallHost, resuming context: RealtimeVoiceConversationContext?) async {
         await VoiceMessagePlayback.interrupt()
+        await CaptureRelease.shared.wait()
+        guard lifecycle.isCurrentCall(callID) else { return }
         diagnostic("start requested call=\(callID)")
         self.model = model
         callOwner = ExecutionTarget(hostID: model.hostID)
@@ -573,6 +575,8 @@ final class VoiceCall {
         self.incomingCall?.answered = true
         incomingExpiryTask?.cancel()
         incomingExpiryTask = nil
+        await CaptureRelease.shared.wait()
+        guard lifecycle.isCurrentCall(action.conversationUUID) else { action.fail(); return }
         // Fulfilling lets the system activate audio; media readiness is acknowledged separately.
         action.fulfill(dateConnected: .now)
         scheduleAudioActivationDeadline(callID: action.conversationUUID)
