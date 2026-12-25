@@ -183,11 +183,7 @@ impl CodexAppServer {
         } else {
             parent
         };
-        let codex_home = self
-            .pid_file
-            .parent()
-            .and_then(Path::parent)
-            .context("Codex daemon state has no home")?;
+        let codex_home = self.provider_home()?;
         package::prepare(codex_home, approved)
     }
 

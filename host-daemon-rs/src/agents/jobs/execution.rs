@@ -797,10 +797,7 @@ fn provider(job: &JobRecord) -> Result<Provider> {
 fn continuation_spec(spec: &JobSpec) -> JobSpec {
     JobSpec {
         prompt: super::retry::CONTINUATION_PROMPT.to_owned(),
-        cwd: spec.cwd.clone(),
-        settings: spec.settings.clone(),
-        tool_scope: spec.tool_scope.clone(),
-        title: spec.title.clone(),
+        ..spec.clone()
     }
 }
 

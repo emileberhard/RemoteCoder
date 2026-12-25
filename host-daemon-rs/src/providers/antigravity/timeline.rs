@@ -66,51 +66,37 @@ pub(super) fn thought_chunk(
     if kept.is_empty() {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let index = turn.steps.len().saturating_sub(1);
-    let id = if let Some(step) = turn.open_stream()
-        && matches!(step.kind, StepKind::Thought { .. })
-    {
-        let encoded_bytes = serde_json::to_vec(kept)
-            .expect("serializable thought")
-            .len()
-            - 2;
-        if !turn.activity_growth_fits(encoded_bytes) {
-            turn.hidden_thought_open = true;
-            return hide_activity(thread_id, turn, 1, now_ms);
-        }
-        turn.extend_thought(index, kept, encoded_bytes);
-        turn.steps[index].id.clone()
-    } else {
-        let step = new_step(
-            crate::ids::new_session_uuid(),
-            StepKind::Thought {
-                text: String::new(),
-            },
-            now_ms,
-        );
-        let encoded_bytes = serde_json::to_vec(kept)
-            .expect("serializable thought")
-            .len()
-            - 2;
-        if !turn.activity_fits_with_growth(&step, encoded_bytes) {
-            turn.hidden_thought_open = true;
-            return hide_activity(thread_id, turn, 1, now_ms);
-        }
-        out.extend(close_stream(thread_id, turn, now_ms));
-        let id = step.id.clone();
-        let index = turn.steps.len();
-        turn.push_step(step);
-        out.push(wire::item_started(
-            thread_id,
-            &turn.id,
-            wire::step_item(turn, index),
-            now_ms,
-        ));
-        turn.extend_thought(index, kept, encoded_bytes);
-        id
+    let encoded_bytes = serde_json::to_vec(kept)
+        .expect("serializable thought")
+        .len()
+        - 2;
+    let open = turn
+        .open_stream()
+        .is_some_and(|step| matches!(step.kind, StepKind::Thought { .. }));
+    let step = (!open).then(|| {
+        let text = String::new();
+        let kind = StepKind::Thought { text };
+        new_step(crate::ids::new_session_uuid(), kind, now_ms)
+    });
+    let fits = match &step {
+        Some(step) => turn.activity_fits_with_growth(step, encoded_bytes),
+        None => turn.activity_growth_fits(encoded_bytes),
     };
-    out.push(wire::thought_delta(thread_id, &turn.id, &id, kept));
+    if !fits {
+        turn.hidden_thought_open = true;
+        return hide_activity(thread_id, turn, 1, now_ms);
+    }
+    let mut out = Vec::new();
+    if let Some(step) = step {
+        out.extend(close_stream(thread_id, turn, now_ms));
+        turn.push_step(step);
+        let item = wire::step_item(turn, turn.steps.len() - 1);
+        out.push(wire::item_started(thread_id, &turn.id, item, now_ms));
+    }
+    let index = turn.steps.len() - 1;
+    turn.extend_thought(index, kept, encoded_bytes);
+    let id = &turn.steps[index].id;
+    out.push(wire::thought_delta(thread_id, &turn.id, id, kept));
     out
 }
 

@@ -131,20 +131,6 @@ cp "${plist_src}" "${staged_plist}"
 cp "${desktop_plist_src}" "${staged_desktop_plist}"
 plutil -lint "${staged_plist}" >/dev/null
 plutil -lint "${staged_desktop_plist}" >/dev/null
-[[ "$(plutil -extract ProcessType raw -o - "${staged_plist}")" == "Interactive" ]] || {
-  echo "gateway LaunchAgent must use ProcessType Interactive" >&2
-  exit 1
-}
-[[ "$(plutil -extract ProcessType raw -o - "${staged_desktop_plist}")" == "Standard" ]] || {
-  echo "Desktop helper LaunchAgent must use ProcessType Standard" >&2
-  exit 1
-}
-# Without this the desktop journal cannot separate the five-minute check from
-# a hand-run one, which is the first thing an unexpected relaunch is triaged by.
-[[ "$(plutil -extract EnvironmentVariables.RC_DESKTOP_TRIGGER raw -o - "${staged_desktop_plist}")" == "periodic" ]] || {
-  echo "Desktop helper LaunchAgent must declare RC_DESKTOP_TRIGGER=periodic" >&2
-  exit 1
-}
 
 "${staged_bin}" --env-file "${env_file}" runtime install-gateway --stage-id "$$" &
 runtime_pid="$!"

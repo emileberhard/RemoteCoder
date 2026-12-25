@@ -699,10 +699,10 @@ impl Gateway {
         }
     }
 
-    async fn log_voice_append(
+    async fn send_voice_append(
         &self,
         realtime_thread_id: &str,
-        append: &VoiceAppend,
+        append: VoiceAppend,
         synthesized: bool,
     ) {
         self.voice
@@ -720,16 +720,6 @@ impl Gateway {
                     }),
                 );
             });
-    }
-
-    async fn send_voice_append(
-        &self,
-        realtime_thread_id: &str,
-        append: VoiceAppend,
-        synthesized: bool,
-    ) {
-        self.log_voice_append(realtime_thread_id, &append, synthesized)
-            .await;
         let kind = match append.target {
             VoiceOutputTarget::Conversation => "commentary",
             VoiceOutputTarget::Handoff(_) => "thinking",

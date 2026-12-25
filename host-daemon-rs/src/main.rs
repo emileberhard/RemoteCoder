@@ -204,6 +204,9 @@ async fn run(
     if let Some(config::Command::Credentials { command }) = args.command.clone() {
         return auth::installation_credentials::run(command).await;
     }
+    if args.recovery_only && args.command.is_some() {
+        anyhow::bail!("--recovery-only cannot be combined with a runtime command");
+    }
     if let Some(config::Command::Runtime { command }) = &args.command
         && matches!(
             command,
@@ -211,10 +214,6 @@ async fn run(
                 | config::RuntimeCommand::ClearGatewayStage { .. }
         )
     {
-        anyhow::ensure!(
-            !args.recovery_only,
-            "--recovery-only cannot be combined with a runtime command"
-        );
         let paths = config::HostPaths::from_env()?;
         let parent = u32::try_from(nix::unistd::getppid().as_raw())?;
         match command {
@@ -232,10 +231,6 @@ async fn run(
         command: config::RuntimeCommand::InstallCallWorker { worker_host },
     }) = &args.command
     {
-        anyhow::ensure!(
-            !args.recovery_only,
-            "--recovery-only cannot be combined with a runtime command"
-        );
         let paths = config::HostPaths::from_env()?;
         let _lease = runtime::install::call_worker::Lease::acquire(&paths)?;
         runtime::install::pair::require_current_binary(&paths)?;
@@ -252,10 +247,6 @@ async fn run(
         })
     ) {
         use std::io::Read;
-        anyhow::ensure!(
-            !args.recovery_only,
-            "--recovery-only cannot be combined with a runtime command"
-        );
         let paths = config::HostPaths::from_env()?;
         let _lease = runtime::install::call_worker::Lease::acquire(&paths)?;
         runtime::install::pair::require_current_binary(&paths)?;
@@ -285,9 +276,6 @@ async fn run(
         return Ok(());
     }
     let recovery_only = args.recovery_only;
-    if recovery_only && args.command.is_some() {
-        anyhow::bail!("--recovery-only cannot be combined with a runtime command");
-    }
     let uninstalling = matches!(
         &args.command,
         Some(config::Command::Runtime {

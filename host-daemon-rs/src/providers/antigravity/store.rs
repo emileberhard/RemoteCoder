@@ -60,7 +60,7 @@ pub(super) struct ThreadRecord {
     pub(super) turns: Vec<TurnRecord>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TurnRecord {
     #[serde(default, skip_serializing_if = "TurnKind::is_user")]
@@ -458,9 +458,10 @@ impl TurnRecord {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum TurnStatus {
+    #[default]
     InProgress,
     Completed,
     Interrupted,
@@ -1044,14 +1045,8 @@ impl Store {
         }
     }
 
-    pub(super) fn save(&self, mut record: ThreadRecord) -> Result<ThreadRecord> {
-        let _publication = self
-            .publication
-            .lock()
-            .expect("Antigravity publication poisoned");
-        self.overlay(&mut record);
-        self.publish(&record)?;
-        Ok(record)
+    pub(super) fn save(&self, record: ThreadRecord) -> Result<ThreadRecord> {
+        self.save_selection(record, None, None)
     }
 
     pub(super) fn rename(&self, thread_id: &str, title: &str) -> Result<Option<ThreadRecord>> {

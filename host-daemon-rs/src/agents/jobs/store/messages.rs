@@ -187,7 +187,6 @@ impl JobStore {
 
 impl Inner {
     pub(super) fn load_messages(&mut self) -> Result<()> {
-        private_state::ensure_private_directory(&self.root.join("messages"))?;
         for entry in std::fs::read_dir(self.root.join("messages"))? {
             let entry = entry?;
             if entry

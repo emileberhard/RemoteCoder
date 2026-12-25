@@ -10,6 +10,7 @@ use tokio::sync::OwnedMutexGuard;
 use super::submit::{Retry, Submission, SubmitRequest};
 use crate::chats::{Disposition, IfActive};
 use crate::gateway::Gateway;
+use crate::gateway::thread_queue::{queue_page, submission};
 use crate::providers::queued_messages::{
     Queue, QueueDrains, QueueHold, QueuedMessage, QueuedMessages, check_entry,
 };
@@ -17,7 +18,6 @@ use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
 const PRODUCER: &str = "queue";
-const MAX_LIST_PAGE: usize = 100;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_RETRIES: u8 = 3;
 
@@ -48,10 +48,6 @@ fn required<'a>(params: &'a Value, field: &str) -> Result<&'a str, RpcError> {
         .and_then(Value::as_str)
         .filter(|value| crate::chats::valid_id(value))
         .ok_or_else(|| RpcError::new(RpcCode::InvalidParams, format!("{field} is required")))
-}
-
-fn submission(entry: &QueuedMessage) -> Value {
-    json!({"id": entry.id, "input": entry.input, "clientUserMessageId": entry.id})
 }
 
 fn failed(error: anyhow::Error) -> RpcError {
@@ -223,38 +219,9 @@ impl Gateway {
                 Ok(json!({"queuedSubmission": submission(&entry)}))
             }
             "thread/queue/list" => {
-                let offset = match params.get("cursor").filter(|cursor| !cursor.is_null()) {
-                    Some(cursor) => cursor
-                        .as_str()
-                        .and_then(|cursor| cursor.parse::<usize>().ok())
-                        .ok_or_else(|| {
-                            RpcError::new(
-                                RpcCode::InvalidRequest,
-                                "invalid queue pagination cursor",
-                            )
-                        })?,
-                    None => 0,
-                };
-                let limit = params
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .map_or(MAX_LIST_PAGE, |limit| {
-                        (limit as usize).clamp(1, MAX_LIST_PAGE)
-                    });
                 let queue = self.chat_queue(chat).await?;
-                let data = queue
-                    .entries
-                    .iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(submission)
-                    .collect::<Vec<_>>();
-                let next_cursor = (offset + data.len() < queue.entries.len())
-                    .then(|| (offset + data.len()).to_string());
-                let mut response = json!({"data": data, "nextCursor": next_cursor});
-                if let Some(hold) = queue.hold {
-                    response["hold"] = json!(hold);
-                } else if self.chats.store.input_hold(chat).await?.is_some() {
+                let mut response = queue_page(&queue, params)?;
+                if queue.hold.is_none() && self.chats.store.input_hold(chat).await?.is_some() {
                     response["hold"] = json!({"message":super::submit::HOLD_MESSAGE});
                 }
                 Ok(response)

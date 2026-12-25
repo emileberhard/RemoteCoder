@@ -126,16 +126,8 @@ impl JobOwner {
             crate::agents::State::Interrupted
         } else {
             match &job.execution {
-                ExecutionState::Terminal { terminal } => match terminal.outcome {
-                    JobOutcome::Completed => crate::agents::State::Completed,
-                    JobOutcome::Failed { .. } => crate::agents::State::Failed,
-                    JobOutcome::Stopped { .. } => crate::agents::State::Interrupted,
-                },
-                ExecutionState::Unknown { .. } => crate::agents::State::Unknown,
-                ExecutionState::Running { .. }
-                | ExecutionState::Recovering { .. }
-                | ExecutionState::Dispatching { .. } => crate::agents::State::Working,
-                _ => crate::agents::State::Waiting,
+                ExecutionState::Dispatching { .. } => crate::agents::State::Working,
+                other => other.state(),
             }
         };
         Ok(AdmissionReceipt {

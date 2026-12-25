@@ -116,12 +116,7 @@ impl Gateway {
         };
         if self.codex_ready().await {
             CodexControl::Ready
-        } else if generation
-            .auth
-            .lock()
-            .expect("Codex auth state poisoned")
-            .holds_recovery
-        {
+        } else if generation.auth().holds_recovery {
             CodexControl::AwaitingSignIn
         } else {
             CodexControl::Starting

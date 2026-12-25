@@ -155,17 +155,15 @@ impl Antigravity {
         validate_text(prompt).map_err(|error| JobRefusal::Final(error.message))?;
         let (model, effort) = selection;
         let request = TurnRequest {
-            kind: super::TurnKind::User,
             thread_id: thread_id.to_owned(),
             text: prompt.to_owned(),
-            image_count: 0,
             prompt: vec![json!({"type": "text", "text": prompt})],
-            dictations: None,
             session_context,
             coordination_socket: Some(coordination_socket),
             client_id: Some(input_id.to_owned()),
             model: Some(model.to_owned()),
             effort: effort.map(str::to_owned),
+            ..TurnRequest::default()
         };
         Ok(self.begin_turn(request, None, |_, _| {}).await?.id)
     }

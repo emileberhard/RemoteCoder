@@ -380,10 +380,7 @@ impl Gateway {
     pub(super) async fn external_snapshot(&self) -> Result<ExternalSnapshot> {
         let mut snapshot = {
             let codex_home = self
-                .codex
-                .socket_path()
-                .parent()
-                .and_then(std::path::Path::parent)
+                .codex_home()
                 .context("Codex socket has no home directory")?
                 .to_path_buf();
             #[cfg(target_os = "linux")]

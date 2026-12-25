@@ -270,12 +270,8 @@ pub(crate) fn config_file_id() -> String {
 /// derived from the clock and a pid, which a caller who knows roughly when a
 /// runtime spawned could search.
 fn random_token() -> String {
-    use std::io::Read;
-
     let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut urandom| urandom.read_exact(&mut bytes))
-        .expect("/dev/urandom must be readable to mint an MCP token");
+    getrandom::fill(&mut bytes).expect("operating system entropy");
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

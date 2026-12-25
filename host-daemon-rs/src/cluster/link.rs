@@ -618,12 +618,7 @@ impl Link {
             .entry(record.host.clone())
             .or_insert_with(|| tokio::sync::watch::channel(0).0)
             .clone();
-        Ok(Connection::new(
-            socket,
-            hello,
-            Arc::downgrade(slot),
-            wake,
-        ))
+        Ok(Connection::new(socket, hello, Arc::downgrade(slot), wake))
     }
 
     async fn observe(&self, record: &MemberRecord, hello: &HelloReceipt) {

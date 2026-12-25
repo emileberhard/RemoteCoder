@@ -34,11 +34,7 @@ fn valid_thread_id(thread_id: &str) -> bool {
 }
 
 fn bounded_prefix(text: &str, max_bytes: usize) -> &str {
-    let mut end = text.len().min(max_bytes);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    &text[..text.floor_char_boundary(max_bytes)]
 }
 
 fn new_thread_id() -> String {

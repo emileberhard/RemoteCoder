@@ -240,13 +240,7 @@ impl Gateway {
                     reason: error.message,
                 }
             }
-            Err(error)
-                if error
-                    .response(&Value::Null)
-                    .pointer("/error/data/kind")
-                    .and_then(Value::as_str)
-                    == Some("inputAlreadyAccepted") =>
-            {
+            Err(error) if error.input_error_kind() == Some("inputAlreadyAccepted") => {
                 match self
                     .job_read_codex_acceptance(&target.thread_id, id)
                     .await?

@@ -44,6 +44,10 @@ impl ControlGeneration {
     ) -> bool {
         self.tasks.spawn(label, work)
     }
+
+    pub(super) fn auth(&self) -> std::sync::MutexGuard<'_, super::external_auth::InstalledAuth> {
+        self.auth.lock().expect("Codex auth state poisoned")
+    }
 }
 
 #[derive(Default)]
@@ -522,9 +526,8 @@ impl Gateway {
         // Codex asking the gateway to run one of its own tools. Answered here
         // and never broadcast: no client declared these, so no client can
         // answer them, and an unanswered request stalls the turn.
-        if raw.contains("item/tool/call")
-            && let Ok(message) = serde_json::from_str::<Value>(&raw)
-            && let Some(call) = crate::agents::tools::codex_tool_call(&message)
+        if let Some(message) = parsed.as_ref()
+            && let Some(call) = crate::agents::tools::codex_tool_call(message)
         {
             match self.control.current() {
                 Some(generation) => {
@@ -543,12 +546,12 @@ impl Gateway {
         // Recovered turns are subscribed through this persistent connection. It
         // has no interactive UI, so fail closed instead of silently dropping a
         // later approval or input request and leaving the turn hung forever.
-        if let Ok(message) = serde_json::from_str::<Value>(&raw)
+        if let Some(message) = parsed.as_ref()
             && let Some(method) = message.get("method").and_then(Value::as_str)
             && let Some(id) = message.get("id")
             && (id.is_string() || id.is_number())
         {
-            if !self.recovery_control_owns_request(&message).await {
+            if !self.recovery_control_owns_request(message).await {
                 return;
             }
             warn!(
@@ -578,9 +581,7 @@ impl Gateway {
         }
 
         // Responses on this connection belong only to gateway-owned control work.
-        if raw.contains("\"id\"")
-            && let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(&raw)
-        {
+        if let Some(Value::Object(mut obj)) = parsed {
             let has_method = obj.get("method").is_some();
             if let Some(Value::String(control_id)) = obj.get("id").cloned()
                 && let Some(reply) = self

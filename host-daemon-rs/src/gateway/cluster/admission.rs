@@ -237,17 +237,9 @@ impl Gateway {
                 request
             } else if method == "agent/jobs/stop" {
                 let stop: agent_jobs::StopParams = decode(request)?;
-                if self
-                    .jobs
-                    .store()
-                    .await?
-                    .find_intent(stop.job_id.clone())
-                    .await?
-                    .is_some()
-                {
-                    self.jobs
-                        .store()
-                        .await?
+                let store = self.jobs.store().await?;
+                if store.find_intent(stop.job_id.clone()).await?.is_some() {
+                    store
                         .intent_state(stop.job_id.clone(), IntentState::StopRequested)
                         .await?;
                 }
@@ -277,19 +269,14 @@ impl Gateway {
             .await;
         match result {
             Ok(receipt) => {
-                let current = self
-                    .jobs
-                    .store()
-                    .await?
+                let current = store
                     .find_intent(intent.request.job_id.clone())
                     .await?
                     .context("intent disappeared")?;
                 if current.state == IntentState::StopRequested {
                     self.jobs.dirty();
                 } else {
-                    self.jobs
-                        .store()
-                        .await?
+                    store
                         .intent_state(intent.request.job_id, IntentState::Admitted)
                         .await?;
                 }
@@ -307,9 +294,7 @@ impl Gateway {
                                 | ErrorClass::NotFound
                         ))
                 {
-                    self.jobs
-                        .store()
-                        .await?
+                    store
                         .intent_state(intent.request.job_id, IntentState::Abandoned)
                         .await?;
                 }
@@ -320,12 +305,8 @@ impl Gateway {
     }
 
     pub(crate) async fn reconcile_cluster_member(&self, host: &str) -> Result<bool> {
-        let intents = self
-            .jobs
-            .store()
-            .await?
-            .member_pending_intents(host.to_owned())
-            .await?;
+        let store = self.jobs.store().await?;
+        let intents = store.member_pending_intents(host.to_owned()).await?;
         let mut retry = false;
         let link = self.cluster_link().await?;
         let identity = self.host_identity().await?;
@@ -343,8 +324,6 @@ impl Gateway {
             {
                 continue;
             }
-            let link = self.cluster_link().await?;
-            let identity = self.host_identity().await?;
             let hello=link.call(&intent.host,"cluster/hello",json!({"protocol":PROTOCOL,"host":identity.host_id,"incarnation":identity.incarnation})).await;
             let hello: HelloReceipt = match hello {
                 Ok(value) => decode(value)?,
@@ -354,9 +333,7 @@ impl Gateway {
                 }
             };
             if hello.incarnation != intent.incarnation {
-                self.jobs
-                    .store()
-                    .await?
+                store
                     .intent_state(intent.request.job_id, IntentState::Unknown)
                     .await?;
                 continue;
@@ -376,11 +353,7 @@ impl Gateway {
                 {
                     retry = true;
                 } else {
-                    self.jobs
-                        .store()
-                        .await?
-                        .confirm_remote_stop(intent.request.job_id)
-                        .await?;
+                    store.confirm_remote_stop(intent.request.job_id).await?;
                 }
             } else if unsupported_by_peer(&hello, &intent.request.operation).is_some()
                 || self
@@ -399,10 +372,8 @@ impl Gateway {
         host: &str,
         incarnation: &str,
     ) -> Result<()> {
-        for intent in self
-            .jobs
-            .store()
-            .await?
+        let store = self.jobs.store().await?;
+        for intent in store
             .changed_incarnation_intents(host.to_owned(), Some(incarnation.to_owned()))
             .await?
         {
@@ -413,9 +384,7 @@ impl Gateway {
                     IntentState::Pending | IntentState::Admitted | IntentState::StopRequested
                 )
             {
-                self.jobs
-                    .store()
-                    .await?
+                store
                     .intent_state(intent.request.job_id, IntentState::Unknown)
                     .await?;
             }

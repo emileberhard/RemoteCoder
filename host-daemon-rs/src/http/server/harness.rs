@@ -128,7 +128,7 @@ impl LanHarness {
             relay_route: crate::http::relay::RelayRoute::Absent,
         };
         let shutdown = CancellationToken::new();
-        let gateway = if account {
+        if account {
             let home = directory.path().join("accounts");
             std::fs::create_dir_all(&home).unwrap();
             let accounts = crate::accounts::Accounts::open_in(
@@ -139,11 +139,9 @@ impl LanHarness {
             .await
             .unwrap();
             state.accounts = Some(accounts);
-            state.gateway.clone()
-        } else {
-            state.gateway.clone()
-        };
-        gateway
+        }
+        state
+            .gateway
             .cluster_link()
             .await
             .unwrap()
@@ -166,7 +164,7 @@ impl LanHarness {
             pin: identity.spki_sha256,
             shutdown,
             server,
-            gateway,
+            gateway: state.gateway.clone(),
             state,
             _claude: claude_test,
         }

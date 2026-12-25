@@ -2,10 +2,7 @@
 //! itself writes the new title through a side question on its warm prompt cache.
 use super::Gateway;
 use crate::providers::ConversationProvider;
-use crate::providers::claude::{
-    is_claude_thread_id,
-    projection::{ItemsListParams, TurnsListParams},
-};
+use crate::providers::claude::is_claude_thread_id;
 use crate::providers::router::RouterConfig;
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
@@ -428,28 +425,7 @@ impl Gateway {
         limit: u32,
     ) -> Result<Value> {
         let params = json!({"threadId":thread,"sortDirection":direction,"limit":limit,"itemsView":"summary"});
-        match ConversationProvider::for_thread(thread) {
-            ConversationProvider::Codex => {
-                return self.call_control("thread/turns/list", params).await;
-            }
-            ConversationProvider::Antigravity => {
-                return Ok(self
-                    .antigravity()
-                    .context("Gemini is unavailable")?
-                    .turns_page(serde_json::from_value(params)?)
-                    .await?);
-            }
-            ConversationProvider::Claude => {}
-        }
-        let params: TurnsListParams = serde_json::from_value(params)?;
-        let active_turn = self.claude_active_turn_id(thread).await;
-        self.claude_history
-            .read_projection(thread, active_turn, move |projection, file, _| {
-                projection.turns_page(file, &params)
-            })
-            .await
-            .map(|(page, _)| page)
-            .map_err(|error| anyhow::anyhow!("review history unavailable: {error:?}"))
+        self.cluster_history_page("thread/turns/list", params).await
     }
 
     async fn review_conversation(&self, thread: &str) -> Result<Option<Conversation>> {
@@ -462,27 +438,9 @@ impl Gateway {
         for _ in 0..MAX_HISTORY_PAGES {
             let params =
                 json!({"threadId":thread,"sortDirection":"asc","limit":50,"cursor":cursor});
-            let page = match ConversationProvider::for_thread(thread) {
-                ConversationProvider::Claude => {
-                    let params: ItemsListParams = serde_json::from_value(params)?;
-                    self.claude_history
-                        .read_projection(thread, None, move |projection, file, _| {
-                            projection.items_page(file, &params)
-                        })
-                        .await
-                        .map(|(page, _)| page)
-                        .map_err(|error| anyhow::anyhow!("review history unavailable: {error:?}"))?
-                }
-                ConversationProvider::Codex => {
-                    self.call_control("thread/items/list", params).await?
-                }
-                ConversationProvider::Antigravity => {
-                    self.antigravity()
-                        .context("Gemini is unavailable")?
-                        .items_page(serde_json::from_value(params)?)
-                        .await?
-                }
-            };
+            let page = self
+                .cluster_history_page("thread/items/list", params)
+                .await?;
             if self.is_draining() {
                 return Ok(None);
             }

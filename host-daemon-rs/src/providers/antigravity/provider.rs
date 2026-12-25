@@ -124,6 +124,7 @@ pub(crate) struct SessionContext {
     pub(crate) carries_history: bool,
 }
 
+#[derive(Default)]
 pub(crate) struct TurnRequest {
     kind: TurnKind,
     pub(crate) thread_id: String,
@@ -181,17 +182,15 @@ impl TurnRequest {
             }
         }
         Ok(Self {
-            kind: TurnKind::User,
             thread_id: thread_id.to_owned(),
             text,
             image_count: image_count as u8,
             prompt,
             dictations: Dictations::parse(&params["input"])?.map(Arc::new),
-            session_context: SessionContext::default(),
-            coordination_socket: None,
             client_id: string_param(params, "clientUserMessageId"),
             model: string_param(params, "model"),
             effort: string_param(params, "effort"),
+            ..Self::default()
         })
     }
 }
@@ -473,17 +472,11 @@ impl Antigravity {
             }
         }
         let request = TurnRequest {
-            kind: TurnKind::User,
             thread_id,
-            text: String::new(),
-            image_count: 0,
             prompt: vec![json!({"type":"text","text":notice})],
-            dictations: None,
             session_context,
             coordination_socket: coordination_socket.filter(|_| restart.job),
-            client_id: None,
-            model: None,
-            effort: None,
+            ..TurnRequest::default()
         };
         self.launch_turn(
             record,
@@ -643,30 +636,20 @@ impl Antigravity {
         self.validate_route(route.as_deref()).await?;
         let _admission = self.admission.lock().await;
         self.refuse_when_closing()?;
-        if self
+        let active = self
             .active
             .lock()
             .expect("Antigravity turns poisoned")
-            .contains_key(thread_id)
-        {
+            .contains_key(thread_id);
+        if active || self.load(thread_id).await?.turn_in_progress() {
             return Err(RpcError::new(
                 RpcCode::Conflict,
                 "Change the provider after the current turn finishes",
             ));
         }
-        let record = self.load(thread_id).await?;
-        if record.turn_in_progress() {
-            return Err(RpcError::new(
-                RpcCode::Conflict,
-                "Change the provider after the current turn finishes",
-            ));
-        }
-        let store = Arc::clone(&self.store);
         let id = thread_id.to_owned();
-        tokio::task::spawn_blocking(move || store.set_route(&id, route))
-            .await
-            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
-            .map_err(save_error)?
+        self.write_store(move |store| store.set_route(&id, route))
+            .await?
             .ok_or_else(|| missing_thread(thread_id))?;
         Ok(())
     }
@@ -679,11 +662,8 @@ impl Antigravity {
         self.validate_route(Some(&route)).await?;
         let _admission = self.admission.lock().await;
         self.refuse_when_closing()?;
-        let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.set_default_route(&route))
+        self.write_store(move |store| store.set_default_route(&route))
             .await
-            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
-            .map_err(save_error)
     }
 
     pub(crate) async fn validate_route(&self, route: Option<&str>) -> Result<(), RpcError> {
@@ -940,12 +920,9 @@ impl Antigravity {
             return Err(invalid("thread name must not be empty"));
         }
         let _titles = self.titles.lock().await;
-        let store = Arc::clone(&self.store);
         let (id, stored) = (thread_id.to_owned(), title.clone());
-        tokio::task::spawn_blocking(move || store.rename(&id, &stored))
-            .await
-            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
-            .map_err(save_error)?
+        self.write_store(move |store| store.rename(&id, &stored))
+            .await?
             .ok_or_else(|| missing_thread(thread_id))?;
         if let Some(Slot::Running(turn)) = self
             .active
@@ -1055,18 +1032,7 @@ impl Antigravity {
             })
             .unwrap_or_default()
         };
-        let backwards = page
-            .selected
-            .first()
-            .map(|position| cursor_for(*position, true));
-        let next = page
-            .has_more
-            .then(|| {
-                page.selected
-                    .last()
-                    .map(|position| cursor_for(*position, false))
-            })
-            .flatten();
+        let (next, backwards) = page.cursors(cursor_for);
         Ok(json!({
             "data": page.selected.iter().map(|position| entries[*position].value.clone()).collect::<Vec<_>>(),
             "nextCursor": next,
@@ -1108,18 +1074,7 @@ impl Antigravity {
             })
             .unwrap_or_default()
         };
-        let backwards = page
-            .selected
-            .first()
-            .map(|position| cursor_for(*position, true));
-        let next = page
-            .has_more
-            .then(|| {
-                page.selected
-                    .last()
-                    .map(|position| cursor_for(*position, false))
-            })
-            .flatten();
+        let (next, backwards) = page.cursors(cursor_for);
         let view = params.items_view.unwrap_or(ItemsView::Summary);
         let data: Vec<Value> = page
             .selected
@@ -1175,15 +1130,8 @@ impl Antigravity {
         let request = TurnRequest {
             kind: TurnKind::Compaction,
             thread_id: thread_id.to_owned(),
-            text: String::new(),
-            image_count: 0,
             prompt: vec![json!({"type":"text","text":"/compact"})],
-            dictations: None,
-            session_context: SessionContext::default(),
-            coordination_socket: None,
-            client_id: None,
-            model: None,
-            effort: None,
+            ..TurnRequest::default()
         };
         self.begin_turn(request, after_turn, |_, _| {})
             .await
@@ -1409,31 +1357,15 @@ impl Antigravity {
             agent_item_id: crate::ids::new_session_uuid(),
             client_id: request.client_id.clone(),
             input: request.text.clone(),
-            dictation_model_text: None,
-            dictation_delivery: Vec::new(),
             dictation_fingerprint: request
                 .dictations
                 .as_ref()
                 .map(|clips| clips.fingerprint.clone()),
             image_count: request.image_count,
-            reply: String::new(),
             status: TurnStatus::InProgress,
-            error: None,
             started_at_ms: now_ms,
-            completed_at_ms: None,
-            steps: Vec::new(),
-            hidden_steps: None,
             compactions: Some(0),
-            inspection: Default::default(),
-            step_usage: Default::default(),
-            hidden_thought_open: false,
-            restart: None,
-            launch: None,
-            inference_route: None,
-            applied_effort: None,
-            serving_provider: None,
-            failure_class: None,
-            selection: None,
+            ..TurnRecord::default()
         };
         record.turns.push(turn.clone());
         record.updated_at = now_ms.div_euclid(1000);
@@ -1488,11 +1420,7 @@ impl Antigravity {
             if self.stop_pending_restart(thread_id, turn_id).await? {
                 return Ok(());
             }
-            return Err(RpcError::turn_not_running(
-                "This Antigravity response is not running",
-                thread_id,
-                Some(turn_id),
-            ));
+            return Err(steer_turn_not_running(thread_id, turn_id));
         };
         stop.cancel();
         drop(admission);
@@ -3153,8 +3081,15 @@ impl Antigravity {
     }
 
     async fn persist(&self, record: ThreadRecord) -> Result<ThreadRecord, RpcError> {
+        self.write_store(move |store| store.save(record)).await
+    }
+
+    async fn write_store<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&Store) -> anyhow::Result<T> + Send + 'static,
+    ) -> Result<T, RpcError> {
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.save(record))
+        tokio::task::spawn_blocking(move || write(&store))
             .await
             .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
             .map_err(save_error)
@@ -3166,16 +3101,10 @@ impl Antigravity {
         model: Option<String>,
         effort: Option<String>,
     ) -> Result<ThreadRecord, RpcError> {
-        if model.is_none() && effort.is_none() {
-            return self.persist(record).await;
-        }
-        let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || {
+        self.write_store(move |store| {
             store.save_selection(record, model.as_deref(), effort.as_deref())
         })
         .await
-        .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
-        .map_err(save_error)
     }
 
     async fn store_selection(
@@ -3184,12 +3113,9 @@ impl Antigravity {
         model: String,
         effort: Option<String>,
     ) -> Result<ThreadRecord, RpcError> {
-        let store = Arc::clone(&self.store);
         let id = thread_id.to_owned();
-        tokio::task::spawn_blocking(move || store.set_selection(&id, &model, effort.as_deref()))
-            .await
-            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
-            .map_err(save_error)?
+        self.write_store(move |store| store.set_selection(&id, &model, effort.as_deref()))
+            .await?
             .ok_or_else(|| missing_thread(thread_id))
     }
 }
@@ -3298,12 +3224,7 @@ fn config_choices<'a>(
 }
 
 fn current_value<'a>(config: &'a Value, option: &str) -> Option<&'a str> {
-    config
-        .as_array()?
-        .iter()
-        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(option))?
-        .get("currentValue")?
-        .as_str()
+    config_option(config, option)?.get("currentValue")?.as_str()
 }
 
 async fn sleep_until(deadline: Option<Instant>) {

@@ -108,23 +108,8 @@ impl Disposition {
     }
 
     pub(crate) fn parse(value: &str) -> Result<Self> {
-        [
-            Self::Wait,
-            Self::Claimed,
-            Self::Sending,
-            Self::Unknown,
-            Self::Accepted,
-            Self::Recovering,
-            Self::Delivered,
-            Self::Skipped,
-            Self::Blocked,
-            Self::Conflict,
-            Self::NotStarted,
-            Self::Missing,
-        ]
-        .into_iter()
-        .find(|disposition| disposition.as_str() == value)
-        .ok_or_else(|| anyhow::anyhow!("unknown input disposition {value}"))
+        serde_json::from_value(value.into())
+            .map_err(|_| anyhow::anyhow!("unknown input disposition {value}"))
     }
 }
 

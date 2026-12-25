@@ -789,25 +789,7 @@ impl ClaudeSupervisor {
             ));
         }
         if let Some(owner) = saved.owner.clone() {
-            let group = owner.pid;
-            let alive = tokio::task::spawn_blocking(move || owner.alive())
-                .await
-                .map_err(|error| TurnStartError::internal(error.to_string()))?
-                .map_err(|error| {
-                    TurnStartError::internal(format!(
-                        "Claude process ownership is unknown: {error:#}"
-                    ))
-                })?;
-            if alive {
-                return Err(TurnStartError::unresponsive(
-                    "Claude's exact job process still lives; refusing a second execution",
-                ));
-            }
-            if super::group_exists(nix::unistd::Pid::from_raw(group)) {
-                return Err(TurnStartError::unresponsive(
-                    "Claude's execution process group still exists; refusing a second execution",
-                ));
-            }
+            ensure_job_process_ended(owner).await?;
         }
         let notice = request.input.notice.as_ref().ok_or_else(|| TurnStartError::delivery_uncertain("Claude job needs exact recovery with a history/state inspection notice; its original input will not be replayed"))?;
         let recovery = RecoveryInput {
@@ -1214,5 +1196,25 @@ fn binding(evidence: &JobEvidence) -> Option<ExecutionBinding> {
     })
 }
 
+pub(super) async fn ensure_job_process_ended(owner: ProcessOwner) -> Result<(), TurnStartError> {
+    let group = owner.pid;
+    let alive = tokio::task::spawn_blocking(move || owner.alive())
+        .await
+        .map_err(|error| TurnStartError::internal(error.to_string()))?
+        .map_err(|error| {
+            TurnStartError::internal(format!("Claude process ownership is unknown: {error:#}"))
+        })?;
+    if alive {
+        return Err(TurnStartError::unresponsive(
+            "Claude's exact job process still lives; refusing a second execution",
+        ));
+    }
+    if super::group_exists(nix::unistd::Pid::from_raw(group)) {
+        return Err(TurnStartError::unresponsive(
+            "Claude's execution process group still exists; refusing a second execution",
+        ));
+    }
+    Ok(())
+}
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;

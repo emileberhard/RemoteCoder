@@ -138,11 +138,7 @@ impl JobStore {
 
     pub(crate) async fn ensure_new_message_id(&self, delivery_id: String) -> Result<()> {
         self.access(move |inner| {
-            let matches = |payload: &CompletionPayload| match payload {
-                CompletionPayload::Prepared { delivery_id: retained, .. }
-                | CompletionPayload::Expired { delivery_id: retained, .. } => retained == &delivery_id,
-                CompletionPayload::HistoricalUnreplayable { delivery_id: retained, .. } => retained.as_ref() == Some(&delivery_id),
-            };
+            let matches = |payload: &CompletionPayload| payload.delivery_id() == Some(delivery_id.as_str());
             for job in inner.jobs.values() {
                 ensure!(!job.notices.iter().any(|notice| matches(&notice.payload)), "delivery ID belongs to a retained job notice; inspect its receipt instead of resending it");
                 if let ExecutionState::Terminal { terminal } = &job.execution
