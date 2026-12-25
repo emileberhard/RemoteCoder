@@ -792,7 +792,7 @@ impl Gateway {
                 .apply_pending_stops(crate::agents::jobs::model::Provider::Claude)
                 .await?
         } else {
-            HashMap::new()
+            Vec::new()
         };
 
         self.recover_antigravity().await?;

@@ -3,7 +3,7 @@ pub(crate) mod codex;
 pub(crate) mod context;
 mod delivery;
 mod driver;
-mod execution;
+pub(crate) mod execution;
 pub(crate) mod model;
 mod native;
 pub(crate) mod owner;

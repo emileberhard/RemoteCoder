@@ -1,5 +1,6 @@
 use super::transport::ClientFrame;
 use super::{ClientTx, Gateway};
+use crate::agents::jobs::execution::UnappliedStop;
 use crate::notifications::history::NotificationOrigin;
 use crate::notifications::{notification_thread_id, should_store_notification_method};
 use crate::observability::journal::Source;
@@ -105,7 +106,9 @@ impl Gateway {
             Err(_) => None,
         };
         for (thread, turn) in pending {
-            if let Some(reason) = unstopped.get(&thread) {
+            if let Some(UnappliedStop { reason, .. }) =
+                unstopped.iter().find(|stop| stop.thread_id == thread)
+            {
                 warn!(thread_id = %thread, turn_id = %turn, %reason, "Antigravity turn was not resumed because its recorded Stop could not be applied");
                 continue;
             }
