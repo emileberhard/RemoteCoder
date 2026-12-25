@@ -1,7 +1,7 @@
 use super::{
     CacheAdmission, FileRevision, HistoryIndex, MAX_HEADER_CACHE_BYTES, MAX_HEADER_CACHE_ENTRIES,
 };
-use crate::storage::private_state;
+use crate::storage::{file_revision::SampledRevision, private_state};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,12 @@ impl HistoryIndex {
             Ok(entries) => {
                 for (path, revision, header) in entries {
                     if !self.entries.contains_key(&path) {
-                        self.cache_header(&path, revision, header, CacheAdmission::Scan);
+                        self.cache_header(
+                            &path,
+                            SampledRevision::settled(revision),
+                            header,
+                            CacheAdmission::Scan,
+                        );
                     }
                 }
             }
@@ -65,8 +70,8 @@ impl HistoryIndex {
         let entries: Vec<_> = self
             .entries
             .iter()
-            .filter(|(path, _)| path.to_str().is_some())
-            .map(|(path, entry)| (path, &entry.revision, &entry.header))
+            .filter(|(path, entry)| path.to_str().is_some() && entry.source.is_settled())
+            .map(|(path, entry)| (path, entry.source.revision(), &entry.header))
             .collect();
         let mut bytes = vec![0; blake3::OUT_LEN];
         serde_json::to_writer(&mut bytes, &(FORMAT, entries))?;

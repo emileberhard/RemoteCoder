@@ -17,7 +17,7 @@ use crate::providers::claude::capacity::{
     MAX_PROVIDER_ID_BYTES, MAX_PROVIDER_ITEM_ID_BYTES, validate_id,
 };
 use crate::providers::claude::records::read_record;
-use crate::storage::file_revision::FileRevision;
+use crate::storage::file_revision::SampledRevision;
 use crate::storage::private_state::{self, Creation};
 use crate::wire::gateway::TerminalError;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -370,9 +370,9 @@ pub(crate) fn read(home: &Path, thread_id: &str) -> Result<Index> {
     read_path(&path(home, thread_id))
 }
 
-pub(crate) fn revision(home: &Path, thread_id: &str) -> Result<Option<FileRevision>> {
+pub(crate) fn revision(home: &Path, thread_id: &str) -> Result<Option<SampledRevision>> {
     match fs::metadata(path(home, thread_id)) {
-        Ok(metadata) => Ok(Some(metadata.into())),
+        Ok(metadata) => Ok(Some(SampledRevision::before_reading(metadata))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
