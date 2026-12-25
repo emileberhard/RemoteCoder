@@ -424,7 +424,7 @@ impl ClaudeSupervisor {
                 message.running_tools,
             )
             .await
-                .map(|()| (turn_id, "gateway-steered"))
+            .map(|()| (turn_id, "gateway-steered"))
         } else {
             self.start_turn_locked(request, TurnOrigin::Callback { stop_generation })
                 .await

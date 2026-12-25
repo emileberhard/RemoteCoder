@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Gateway;
-use crate::providers::claude::RunningTools;
 use crate::agents::jobs::model::{
     ConversationBinding, ConversationIdentity, ExecutionState, JobId, Origin, Recipient, ToolScope,
 };
 use crate::agents::{Agent, AgentKind, Capabilities, State};
 use crate::auth::installation_credentials::Grant;
+use crate::providers::claude::RunningTools;
 use crate::rpc::error::{RpcCode, RpcData};
 use crate::rpc::{RpcError, RpcResult};
 use crate::wire::agent_jobs::{self, Caller};

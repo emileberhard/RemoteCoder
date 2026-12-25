@@ -118,6 +118,32 @@ impl Fixture {
         .unwrap();
     }
 
+    async fn wait_for_agent_turn(&self) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let opened = self
+                    .agent
+                    .runtimes
+                    .lock()
+                    .await
+                    .get(THREAD)
+                    .is_some_and(|runtime| {
+                        runtime
+                            .active_turn
+                            .as_ref()
+                            .is_some_and(|turn| turn.agent_initiated)
+                            && runtime.background_tasks.is_empty()
+                    });
+                if opened {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     async fn start(&self) -> ExecutionBinding {
         self.agent
             .record_job_session(THREAD, &self.job_id)
@@ -230,29 +256,7 @@ async fn final_result_waits_for_background_work_eof_and_reap_and_survives_replac
     let mut changes = fixture.agent.subscribe_job_changes();
     fs::write(fixture.stub.state.join("release"), "ready").unwrap();
     fixture.stub.wait_for_log("child-answer.jsonl", 1).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let opened = fixture
-                .agent
-                .runtimes
-                .lock()
-                .await
-                .get(THREAD)
-                .is_some_and(|runtime| {
-                    runtime
-                        .active_turn
-                        .as_ref()
-                        .is_some_and(|turn| turn.agent_initiated)
-                        && runtime.background_tasks.is_empty()
-                });
-            if opened {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    fixture.wait_for_agent_turn().await;
     let evidence: JobEvidence =
         serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
     assert!(matches!(evidence.phase, JobPhase::Executing));
@@ -389,6 +393,61 @@ async fn a_callback_for_a_closing_job_waits_for_its_end_instead_of_killing_it() 
     assert_eq!(conversation_work.len(), 1);
     assert!(conversation_work[0].job.is_none());
     assert!(fixture.stub.log("unexpected-input.jsonl").is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_message_moves_the_tools_of_a_delegated_agent_but_not_of_an_ordinary_chat() {
+    let fixture = Fixture::new();
+    fixture.finish_stub();
+    fixture.start().await;
+    fixture.stub.wait_for_log("ordinary.jsonl", 1).await;
+    fs::write(fixture.stub.state.join("release"), "ready").unwrap();
+    fixture.wait_for_agent_turn().await;
+    for (tool, delegated) in [("delegated", true), ("ordinary", false)] {
+        {
+            let mut runtimes = fixture.agent.runtimes.lock().await;
+            let runtime = runtimes.get_mut(THREAD).unwrap();
+            if !delegated {
+                runtime.launch = super::LaunchPolicy::Conversation {
+                    scope: ToolScope::Full,
+                };
+            }
+            let translator = &mut runtime.running_turn_mut().unwrap().translator;
+            for frame in [
+                json!({"type":"assistant", "message":{"id":tool, "content":[
+                    {"type":"tool_use", "id":tool, "name":"Bash", "input":{"command":"sleep 20"}}
+                ]}}),
+                json!({"type":"system", "subtype":"task_started", "task_id":tool,
+                    "tool_use_id":tool, "task_type":"local_bash"}),
+            ] {
+                translator.translate_frame(&frame);
+            }
+        }
+        fixture
+            .agent
+            .deliver_parent_message(
+                crate::providers::claude::supervisor::messages::ParentMessage {
+                    thread_id: THREAD.to_owned(),
+                    delivery_id: tool.to_owned(),
+                    text: "change of plan".to_owned(),
+                    running_tools: crate::providers::claude::RunningTools::MoveToBackground,
+                },
+            )
+            .await
+            .unwrap();
+        let mut runtimes = fixture.agent.runtimes.lock().await;
+        let translator = &mut runtimes
+            .get_mut(THREAD)
+            .unwrap()
+            .running_turn_mut()
+            .unwrap()
+            .translator;
+        let unmoved: &[&str] = if delegated { &[] } else { &[tool] };
+        assert_eq!(translator.claim_movable_tools(), unmoved);
+        translator.translate_frame(&json!({"type":"user", "message":{"role":"user", "content":[
+            {"type":"tool_result", "tool_use_id":tool, "content":"done"}
+        ]}}));
+    }
 }
 
 #[tokio::test]

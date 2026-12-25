@@ -1438,7 +1438,12 @@ async fn steer_waiting_for_a_writer_slot_cannot_cross_turn_completion() {
         let agent = Arc::clone(&agent);
         async move {
             agent
-                .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"), RunningTools::Finish)
+                .steer(
+                    "claude_a",
+                    "indexed-turn",
+                    &ClaudeUserInput::text("late"),
+                    RunningTools::Finish,
+                )
                 .await
         }
     });
@@ -1469,7 +1474,12 @@ async fn a_finishing_turn_stays_active_refuses_steering_and_holds_new_starts() {
         InputActivity::Running("indexed-turn".into())
     );
     let refused = agent
-        .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"), RunningTools::Finish)
+        .steer(
+            "claude_a",
+            "indexed-turn",
+            &ClaudeUserInput::text("late"),
+            RunningTools::Finish,
+        )
         .await
         .expect_err("a finishing turn takes no steering");
     assert!(
@@ -1557,7 +1567,12 @@ async fn a_result_closes_steering_but_interruption_still_records_completion() {
     }
     assert!(matches!(
         agent
-            .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"), RunningTools::Finish)
+            .steer(
+                "claude_a",
+                "indexed-turn",
+                &ClaudeUserInput::text("late"),
+                RunningTools::Finish
+            )
             .await,
         Err(TurnControlError::NotRunning { .. })
     ));
@@ -2499,7 +2514,12 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
         let agent = Arc::clone(&agent);
         async move {
             agent
-                .steer("claude_a", "claude-turn-1", &ClaudeUserInput::text("steer"), RunningTools::Finish)
+                .steer(
+                    "claude_a",
+                    "claude-turn-1",
+                    &ClaudeUserInput::text("steer"),
+                    RunningTools::Finish,
+                )
                 .await
         }
     });
@@ -2530,7 +2550,12 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
     let captured = capture.await.unwrap();
     assert!(!agent.restart_capture_overdue.is_cancelled());
     let Err(TurnControlError::Failed(refused)) = agent
-        .steer("claude_a", "claude-turn-1", &ClaudeUserInput::text("late"), RunningTools::Finish)
+        .steer(
+            "claude_a",
+            "claude-turn-1",
+            &ClaudeUserInput::text("late"),
+            RunningTools::Finish,
+        )
         .await
     else {
         panic!("a steer after closing is refused");
@@ -2977,7 +3002,12 @@ async fn assert_blocked_input_retirement(mode: &'static str) {
                 request.input = ClaudeUserInput::text("a".repeat(1024 * 1024));
                 match mode {
                     "steer" => agent
-                        .steer(thread, "existing-turn", &request.input, RunningTools::Finish)
+                        .steer(
+                            thread,
+                            "existing-turn",
+                            &request.input,
+                            RunningTools::Finish,
+                        )
                         .await
                         .map_err(|error| format!("{error:?}")),
                     "settings" => agent
@@ -3092,7 +3122,12 @@ async fn input_stall_answers_unresponsive_without_holding_the_thread_or_killing_
         let agent = Arc::clone(&agent);
         async move {
             agent
-                .steer(thread, "existing-turn", &ClaudeUserInput::text("first"), RunningTools::Finish)
+                .steer(
+                    thread,
+                    "existing-turn",
+                    &ClaudeUserInput::text("first"),
+                    RunningTools::Finish,
+                )
                 .await
         }
     });
@@ -3127,7 +3162,12 @@ async fn input_stall_answers_unresponsive_without_holding_the_thread_or_killing_
         ..ClaudeUserInput::text("second")
     };
     let second = agent
-        .steer(thread, "existing-turn", &queued_behind, RunningTools::Finish)
+        .steer(
+            thread,
+            "existing-turn",
+            &queued_behind,
+            RunningTools::Finish,
+        )
         .await
         .expect_err("a queued steer is not confirmed");
     let TurnControlError::Failed(second) = second else {

@@ -157,7 +157,11 @@ async fn a_steer_moves_the_running_command_and_stays_in_its_turn_until_claude_ta
         runtime.input = InputWriter::spawn(writer);
         runtime.active_turn = Some(silent_wake_turn(TURN));
         let input = runtime.input.clone();
-        agent.runtimes.lock().await.insert("claude_a".into(), runtime);
+        agent
+            .runtimes
+            .lock()
+            .await
+            .insert("claude_a".into(), runtime);
         let reading = tokio::spawn(Arc::clone(&agent).read_runtime_stream(
             "claude_a".into(),
             group,
@@ -174,7 +178,10 @@ async fn a_steer_moves_the_running_command_and_stays_in_its_turn_until_claude_ta
         };
 
         emit(&[tool("shell", "Bash")]).await;
-        assert_eq!(next_notification(&mut events).await["method"], "item/started");
+        assert_eq!(
+            next_notification(&mut events).await["method"],
+            "item/started"
+        );
         agent
             .steer(
                 "claude_a",
@@ -214,7 +221,10 @@ async fn a_steer_moves_the_running_command_and_stays_in_its_turn_until_claude_ta
         ])
         .await;
         let mut seen = Vec::new();
-        while seen.last().is_none_or(|event: &Value| event["method"] != "turn/completed") {
+        while seen
+            .last()
+            .is_none_or(|event: &Value| event["method"] != "turn/completed")
+        {
             seen.push(next_notification(&mut events).await);
         }
         let items = seen
@@ -225,7 +235,10 @@ async fn a_steer_moves_the_running_command_and_stays_in_its_turn_until_claude_ta
         assert_eq!(items, ["commandExecution", "userMessage", "agentMessage"]);
         assert_eq!(seen[0]["params"]["item"]["aggregatedOutput"], result);
         let completed = &seen.last().unwrap()["params"]["turn"];
-        assert_eq!((&completed["id"], &completed["status"]), (&json!(TURN), &json!("completed")));
+        assert_eq!(
+            (&completed["id"], &completed["status"]),
+            (&json!(TURN), &json!("completed"))
+        );
         assert!(!input.unconsumed().holds("steer"));
         reading.abort();
     }

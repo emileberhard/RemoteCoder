@@ -301,6 +301,7 @@ impl Gateway {
                     &session.conversation_thread_id,
                     &active_turn_id,
                     &delegation,
+                    crate::providers::claude::RunningTools::MoveToBackground,
                 )
                 .await
             {

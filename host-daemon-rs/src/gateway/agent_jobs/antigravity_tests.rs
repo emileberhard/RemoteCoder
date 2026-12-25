@@ -573,7 +573,13 @@ async fn a_message_to_a_gemini_chat_starts_its_next_turn_once_or_steers_the_runn
         let conversation = conversation.clone();
         async move {
             let response = gateway
-                .deliver_job_input(&conversation, id, text, turn.as_deref(), crate::providers::claude::RunningTools::Finish)
+                .deliver_job_input(
+                    &conversation,
+                    id,
+                    text,
+                    turn.as_deref(),
+                    crate::providers::claude::RunningTools::Finish,
+                )
                 .await
                 .unwrap();
             response["deliveryState"]["kind"]

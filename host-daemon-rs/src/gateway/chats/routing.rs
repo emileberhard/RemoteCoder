@@ -4,10 +4,10 @@ use serde_json::{Map, Value, json};
 
 use super::submit::SubmitRequest;
 use super::{invalid, single};
-use crate::providers::claude::RunningTools;
 use crate::agents::jobs::model::DeliveryState;
 use crate::chats::{Disposition, Harness, IfActive, Member};
 use crate::gateway::Gateway;
+use crate::providers::claude::RunningTools;
 use crate::rpc::dispatch::{ChatScope, OwnedRequest, OwnedRoute, OwnedTarget, chat_scope};
 use crate::rpc::{RpcError, RpcResult};
 
