@@ -51,6 +51,19 @@ struct SessionMetadataTests {
         #expect(await fixture.remote.readCount == 3)
     }
 
+    @Test func aRelaunchKeepsTheSavedEntriesWhenTheHostHasNothingNewer() async throws {
+        let fixture = Fixture()
+        defer { await fixture.close() }
+        let saved = record("chat", model: "saved", revision: 1)
+        await fixture.remote.configure(entries: ["chat": saved])
+        await fixture.service.sync()
+        let relaunched = ConversationMetadataService(remote: fixture.remote, store: fixture.store)
+        await relaunched.sync()
+        #expect(await fixture.remote.requestedRevisions == [nil, "snapshot-1"])
+        #expect(await relaunched.metadata(for: "chat")?.modelID == "saved")
+        await relaunched.retire()
+    }
+
     @Test func unchangedSnapshotsStillReconcileRuntimeSettingsAndFlushAnEditWithoutAnotherRead() async throws {
         let fixture = Fixture()
         defer { await fixture.close() }

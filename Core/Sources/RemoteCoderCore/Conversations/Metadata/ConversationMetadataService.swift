@@ -23,7 +23,6 @@ actor ConversationMetadataService {
     private var refreshing: RefreshDemand?
     private var satisfiedContext: ConversationMetadataRefreshContext?
     private var flushRequested = false
-    private var knownRevision: String?
     private var refreshError: String?
     private var isRetired = false
     private var settingsObservationRevision: UInt64 = 0
@@ -318,22 +317,22 @@ actor ConversationMetadataService {
 
     private func refreshSnapshot() async throws {
         let observedSettings = settingsObservationRevision
-        let requestedRevision = knownRevision
+        let requestedRevision = document.acknowledgedRevision
         let snapshot = try await remote.fetchRemoteMetadata(knownRevision: requestedRevision)
         try Task.checkCancellation()
         guard !isRetired else { return }
         let received: [String: ConversationMetadata]
+        let previous = document
         switch snapshot {
         case .full(let entries, let revision):
             received = entries
-            knownRevision = revision
+            document.acknowledgedRevision = revision
         case .unchanged(let revision):
             guard let requestedRevision, revision == requestedRevision else {
                 throw GatewayClient.ClientError.invalidMessage
             }
             received = document.acknowledged
         }
-        let previous = document
         if let legacy = document.legacy {
             for (id, entry) in legacy where document.pending[id] == nil
                 && document.invalidated?.contains(id) != true && document.observed?[id] == nil
@@ -371,6 +370,6 @@ actor ConversationMetadataService {
     private func acknowledge(_ metadata: ConversationMetadata?, for sessionID: String) {
         guard document.acknowledged[sessionID] != metadata else { return }
         document.acknowledged[sessionID] = metadata
-        knownRevision = nil
+        document.acknowledgedRevision = nil
     }
 }
