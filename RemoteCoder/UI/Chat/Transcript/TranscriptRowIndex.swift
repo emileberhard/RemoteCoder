@@ -8,18 +8,18 @@ struct TranscriptRowIndex {
         let role: Role
         let startsTurn: Bool
         let mountCost: Int
-        let minY: CGFloat
-        let height: CGFloat
+        fileprivate(set) var minY: CGFloat
+        fileprivate(set) var height: CGFloat
         var maxY: CGFloat { minY + height }
     }
 
     typealias PreservationAnchor = TranscriptReadingAnchor
 
     private static let logger = AppLogger(category: "Transcript")
-    private let rows: [Row]
+    private var rows: [Row]
     private let positions: [String: Int]
     private let longRunwayStart: Int
-    let latestEnd: CGFloat?
+    private(set) var latestEnd: CGFloat?
 
     init?(rows: [Row], bounds: CGRect, following previous: TranscriptRowIndex?) {
         let span = PerfBuild.span("native.index"); defer { span.end() }
@@ -57,6 +57,34 @@ struct TranscriptRowIndex {
         longRunwayStart = Self.longRunwayStart(in: rows)
         latestEnd = rows.last(where: { $0.role != .bottom })?.maxY
     }
+
+    #if os(iOS)
+    mutating func resize(_ measurements: [String: CGFloat], keeping anchor: String?, scale: CGFloat) -> Bool {
+        guard let anchor, let fixed = positions[anchor], scale > 0,
+              measurements.values.allSatisfy({ $0 >= 0 && ($0 * scale).isFinite }) else { return false }
+        var prefixEnd = 0
+        var suffixStart = rows.count
+        for (id, measurement) in measurements {
+            let height = (measurement * scale).rounded(.up) / scale
+            guard let position = positions[id] else { preconditionFailure("Measured row missing from unchanged index") }
+            guard rows[position].height != height else { continue }
+            rows[position].height = height
+            if position < fixed {
+                prefixEnd = max(prefixEnd, position + 1)
+            } else {
+                suffixStart = min(suffixStart, position + 1)
+            }
+        }
+        for position in (0..<prefixEnd).reversed() {
+            rows[position].minY = rows[position + 1].minY - TranscriptLayout.spacing - rows[position].height
+        }
+        for position in suffixStart..<rows.count {
+            rows[position].minY = rows[position - 1].maxY + TranscriptLayout.spacing
+        }
+        latestEnd = rows.last?.maxY
+        return true
+    }
+    #endif
 
     private static func longRunwayStart(in rows: [Row]) -> Int {
         var turns = 0

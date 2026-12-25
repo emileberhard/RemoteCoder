@@ -4,6 +4,38 @@ import UIKit
 @testable import RemoteCoder
 
 extension TranscriptScrollRenderingTests {
+    @Test func aBatchOfMeasurementsMovesOnlyRowsBeyondEachChange() throws {
+        let rows = (0..<7).map { position in
+            TranscriptRowIndex.Row(id: String(position), role: .reading, startsTurn: false, mountCost: 1,
+                                   minY: CGFloat(position - 3) * 32, height: 20)
+        }
+        var index = try #require(TranscriptRowIndex(rows: rows, bounds: CGRect(x: 0, y: -96, width: 300, height: 224),
+                                                    following: nil))
+        let resized = index.resize(["1": 10, "2": 25.2, "3": 21, "5": 30], keeping: "3", scale: 2)
+        try #require(resized)
+        let positions = rows.compactMap { index.row(for: $0.id)?.minY }
+        #expect(positions == [-91.5, -59.5, -37.5, 0, 33, 65, 107])
+        #expect(index.latestEnd == 127)
+        #expect(index.rowID(at: -13) == "2")
+        #expect(index.rowID(at: 100) == nil)
+    }
+
+    @Test func theOlderEdgeTracksTheViewportWithinTheOpenRange() async throws {
+        let list = try await HostedList(messages: conversation("Chat", turns: 10))
+        defer { list.close() }
+        let edge = ChatStreamItem.historyEdge(HistoryEdge(kind: .older, cursor: "older"))
+        list.show([edge] + list.messages.map(ChatStreamItem.message))
+        let container = list.container
+        container.reveal(edge.id, anchor: .top, animated: false)
+        container.preparesAhead = false
+        container.scrollViewWillBeginDragging(container)
+        for distance in [60, 120] as [CGFloat] {
+            container.contentOffset.y = -container.contentInset.top + distance
+            container.layoutIfNeeded()
+            #expect(list.controller.children.contains { abs($0.view.frame.minY - container.bounds.midY) < 1 })
+        }
+    }
+
     @Test func aJumpToAnUnrenderedMessageEndsOnItOnceItsRealHeightIsKnown() async throws {
         let list = try await HostedList(messages: (0..<40).map { ChatMessage(role: .codex, text: "Message \($0)") })
         defer { list.close() }
@@ -267,6 +299,7 @@ extension TranscriptScrollRenderingTests {
 @MainActor
 private final class HostedList {
     let container = TranscriptScrollContainer()
+    let controller = UIViewController()
     let store = RenderedMessageStore()
     let messages: [ChatMessage]
     var lastHeight: CGFloat?
@@ -281,7 +314,6 @@ private final class HostedList {
         self.lastHeight = lastHeight
         hosted = HostedWindow(scene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
         await store.prepare(messages)
-        let controller = UIViewController()
         controller.view.addSubview(container)
         hosted.show(controller)
         container.frame = controller.view.bounds

@@ -66,7 +66,10 @@ final class TranscriptScrollContainer: UIScrollView {
     private var insets = UIEdgeInsets.zero
     private var columnWidth: CGFloat = 0
     private var laidOutSize = CGSize.zero
-    private var geometryIsStale = false
+    private var needsRebuild = false
+    private var measurements: [String: CGFloat] = [:]
+    private var geometryIsStale: Bool { needsRebuild || !measurements.isEmpty }
+    private var needsPlacement = false
     private var reflows = false
     private var joinsOlderPage = false
     private var motion: Animation?
@@ -155,7 +158,7 @@ final class TranscriptScrollContainer: UIScrollView {
         }
         guard reorders || !staleHosts.isEmpty || self.reservedBottom != reservedBottom else { return }
         self.reservedBottom = reservedBottom
-        geometryIsStale = true
+        needsRebuild = true
         setNeedsLayout()
     }
 
@@ -189,7 +192,7 @@ final class TranscriptScrollContainer: UIScrollView {
         halt()
         awaitedRow = nil
         follow.followLatest()
-        geometryIsStale = true
+        needsRebuild = true
         setNeedsLayout()
     }
 
@@ -249,7 +252,7 @@ final class TranscriptScrollContainer: UIScrollView {
             return
         }
         halt()
-        geometryIsStale = true
+        needsRebuild = true
         frames.isEnabled = false
         preparation?.cancel()
         preparation = nil
@@ -262,7 +265,11 @@ final class TranscriptScrollContainer: UIScrollView {
         sampleTravel()
         adoptWidth()
         refreshStaleHosts()
-        if geometryIsStale { commitGeometry() }
+        if geometryIsStale {
+            commitGeometry()
+        } else if isUnsettled, isAtRest {
+            settle(afterGrowth: false)
+        }
         fillViewport()
         approachAwaitedRow()
         prepareAhead()
@@ -305,13 +312,13 @@ final class TranscriptScrollContainer: UIScrollView {
         let width = max(1, min(bounds.width - TranscriptColumn.horizontalMargin * 2, ReadableContentWidth.transcript * scale))
         if bounds.size != laidOutSize {
             laidOutSize = bounds.size
-            geometryIsStale = true
+            needsRebuild = true
         }
         guard width != columnWidth else { return }
         if columnWidth > 0 { reflows = true }
         columnWidth = width
         for (id, host) in hosts { rows[id]?.height = host.measure(width: width) }
-        geometryIsStale = true
+        needsRebuild = true
     }
 
     private func refreshStaleHosts() {
@@ -322,7 +329,7 @@ final class TranscriptScrollContainer: UIScrollView {
             row.height = host.measure(width: columnWidth)
         }
         staleHosts.removeAll(keepingCapacity: true)
-        geometryIsStale = true
+        needsRebuild = true
     }
 
     private func content(of row: TranscriptLogicalRow) -> some View {
@@ -334,8 +341,8 @@ final class TranscriptScrollContainer: UIScrollView {
             .environment(\.self, environment ?? EnvironmentValues())
     }
 
-    private func mount(_ id: String) -> Bool {
-        guard let row = rows[id], hosts[id] == nil else { return false }
+    private func mount(_ id: String) {
+        guard let row = rows[id], hosts[id] == nil else { return }
         let started = CACurrentMediaTime()
         let span = PerfBuild.span("rows.mount"); defer { span.end() }
         let host = TranscriptRowHost(in: rowsView, parent: owner)
@@ -352,10 +359,10 @@ final class TranscriptScrollContainer: UIScrollView {
             slowMountsForBench.append("\(Int(spent * 1000)) ms \(Int(height)) pt \(message?.role.rawValue ?? "other") \(blocks.count) blocks")
         }
         #endif
-        guard row.height != height else { return false }
+        needsPlacement = true
+        guard row.height != height else { return }
         row.height = height
-        geometryIsStale = true
-        return true
+        measurements[id] = height
     }
 
     private var owner: UIViewController? {
@@ -367,7 +374,7 @@ final class TranscriptScrollContainer: UIScrollView {
         let isStreaming = row.inputs.row.message.map { renderedMessages?[$0.id]?.isStreaming == true } ?? false
         if !isStreaming, isAtRest, environmentInputs?.reduceMotion == false, hosts[id]?.isPlaced == true { motion = AppControlMotion.move }
         row.height = height
-        geometryIsStale = true
+        measurements[id] = height
         setNeedsLayout()
     }
 
@@ -410,11 +417,25 @@ final class TranscriptScrollContainer: UIScrollView {
 
     private func commitGeometry() {
         let span = PerfBuild.span("rows.geometry"); defer { span.end() }
-        geometryIsStale = false
         let still = stillRow()
         joinsOlderPage = false
-        defer { reflows = false }
         let scale = traitCollection.displayScale
+        let lastHeight = index.map { previous in
+            order.last.flatMap { previous.row(for: $0.id)?.height } ?? 0
+        }
+        if needsRebuild || index?.resize(measurements, keeping: still?.id, scale: scale) != true {
+            index = rebuiltIndex(keeping: still, scale: scale)
+        }
+        needsRebuild = false
+        reflows = false
+        measurements.removeAll(keepingCapacity: true)
+        guard let last = index?.last else { return }
+        needsPlacement = true
+        applyRange()
+        settle(afterGrowth: lastHeight.map { last.height > $0 } ?? false)
+    }
+
+    private func rebuiltIndex(keeping still: TranscriptRowIndex.Row?, scale: CGFloat) -> TranscriptRowIndex? {
         let heights = order.map { ($0.height * scale).rounded(.up) / scale }
         var top = index?.first?.minY ?? 0
         var above: CGFloat = 0
@@ -440,16 +461,9 @@ final class TranscriptScrollContainer: UIScrollView {
                                     mountCost: row.mountCost, minY: y, height: heights[position]))
             y += heights[position] + TranscriptLayout.spacing
         }
-        guard let last = placements.last,
-              let next = TranscriptRowIndex(rows: placements, bounds: CGRect(x: 0, y: top, width: bounds.width, height: y - top),
-                                             following: index) else {
-            index = nil
-            return
-        }
-        let grew = index.map { last.height > $0.row(for: last.id)?.height ?? 0 } ?? false
-        index = next
-        applyRange()
-        settle(afterGrowth: grew)
+        guard !placements.isEmpty else { return nil }
+        return TranscriptRowIndex(rows: placements, bounds: CGRect(x: 0, y: top, width: bounds.width, height: y - top),
+                                  following: index)
     }
 
     private func applyRange() {
@@ -492,15 +506,15 @@ final class TranscriptScrollContainer: UIScrollView {
     private func fillViewport() {
         hasPendingRows = false
         for _ in 0..<16 {
-            guard let index else { return }
-            let missing = index.rows(in: bounds).map(\.id).filter { hosts[$0] == nil && isReady($0) }
+            guard let visible = index?.rows(in: bounds).map(\.id) else { return }
+            let missing = visible.filter { hosts[$0] == nil && isReady($0) }
             guard !missing.isEmpty else { return }
             for id in follow.isFollowingLatest || travel < 0 ? missing.reversed() : missing {
                 guard isAtRest || frameSpent < Reach.visibleBudget else {
                     hasPendingRows = true
                     break
                 }
-                _ = mount(id)
+                mount(id)
             }
             if geometryIsStale { commitGeometry() }
             if hasPendingRows { return }
@@ -508,7 +522,15 @@ final class TranscriptScrollContainer: UIScrollView {
     }
 
     private func prepareAhead() {
-        guard let index else { return }
+        if let index { mountAhead(in: index) } else { return }
+        if geometryIsStale { commitGeometry() }
+        frames.isEnabled = hasPendingRows || !isAtRest
+        frames.requiresContinuousUpdates = hasPendingRows || isUnsettled || phase == .animating
+        let height = bounds.height
+        prepareRenders(CGRect(x: 0, y: bounds.minY - height * Reach.rendered, width: bounds.width, height: height * (Reach.rendered + 2)))
+    }
+
+    private func mountAhead(in index: TranscriptRowIndex) {
         let height = bounds.height
         let movesDown = travel > 0 && !isAtRest
         let above = height * (movesDown ? Reach.behind : Reach.ahead)
@@ -524,12 +546,8 @@ final class TranscriptScrollContainer: UIScrollView {
                 hasPendingRows = hosts.count < Reach.hostLimit
                 break
             }
-            _ = mount(row.id)
+            mount(row.id)
         }
-        if geometryIsStale { commitGeometry() }
-        frames.isEnabled = hasPendingRows || !isAtRest
-        frames.requiresContinuousUpdates = hasPendingRows || isUnsettled || phase == .animating
-        prepareRenders(CGRect(x: 0, y: bounds.minY - height * Reach.rendered, width: bounds.width, height: height * (Reach.rendered + 2)))
     }
 
     private func distance(to row: TranscriptRowIndex.Row) -> CGFloat {
@@ -555,14 +573,25 @@ final class TranscriptScrollContainer: UIScrollView {
 
     private func placeHosts(_ motion: Animation?) {
         guard let index else { return }
+        let edge = hasOlderEdge ? index.first : nil
         let x = ((bounds.width - columnWidth) / 2 * traitCollection.displayScale).rounded() / traitCollection.displayScale
+        func frame(for row: TranscriptRowIndex.Row) -> CGRect {
+            let y = row.id == edge?.id ? min(row.minY, bounds.midY) : row.minY
+            return CGRect(x: x, y: y, width: columnWidth, height: row.height)
+        }
+        guard needsPlacement else {
+            if let edge, let host = hosts[edge.id] {
+                UIView.performWithoutAnimation { host.place(in: frame(for: edge)) }
+            }
+            return
+        }
+        needsPlacement = false
         var arriving: [(TranscriptRowHost, CGRect)] = []
         var moving: [(TranscriptRowHost, CGRect)] = []
         for (id, host) in hosts {
             guard let row = index.row(for: id) else { continue }
-            var frame = CGRect(x: x, y: row.minY, width: columnWidth, height: row.height)
-            if hasOlderEdge, row.id == index.first?.id { frame.origin.y = min(frame.minY, bounds.midY) }
-            if host.isPlaced { moving.append((host, frame)) } else { arriving.append((host, frame)) }
+            let placement = (host, frame(for: row))
+            if host.isPlaced { moving.append(placement) } else { arriving.append(placement) }
         }
         UIView.performWithoutAnimation { for (host, frame) in arriving { host.place(in: frame) } }
         guard let motion else {
@@ -627,8 +656,7 @@ final class TranscriptScrollContainer: UIScrollView {
     private func beginFrame() {
         frameSpent = 0
         if phase == .animating, !isScrollAnimating { return settled() }
-        if isUnsettled, isAtRest { geometryIsStale = true }
-        if hasPendingRows || geometryIsStale { setNeedsLayout() }
+        if hasPendingRows || geometryIsStale || (isUnsettled && isAtRest) { setNeedsLayout() }
     }
 
     private func sampleTravel() {
@@ -653,7 +681,7 @@ final class TranscriptScrollContainer: UIScrollView {
         let away: TranscriptFollowState.Rest = visibility.isFarFromLatest ? .reading : .nearby
         _ = follow.endUserScroll(at: isAtBottom ? .latest : away, endsAtNewerEdge: endsAtNewerEdge)
         change(to: .idle)
-        geometryIsStale = true
+        isUnsettled = true
         setNeedsLayout()
     }
 
