@@ -106,7 +106,7 @@ struct TargetLifecycleTests {
         #expect(life.hold == .grace)
     }
 
-    @Test func aVoiceCallKeepsTheConnectionThroughBackgroundingAndDisconnectsWhenItEnds() {
+    @Test func aVoiceCallEndingInTheBackgroundGivesARunningTurnItsGrace() {
         var life = lifecycle(work: 1, voice: true)
 
         let effects = life.handle(.appPhase(.background))
@@ -114,6 +114,14 @@ struct TargetLifecycleTests {
         #expect(effects == [.flush, .stopLoops])
         #expect(life.hold == .none)
         #expect(life.allowsActivityReads)
+        #expect(life.handle(.voiceCall(false)) == [.beginGrace])
+        #expect(life.handle(.graceExpired) == [.disconnect])
+    }
+
+    @Test func aVoiceCallEndingInTheBackgroundWithoutWorkDisconnects() {
+        var life = lifecycle(voice: true)
+        _ = life.handle(.appPhase(.background))
+
         #expect(life.handle(.voiceCall(false)) == [.disconnect])
     }
 
