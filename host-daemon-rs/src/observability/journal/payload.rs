@@ -9,35 +9,19 @@ pub(super) fn insert_kind(fields: &mut Value, kind: &'static str) {
     }
 }
 
-/// A payload parsed once, elided once, and consumed at most once.
-pub(super) struct Payload(pub(super) Value);
-
-impl Payload {
-    pub(super) fn value(&self) -> &Value {
-        &self.0
-    }
-
-    pub(super) fn take(&mut self) -> Value {
-        std::mem::replace(&mut self.0, Value::Null)
-    }
+pub(super) fn parse(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| json!({ "_unparsed": true, "bytes": raw.len() }))
 }
 
-pub(super) fn parse(raw: &str) -> Payload {
-    Payload(
-        serde_json::from_str(raw)
-            .unwrap_or_else(|_| json!({ "_unparsed": true, "bytes": raw.len() })),
-    )
-}
-
-pub(super) fn redact_and_elide(payload: &mut Payload, bytes: usize) {
-    redact_call_details(&mut payload.0);
-    elide_long_strings(&mut payload.0);
+pub(super) fn redact_and_elide(payload: &mut Value, bytes: usize) {
+    redact_call_details(payload);
+    elide_long_strings(payload);
     if bytes > MAX_RECORD_BYTES {
-        elide_bulk_members(&mut payload.0);
+        elide_bulk_members(payload);
     }
 }
 
-pub(super) fn parse_and_elide(raw: &str) -> Payload {
+pub(super) fn parse_and_elide(raw: &str) -> Value {
     let mut payload = parse(raw);
     redact_and_elide(&mut payload, raw.len());
     payload
@@ -191,8 +175,8 @@ pub(super) fn redact_call_details(value: &mut Value) {
     }
 }
 
-pub(super) fn redact_rpc_payload(payload: &mut Payload, method: Option<&str>, request: bool) {
-    let Value::Object(map) = &mut payload.0 else {
+pub(super) fn redact_rpc_payload(payload: &mut Value, method: Option<&str>, request: bool) {
+    let Value::Object(map) = payload else {
         return;
     };
     if matches!(
@@ -317,20 +301,16 @@ fn sha256_prefix(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn string_field(payload: &Payload, key: &str) -> Option<String> {
-    payload
-        .value()
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_string)
+pub(super) fn string_field(payload: &Value, key: &str) -> Option<String> {
+    payload.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
 /// `method`, `threadId` and `turnId` for a notification frame.
 pub(super) fn notification_identity(
-    payload: &Payload,
+    payload: &Value,
 ) -> (Option<String>, Option<String>, Option<String>) {
     let method = string_field(payload, "method");
-    let Some(params) = payload.value().get("params") else {
+    let Some(params) = payload.get("params") else {
         return (method, None, None);
     };
     let thread_id = params
@@ -378,7 +358,7 @@ mod tests {
             json!({"result":{"content":[{"type":"text","text":json!({"content":[{"type":"image","data":"private-photo","mimeType":"image/jpeg"}]}).to_string()}]}}),
         ] {
             let parsed = parse_and_elide(&raw.to_string());
-            let text = parsed.value().to_string();
+            let text = parsed.to_string();
             assert!(!text.contains("private-photo"));
             assert!(text.contains("imageBytes"));
             assert!(text.contains("13"));
@@ -390,7 +370,7 @@ mod tests {
         let payload = parse_and_elide(&json!({"id": 1, "params": {
             "voipToken": "private-token", "_remoteCoderRootPermit":"private-permit", "credential": "rcp1.private", "request": {"to": "+46000001709", "brief": {"context": "private context"}}
         }, "result": {"to": "+46000001709", "callId": "call-id", "credential": "rcp1.reply"}}).to_string());
-        let encoded = payload.value().to_string();
+        let encoded = payload.to_string();
         for private in [
             "private-token",
             "private-permit",
@@ -401,8 +381,8 @@ mod tests {
         ] {
             assert!(!encoded.contains(private));
         }
-        assert_eq!(payload.value()["result"]["callId"], "call-id");
-        assert_eq!(payload.value()["result"]["credential"], "[redacted]");
+        assert_eq!(payload["result"]["callId"], "call-id");
+        assert_eq!(payload["result"]["credential"], "[redacted]");
     }
 
     #[test]
@@ -414,12 +394,12 @@ mod tests {
         let payload = parse_and_elide(
             &json!({"id": 1, "method": "devices/register", "params": params}).to_string(),
         );
-        let encoded = payload.value().to_string();
+        let encoded = payload.to_string();
         for kind in ["a1", "a2", "a3", "a4"] {
             assert!(!encoded.contains(&kind.repeat(32)));
         }
         assert_eq!(
-            payload.value()["params"]["tokens"]["location"]["navigation"]["eventBaseUrl"],
+            payload["params"]["tokens"]["location"]["navigation"]["eventBaseUrl"],
             "https://gateway.example"
         );
     }
@@ -460,7 +440,7 @@ mod search_privacy_tests {
                 json!({"method":"agent/cluster/dispatch","params":{"method":method,"request":{"query":"private search words","limit":30}}}),
             ] {
                 let payload = parse_and_elide(&raw.to_string());
-                let stored = payload.value().to_string();
+                let stored = payload.to_string();
                 assert!(!stored.contains("private search words"));
                 assert!(stored.contains("[redacted]") && stored.contains("limit"));
             }
@@ -494,9 +474,9 @@ mod dictation_privacy_tests {
             "returnedAudio":"data:audio/wav;base64,riffBytes"
         });
         let payload = parse_and_elide(&raw.to_string());
-        let stored = payload.value().to_string();
+        let stored = payload.to_string();
         assert_eq!(
-            payload.value()["command"],
+            payload["command"],
             "cmp '[uploaded file]' '[uploaded file]' && echo done"
         );
         for secret in [path, "clip.wav", "private alternate", "riffBytes"] {
@@ -504,9 +484,6 @@ mod dictation_privacy_tests {
         }
         assert!(stored.contains("ordinary prompt"));
         assert!(stored.contains("ordinary result"));
-        assert_eq!(
-            payload.value()["item"]["rcDictationDelivery"][0]["mode"],
-            "file"
-        );
+        assert_eq!(payload["item"]["rcDictationDelivery"][0]["mode"], "file");
     }
 }

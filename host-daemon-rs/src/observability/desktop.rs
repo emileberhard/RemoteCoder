@@ -27,7 +27,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::config::DEFAULT_LOG_RETENTION_DAYS;
@@ -121,14 +121,7 @@ impl DesktopJournal {
     /// (`ts`, `event`, `invocation`, `operation`, `trigger`) is stamped here
     /// so no call site can emit an uncorrelated record.
     pub(crate) fn event(&self, event: &str, fields: Value) {
-        let mut object = match fields {
-            Value::Object(map) => map,
-            other => {
-                let mut map = Map::new();
-                map.insert("value".to_string(), other);
-                map
-            }
-        };
+        let mut object = super::journal::object_fields(fields);
         object.insert("ts".to_string(), json!(now_rfc3339_millis()));
         object.insert("event".to_string(), json!(event));
         object.insert("invocation".to_string(), json!(self.invocation));

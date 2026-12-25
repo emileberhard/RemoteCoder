@@ -4,7 +4,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use super::payload::{
-    Payload, elide_oversized_event, insert_kind, notification_identity, parse, parse_and_elide,
+    elide_oversized_event, insert_kind, notification_identity, parse, parse_and_elide,
     redact_and_elide, redact_call_details, redact_rpc_payload, rpc_thread_id, string_field,
 };
 use super::turn_log::TurnLog;
@@ -15,7 +15,7 @@ use super::{
     with_event,
 };
 use crate::time::{rfc3339_millis, unix_seconds};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -226,14 +226,7 @@ impl Writer {
     }
 
     fn stamp(&self, fields: Value, at: f64) -> Value {
-        let mut object = match fields {
-            Value::Object(map) => map,
-            other => {
-                let mut map = Map::new();
-                map.insert("value".to_string(), other);
-                map
-            }
-        };
+        let mut object = super::object_fields(fields);
         object.insert("ts".to_string(), json!(rfc3339_millis(at)));
         let mut value = Value::Object(object);
         redact_call_details(&mut value);
@@ -276,7 +269,7 @@ impl Writer {
                     && let Some(record) = self
                         .turn_records
                         .as_mut()
-                        .and_then(|turns| turns.observe(source, parsed.value(), at))
+                        .and_then(|turns| turns.observe(source, &parsed, at))
                 {
                     append_line(&mut self.turn_lines, &record);
                 }
@@ -340,7 +333,7 @@ impl Writer {
             Record::RpcRequest { client_id, payload } => {
                 let mut parsed = parse(&payload);
                 let method = string_field(&parsed, "method");
-                let id = parsed.value().get("id").cloned();
+                let id = parsed.get("id").cloned();
                 if let (Some(method), Some(id)) = (method.as_ref(), id.as_ref())
                     && let Some(id) = RequestId::from_json(id)
                 {
@@ -351,17 +344,16 @@ impl Writer {
                 redact_and_elide(&mut parsed, payload.len());
                 if method.as_deref() == Some("command/exec") {
                     let argument_count = parsed
-                        .value()
                         .get("params")
                         .and_then(|params| params.get("command"))
                         .and_then(Value::as_array)
                         .map(Vec::len);
-                    parsed = Payload(json!({
+                    parsed = json!({
                         "id": id,
                         "method": "command/exec",
                         "argumentCount": argument_count,
                         "bytes": payload.len(),
-                    }));
+                    });
                 }
                 self.stamp(
                     json!({
@@ -370,7 +362,7 @@ impl Writer {
                         "method": method,
                         "id": id,
                         "clientId": client_id,
-                        "threadId": rpc_thread_id(parsed.value()),
+                        "threadId": rpc_thread_id(&parsed),
                         "payload": parsed.take(),
                     }),
                     at,
@@ -378,8 +370,8 @@ impl Writer {
             }
             Record::RpcResponse { client_id, payload } => {
                 let mut parsed = parse(&payload);
-                let id = parsed.value().get("id").cloned();
-                let ok = parsed.value().get("error").is_none();
+                let id = parsed.get("id").cloned();
+                let ok = parsed.get("error").is_none();
                 let matched = client_id
                     .zip(id.as_ref().and_then(RequestId::from_json))
                     .and_then(|(client_id, id)| self.pending.take(client_id, &id));
@@ -394,7 +386,7 @@ impl Writer {
                 redact_rpc_payload(&mut parsed, method.as_deref(), false);
                 redact_and_elide(&mut parsed, payload.len());
                 if method.as_deref() == Some("command/exec") {
-                    parsed = Payload(json!({ "id": id, "bytes": payload.len() }));
+                    parsed = json!({ "id": id, "bytes": payload.len() });
                 }
                 self.stamp(
                     json!({
@@ -790,7 +782,7 @@ mod tests {
     #[test]
     fn an_oversized_runtime_record_keeps_its_event_and_stubs_its_bulk() {
         let mut writer = Writer::new(PathBuf::new(), 1);
-        let members: Map<String, Value> = (0..10)
+        let members: serde_json::Map<String, Value> = (0..10)
             .map(|index| (format!("member{index}"), json!("x".repeat(15_000))))
             .chain([("thread".to_string(), json!("claude-session-1"))])
             .collect();
