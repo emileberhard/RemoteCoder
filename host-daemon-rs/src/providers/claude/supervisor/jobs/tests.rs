@@ -567,14 +567,14 @@ async fn a_stop_after_job_preparation_fences_the_first_input() {
     fixture.start_conversation_turn().await;
     fixture.stub.wait_for_log("received.jsonl", 1).await;
     fixture.try_start().await.unwrap_err();
-    let turn = fixture.agent.active_turn_id(THREAD).await.unwrap();
+    assert!(fixture.agent.suspend(THREAD).await);
+    let runtimes = fixture.agent.runtimes.lock().await;
+    let mut stop = std::pin::pin!(fixture.agent.stop_parent(THREAD));
     let mut dispatch = std::pin::pin!(fixture.try_start());
+    assert!(futures_util::poll!(&mut stop).is_pending());
     assert!(futures_util::poll!(&mut dispatch).is_pending());
-    fixture
-        .agent
-        .interrupt(THREAD, &turn, async || Ok(Vec::new()))
-        .await
-        .unwrap();
+    drop(runtimes);
+    stop.await.unwrap();
     let result = dispatch.await;
     fixture.agent.stop_all().await;
     assert!(!matches!(result, Ok(Some(_))), "{result:?}");
@@ -675,6 +675,7 @@ async fn canonical_input_identity_recovers_a_missing_receipt_without_claiming_co
     let binding = fixture.start().await;
     fixture.stub.wait_for_log("received.jsonl", 1).await;
     assert!(fixture.agent.suspend(THREAD).await);
+    fixture.stub.write_history(SESSION, "");
     let handle = fixture.handle();
     fixture
         .agent
