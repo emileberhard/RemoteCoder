@@ -538,9 +538,6 @@ export function decodeChangeSummary(value: unknown): ChangeSummary {
     totals: sumChangeTotals(worked.map((checkout) => checkout.totals)),
   };
 }
-export function changeDirectories(value: unknown) {
-  return decodeChangeSummary(value);
-}
 export async function readChangeSummary(
   reader: Reader,
   threadId: string,

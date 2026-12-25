@@ -56,9 +56,6 @@ export const expandedText = (runs: readonly InlineRun[]) =>
 export const pastedEntries = (runs: readonly InlineRun[]) =>
   runs.flatMap((run) => (run.type === "paste" ? [run.entry] : []));
 
-export const inlineSummary = (runs: readonly InlineRun[]) =>
-  trimWhitespace(runs.map((run) => (run.type === "text" ? run.text : "[Pasted text]")).join(""));
-
 export function pastedTextTitle(text: string) {
   const prefix = trimWhitespace([...text].slice(0, 40).join(""));
   return prefix ? (prefix.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/)[0] ?? prefix) : "Pasted text";

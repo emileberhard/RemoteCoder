@@ -98,12 +98,6 @@ export function appendContent(draft: DraftContent, addition: readonly InlineRun[
   };
 }
 
-export function expandedDraftText(text: string, pastes: readonly DraftPaste[]) {
-  return draftRuns(text, pastes)
-    .map((run) => (run.type === "text" ? run.text : run.entry.text))
-    .join("");
-}
-
 export function restorablePastes(value: unknown): DraftPaste[] | undefined {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > 256) return undefined;
