@@ -183,8 +183,15 @@ struct Turn {
     id: String,
     items: Range<usize>,
     status: String,
+    error: Option<TurnError>,
     started_at_ms: Option<i64>,
     completed_at_ms: Option<i64>,
+}
+
+#[derive(Debug)]
+struct TurnError {
+    message: String,
+    codex_error_info: Option<String>,
 }
 
 #[derive(Debug)]
@@ -646,6 +653,9 @@ impl Projection {
                 std::mem::size_of::<Turn>()
                     + 2 * turn.id.len()
                     + turn.status.len()
+                    + turn.error.as_ref().map_or(0, |error| {
+                        error.message.len() + error.codex_error_info.as_ref().map_or(0, String::len)
+                    })
                     + std::mem::size_of::<(String, usize)>()
             })
             .sum();
@@ -1030,7 +1040,11 @@ impl Projection {
             "items": items,
             "itemsView": items_view,
             "status": turn.status,
-            "error": null,
+            "error": turn.error.as_ref().map(|error| json!({
+                "message": error.message,
+                "codexErrorInfo": error.codex_error_info,
+                "additionalDetails": null,
+            })),
             "startedAt": turn.started_at_ms.map(|ms| ms.div_euclid(1000)),
             "completedAt": turn.completed_at_ms.map(|ms| ms.div_euclid(1000)),
             "durationMs": duration_ms,
@@ -1392,10 +1406,20 @@ fn project(mut scan: Scan, index: &Index, active_turn: Option<&str>) -> Projecti
             (false, Some(turn)) => turn.completed_at_ms,
             (false, None) => group.last_seen_ms,
         };
+        let error = metadata
+            .filter(|_| status == "failed")
+            .and_then(|turn| turn.error.as_ref())
+            .and_then(|error| {
+                Some(TurnError {
+                    message: error.message.clone()?,
+                    codex_error_info: error.codex_error_info.clone(),
+                })
+            });
         turns.push(Turn {
             id,
             items: start..items.len(),
             status,
+            error,
             started_at_ms,
             completed_at_ms,
         });

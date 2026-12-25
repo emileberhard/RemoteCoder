@@ -462,6 +462,8 @@ mod tests {
         assert_eq!(open().next_due().await.unwrap(), None);
     }
 
+    const ASKED: &str = "5f0c6a52-6f0e-4a53-9d0b-3c1f0f7f2a11";
+
     #[tokio::test]
     async fn a_chat_cut_off_by_an_outage_continues_once_by_itself() {
         let received = inputs_after_an_outage(None).await;
@@ -483,7 +485,7 @@ mod tests {
 
     async fn inputs_after_an_outage(newer_record: Option<Value>) -> Vec<Value> {
         let stub = StubClaude::new();
-        let asked = json!({"type":"user","uuid":"asked-earlier","sessionId":SESSION,
+        let asked = json!({"type":"user","uuid":ASKED,"sessionId":SESSION,
             "timestamp":"2026-09-28T10:00:00Z","message":{"role":"user","content":"Deploy the site"}});
         stub.write_history(SESSION, &format!("{asked}\n"));
         let state = serde_json::to_string(&stub.state.to_string_lossy()).unwrap();
@@ -537,13 +539,15 @@ for line in sys.stdin:
         let owner = Arc::clone(&gateway);
         let ingress = tokio::spawn(async move { owner.claude_notification_loop(events).await });
         gateway.start_outage_driver().unwrap();
+        let mut input = ClaudeUserInput::text("Deploy the site");
+        input.client_id = Some(ASKED.into());
         let turn_id = agent
             .start_turn(ClaudeTurnRequest {
                 claude_account: None,
                 thread_id: THREAD.into(),
                 session_uuid: SESSION.into(),
                 first_turn: false,
-                input: ClaudeUserInput::text("Deploy the site"),
+                input,
                 selection: ClaudeSelection {
                     model: "opus".into(),
                     effort: None,
@@ -576,13 +580,15 @@ for line in sys.stdin:
         })
         .await
         .expect("the cut-off chat never settled");
-        let failed = agent
-            .conversation_index()
-            .turn(THREAD, &turn_id)
+        let (turns, _) = gateway
+            .claude_history
+            .read_projection(THREAD, None, |projection, file, _| {
+                projection.thread_turns(file, 1 << 20)
+            })
             .await
-            .unwrap()
             .unwrap();
-        let error = serde_json::to_string(&failed.error).unwrap();
+        let failed = turns.iter().find(|turn| turn["id"] == turn_id).unwrap();
+        let error = failed["error"]["message"].as_str().unwrap();
         assert!(error.contains("API Error: 530"), "{error}");
         assert!(error.contains("continue this chat by itself"), "{error}");
         let received = stub.log("received.jsonl");
