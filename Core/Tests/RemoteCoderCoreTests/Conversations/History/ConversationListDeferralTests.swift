@@ -23,6 +23,11 @@ struct ConversationListDeferralTests {
         }
     }
 
+    @Test func onlyALostConnectionDefersTheList() {
+        #expect(GatewayHistoryService.defersRead(GatewayClient.ClientError.gatewayRestarting))
+        #expect(!GatewayHistoryService.defersRead(GatewayClient.ClientError.requestTimedOut(method: "thread/list")))
+    }
+
     @Test func anUnavailableClaudeStillReportsItsFailure() async throws {
         try await withList { list, gateway in
             await gateway.setClaude(.failure(try Self.unavailable(.claude, "Claude sign-in needed")))

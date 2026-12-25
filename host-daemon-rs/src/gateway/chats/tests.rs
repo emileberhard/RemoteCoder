@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 use crate::chats::{Disposition, InputMode, InputRecord, MemberState};
 use crate::gateway::AppServerActiveTurn;
@@ -1106,4 +1108,185 @@ async fn only_a_steer_missing_from_the_transcript_becomes_unknown_while_claude_i
         assert_eq!((steer.disposition, steer.reason.as_deref()), expected);
         chat.agent.stop_all().await;
     }
+}
+
+const CODEX_CHAT: &str = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a5";
+const CODEX_MEMBER: &str = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a6";
+const CHILD: &str = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a7";
+
+async fn switched_with_member(gateway: &TestGateway) {
+    let store = &gateway.chats.store;
+    store
+        .save_selection(SaveRequest {
+            chat: CODEX_CHAT.into(),
+            cwd: "/work".into(),
+            origin: Harness::Codex,
+            origin_model_provider: Some("codex:openai".into()),
+            request_id: "save".into(),
+            fingerprint: "save".into(),
+            expected_revision: 0,
+            selection: selection("gpt-b", "high"),
+            target: Some("codex:github-copilot".into()),
+            switched: true,
+        })
+        .await
+        .unwrap();
+    store
+        .add_member(Member {
+            native: CODEX_MEMBER.into(),
+            chat: CODEX_CHAT.into(),
+            harness: Harness::Codex,
+            model_provider: Some("codex:github-copilot".into()),
+            state: MemberState::Resumable,
+            coverage: 0,
+        })
+        .await
+        .unwrap();
+}
+
+async fn named_threads(gateway: &TestGateway) -> tokio::task::JoinHandle<()> {
+    let mut control = FakeControl::attach(gateway, 16).await.requests;
+    let gateway = Arc::clone(gateway);
+    tokio::spawn(async move {
+        while let Some(raw) = control.recv().await {
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            let thread = &request["params"]["threadId"];
+            let parent = (thread == CHILD).then_some(CODEX_MEMBER);
+            let result = json!({"thread":{
+                "id":thread,"name":format!("Name of {}", thread.as_str().unwrap_or_default()),
+                "preview":"First prompt","source":"cli","parentThreadId":parent,
+            }});
+            if let Some(id) = request["id"].as_str()
+                && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
+            {
+                let _ = reply.send(Ok(result));
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_switched_chat_is_one_live_activity_row_under_its_public_id() {
+    use crate::conversation_marks::{Change, Purpose};
+    use crate::gateway::live_activity::FinishedTurn;
+
+    let gateway = TestGateway::new();
+    let control = named_threads(&gateway).await;
+    switched_with_member(&gateway).await;
+    let host = gateway.host_identity().await.unwrap().host_id;
+    let later = crate::time::unix_seconds() as i64 + 100;
+    for (thread, completed_at) in [(CODEX_CHAT, later + 1), (CODEX_MEMBER, later + 12)] {
+        gateway.core.lock().await.finished_turns.record(
+            thread,
+            FinishedTurn {
+                turn_id: format!("turn-{thread}"),
+                started_at: completed_at - 1,
+                completed_at,
+            },
+        );
+    }
+    let mut updates = gateway.apns.live_activity_updates();
+    gateway.start_live_activity().await;
+    let mut content = async |matches: &dyn Fn(&crate::push::LiveActivityContent) -> bool| {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            updates.wait_for(|update| {
+                update
+                    .as_ref()
+                    .is_some_and(|update| matches(&update.content))
+            }),
+        )
+        .await
+        .expect("Live Activity content")
+        .unwrap()
+        .clone()
+        .unwrap()
+        .content
+    };
+    let mark = async |change: Change| {
+        gateway.marks.update(vec![change], later).await.unwrap();
+        gateway.refresh_live_activity().await;
+    };
+
+    let finished = content(&|content| content.attention_count > 0).await;
+    let title = format!("Name of {CODEX_CHAT}");
+    assert_eq!(finished.attention_count, 1);
+    assert_eq!(finished.attention[0].thread_id, CODEX_CHAT);
+    assert_eq!(finished.attention[0].title.as_deref(), Some(title.as_str()));
+    assert_eq!(
+        finished.attention[0].reason.completed_at(),
+        Some(later + 12)
+    );
+
+    gateway
+        .handle_control_text(
+            json!({"method":"turn/started","params":{"threadId":CODEX_MEMBER,
+                "turn":{"id":"next","status":"inProgress"}}})
+            .to_string(),
+            crate::gateway::tests::CONTROL,
+        )
+        .await;
+    let running = content(&|content| content.active_task_count == 1).await;
+    assert!(running.attention.is_empty());
+    assert_eq!(running.running.len(), 1);
+    assert_eq!(running.running[0].thread_id, CODEX_CHAT);
+    assert_eq!(running.running[0].title.as_deref(), Some(title.as_str()));
+    let fleet = gateway
+        .fleet_live_activity(json!({"hosts":[host]}))
+        .await
+        .unwrap();
+    assert_eq!(fleet["content"]["activeTaskSubagentCounts"], json!([0]));
+
+    gateway
+        .handle_control_text(
+            json!({"method":"turn/completed","params":{"threadId":CODEX_MEMBER,
+                "turn":{"id":"next","status":"completed","startedAt":later + 20,"completedAt":later + 30}}})
+            .to_string(),
+            crate::gateway::tests::CONTROL,
+        )
+        .await;
+    content(&|content| content.attention_count == 1).await;
+    mark(Change::MarkRead {
+        thread_id: CODEX_CHAT.into(),
+        through: later + 30,
+    })
+    .await;
+    content(&|content| content.attention_count == 0).await;
+
+    gateway.core.lock().await.finished_turns.record(
+        CODEX_MEMBER,
+        FinishedTurn {
+            turn_id: "unread".into(),
+            started_at: later + 40,
+            completed_at: later + 41,
+        },
+    );
+    gateway.refresh_live_activity().await;
+    content(&|content| content.attention_count == 1).await;
+    mark(Change::SetPurpose {
+        thread_id: CODEX_CHAT.into(),
+        purpose: Purpose::Automation,
+    })
+    .await;
+    content(&|content| content.attention_count == 0).await;
+
+    let task = gateway.apns_live_activity_task.lock().await.take();
+    if let Some(task) = task {
+        task.abort();
+    }
+    control.abort();
+}
+
+#[tokio::test]
+async fn a_child_of_a_chats_member_folds_into_the_public_chat() {
+    let gateway = TestGateway::new();
+    let control = named_threads(&gateway).await;
+    switched_with_member(&gateway).await;
+    let child = CHILD.to_owned();
+    let roots = gateway
+        .agent_service()
+        .thread_roots(std::slice::from_ref(&child))
+        .await;
+    assert_eq!(roots.get(&child).map(String::as_str), Some(CODEX_CHAT));
+    control.abort();
 }

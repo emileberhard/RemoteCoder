@@ -40,7 +40,11 @@ struct HistoryRefreshTests {
             try #require(await waitUntil { await gateway.isHeld })
             for _ in 0..<20 { list.refresh(after: .threadChanged(threadID: "new", sequence: nil)) }
             await gateway.releaseRead()
-            try #require(await waitUntil { await gateway.requests == 4 })
+            try #require(await waitUntil { list.eventRefreshTask == nil })
+            #expect(await gateway.requests == 4)
+            list.refresh(after: .threadChanged(threadID: "cancelled", sequence: nil))
+            list.cancelEventRefresh()
+            #expect(list.eventRefreshTask == nil)
         }
     }
 

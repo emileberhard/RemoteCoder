@@ -455,6 +455,12 @@
               ]
             },
             {
+              "path": "RemoteCoderActiveTasksWidgetPreviews.swift",
+              "target-membership": [
+                "RemoteCoderLiveActivities/compile-sources"
+              ]
+            },
+            {
               "path": "RemoteCoderLiveActivities.entitlements"
             },
             {

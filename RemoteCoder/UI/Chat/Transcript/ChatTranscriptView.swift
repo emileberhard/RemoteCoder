@@ -260,6 +260,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 AnyView(rowView(inputs.row))
             }
             .ignoresSafeArea()
+            .simultaneousGesture(TapGesture().onEnded(onBackgroundTap))
             .modifier(TranscriptPreparation(container: container))
             .onChange(of: scrollToRow?.token, initial: true) { applyRowRequest(in: container) }
             .onChange(of: historyEdgeStatus) { container.setNeedsLayout() }
@@ -296,8 +297,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             viewportChanged: { [htmlVisualSource] size in
                 htmlVisualSource?.preparation.transcriptFit.observe(height: size.height, width: size.width)
             },
-            followedGrowth: { showLatest(in: container) },
-            backgroundTapped: onBackgroundTap)
+            followedGrowth: { showLatest(in: container) })
     }
 
     private func showLatest(in container: TranscriptScrollContainer) {

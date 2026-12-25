@@ -58,8 +58,9 @@ Consecutive images viewed by the agent share one compact strip per run
 within a turn. A tool call’s images follow the associated activity. A PDF or
 other document keeps its own row and splits an image run. Each occurrence
 retains its file or tool name for accessibility and its original media index.
-The strip uses 192-pixel thumbnails. The eye opens a sheet of up to twelve
-768-pixel previews per page. The viewer can page through the full group.
+The strip uses 192-pixel thumbnails. A thumbnail opens the photo in a sheet, and
+the eye opens the same sheet on a grid of up to twelve 768-pixel previews per
+page. The sheet pages through the full group and switches between photo and grid.
 Quick Look remains available for the original. All three preview sizes share
 the same cache and admission limit. Only a successful
 read produces an image view; a failed or text `Read` stays a tool call. Stored

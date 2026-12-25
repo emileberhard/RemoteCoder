@@ -456,6 +456,7 @@ const server = Bun.serve<BridgeData>({
                 visualDigest
               ? "GET"
               : action === "download" ||
+                  action === "commands/live" ||
                   action === "claude/accounts/refresh" ||
                   action === "claude/accounts/resets/redeem" ||
                   action === "accounts/default-codex/resets/redeem" ||
@@ -689,6 +690,7 @@ const server = Bun.serve<BridgeData>({
           upstreamHeaders.set("Content-Type", "application/json");
         const releaseSpeech = speech ? claimSpeech() : undefined;
         if (speech && !releaseSpeech) return json({ error: "Too many active speech relays" }, 429);
+        if (action === "commands/live") current.timeout(request, 0);
         return await proxyHttp(
           request,
           sessionId,
@@ -707,7 +709,7 @@ const server = Bun.serve<BridgeData>({
           ],
           speech
             ? undefined
-            : uploadPart
+            : uploadPart || action === "commands/live"
               ? undefined
               : action === "download"
                 ? 120000

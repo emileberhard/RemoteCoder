@@ -666,7 +666,9 @@ impl AgentService<'_> {
                 for (thread, parent) in reads {
                     let available = parent.is_ok();
                     let (parent, remote_parent) = match parent {
-                        Ok(Some(ParentLink::Local(parent))) => (Some(parent), None),
+                        Ok(Some(ParentLink::Local(parent))) => {
+                            (Some(self.gateway.public_thread(&parent)), None)
+                        }
                         Ok(Some(ParentLink::Remote(parent))) => (None, Some(parent)),
                         Ok(None) => (None, None),
                         Err(_) => parents

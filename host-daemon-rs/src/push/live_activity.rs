@@ -11,14 +11,14 @@ use tracing::warn;
 use crate::storage::private_state;
 use crate::wire::cluster::AgentAddress;
 
-pub(crate) const MAX_ATTENTION_ROWS: usize = 3;
+pub(crate) const MAX_ROWS: usize = 3;
 pub(crate) const MAX_FLEET_HOSTS: usize = 32;
 const MAX_TITLE_CHARS: usize = 80;
 const MAX_THREAD_ID_BYTES: usize = 64;
 const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const MAX_REPORT_BYTES: usize = 16 * 1024;
 const MAX_PEERS: usize = 32;
-const FLEET_VERSION: u8 = 1;
+const FLEET_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AttentionRow {
@@ -30,6 +30,18 @@ pub(crate) struct AttentionRow {
     pub title: Option<String>,
     #[serde(flatten)]
     pub reason: AttentionReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RunningRow {
+    #[serde(rename = "hostID", default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(rename = "threadID")]
+    pub thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(rename = "startedAtUnixSeconds")]
+    pub started_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,13 +79,21 @@ pub(crate) fn attention_title(text: &str) -> String {
     format!("{truncated}…")
 }
 
-impl AttentionRow {
-    fn is_bounded(&self) -> bool {
-        self.thread_id.len() <= MAX_THREAD_ID_BYTES
-            && !self.thread_id.chars().any(char::is_control)
-            && self.title.as_ref().is_none_or(|title| {
-                title.chars().count() <= MAX_TITLE_CHARS && !title.chars().any(char::is_control)
-            })
+fn is_presentable(thread_id: &str, title: Option<&str>) -> bool {
+    thread_id.len() <= MAX_THREAD_ID_BYTES
+        && !thread_id.chars().any(char::is_control)
+        && title.is_none_or(|title| {
+            title.chars().count() <= MAX_TITLE_CHARS && !title.chars().any(char::is_control)
+        })
+}
+
+impl RunningRow {
+    pub(crate) fn newest_first(&self, other: &Self) -> Ordering {
+        other
+            .started_at
+            .cmp(&self.started_at)
+            .then_with(|| self.host_id.cmp(&other.host_id))
+            .then_with(|| self.thread_id.cmp(&other.thread_id))
     }
 }
 
@@ -101,6 +121,7 @@ impl AttentionRow {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LiveActivityContent {
     pub active_task_count: usize,
+    pub running: Vec<RunningRow>,
     pub attention: Vec<AttentionRow>,
     pub attention_count: usize,
 }
@@ -209,7 +230,8 @@ impl SourceProjection {
     fn validate_report(&self, host: &str) -> Result<()> {
         let content = &self.content;
         ensure!(
-            content.attention.len() <= MAX_ATTENTION_ROWS
+            content.attention.len() <= MAX_ROWS
+                && content.running.len() <= MAX_ROWS
                 && content.attention_count >= content.attention.len()
                 && content.active_task_count == self.running_trees(host).len(),
             "a Live Activity report is inconsistent"
@@ -218,7 +240,14 @@ impl SourceProjection {
             content
                 .attention
                 .iter()
-                .all(|row| row.host_id.is_none() && !row.thread_id.is_empty())
+                .map(|row| (&row.host_id, &row.thread_id))
+                .chain(
+                    content
+                        .running
+                        .iter()
+                        .map(|row| (&row.host_id, &row.thread_id))
+                )
+                .all(|(host, thread)| host.is_none() && !thread.is_empty())
                 && self
                     .running_roots
                     .iter()
@@ -531,6 +560,7 @@ impl Sources {
 
     pub(super) fn fleet_content(&self, hosts: &[String], local_host: &str) -> FleetContent {
         let mut trees = BTreeMap::new();
+        let mut running = Vec::new();
         let mut attention = Vec::new();
         let mut attention_count = 0;
         let mut unavailable_host_ids = Vec::new();
@@ -584,18 +614,32 @@ impl Sources {
                     .content
                     .attention
                     .iter()
-                    .filter(|row| row.is_bounded())
+                    .filter(|row| is_presentable(&row.thread_id, row.title.as_deref()))
                     .map(|row| AttentionRow {
+                        host_id: Some(host.clone()),
+                        ..row.clone()
+                    }),
+            );
+            running.extend(
+                projection
+                    .content
+                    .running
+                    .iter()
+                    .filter(|row| is_presentable(&row.thread_id, row.title.as_deref()))
+                    .map(|row| RunningRow {
                         host_id: Some(host.clone()),
                         ..row.clone()
                     }),
             );
         }
         attention.sort_by(AttentionRow::attention_order);
-        attention.truncate(MAX_ATTENTION_ROWS);
+        attention.truncate(MAX_ROWS);
+        running.sort_by(RunningRow::newest_first);
+        running.truncate(MAX_ROWS - attention.len());
         FleetContent {
             content: LiveActivityContent {
                 active_task_count: trees.len(),
+                running,
                 attention,
                 attention_count,
             },

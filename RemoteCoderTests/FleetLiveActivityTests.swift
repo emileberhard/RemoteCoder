@@ -72,7 +72,7 @@ struct FleetLiveActivityTests {
     private func running(_ count: Int, on host: UUID) -> Content {
         let row = Content.Attention(hostID: host, threadID: "done", title: "Fix login", reason: .finishedUnread,
                                     completedAtUnixSeconds: 1_300)
-        return Content(activeTaskCount: count, attention: [row], attentionCount: 1, unavailableHostIDs: [])
+        return Content(activeTaskCount: count, running: [], attention: [row], attentionCount: 1, unavailableHostIDs: [])
     }
 
     @Test func attributesFromPerHostBuildsDecodeWithoutAFleet() throws {
@@ -85,7 +85,10 @@ struct FleetLiveActivityTests {
     @Test func fleetStateDecodesRowHostsAndCoverage() throws {
         let state = try JSONDecoder().decode(Attributes.ContentState.self, from: Data(#"""
             {"activeTaskCount":2,"attentionCount":4,"updatedAtUnixSeconds":0,
-             "unavailableHostIDs":["bbbbbbbb-0000-4000-8000-00000000000b"],"attention":[
+             "unavailableHostIDs":["bbbbbbbb-0000-4000-8000-00000000000b"],
+             "running":[{"hostID":"aaaaaaaa-0000-4000-8000-00000000000a","threadID":"busy","title":"Ship it",
+                         "startedAtUnixSeconds":1200}],
+             "attention":[
               {"hostID":"aaaaaaaa-0000-4000-8000-00000000000a","threadID":"done","title":"Fix login",
                "reason":"finishedUnread","completedAtUnixSeconds":1300},
               {"threadID":"asking","reason":"question"}]}
@@ -93,6 +96,10 @@ struct FleetLiveActivityTests {
         let rows = try #require(state.attention)
         #expect(rows.map(\.hostID) == [UUID(uuidString: "AAAAAAAA-0000-4000-8000-00000000000A"), nil])
         #expect(rows.map(\.reason) == [.finishedUnread, .question])
+        let running = try #require(state.running?.first)
+        #expect(running.hostID == rows[0].hostID)
+        #expect(running.title == "Ship it")
+        #expect(running.startedAtUnixSeconds == 1_200)
         #expect(state.unavailableHostIDs == [UUID(uuidString: "BBBBBBBB-0000-4000-8000-00000000000B")].compactMap { $0 })
         #expect(state.unavailableSummary == "1 host unavailable")
     }
@@ -102,6 +109,7 @@ struct FleetLiveActivityTests {
             {"activeTaskCount":1,"updatedAtUnixSeconds":0,"topTasks":[{"startedAtUnixSeconds":10,"threadID":"t"}]}
             """#.utf8))
         #expect(state.activeTaskCount == 1)
+        #expect(state.running == nil)
         #expect(state.attention == nil)
         #expect(state.unavailableHostIDs == nil)
         #expect(state.unavailableSummary == nil)
@@ -127,7 +135,7 @@ struct FleetLiveActivityTests {
     func certifiedEmptyContentRequestsNothing(unavailableHostIDs: [UUID]) async throws {
         try await withoutActivities {
             let host = FakeHost()
-            host.content = Content(activeTaskCount: 0, attention: [], attentionCount: 0, unavailableHostIDs: unavailableHostIDs)
+            host.content = Content(activeTaskCount: 0, running: [], attention: [], attentionCount: 0, unavailableHostIDs: unavailableHostIDs)
             let service = self.service([host])
             defer { service.retire() }
             await service.settle()
@@ -139,7 +147,7 @@ struct FleetLiveActivityTests {
         try await withoutActivities {
             let legacy = try Activity<Attributes>.request(
                 attributes: Attributes(startedAt: .now, coordinatorID: nil),
-                content: ActivityContent(state: .init(activeTaskCount: 1, attention: nil, attentionCount: nil,
+                content: ActivityContent(state: .init(activeTaskCount: 1, running: nil, attention: nil, attentionCount: nil,
                                                       unavailableHostIDs: nil, updatedAtUnixSeconds: 0), staleDate: nil)
             )
             let host = FakeHost()
@@ -154,7 +162,8 @@ struct FleetLiveActivityTests {
         try await withoutActivities {
             let host = FakeHost()
             let state = Attributes.ContentState(
-                activeTaskCount: 1, attention: nil, attentionCount: nil, unavailableHostIDs: nil, updatedAtUnixSeconds: 0
+                activeTaskCount: 1, running: nil, attention: nil, attentionCount: nil,
+                unavailableHostIDs: nil, updatedAtUnixSeconds: 0
             )
             let leftover = try Activity<Attributes>.request(
                 attributes: Attributes(startedAt: .now, coordinatorID: UUID()),
@@ -228,12 +237,12 @@ struct FleetLiveActivityTests {
         ])
     }
 
-    @Test func aTapOpensTheLeadAttentionRowElseTheApp() {
+    @Test func aTapOpensTheLeadRowElseTheApp() {
         typealias State = Attributes.ContentState
         let hostID = UUID()
-        func state(_ attention: [State.Attention]?) -> State {
-            State(activeTaskCount: 1, attention: attention, attentionCount: attention?.count, unavailableHostIDs: nil,
-                  updatedAtUnixSeconds: 0)
+        func state(_ attention: [State.Attention]?, running: [State.Running]? = nil) -> State {
+            State(activeTaskCount: 1, running: running, attention: attention, attentionCount: attention?.count,
+                  unavailableHostIDs: nil, updatedAtUnixSeconds: 0)
         }
         let attributes = Attributes(startedAt: .distantPast, coordinatorID: nil)
         let lead = State.Attention(hostID: hostID, threadID: "lead", title: nil, reason: .question,
@@ -245,6 +254,10 @@ struct FleetLiveActivityTests {
 
         #expect(RemoteCoderDeepLinks.conversation(from: attributes.tapURL(for: state([lead, next])))
             == RemoteCoderConversationLink(hostID: hostID, destination: .thread("lead")))
+        let running = State.Running(hostID: hostID, threadID: "busy", title: nil, startedAtUnixSeconds: 5)
+        #expect(attributes.tapURL(for: state([lead], running: [running])) == attributes.url(for: lead))
+        #expect(RemoteCoderDeepLinks.conversation(from: attributes.tapURL(for: state([], running: [running])))
+            == RemoteCoderConversationLink(hostID: hostID, destination: .thread("busy")))
         #expect(attributes.tapURL(for: state(nil)) == RemoteCoderDeepLinks.openApp)
         #expect(attributes.tapURL(for: state([])) == RemoteCoderDeepLinks.openApp)
         #expect(attributes.tapURL(for: state([hostless])) == RemoteCoderDeepLinks.openApp)

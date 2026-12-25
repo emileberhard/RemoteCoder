@@ -626,9 +626,8 @@ entrypoint linked above.
   original media index. Preserve occurrence identity by item ID and index,
   including duplicate paths. Search resolves every member.
   `ChatScreenModel.gallery` owns the open snapshot across row eviction and
-  clears it on a transcript change. The active surface supplies the current
-  image’s return target. `HostImagePreviews` bounds decodes and cached bytes
-  across sizes. Keep image preparation and collage packing off the main actor.
+  clears it on a transcript change. One system sheet shows its photo or its
+  grid. `HostImagePreviews` bounds decodes and cached bytes across sizes. Keep image preparation and collage packing off the main actor.
   - Do not restore mutable segment anchors, read-baseline message replacement,
     or separate live and history timeline writers.
   - Exact `clientUserMessageId`/`clientId` reconciliation preserves the local
@@ -891,6 +890,10 @@ entrypoint linked above.
     size-change follow and canonical-row restoration after layout. Its index
     and offsets remain unobserved. Composer paging uses `TranscriptScrollHalt`
     to reach that same container and notify policy once before moving.
+  - Never add a UIKit gesture recognizer to the iOS container that recognizes
+    alongside the rows' own. Each scroll then pressed the row control under the
+    finger and played its haptic. Taps on the transcript use SwiftUI's
+    `simultaneousGesture`.
   - iOS mounts rows by time, not by count: visible rows first, then the nearest
     ones, until a frame's budget is spent. Rows wait for their prepared render,
     never for scroll rest. A streaming publication updates its own row's host.
@@ -2313,23 +2316,28 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
 - `RemoteCoderActiveTasksAttributes` carries `startedAt` and `coordinatorID`
   (absent on activities from earlier builds, which are only retired); the
   device registration, not the attributes, holds the exact host set. Its
-  content state carries the count of running root conversations (`activeTaskCount`), up to three `attention` rows (host,
-  thread, title, `finishedUnread` or `question`, completion time),
+  content state carries the count of running root conversations (`activeTaskCount`), up to three rows
+  shared by `attention` (host, thread, title, `finishedUnread` or `question`,
+  completion time) and then `running` (host, thread, title, start time),
   `attentionCount` and `unavailableHostIDs`; all but the count are optional so
   older payloads decode. Rows link to their own host and thread.
   `Shared/AppExtensionContract/` is its single owner, compiled into the app and
   the extension.
-- `RemoteCoderActiveTasksWidget` shows only what waits for you. A Lock Screen
-  row is a conversation with an unread finished turn: an accent dot, or an
-  orange bubble when it also asked a question you have not seen. It shows the
-  title and completion time and links to that conversation; `+N more` covers the rest. Running work is
-  only a count in the header's corner, inside a ring that turns when the count
-  changes. Incomplete coverage shows how many hosts are unavailable, and
-  waiting work whose rows were all omitted still shows its count. The Dynamic
-  Island's expanded view shows the lead row; compact and minimal show the
+- `RemoteCoderActiveTasksWidget` lists chats by name, at most three: first the
+  ones waiting for you, then the newest running ones. An accent dot marks an
+  unread finished turn, an orange bubble one that also asked a question you have
+  not seen, and an arc a running chat. A waiting row shows its completion time; a running row
+  shows how long it has run, or only its start time once the
+  activity is stale or its host is unavailable. Each row links to its own
+  conversation, and a tap elsewhere opens the first row. The count ring appears only
+  while more work runs than the rows show; `+N more` counts waiting chats
+  without a row. Incomplete coverage shows how many hosts are unavailable. The
+  Dynamic Island's expanded view shows the same rows; compact and minimal show the
   question symbol, else the waiting count, else the running ring, else the
-  unavailable symbol. Content is always visible, never `privacySensitive`. The glyph is
-  `Assets.xcassets/LiveActivityAppGlyph.imageset`.
+  unavailable symbol, which moves to the leading side when the island is
+  limited in width. Content is always visible, never `privacySensitive`. The glyph is
+  `Assets.xcassets/LiveActivityAppGlyph.imageset`. Render every state with
+  `RemoteCoderActiveTasksWidgetPreviews.swift`.
 - Every call requests its `VoiceCallLiveActivity`: the Voice Mode intent
   requires a Live Activity (see below); in-app starts and answered agent calls
   request it best effort, since ActivityKit refuses a request from the

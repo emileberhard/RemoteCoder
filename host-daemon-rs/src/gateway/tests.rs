@@ -3356,7 +3356,10 @@ async fn a_finished_turn_is_kept_until_another_turn_starts_on_its_thread() {
         json!({"id": "turn_2", "status": "inProgress"}),
     )
     .await;
-    assert_eq!(running.running, BTreeSet::from(["thr_1".to_owned()]));
+    assert_eq!(
+        running.running.keys().collect::<Vec<_>>(),
+        [&"thr_1".to_owned()]
+    );
     assert_eq!(running.finished, live_activity::FinishedTurns::default());
 
     let newest = snapshot(
@@ -5106,8 +5109,12 @@ async fn content_routing_ingest_runs_side_effects_once_and_reconnect_recovers_ca
         if starts_turn {
             assert!(activity_rx.has_changed().unwrap());
             assert_eq!(
-                activity_rx.borrow_and_update().running,
-                BTreeSet::from(["claude_a".to_owned()])
+                activity_rx
+                    .borrow_and_update()
+                    .running
+                    .keys()
+                    .collect::<Vec<_>>(),
+                [&"claude_a".to_owned()]
             );
         }
     }

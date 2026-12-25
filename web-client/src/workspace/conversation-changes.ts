@@ -37,9 +37,7 @@ export type ChangeFile = {
 export type ChangeLineTotals = { additions: number; deletions: number };
 export type ChangeTotals = { files: number; lines?: ChangeLineTotals };
 export type ChangesPillCount =
-  | { kind: "known"; totals: ChangeTotals }
-  | { kind: "unknown" }
-  | { kind: "startMissing" };
+  { kind: "known"; totals: ChangeTotals } | { kind: "unknown" } | { kind: "startMissing" };
 export type ChangesPillContent = {
   view?: ChangesView;
   label?: string;

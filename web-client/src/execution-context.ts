@@ -4,12 +4,7 @@ export type ExecutionTarget = Readonly<{ hostId: string; enrollment?: Enrollment
 export type ConversationAddress = ExecutionTarget & Readonly<{ threadId: string }>;
 export type AccountIdentity = Readonly<{ key: string; email?: string; workspace?: string }>;
 export type AccountState =
-  | "ready"
-  | "authenticationRequired"
-  | "identityMismatch"
-  | "unavailable"
-  | "disabled"
-  | "unknown";
+  "ready" | "authenticationRequired" | "identityMismatch" | "unavailable" | "disabled" | "unknown";
 export type CodexChoice = Readonly<{
   target: ExecutionTarget;
   groupId?: string;

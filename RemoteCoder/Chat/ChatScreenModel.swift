@@ -3157,21 +3157,14 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 return Task { _ = try await registration.value.value() }
             },
             run: { [weak self] command in
-                guard let self, openAddress == visual.conversation else { throw VisualStateError.unavailable }
-                let cwd: String
-                if let path = command.cwd, path.hasPrefix("/") {
-                    cwd = path
-                } else if let folder = visualCommandDirectory {
-                    cwd = command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
-                        ?? folder
-                } else {
-                    throw VisualStateError.refused("The conversation has no working directory.")
-                }
+                guard let self else { throw VisualStateError.unavailable }
+                let cwd = try directory(for: command, in: visual)
                 let started = ContinuousClock.now
                 let logger = AppLogger(category: "Visual")
                 let identity = "title=\(visual.title) version=\(version.reference.digest) program=\(command.argv.first ?? "")"
                 do {
-                    let result = try await gateway.execCommand(command.argv, cwd: cwd, timeout: command.timeout)
+                    let result = try await gateway.execCommand(command.argv, cwd: cwd,
+                        timeout: min(command.timeout ?? .seconds(120), .seconds(120)))
                     logger.notice("run \(identity) exit=\(result.exitCode) duration=\(String(describing: started.duration(to: .now)))")
                     return VisualCommandResult(exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr)
                 } catch {
@@ -3179,10 +3172,29 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                     throw error
                 }
             },
+            commands: VisualLiveCommands { [weak self] command in
+                guard let self else { throw VisualStateError.unavailable }
+                let request = LiveCommandRequest(command: command.argv, cwd: try directory(for: command, in: visual),
+                    timeoutMs: command.timeout.map { max(1, Int($0 / .milliseconds(1))) })
+                let identity = "title=\(visual.title) version=\(version.reference.digest) program=\(command.argv.first ?? "")"
+                return LiveCommand(connect: { try await gateway.openLiveCommand(request) }) { end in
+                    AppLogger(category: "Visual").notice("live run \(identity) exit=\(end.exitCode.map(String.init) ?? "stopped") duration=\(String(describing: end.duration))")
+                }
+            },
             report: { [weak self] event in
                 if case .error(let message) = event { self?.touches.recordError(message, on: visual, version: version) }
                 report(event)
             })
+    }
+
+    private func directory(for command: VisualCommand, in visual: VisualID) throws -> String {
+        guard openAddress == visual.conversation else { throw VisualStateError.unavailable }
+        if let path = command.cwd, path.hasPrefix("/") { return path }
+        guard let folder = visualCommandDirectory else {
+            throw VisualStateError.refused("The conversation has no working directory.")
+        }
+        return command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
+            ?? folder
     }
 
     private var visualCommandDirectory: String? {

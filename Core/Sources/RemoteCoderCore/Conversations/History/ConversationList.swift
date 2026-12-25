@@ -39,7 +39,7 @@ final class ConversationList {
 
     @ObservationIgnored var lastSuccessfulRefreshAt: Date?
     @ObservationIgnored private var lastFullRefreshAt: Date?
-    @ObservationIgnored private var eventRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var eventRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var eventRefreshGeneration: UInt64 = 0
     @ObservationIgnored private var pendingEventRefresh: RefreshIntent?
     @ObservationIgnored private var refreshDeferred = false

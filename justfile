@@ -10,7 +10,7 @@ optimized := "true"
 compilation := "incremental"
 delivery := "auto"
 e2e_thread := ""
-visual_preview_swiftc := "xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macos27.0 -enable-upcoming-feature NonisolatedNonsendingByDefault -enable-upcoming-feature InferIsolatedConformances -enable-upcoming-feature MemberImportVisibility -module-name RemoteCoderVisualPreview host-daemon-rs/visual-preview/VisualPreview.swift RemoteCoder/UI/Chat/HTMLVisual/HTMLVisualWebContent.swift RemoteCoder/UI/Files/HostHTMLDialogs.swift RemoteCoder/UI/Chat/HTMLVisual/HTMLVisualTheme.swift Shared/AppExtensionContract/RemoteCoderDeepLinks.swift Core/Sources/RemoteCoderCore/Files/HTMLVisualLayoutKey.swift Core/Sources/RemoteCoderCore/Files/HTMLVisualReference.swift Core/Sources/RemoteCoderCore/Files/EmbeddedFile.swift"
+visual_preview_swiftc := "xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macos27.0 -enable-upcoming-feature NonisolatedNonsendingByDefault -enable-upcoming-feature InferIsolatedConformances -enable-upcoming-feature MemberImportVisibility -module-name RemoteCoderVisualPreview host-daemon-rs/visual-preview/VisualPreview.swift host-daemon-rs/visual-preview/VisualTry.swift Core/Sources/RemoteCoderCore/Hosts/LiveCommand.swift RemoteCoder/UI/Chat/HTMLVisual/HTMLVisualWebContent.swift RemoteCoder/UI/Files/HostHTMLDialogs.swift RemoteCoder/UI/Chat/HTMLVisual/HTMLVisualTheme.swift Shared/AppExtensionContract/RemoteCoderDeepLinks.swift Core/Sources/RemoteCoderCore/Files/HTMLVisualLayoutKey.swift Core/Sources/RemoteCoderCore/Files/HTMLVisualReference.swift Core/Sources/RemoteCoderCore/Files/EmbeddedFile.swift"
 
 [private]
 default:
@@ -559,6 +559,11 @@ gateway-e2e-files-live *args:
 # Disconnect observation of a >32 MiB Codex history with one registry tool call.
 gateway-e2e-large-history-observer-isolated candidate package:
     bun dev-tools/probes/large-history-observer.mjs "{{ candidate }}" "{{ package }}"
+
+# Live commands and trying a visual before publishing, against a built gateway.
+# Trying needs its rc-visual-preview beside it.
+gateway-e2e-live-visuals-isolated candidate package *evidence:
+    bun dev-tools/probes/live-visuals.mjs "{{ candidate }}" "{{ package }}" {{ evidence }}
 
 # Delegated jobs against a built gateway and its matched runtime package.
 gateway-e2e-delegated-jobs-isolated candidate package:

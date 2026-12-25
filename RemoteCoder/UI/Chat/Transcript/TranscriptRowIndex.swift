@@ -9,7 +9,8 @@ struct TranscriptRowIndex {
         let startsTurn: Bool
         let mountCost: Int
         let minY: CGFloat
-        let maxY: CGFloat
+        let height: CGFloat
+        var maxY: CGFloat { minY + height }
     }
 
     typealias PreservationAnchor = TranscriptReadingAnchor
@@ -33,8 +34,8 @@ struct TranscriptRowIndex {
         var positions = known ?? [:]
         var previousEnd = bounds.minY
         for (position, row) in rows.enumerated() {
-            guard row.minY.isFinite, row.maxY.isFinite, row.maxY >= row.minY else {
-                Self.reject("invalid row dimensions at \(position): \(row.minY)...\(row.maxY)")
+            guard row.minY.isFinite, row.height.isFinite, row.height >= 0 else {
+                Self.reject("invalid row dimensions at \(position): \(row.minY), height \(row.height)")
                 return nil
             }
             guard row.minY >= previousEnd else {
@@ -85,7 +86,7 @@ struct TranscriptRowIndex {
             let row = rows[position]
             guard row.role != .bottom else { continue }
             let intersection = min(row.maxY, viewport.maxY) - max(row.minY, viewport.minY)
-            if intersection > 0, intersection >= 0.01 * min(row.maxY - row.minY, viewport.height) {
+            if intersection > 0, intersection >= 0.01 * min(row.height, viewport.height) {
                 if isRunwayShort == nil { isRunwayShort = position < longRunwayStart }
                 ids.insert(row.id)
             }
@@ -96,10 +97,10 @@ struct TranscriptRowIndex {
     func preservationAnchor(in viewport: CGRect, among hostedIDs: Set<String>, layout: TranscriptReadingLayout?) -> PreservationAnchor? {
         guard viewport.height > 0 else { return nil }
         let visible = intersecting(viewport).filter { hostedIDs.contains($0.id) }
-        guard let row = visible.first(where: { $0.role == .reading && $0.maxY > $0.minY })
-                ?? visible.first(where: { $0.role != .bottom && $0.maxY > $0.minY }) else { return nil }
+        guard let row = visible.first(where: { $0.role == .reading && $0.height > 0 })
+                ?? visible.first(where: { $0.role != .bottom && $0.height > 0 }) else { return nil }
         return PreservationAnchor(rowID: row.id,
-            frame: CGRect(x: viewport.minX, y: row.minY, width: viewport.width, height: row.maxY - row.minY),
+            frame: CGRect(x: viewport.minX, y: row.minY, width: viewport.width, height: row.height),
             viewport: viewport, layout: layout)
     }
 
@@ -112,20 +113,20 @@ struct TranscriptRowIndex {
     func origin(restoring anchor: PreservationAnchor, viewport: CGRect, layout: TranscriptReadingLayout) -> CGFloat? {
         guard let position = positions[anchor.rowID] else { return nil }
         let row = rows[position]
-        return anchor.restoredOrigin(in: CGRect(x: 0, y: row.minY, width: layout.columnWidth, height: row.maxY - row.minY),
+        return anchor.restoredOrigin(in: CGRect(x: 0, y: row.minY, width: layout.columnWidth, height: row.height),
             viewport: viewport, layout: layout)
     }
 
     func origin(reflowing anchor: PreservationAnchor, viewport: CGRect) -> CGFloat? {
         guard let position = positions[anchor.rowID] else { return nil }
         let row = rows[position]
-        return row.minY + anchor.rowFraction * (row.maxY - row.minY) - anchor.viewportFraction * viewport.height
+        return row.minY + anchor.rowFraction * row.height - anchor.viewportFraction * viewport.height
     }
 
     func origin(for id: String, anchor: UnitPoint?, viewport: CGRect) -> CGFloat? {
         guard let position = positions[id] else { return nil }
         let row = rows[position]
-        if let anchor { return row.minY + anchor.y * (row.maxY - row.minY - viewport.height) }
+        if let anchor { return row.minY + anchor.y * (row.height - viewport.height) }
         if row.minY < viewport.minY { return row.minY }
         if row.maxY > viewport.maxY { return max(row.minY, row.maxY - viewport.height) }
         return viewport.minY

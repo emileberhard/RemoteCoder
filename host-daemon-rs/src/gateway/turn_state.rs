@@ -317,7 +317,7 @@ impl Gateway {
             }
             "turn/completed" => {
                 if let Some(key) = turn_key_from_params(params) {
-                    self.device_tools.turn_ended(key.thread_id(), key.turn_id());
+                    self.end_turn_tools(&key);
                     self.shell_edits
                         .complete(&self.command_tasks, Arc::downgrade(self), key);
                 }
@@ -683,7 +683,7 @@ pub(super) fn active_tasks_live_activity_snapshot(
         running: core
             .turns
             .active()
-            .map(|turn| turn.thread_id.clone())
+            .map(|turn| (turn.thread_id.clone(), turn.started_at_unix_seconds as i64))
             .collect(),
         finished: core.finished_turns.clone(),
     }

@@ -1,18 +1,20 @@
 import { conversationAddress, type ExecutionTarget, sameBinding } from "../execution-context";
 import { RpcError } from "../gateway";
+import { LiveCommand } from "../platform/live-command";
+import type { VisualCommand } from "../platform/visual-requests";
 import { type Address, addressKey, object, string } from "../protocol/boundary";
 import type { HostState } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
 import { encodeVisualContext, pinContexts, type VisualFacts, type VisualPin } from "./visual-context";
 
 export type VisualIdentity = Readonly<{ address: Address; title: string; digest: string; viewing: boolean }>;
-export type VisualCommand = Readonly<{ argv: readonly string[]; cwd?: string; timeoutMs: number }>;
 export type VisualCommandResult = Readonly<{ exitCode: number; stdout: string; stderr: string }>;
 export type VisualPage = Readonly<{
   send(text: string): Promise<void>;
   load(): Promise<string | null>;
   save(json: string): Promise<void>;
   run(command: VisualCommand): Promise<VisualCommandResult>;
+  start(command: VisualCommand): LiveCommand;
   reportError(message: string): void;
   fix(): Promise<void>;
   dispose(): void;
@@ -65,6 +67,12 @@ export class VisualPages {
       load: () => this.load(entry),
       save: (json) => this.save(entry, json, token),
       run: (command) => this.run(visual.address, command),
+      start: ({ argv, cwd, timeoutMs }) =>
+        new LiveCommand(visual.address.hostId, {
+          command: argv,
+          cwd: this.directory(visual.address, cwd),
+          timeoutMs,
+        }),
       reportError: (message) => {
         if (entry.errors.length >= maximumErrors || entry.errors.includes(message)) return;
         entry.errors = [...entry.errors, message];
@@ -300,13 +308,16 @@ export class VisualPages {
     if (errors.length) this.announceErrors(entry);
   }
 
-  private async run(address: Address, command: VisualCommand): Promise<VisualCommandResult> {
+  private directory(address: Address, cwd: string | undefined) {
+    if (cwd?.startsWith("/")) return cwd;
     const folder = this.owner.cwd(address);
-    let cwd: string;
-    if (command.cwd?.startsWith("/")) cwd = command.cwd;
-    else if (folder) cwd = command.cwd === undefined ? folder : resolvedPath(folder, command.cwd);
-    else throw new Error("The conversation has no working directory.");
-    const timeoutMs = Math.max(1, Math.min(Math.round(command.timeoutMs), maximumTimeout));
+    if (!folder) throw new Error("The conversation has no working directory.");
+    return cwd === undefined ? folder : resolvedPath(folder, cwd);
+  }
+
+  private async run(address: Address, command: VisualCommand): Promise<VisualCommandResult> {
+    const cwd = this.directory(address, command.cwd);
+    const timeoutMs = Math.min(command.timeoutMs ?? maximumTimeout, maximumTimeout);
     const host = this.owner.host(address);
     const result = object(
       await host.rpc.call(

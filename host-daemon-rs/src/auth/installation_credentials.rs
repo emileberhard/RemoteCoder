@@ -6,7 +6,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
+
+const LEASE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -143,6 +145,23 @@ impl InstallationCredentials {
             digest: digest(token),
         };
         Ok(self.is_valid(&grant).await?.then_some(grant))
+    }
+
+    pub(crate) async fn revoked(&self, grant: &Grant) {
+        if matches!(grant, Grant::Operator) {
+            return std::future::pending().await;
+        }
+        loop {
+            tokio::time::sleep(LEASE_CHECK_INTERVAL).await;
+            match self.is_valid(grant).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "credential lease unavailable");
+                    return;
+                }
+            }
+        }
     }
 
     pub(crate) async fn is_valid(&self, grant: &Grant) -> Result<bool> {
