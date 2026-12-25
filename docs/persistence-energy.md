@@ -263,7 +263,10 @@ same admitted work to drain before reopening intake and activating the existing
 reconnect path. Quit Anyway keeps intake closed and accepts incomplete work.
 A SIGTERM, as the installers send, gets no alert and dismisses one already
 shown: it waits up to sixty seconds, then quits as Quit Anyway would.
-The quit holds a latency-critical process activity until the process exits or
+On Mac, each synchronous checkpoint database replacement holds a latency-critical
+process activity from opening the database through commit or rollback. The store
+releases it before returning and holds none while awaiting encoding or idle.
+The quit holds a separate latency-critical process activity until the process exits or
 Keep Open finishes draining. macOS throttles the disk access of an app that has
 been hidden for about thirty seconds, so while builds use the disk one small
 checkpoint commit can take over a minute. A user-initiated activity alone keeps
