@@ -152,120 +152,69 @@ newer version pending and returns.
 
 ## Engineering invariants
 
-The app stays smooth on the phone because of the rules below, and most
-performance regressions break one of them in a change that looks harmless.
-Each rule names the owner that already implements it; extend that owner rather
-than adding a parallel path. The area files and `docs/system-architecture.md`
-hold the details. Smoothness outranks accessibility polish and minor UX
-details, and AppKit, UIKit or lower-level APIs are welcome wherever they
-measurably beat SwiftUI.
+Smoothness outranks accessibility polish and minor UX details. Use AppKit,
+UIKit or lower-level APIs wherever they measurably beat SwiftUI.
 
-**Main actor**
+**Main actor and streaming**
+
 - The main actor applies prepared state and does not parse, decode or perform
-  I/O. Markdown and syntax highlighting run on `RenderedMessageStore`'s render
-  actor; gateway notifications are filtered and decoded by the `@concurrent`
-  pump in `GatewayEventPump`; images go through the `ImagePreparation` actor;
-  checkpoints are written by the `ConversationCheckpointStore` actor. Streaming
-  delivers many deltas a second, so per-delta main-thread work shows up directly
-  as hitches and heat.
-- `ConversationSession` paces snapshot publication: live-only updates (streamed
-  deltas and plan and diff updates) publish at most once per
-  `streamingPublicationInterval` (80 ms), and every other change publishes
-  without waiting for it. Each publication costs the main actor
-  several milliseconds of SwiftUI work, so do not add a path that publishes per
-  delta.
-- `ChatScreenModel.streamItems` always holds the latest snapshot but notifies
-  observers only when rows change, not when a streaming message's text grows.
-  That text reaches its bubble through `RenderedMessageStore`, so the
-  transcript body does not re-run per delta. A row's captured message can
-  therefore lag while it streams; a view or action that needs the live text
-  reads the render entry while the message streams
-  (`ChatMessage.markdownSource(rendered:)`).
-
-**Work proportional to change**
+  I/O. Keep snapshot pacing in `ConversationSession`. Never publish per delta.
+  Live-only changes use `streamingPublicationInterval`. Urgent changes interrupt
+  that wait but still respect `minimumPublicationInterval`.
 - A streaming update costs work proportional to the new text, not to the
-  message or the transcript. The Markdown parse re-splits only the tail and
-  reuses settled blocks. When changing the splitter, keep the chunked-equivalence
-  test in `StreamingRenderingTests` passing.
-- Projections memoize derived per-row values by their inputs, as
-  `CondensedPathCache` does for sidebar paths.
-- Everything that grows is bounded: stream buffers, the history window
-  (`HistoryWindow`), caches (`RenderedMessageStore`, `RecentConversationCache`,
-  `HistoryPageCache`),
-  concurrent reads (`HistoryReadScheduler`, the workspace's
-  `refreshConcurrency`), gateway queues and mounted transcript rows. A new
-  queue, cache or fan-out needs an explicit limit and a drop or eviction policy.
+  message or the transcript. Re-split only the Markdown tail and reuse settled
+  blocks. Keep the chunked-equivalence test in `StreamingRenderingTests` passing.
+- Memoize derived per-row values by their inputs. Everything that grows is
+  bounded. A new queue, cache or fan-out needs an explicit limit and a drop
+  or eviction policy.
 
 **SwiftUI invalidation**
-- Observation tracks every property a `body` reads, so read the narrowest
-  state. A bubble observes only its own render entry, and the closed drawer
-  reads no live sidebar state.
-- View inputs must be cheap to compare and must stop changing once settled.
-  SwiftUI diffs inputs with `==`. `RenderedMarkdownBlock` therefore compares by
-  render version. Never make that comparison content-based, and never use the
-  version as `ForEach` identity. Clocks, timelines and animations stop when
-  nothing is moving.
-- A closure never compares equal, so a fresh one makes its child's body run
-  again on every parent update. `ChatScreen` gives the transcript, composer and
-  drawer its one `ChatScreenActions` object instead; add an action there. This
-  cut a chat switch's main-thread instructions by 10%.
-- New state that changes while the transcript or drawer stays mounted goes
-  through an `@Observable` owner behind an identity-compared environment
-  value, as `SurfaceVisibility` does, and views read it only where they
-  animate. A changing environment value re-resolves each `Text` below it;
-  when a covered/visible `Bool` flipped above the transcript, that cost the
-  drawer's opening about 18 ms.
-- Streaming text and bubble geometry never animate per revision
-  (`.contentTransition(.identity)`). New words fade in under background-colored
-  covers that `StreamingReveal` schedules once per publication; one 30 Hz display
-  link per covered text sets their opacity while the text and its layout stay
-  unchanged, and stops when the last cover clears. On iPhone those ticks also
-  drive store-owned word haptic marks through `HapticService`'s separate streaming
-  player; ineligible frames flush marks and never replay them.
-- Each observation has one owner. Transcript visibility comes from the bounded
-  row index of the native container: `TranscriptScrollContainer` on iOS and
-  `AppKitTranscriptContainer` on Mac. Do not add per-row visibility tracking.
-  Both containers give each `TranscriptRow` near the viewport its own hosting
-  view over logical geometry for the whole loaded window. A row the reader can
-  see never changes its content coordinate: rows arriving, folding or measuring
-  above it extend the content upward, and only rows below it move. Placement
-  must not remeasure or replace unchanged roots. Read
-  `docs/system-architecture.md` (*History and live state*) for the mechanism and
-  the prohibitions in `RemoteCoder/AGENTS.md` before changing layout or
-  scrolling.
+
+- A bubble observes only its own render entry. The closed drawer reads no live
+  sidebar state. Growing text alone does not invalidate `ChatScreenModel.stream`.
+  A row's captured message can lag. Read live text with
+  `ChatMessage.markdownSource(rendered:)`.
+- Keep view inputs stable and cheap to compare. Compare `RenderedMarkdownBlock`
+  by render version, never by content. Never use the version as `ForEach` identity.
+- Add actions to the shared `ChatScreenActions`. Fresh closures made the
+  transcript, composer and drawer rebuild on every parent update.
+- While the transcript or drawer stays mounted, put changing state behind an
+  identity-compared environment value like `SurfaceVisibility`. Read its
+  observable state only where needed. Flipping a visibility Boolean above
+  the transcript made every text view below it update when the drawer opened.
+- Streaming text and bubble geometry never animate per revision. Fade the
+  covers, keeping text and layout unchanged. Reuse the reveal clock for word
+  haptics. Discard ineligible marks without replay. Stop clocks, timelines
+  and animations when nothing is moving.
+- Before changing layout or scrolling, read [History and live state](docs/system-architecture.md#history-and-live-state)
+  and the prohibitions in [the app instructions](RemoteCoder/AGENTS.md).
+  The native container's bounded row index owns visibility. Do not add per-row
+  tracking. Keep the visible row's content coordinate fixed. Changes above it
+  extend the content upward. Placement must not remeasure or replace unchanged roots.
 - A control action never switches what a window presents inside the action.
-  On iOS 27, an Observation `willSet` that runs inside a SwiftUI control
-  action, after the action has already queued a graph transaction, flushes the
-  graph synchronously. A body evaluated there reads the old value and misses
-  the store, so a drawer tap left the previous conversation on screen.
-  `ChatWorkspaceModel.commitSwitch` commits chat, draft and drawer New Chat
-  switches on their own main-actor turn, after the drawer's slide has started.
-  The latest switch wins, and `supersedePendingNavigation` cancels it. The host
-  picker and model or account moves still commit inside their actions.
+  On iOS 27, Observation flushed a queued SwiftUI transaction during
+  `willSet`. A drawer tap left the previous conversation on screen.
+  `ChatWorkspaceModel.commitSwitch` commits
+  chat, draft and drawer New Chat switches on their own main-actor turn after
+  the slide starts. The latest switch wins. `supersedePendingNavigation`
+  cancels it. The host picker and model or account moves still commit inside
+  their actions.
 
 **Concurrency and state**
-- Swift 6.4 strict concurrency applies project-wide. Actors own shared mutable
-  state (`GatewayClient`, stores, schedulers). Models are `@Observable
-  @MainActor final class`, never `ObservableObject`; they are owned with
-  `@State` and passed as plain or `@Bindable` references. Non-Sendable
-  dependencies and caches are `@ObservationIgnored`.
-- `@unchecked Sendable` and `nonisolated(unsafe)` are reserved for SDK
-  boundaries: real-time audio callbacks, delegates, and SDK types not yet
-  annotated `Sendable`. The safety argument must be local and visible, such as
-  a lock owned by the type, an immutable box, or a callback that runs
-  synchronously. Never use them to silence a diagnostic.
-- Every long-lived task has an owner that cancels it: host retirement, scene
-  backgrounding or teardown. Actors are reentrant, so after each `await`,
-  recheck the fence, generation or revision before publishing. A late result
-  must never overwrite newer state; `ConversationSession` and
-  `RenderedMessageStore` publish only results matching their current identity
-  and revision.
-- Persist on meaningful events, not on every change. Checkpoint saves coalesce
-  (1 s when idle, 5 s during an active turn). Sends, acknowledgements,
-  completion, backgrounding and eviction flush immediately.
-- No force unwrapping: use `guard let`, `if let` or a thrown error. Use the
-  SwiftUI lifecycle; `App.swift`'s delegate adaptor exists only for APIs that
-  require one.
+
+- Actors own shared mutable state. Models are `@Observable @MainActor final class`,
+  never `ObservableObject`. Own them with `@State` and pass plain or `@Bindable`
+  references. Non-Sendable dependencies and caches are `@ObservationIgnored`.
+- Reserve `@unchecked Sendable` and `nonisolated(unsafe)` for SDK boundaries.
+  The safety argument must be local and visible. Never use them to silence
+  a diagnostic.
+- Every long-lived task has an owner that cancels it on host retirement,
+  backgrounding or teardown. After each `await`, recheck the fence, generation
+  or revision before publishing. A late result must never overwrite newer state.
+- Persist the submission before dispatch. Coalesce checkpoint saves. Flush on
+  acknowledgement, completion, backgrounding and eviction.
+- No force unwrapping. Use the SwiftUI lifecycle. Reserve delegate adaptors for
+  APIs that require one.
 
 **Measuring**
 - Start a before/after comparison with the scripted in-app journeys described in
