@@ -160,7 +160,10 @@ async function delivery(tool, body) {
     const results = JSON.parse(body).flatMap(message => Array.isArray(message.content) ? message.content : [])
         .filter(block => block.type === "tool_result" && block.tool_use_id === tool.id).map(block => JSON.stringify(block.content));
     if (results.length !== 1) return null;
-    if (!/backgrounded by user|Async agent launched/.test(results[0])) return /-finished|reply1w39/.test(results[0]) ? "result" : null;
+    if (!/backgrounded by user|Async agent launched/.test(results[0])) {
+        const saved = /Full output saved to: (\S+?)\\n/.exec(results[0])?.[1];
+        return /-finished|reply1w39/.test(saved ? await readFile(saved, "utf8") : results[0]) ? "result" : null;
+    }
     const notice = new RegExp(`<tool-use-id>${tool.id}</tool-use-id>(.*?)</task-notification>`).exec(body)?.[1];
     if (!notice?.includes("<status>completed</status>")) return null;
     if (tool.name === "Agent") return notice.includes("reply1w39") ? "moved" : null;
@@ -200,9 +203,14 @@ async function run(client, name, spec) {
     const deliveries = await until(async () => {
         const tools = toolLog.get(name);
         if (tools.length < spec.steps.flat().filter(block => block.type === "tool_use").length) return null;
-        const states = await Promise.all(tools.map(tool => delivery(tool, requests.at(-1).body)));
+        const states = await Promise.all(tools.map(async tool => {
+            for (const request of requests.toReversed()) {
+                const state = await delivery(tool, request.body);
+                if (state) return state;
+            }
+        }));
         return states.every(Boolean) && states;
-    }, 60, `${name} results to reach Claude`);
+    }, 60, `${name} results to reach Claude`).catch(error => { throw new Error(`${error.message}: ${toolLog.get(name).length} tools in ${requests.length} requests at steps ${requests.map(request => request.step)}`); });
     const moved = deliveries.includes("moved");
     for (const entry of spec.commands) assert(await exists(`${entry}.end`), `${name}: ${entry} never finished`);
     await until(async () => {
