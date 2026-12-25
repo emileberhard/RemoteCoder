@@ -608,9 +608,11 @@ struct HTMLVisualRendererTests: HTMLVisualRendererSuite {
                 #expect(effectiveOpacity(of: original) > 0.99)
                 #expect(original.window != nil)
                 #expect(webViews(in: view).first === original)
-                try await wait { !motion.first.isResizing && motion.first.key == wideKey }
+                try await wait {
+                    !motion.first.isResizing && motion.first.key == wideKey
+                        && motion.first.needsSnapshot && motion.first.capture == nil
+                }
                 #expect(effectiveOpacity(of: original) > 0.99)
-                #expect(motion.first.needsSnapshot && motion.first.capture == nil)
                 #expect(fixture.renderer.snapshot(for: wideKey).image == nil)
                 #expect(try await original.evaluateJavaScript("window.resizeToken") as? String == "retained")
 

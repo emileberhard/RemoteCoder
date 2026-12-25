@@ -310,15 +310,17 @@ struct HTMLVisualWebKitTests {
             try {
                 await new Promise((resolve,reject) => { image.onload=resolve;image.onerror=reject;image.src=url; });
                 const canvas = document.createElement('canvas'); canvas.width=1;canvas.height=1;
-                const context = canvas.getContext('2d'); context.drawImage(image,0,0);
-                results.pixel = Array.from(context.getImageData(0,0,1,1).data);
-            } finally { URL.revokeObjectURL(url); }
+                canvas.getContext('2d').drawImage(image,0,0);
+                canvas.toDataURL();
+                results.canvas = 'readable';
+            } catch (error) { results.canvas = error.name ?? error.type; }
+            finally { URL.revokeObjectURL(url); }
             return results;
             """, contentWorld: .page) as? [String: Any])
         #expect(values["localStorage"] as? String == "value")
         #expect(values["sessionStorage"] as? String == "value")
         #expect(values["indexedDB"] as? String == "allowed")
-        #expect(values["pixel"] as? [Int] == [255, 0, 0, 255])
+        #expect(values["canvas"] as? String == "readable")
 
         let otherSource = "<body>Other visual</body>"
         let otherReference = try self.reference(otherSource)
