@@ -187,7 +187,6 @@ private struct MarkdownTableView: View {
 
     private var table: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Header row
             HStack(spacing: 0) {
                 ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, header in
                     InlineMarkdownText(text: header, reveal: [])
@@ -202,13 +201,12 @@ private struct MarkdownTableView: View {
                         .padding(.vertical, 7)
                 }
             }
-            .background(tableHeaderBackground, in: UnevenRoundedRectangle(
+            .background(Color.appSelectedFill, in: UnevenRoundedRectangle(
                 topLeadingRadius: TranscriptContentCard.cornerRadius,
                 topTrailingRadius: TranscriptContentCard.cornerRadius))
 
             Divider().opacity(0.4)
 
-            // Data rows
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
                 HStack(spacing: 0) {
                     ForEach(Array(row.enumerated()), id: \.offset) { colIdx, cell in
@@ -223,21 +221,13 @@ private struct MarkdownTableView: View {
                             .padding(.vertical, 6)
                     }
                 }
-                .background(rowIdx.isMultiple(of: 2) ? Color.clear : tableAltRowBackground)
+                .background(rowIdx.isMultiple(of: 2) ? Color.clear : .appSubtleFill)
 
                 if rowIdx < rows.count - 1 {
                     Divider().opacity(0.15)
                 }
             }
         }
-    }
-
-    private var tableHeaderBackground: Color {
-        .appSelectedFill
-    }
-
-    private var tableAltRowBackground: Color {
-        .appSubtleFill
     }
 
     private func alignment(for colIdx: Int) -> Alignment {
@@ -303,7 +293,6 @@ private struct CodeBlockView: View {
                         .fontWeight(.medium)
                         .fontDesign(.monospaced)
                         .foregroundStyle(.secondary)
-                        .textCase(.lowercase)
                 }
 
                 Spacer()

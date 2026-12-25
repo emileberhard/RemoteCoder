@@ -55,14 +55,9 @@ final class LiveNavigationCoordinator: NSObject {
         start(stored)
     }
 
-    func start(_ stored: LiveNavigationStoredState) {
-        guard googleConfigured else { return }
-        guard stored.command.isExpired == false else {
-            try? LiveNavigationCommandStore.clear(sessionID: stored.command.sessionId)
-            return
-        }
+    private func start(_ stored: LiveNavigationStoredState) {
         if activeSessionID == stored.command.sessionId { return }
-        stop(clearCommand: false)
+        stop()
 
         let command = stored.command
         activeSessionID = command.sessionId
@@ -94,7 +89,7 @@ final class LiveNavigationCoordinator: NSObject {
             } catch {
                 await sink.send(kind: .error, message: error.localizedDescription)
                 guard let self, self.eventSink === sink else { return }
-                self.stop(clearCommand: false)
+                self.stop()
             }
         }
 
@@ -165,8 +160,7 @@ final class LiveNavigationCoordinator: NSObject {
         logger.notice("Started live-navigation session \(command.sessionId)")
     }
 
-    func stop(clearCommand: Bool = true) {
-        let stoppedSessionID = activeSessionID
+    private func stop() {
         rawLocationTask?.cancel()
         rawLocationTask = nil
         if let navigationSession {
@@ -185,14 +179,11 @@ final class LiveNavigationCoordinator: NSObject {
         activeSessionID = nil
         latestRawLocation = nil
         lastLocationEventAt = .distantPast
-        if clearCommand, let stoppedSessionID {
-            try? LiveNavigationCommandStore.clear(sessionID: stoppedSessionID)
-        }
     }
 
     func stopIfActive(sessionID: String) {
         guard activeSessionID == sessionID else { return }
-        stop(clearCommand: false)
+        stop()
     }
 
     private func shouldEmitLocationEvent(now: Date = Date()) -> Bool {

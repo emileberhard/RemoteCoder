@@ -19,12 +19,11 @@ extension GatewayClient {
         cwd: String?,
         serviceTier: CodexAppServerV2.ServiceTierOverride?,
         provider: AgentProvider = .codex,
-        serviceName: String = "RemoteCoder",
         effort: String? = nil
     ) async throws -> CodexAppServerV2.Thread {
         guard let threadID else {
             return try await startThread(model: model, cwd: cwd, serviceTier: serviceTier, provider: provider,
-                                         serviceName: serviceName, config: effort.flatMap(CodexAppServerV2.ReasoningEffort.init(rawValue:))
+                                         serviceName: "RemoteCoder", config: effort.flatMap(CodexAppServerV2.ReasoningEffort.init(rawValue:))
                     .map { .init(modelReasoningEffort: $0) })
         }
         let params = CodexAppServerV2.ThreadResumeParams(

@@ -773,10 +773,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                                                          canSteer: canSteerCurrentConversation, isBlocked: isSendBlocked)).canSend
     }
 
-    var hasDispatchableCurrentMessage: Bool {
-        composerDocument?.hasContent == true || !composerAttachments.isEmpty
-    }
-
     struct ResolvedDispatchMessage: Sendable {
         enum Content: Sendable {
             case composed(ComposerDocumentContent)
@@ -976,12 +972,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             await session.submissionFailed(messageID, failure: .notDispatched)
             throw CancellationError()
         }
-    }
-
-    var slashCommandSuggestions: [ComposerSlashCommand] {
-        let supportsCompaction = activeSessionID.map { target.supports(.compaction, threadID: $0) }
-            ?? target.supports(.compaction, provider: currentAgentProvider)
-        return supportsCompaction ? ComposerSlashCommand.suggestions(for: composerControlInput) : []
     }
 
     var slashCommandError: String? {
@@ -2490,12 +2480,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         newChatModelSource = .resolvedDefault(provider)
     }
 
-    @discardableResult
-    func adoptNewChatSettings(modelID: String, reasoning: ReasoningSelection,
-                              speedState: ConversationSpeedState) -> Bool {
-        adoptSettings(modelID: modelID, reasoning: reasoning, speedState: speedState, source: .movedDraft)
-    }
-
     private func adoptSettings(modelID: String, reasoning: ReasoningSelection,
                                speedState: ConversationSpeedState, source: SettingsChangeSource) -> Bool {
         guard target.acceptsWork, activeSessionID == nil else { return false }
@@ -2590,7 +2574,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private enum SettingsChangeSource: String {
         case picker = "Manual picker selection"
         case providerDefault = "Provider default selection"
-        case movedDraft = "Moved draft selection"
         case draftSetup = "Unsent draft setup"
         case reasoningVisibility = "Reasoning visibility clamp"
     }
@@ -2607,7 +2590,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         } else {
             pickerSelection.choose(model: model, reasoning: reasoning, fastMode: speedState)
             switch source {
-            case .picker, .providerDefault, .movedDraft: chooseNewChatSetup()
+            case .picker, .providerDefault: chooseNewChatSetup()
             case .draftSetup, .reasoningVisibility: break
             }
         }

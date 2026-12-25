@@ -194,16 +194,10 @@ struct GatewayHostConfiguration: Identifiable, Codable, Equatable, Sendable {
 /// consumers never re-check optionality that `HostStore` already excluded.
 struct ValidatedGatewayHost: Identifiable, Equatable, Sendable {
     let configuration: GatewayHostConfiguration
-    let webSocketURL: URL
-    let httpBaseURL: URL
 
     init?(_ configuration: GatewayHostConfiguration) {
-        guard let webSocketURL = configuration.gatewayWebSocketURL(),
-              let httpBaseURL = configuration.gatewayHTTPBaseURL(),
-              configuration.isValid else { return nil }
+        guard configuration.isValid else { return nil }
         self.configuration = configuration
-        self.webSocketURL = webSocketURL
-        self.httpBaseURL = httpBaseURL
     }
 
     var id: UUID { configuration.id }

@@ -5,8 +5,4 @@ struct ConversationAgentRelation: Codable, Sendable, Equatable {
     let parentThreadId: String
     let parentAccountId: String?
     let agentId: String
-
-    func parentAddress(localHostID: UUID) -> ConversationAddress {
-        .init(hostID: parentHostID ?? localHostID, threadID: parentThreadId)
-    }
 }

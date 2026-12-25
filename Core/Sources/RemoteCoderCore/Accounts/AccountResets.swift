@@ -22,8 +22,6 @@ struct AccountResetOffer: Codable, Hashable, Sendable, Identifiable {
     let remaining: Int
     let expiresAt: Double?
     let usableNow: Bool?
-    let requiresLimit: Bool?
-    let clears: [String]?
 
     var displayTitle: String { title ?? "Usage reset" }
 

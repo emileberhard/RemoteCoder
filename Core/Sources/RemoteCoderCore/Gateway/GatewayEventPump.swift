@@ -251,7 +251,7 @@ final class GatewayEventPump {
         guard generation == self.generation, !Task.isCancelled else { return }
         if stored.epoch == cursor.epoch, let sequence = stored.sequence {
             cursor.advance(to: sequence)
-        } else if generation == self.generation {
+        } else {
             cursor = stored
         }
     }

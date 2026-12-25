@@ -25,17 +25,15 @@ enum HostPreferences {
     }
 
     static func remoteHomePath(
-        hostID: UUID?,
+        hostID: UUID,
         defaults: UserDefaults = AppStorageScope.current.defaults
     ) -> String? {
-        let value = defaults.string(forKey: remoteHomePathKey(hostID: hostID))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
+        trimmedNonEmpty(defaults.string(forKey: remoteHomePathKey(hostID: hostID)))
     }
 
     static func setRemoteHomePath(
         _ path: String,
-        hostID: UUID?,
+        hostID: UUID,
         defaults: UserDefaults = AppStorageScope.current.defaults
     ) {
         defaults.set(path, forKey: remoteHomePathKey(hostID: hostID))
@@ -66,8 +64,8 @@ enum HostPreferences {
         if let date { defaults.set(date, forKey: key) } else { defaults.removeObject(forKey: key) }
     }
 
-    static func remoteHomePathKey(hostID: UUID?) -> String {
-        "\(remoteHomePathKeyPrefix).\(hostID?.uuidString ?? "default")"
+    static func remoteHomePathKey(hostID: UUID) -> String {
+        "\(remoteHomePathKeyPrefix).\(hostID.uuidString)"
     }
 
     static func workingDirectoryKey(hostID: UUID?) -> String {

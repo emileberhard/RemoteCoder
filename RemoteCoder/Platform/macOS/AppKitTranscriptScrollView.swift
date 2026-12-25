@@ -1377,8 +1377,6 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         halt.detach(self)
         NotificationCenter.default.removeObserver(self)
         observesNativeLifecycle = false
-        onEvent = { _ in }
-        onNavigate = { _ in }
         isFollowingLatest = { true }
     }
 

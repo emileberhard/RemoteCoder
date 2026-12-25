@@ -35,8 +35,6 @@ struct AppTheme: Identifiable {
 
     let id: AppThemeID
     let colors: Colors
-
-    var displayName: String { id.displayName }
 }
 
 extension AppTheme {

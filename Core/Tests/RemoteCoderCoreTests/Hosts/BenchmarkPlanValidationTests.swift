@@ -8,7 +8,7 @@ struct BenchmarkPlanValidationTests {
             "thread": "fixture-thread", "width": 1100, "height": 760,
             "expectedDisplay": ["width": 1797, "height": 1162, "scale": 2, "maximumFramesPerSecond": 120], "pointerX": 0.5, "pointerY": 0.5,
             "settleSeconds": 1, "tailSeconds": 1, "warmup": [], "gestures": [],
-            "capture": "none", "delivery": "app", "quit": true]
+            "capture": "none", "delivery": "app"]
         input.merge(changes) { _, replacement in replacement }
         return try JSONDecoder().decode(BenchPlan.self, from: JSONSerialization.data(withJSONObject: input))
     }

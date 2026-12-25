@@ -1,4 +1,3 @@
-#if os(iOS)
 import SwiftUI
 
 struct VisualViewerCover: View {
@@ -139,4 +138,3 @@ struct VisualViewerCover: View {
         }
     }
 }
-#endif

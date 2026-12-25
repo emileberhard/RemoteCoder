@@ -5,10 +5,6 @@ extension View {
         textInputAutocapitalization(.never)
     }
 
-    func wordAutocapitalization() -> some View {
-        textInputAutocapitalization(.words)
-    }
-
     func numericKeyboard() -> some View {
         keyboardType(.numberPad)
     }

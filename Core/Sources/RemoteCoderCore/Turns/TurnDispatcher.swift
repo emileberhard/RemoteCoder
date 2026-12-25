@@ -538,8 +538,6 @@ final class TurnDispatcher {
                    host.switchedConversation(threadID: point.threadID) == nil {
                     throw AgentProviderError.forkRequiresProvider(provider)
                 }
-
-                guard !isClosed else { return }
                 var thread: CodexAppServerV2.Thread
                 if case .fork(let point) = target {
                     thread = try await gateway.forkThread(threadID: point.threadID, through: .turnEnd(point.lastTurnID),

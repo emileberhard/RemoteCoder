@@ -23,7 +23,6 @@ struct ChatWindowCommandState: Equatable, Sendable {
     let drawerMode: ConversationDrawerMode
     let isUnreadOnly: Bool
     let isConversationSettled: Bool
-    let hasDraft: Bool
     let enabledCommands: Set<ChatCommand>
 }
 
@@ -175,7 +174,7 @@ enum ChatCommand: String, CaseIterable, Hashable, Sendable {
         case .commandPalette: "Command Palette…"
         case .toggleSidebar: actions?.isSidebarOpen == true ? "Hide Sidebar" : "Show Sidebar"
         case .toggleInspector: actions?.isInspectorOpen == true ? "Hide Inspector" : "Show Inspector"
-        case .reviewChanges: actions.map { $0.isInspectorOpen && $0.isReviewingChanges } == true ? "Hide Changes" : "Review Changes"
+        case .reviewChanges: actions?.isReviewingChanges == true ? "Hide Changes" : "Review Changes"
         case .refresh: "Refresh"
         case .send: "Send"
         case .stop: "Stop"
@@ -375,7 +374,6 @@ fileprivate struct ChatWindowActionContext {
             drawerMode: workspace.drawerPreferences.mode,
             isUnreadOnly: workspace.drawerPreferences.unreadOnly,
             isConversationSettled: settlement == .settled,
-            hasDraft: screen.composerDocument?.hasContent == true,
             enabledCommands: enabled
         )
     }

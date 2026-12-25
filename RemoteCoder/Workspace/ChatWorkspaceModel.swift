@@ -722,12 +722,9 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         for host in hosts {
             if identityFence.contains(host.id) { continue }
             if let existing = model(for: host.id) {
-                if existing.host.hasSameConnection(as: host.configuration) {
-                    existing.applyHostRename(host.name)
-                    reconciled.append(existing)
-                    continue
-                }
-                retire(existing, reason: "reconfigured")
+                existing.applyHostRename(host.name)
+                reconciled.append(existing)
+                continue
             }
             if isDiscoveringRetiredState || migratingHosts.contains(host.id) { continue }
             // Flush the predecessor before loading the same host-scoped files.

@@ -29,7 +29,7 @@ struct ComposerSettingsTests {
         defer { fixture.workspace.teardown(); await fixture.cleanUp() }
         fixture.defaults.set(CodexModelFixtures.sparkID, forKey: NewChatDefaults.modelDefaultKey)
         fixture.defaults.set("effort-low", forKey: NewChatDefaults.reasoningDefaultKey)
-        NewChatDefaults.setFastModeEnabled(true, defaults: fixture.defaults)
+        NewChatDefaults.recordSpeed(.fast, defaults: fixture.defaults)
         let model = try #require(fixture.workspace.selectedScreen)
         await model.target.restoreCachedCodexModels()
         model.startNewConversation()
@@ -66,7 +66,7 @@ struct ComposerSettingsTests {
         let defaultModel = model.target.newChatDefaultModel().model
         let preferredModelID = NewChatDefaults.preferredModelID(defaults: temporary.defaults)
         let defaultReasoning = NewChatDefaults.reasoningSelection(defaults: temporary.defaults)
-        let defaultFastMode = NewChatDefaults.fastModeEnabled(defaults: temporary.defaults)
+        let defaultFastMode = NewChatDefaults.speed(defaults: temporary.defaults)
         let configuration = RemoteCoderVoiceConfiguration(
             modelID: ClaudeModelCatalog.fableModelID,
             reasoningSelectionID: "effort-xhigh",
@@ -80,7 +80,7 @@ struct ComposerSettingsTests {
         #expect(!model.fastModeEnabled)
         #expect(NewChatDefaults.preferredModelID(defaults: temporary.defaults) == preferredModelID)
         #expect(NewChatDefaults.reasoningSelection(defaults: temporary.defaults) == defaultReasoning)
-        #expect(NewChatDefaults.fastModeEnabled(defaults: temporary.defaults) == defaultFastMode)
+        #expect(NewChatDefaults.speed(defaults: temporary.defaults) == defaultFastMode)
 
         model.startNewConversation()
         #expect(model.selectedModel == defaultModel)

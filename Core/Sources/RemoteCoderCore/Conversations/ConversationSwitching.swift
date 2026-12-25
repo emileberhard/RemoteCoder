@@ -206,8 +206,6 @@ final class ConversationSwitchDirectory {
         Dictionary(uniqueKeysWithValues: headers.values.lazy.filter(\.switched).map { ($0.threadId, $0.coverageHarnesses) })
     }
 
-    var switchedThreads: Set<String> { Set(headers.values.lazy.filter(\.switched).map(\.threadId)) }
-
     var observationModes: [String: ConversationSwitchHeader.ObservationMode] {
         headers.mapValues(\.observationMode)
     }
@@ -292,21 +290,15 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         }
     }
 
-    enum Mode: String, Decodable, Sendable { case start, steer }
-
     let threadId: String
     let inputId: String
     let disposition: Disposition
-    let attempt: Int?
-    let revision: UInt64?
     let turnId: String?
-    let provider: AgentProvider?
-    let mode: Mode?
     let reason: String?
     let message: String?
 
     private enum CodingKeys: String, CodingKey {
-        case threadId, inputId, disposition, attempt, revision, turnId, provider, mode, reason, message
+        case threadId, inputId, disposition, turnId, reason, message
     }
 
     init(from decoder: Decoder) throws {
@@ -314,11 +306,7 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         threadId = try values.decode(String.self, forKey: .threadId)
         inputId = try values.decode(String.self, forKey: .inputId)
         disposition = Disposition(try values.decode(String.self, forKey: .disposition))
-        attempt = try values.decodeIfPresent(Int.self, forKey: .attempt)
-        revision = try values.decodeIfPresent(UInt64.self, forKey: .revision)
         turnId = try values.decodeIfPresent(String.self, forKey: .turnId)
-        provider = try? values.decodeIfPresent(AgentProvider.self, forKey: .provider)
-        mode = try? values.decodeIfPresent(Mode.self, forKey: .mode)
         reason = try values.decodeIfPresent(String.self, forKey: .reason)
         let message = try? values.decodeIfPresent(String.self, forKey: .message)
         self.message = message.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }

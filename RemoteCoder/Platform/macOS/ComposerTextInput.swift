@@ -146,7 +146,7 @@ private final class ComposerTextCoordinator: NSObject, NSTextViewDelegate {
         }
     }
 
-    func paste(into textView: ComposerNSTextView, sender: Any?) {
+    func paste(into textView: ComposerNSTextView) {
         let paste = Pasteboard.composerPaste(from: .general)
         if paste.hasAttachments { actions.attach(paste) }
         if let text = paste.inlineText { textView.insertText(text, replacementRange: textView.selectedRange()) }
@@ -276,7 +276,7 @@ private final class ComposerNSTextView: NSTextView, ComposerNativeTextEditor, In
 
     override func paste(_ sender: Any?) {
         guard let composer else { return super.paste(sender) }
-        composer.paste(into: self, sender: sender)
+        composer.paste(into: self)
     }
 
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] {

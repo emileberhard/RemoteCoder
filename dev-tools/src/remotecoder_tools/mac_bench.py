@@ -206,7 +206,6 @@ def plan(args: argparse.Namespace, label: str) -> dict:
         "gestures": PATTERNS[pattern] * args.repeat,
         "capture": args.capture,
         "delivery": args.delivery,
-        "quit": False,
         "checkInteraction": args.check_interaction,
     }
     if args.stream is not None:

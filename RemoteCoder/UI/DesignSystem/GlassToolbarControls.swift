@@ -29,25 +29,15 @@ struct CompactProgressRing: View {
 }
 
 struct GlassToolbarControl<Content: View>: View {
-    private let horizontalPadding: CGFloat
-    private let height: CGFloat
-    private let content: Content
-
-    init(height: CGFloat, horizontalPadding: CGFloat = 18, @ViewBuilder content: () -> Content) {
-        self.height = height
-        self.horizontalPadding = horizontalPadding
-        self.content = content()
-    }
-
+    @ViewBuilder let content: Content
     var body: some View {
         content
             .scaledFont(.system(size: 16, weight: .semibold))
             .symbolRenderingMode(.monochrome)
             .foregroundStyle(.primary)
             .tint(.primary)
-            .frame(minWidth: height)
-            .frame(height: height)
-            .padding(.horizontal, horizontalPadding)
+            .frame(minWidth: 44)
+            .frame(height: 44)
             .contentShape(.capsule)
             .appGlass(in: .capsule, interactive: true)
     }

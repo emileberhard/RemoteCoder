@@ -54,13 +54,6 @@ enum MarkdownInlineRendering {
 }
 
 extension HTMLVisualReference {
-    static func references(inMarkdown text: String) -> [HTMLVisualReference] {
-        var seen = Set<String>()
-        return text.matches(of: /\]\((rc-visual:[0-9a-f]{64})\)/).compactMap { match in
-            URL(string: String(match.output.1)).flatMap(HTMLVisualReference.init(url:))
-        }.filter { seen.insert($0.digest).inserted }
-    }
-
     static func standaloneReferences(inMarkdown text: String) -> [HTMLVisualReference] {
         var fence: MarkdownFence?
         var references: [HTMLVisualReference] = []

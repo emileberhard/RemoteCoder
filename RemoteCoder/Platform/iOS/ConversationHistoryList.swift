@@ -498,7 +498,7 @@ extension ConversationHistoryList {
                     }
                 }
             } label: {
-                GlassToolbarControl(height: 44, horizontalPadding: 0) {
+                GlassToolbarControl {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 19, weight: .semibold))
                 }

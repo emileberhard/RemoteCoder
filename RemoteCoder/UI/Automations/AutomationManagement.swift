@@ -24,7 +24,6 @@ final class AutomationManagement {
     }
     @ObservationIgnored private var connectionGeneration = UUID()
     @ObservationIgnored private var managedSourceIDs: [String] = []
-    private(set) var refreshedAt: Date?
     private(set) var health: String?
     private(set) var error: String?
     private(set) var isAvailable = false
@@ -60,9 +59,8 @@ final class AutomationManagement {
         }
     }
 
-    func refresh(filter: AutomationInventoryFilter? = nil, search: String = "", append: Bool = false, force: Bool = false) async {
-        let selected = filter ?? .active
-        let inventory = inventory(for: AutomationInventoryScope(filter: selected, search: search))
+    func refresh(filter: AutomationInventoryFilter, search: String = "", append: Bool = false, force: Bool = false) async {
+        let inventory = inventory(for: AutomationInventoryScope(filter: filter, search: search))
         if force { inventory.generation = UUID(); inventory.isRefreshing = false }
         guard !inventory.isRefreshing, !append || inventory.hasMore else { return }
         let token = UUID(); inventory.generation = token
@@ -72,8 +70,8 @@ final class AutomationManagement {
         do {
             guard await refreshCapabilities() else { return }
             let result = try await gateway.listAutomations(AutomationRequest(
-                includeArchived: selected == .all || selected == .archived,
-                state: selected == .all ? nil : selected.rawValue, search: search.isEmpty ? nil : search, limit: Self.pageSize, offset: offset))
+                includeArchived: filter == .all || filter == .archived,
+                state: filter == .all ? nil : filter.rawValue, search: search.isEmpty ? nil : search, limit: Self.pageSize, offset: offset))
             let list = try result.value()
             let preparedItems = await AutomationPresentation.prepare(list.items)
             let preparedHealth = await Self.healthDescription(result.health)
@@ -86,7 +84,7 @@ final class AutomationManagement {
             inventory.nextOffset = offset + list.items.count
             inventory.hasMore = list.items.count == Self.pageSize
             inventory.refreshedAt = .now
-            refreshedAt = .now; health = preparedHealth; error = nil; isAvailable = true
+            health = preparedHealth; error = nil; isAvailable = true
         } catch is CancellationError {
         } catch {
             guard inventory.generation == token else { return }
