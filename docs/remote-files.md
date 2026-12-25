@@ -61,6 +61,11 @@ retains its file or tool name for accessibility and its original media index.
 The strip uses 192-pixel thumbnails. A thumbnail opens the photo in a sheet, and
 the eye opens the same sheet on a grid of up to twelve 768-pixel previews per
 page. The sheet pages through the full group and switches between photo and grid.
+For these two sizes the app asks `POST /files/preview {path, maxPixels}`, which
+answers with a JPEG, or a PNG when the picture is transparent, of a few
+kilobytes instead of the original. The gateway reads PNG, JPEG, GIF and WebP up
+to 64 MB and applies the download's path rules; for anything else, and on
+gateways without `capabilities.filePreviews`, the app downloads the original.
 Quick Look remains available for the original. All three preview sizes share
 the same cache and admission limit. Only a successful
 read produces an image view; a failed or text `Read` stays a tool call. Stored

@@ -21,7 +21,7 @@ final class HostServices {
         self.routes = routes
         self.speech = speech
         files = HostFileStore(host: host, routes: routes)
-        imagePreviews = HostImagePreviews(access: files)
+        imagePreviews = HostImagePreviews(access: files, reduced: GatewayImagePreviewClient(host: host, routes: routes, gateway: gateway))
         self.gateway = gateway
         automations = AutomationManagement(host: host, gateway: gateway)
         directories = HostDirectories(gateway: gateway, hostID: host.id, hostLabel: host.errorLabel, defaults: defaults)
@@ -31,6 +31,10 @@ final class HostServices {
         registration = DeviceRegistration(
             appHostID: host.id, eventBaseURL: host.gatewayHTTPBaseURL()?.absoluteString, transport: gateway
         )
+    }
+
+    func releaseReplyBases() {
+        Task { [gateway] in await gateway.releaseReplyBases() }
     }
 
     func beginFileRetirement() {

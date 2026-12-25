@@ -7,7 +7,7 @@ import Testing
 struct HostFileOpenerTests {
     @Test func memoryPressureDropsImagePreviewsWithoutDiscardingPendingResults() async throws {
         let access = ControlledFileAccess()
-        let previews = HostImagePreviews(access: access)
+        let previews = HostImagePreviews(access: access, reduced: nil)
         let reference = try HostFileReference(hostID: UUID(), path: "/tmp/pixel.png")
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -37,7 +37,7 @@ struct HostFileOpenerTests {
     @Test(.timeLimit(.minutes(1)))
     func galleryPreservesRepeatedPositionsAndDoesNotServeThumbnailsAsOriginals() async throws {
         let access = ControlledFileAccess()
-        let previews = HostImagePreviews(access: access)
+        let previews = HostImagePreviews(access: access, reduced: nil)
         let reference = try HostFileReference(hostID: UUID(), path: "/tmp/image.png")
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
