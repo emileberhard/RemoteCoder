@@ -109,7 +109,7 @@ async def test_journal_selection_uses_registered_identity_and_preserves_explicit
                    for arguments in json.loads(host_fixture.connections.read_text()))
 
 
-@pytest.mark.parametrize("answer", [{"status": 1}, {"stdout": "not json"}, {"Self": None}, "timeout", None],
+@pytest.mark.parametrize("answer", [{"status": 1, "Self": {"DNSName": TAILSCALE_NAME}}, {"stdout": "not json"}, {"Self": None}, "timeout", None],
                          ids=["nonzero", "invalid-json", "invalid-self", "timeout", "unavailable"])
 async def test_unavailable_tailscale_identity_retains_ssh(monkeypatch, capsys, host_fixture, answer):
     journal_records(host_fixture, "gateway")
