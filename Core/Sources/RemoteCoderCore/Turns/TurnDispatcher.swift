@@ -9,7 +9,7 @@ protocol TurnDispatchHost: AnyObject {
     func presentFailure(_ message: String, conversationID: UUID)
     func turnsChanged(_ change: TurnRegistryChange)
     func synchronizeConversationActivity()
-    func retireGatewayJob(threadID: String, turnID: String?, jobID: String)
+    func retireGatewayJob(_ turn: RunningTurn)
     func startActivityRefresh()
     func reconcileInputDelivery(threadID: String) async
     func readHistory(ofCreatedThread threadID: String)
@@ -66,7 +66,6 @@ final class TurnDispatcher {
         let conversationID: UUID
         let userMessageID: UUID
         let input: ConversationInput
-        let interactionMode: CodexInteractionMode
         let settings: Settings
     }
 
@@ -86,16 +85,32 @@ final class TurnDispatcher {
         let settings: Settings
     }
 
-    private struct StoppedTurn {
-        enum Outcome { case pending, succeeded, failed }
+    private final class StoppedTurn {
+        enum Reply { case pending, succeeded, failed }
+        enum Phase { case running(Reply), completed(Reply), continuing }
 
-        let id = UUID()
         let turn: RunningTurn
         let followUp: FollowUp?
-        var outcome = Outcome.pending
-        var completed = false
-        var continuing = false
+        var phase = Phase.running(.pending)
+
+        init(turn: RunningTurn, followUp: FollowUp?) {
+            self.turn = turn
+            self.followUp = followUp
+        }
+
+        var completed: Bool {
+            if case .running = phase { false } else { true }
+        }
+
+        func resolve(_ reply: Reply) {
+            phase = completed ? .completed(reply) : .running(reply)
+        }
     }
+
+    private static let textContext: [String: CodexAppServerV2.AdditionalContextEntry] = [
+        "remote_coder_interaction_mode": .init(kind: .application, value:
+            "The user is currently using RemoteCoder's standard text mode. Use the normal response style rather than voice-only response styling.")
+    ]
 
     private enum QueueSelection { case receipt(UUID), first }
 
@@ -133,22 +148,18 @@ final class TurnDispatcher {
 
     @discardableResult
     func cancelAll() -> [Task<Void, Never>] {
-        clearStoppedTurns()
-        historyAwaitingFirstTurns.removeAll()
+        clearContinuations()
         return tasks.cancelAll() + queueReads.cancelAll()
     }
 
-    private func clearStoppedTurns() {
-        for stopped in stoppedTurns.values {
-            if let followUp = stopped.followUp { unlock(conversationID: followUp.conversationID, sessionID: stopped.turn.threadID) }
-        }
-        stoppedTurns.removeAll()
+    private func clearContinuations() {
+        for (key, stopped) in stoppedTurns { finishStoppedTurn(key, stopped) }
+        historyAwaitingFirstTurns.removeAll()
     }
 
     func quiesce() {
         acceptsWork = false
-        clearStoppedTurns()
-        historyAwaitingFirstTurns.removeAll()
+        clearContinuations()
         tasks.quiesce()
         queueReads.quiesce()
     }
@@ -166,10 +177,12 @@ final class TurnDispatcher {
 
     func stop(_ turn: RunningTurn, followUp: FollowUp?, feedback: @escaping (HapticEvent) -> Void) {
         guard !isClosed, !stops.isStopping(turn) else { return }
-        let key = Self.normalized(turn)
+        let key = turn.normalized
         if let previous = stoppedTurns[key] {
-            guard previous.outcome != .pending, !previous.continuing else { return }
-            finishStoppedTurn(key, id: previous.id)
+            switch previous.phase {
+            case .running(.pending), .completed(.pending), .continuing: return
+            case .running, .completed: finishStoppedTurn(key, previous)
+            }
         }
         logger.notice("stop requested thread=\(turn.threadID) turn=\(turn.turnID)")
         let stopped = StoppedTurn(turn: turn, followUp: followUp)
@@ -181,76 +194,76 @@ final class TurnDispatcher {
                 guard !isClosed else { return }
                 try await stops.stop(turn)
                 try Task.checkCancellation()
-                guard !isClosed else { return }
-                if stoppedTurns[key]?.id == stopped.id { stoppedTurns[key]?.outcome = .succeeded }
+                guard !isClosed, stoppedTurns[key] === stopped else { return }
+                stopped.resolve(.succeeded)
                 host?.startActivityRefresh()
-            } catch is CancellationError {
-                if stoppedTurns[key]?.id == stopped.id { stoppedTurns[key]?.outcome = .failed }
             } catch {
-                logger.error("stop refused thread=\(turn.threadID) turn=\(turn.turnID) error=\(error.localizedDescription)")
-                if stoppedTurns[key]?.id == stopped.id { stoppedTurns[key]?.outcome = .failed }
+                guard stoppedTurns[key] === stopped else { return }
+                stopped.resolve(.failed)
                 continueStoppedTurn(key)
-                guard !isClosed else { return }
+                guard !(error is CancellationError), !isClosed else { return }
+                logger.error("stop refused thread=\(turn.threadID) turn=\(turn.turnID) error=\(error.localizedDescription)")
                 if case .turnNotRunning = (error as? GatewayRPCFailure)?.kind {
                     host?.startActivityRefresh()
                     return
                 }
                 feedback(.error)
                 stops.fail(turn, message: Self.stopFailureMessage(error))
+                return
             }
             continueStoppedTurn(key)
         }
     }
 
     func turnCompleted(threadID: String, turnID: String) {
-        let key = Self.normalized(RunningTurn(threadID: threadID, turnID: turnID))
+        let key = RunningTurn(threadID: threadID, turnID: turnID).normalized
         if historyAwaitingFirstTurns.remove(key) != nil { host?.readHistory(ofCreatedThread: threadID) }
-        stoppedTurns[key]?.completed = true
+        guard let stopped = stoppedTurns[key], case .running(let reply) = stopped.phase else { return }
+        stopped.phase = .completed(reply)
         continueStoppedTurn(key)
     }
 
     private func continueStoppedTurn(_ key: RunningTurn) {
-        guard let stopped = stoppedTurns[key], !stopped.continuing, inflightSteers[key] == nil else { return }
-        if stopped.outcome == .failed {
-            finishStoppedTurn(key, id: stopped.id)
+        guard let stopped = stoppedTurns[key], inflightSteers[key] == nil else { return }
+        switch stopped.phase {
+        case .running(.failed), .completed(.failed):
+            finishStoppedTurn(key, stopped)
+            return
+        case .completed(.succeeded):
+            guard !isClosed else { return }
+        case .running, .completed(.pending), .continuing:
             return
         }
-        guard stopped.completed, stopped.outcome == .succeeded, !isClosed else { return }
-        stoppedTurns[key]?.continuing = true
-        guard let followUp = stopped.followUp else { finishStoppedTurn(key, id: stopped.id); return }
+        guard let followUp = stopped.followUp else { finishStoppedTurn(key, stopped); return }
+        stopped.phase = .continuing
         tasks.start(UUID()) { [self] in
-            defer { finishStoppedTurn(key, id: stopped.id) }
+            defer { finishStoppedTurn(key, stopped) }
+            @MainActor func isCurrent() -> Bool { !isClosed && !Task.isCancelled && stoppedTurns[key] === stopped }
             let session = await conversations.session(conversationID: followUp.conversationID, threadID: key.threadID)
-            guard !isClosed, !Task.isCancelled, stoppedTurns[key]?.id == stopped.id,
-                  turns.turn(forThread: key.threadID) == nil else { return }
+            guard isCurrent(), turns.turn(forThread: key.threadID) == nil else { return }
             if let steers = await session.takeDiscardedSteers(of: stopped.turn.turnID) {
-                guard !isClosed, !Task.isCancelled, stoppedTurns[key]?.id == stopped.id else {
+                guard isCurrent() else {
                     await session.submissionFailed(steers.message.id, failure: .notDispatched)
                     return
                 }
                 startTurn(Submission(draft: followUp.draft, conversationID: followUp.conversationID,
-                    userMessageID: steers.message.id, input: steers.input, interactionMode: .text,
-                    settings: followUp.settings), in: .existing(key.threadID))
+                    userMessageID: steers.message.id, input: steers.input, settings: followUp.settings), in: .existing(key.threadID))
             } else if await host?.queueSupport(threadID: key.threadID) == true {
-                guard !isClosed, !Task.isCancelled, stoppedTurns[key]?.id == stopped.id else { return }
+                guard isCurrent() else { return }
                 startQueued(.first, conversationID: followUp.conversationID, threadID: key.threadID, settings: followUp.settings)
             }
         }
     }
 
-    private func finishStoppedTurn(_ key: RunningTurn, id: UUID) {
-        guard let stopped = stoppedTurns[key], stopped.id == id else { return }
+    private func finishStoppedTurn(_ key: RunningTurn, _ stopped: StoppedTurn) {
+        guard stoppedTurns[key] === stopped else { return }
         stoppedTurns[key] = nil
         if let followUp = stopped.followUp { unlock(conversationID: followUp.conversationID, sessionID: stopped.turn.threadID) }
     }
 
-    private static func normalized(_ turn: RunningTurn) -> RunningTurn {
-        RunningTurn(threadID: turn.threadID, turnID: GatewayNotificationRouting.normalizeTurnID(turn.turnID))
-    }
-
-    func steer(_ submission: Submission, outgoing: ComposerDraftStore.OutgoingMessage?, activeTurn: TrackedTurn, context: String) {
+    func steer(_ submission: Submission, outgoing: ComposerDraftStore.OutgoingMessage?, activeTurn: RunningTurn, context: String) {
         guard let host, !isClosed else { return }
-        let key = Self.normalized(RunningTurn(threadID: activeTurn.threadID, turnID: activeTurn.turnID))
+        let key = activeTurn.normalized
         let id = UUID()
         let stoppedAfterCompletion = stoppedTurns[key]?.completed == true
         if !stoppedAfterCompletion { inflightSteers[key, default: 0] += 1 }
@@ -268,7 +281,7 @@ final class TurnDispatcher {
             @MainActor func recoverSteer(_ reason: String, targetEnded: Bool) async {
                 feedback(.error)
                 if targetEnded, stoppedTurns[key] == nil, !isClosed {
-                    host.retireGatewayJob(threadID: activeTurn.threadID, turnID: activeTurn.turnID, jobID: activeTurn.jobID)
+                    host.retireGatewayJob(activeTurn)
                 }
                 let messageID = submission.userMessageID
                 guard await session.submissionFailed(messageID, failure: .rejected(reason)), let outgoing else { return }
@@ -288,7 +301,7 @@ final class TurnDispatcher {
             do {
                 try Task.checkCancellation()
                 guard !isClosed else { throw CancellationError() }
-                var additionalContext = submission.interactionMode.additionalContext
+                var additionalContext = Self.textContext
                 additionalContext[SteerContext.additionalContextKey] = .init(kind: .application, value: context)
                 if switched {
                     let receipt = try await submitToSwitchedChat(threadID: activeTurn.threadID, submission: submission,
@@ -409,15 +422,7 @@ final class TurnDispatcher {
                 try Task.checkCancellation()
                 guard !isClosed else { return }
                 let turnID = try await gateway.startQueuedMessage(threadID: threadID, queuedSubmissionID: queued.id)
-                if !turns.hasCompleted(threadID: threadID, turnID: turnID) {
-                    let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID)
-                    host.turnsChanged(turns.acceptDispatch(
-                        ActiveJob(id: jobID, threadID: threadID),
-                        turn: TrackedTurn(threadID: threadID, turnID: turnID, jobID: jobID),
-                        conversationID: conversationID
-                    ))
-                    host.synchronizeConversationActivity()
-                }
+                register(.init(threadID: threadID, turnID: turnID), conversationID: conversationID, host: host)
                 if let selected { await session.accepted(selected, turnID: turnID) }
             } catch is CancellationError {
                 reconcileQueue(threadID: threadID)
@@ -582,7 +587,7 @@ final class TurnDispatcher {
                 if switched != nil {
                     let receipt = try await submitToSwitchedChat(threadID: threadID, submission: submission, ifActive: .queue,
                         expectedRevision: thread.rcConversation?.revision, expectedTurnID: nil,
-                        additionalContext: submission.interactionMode.additionalContext)
+                        additionalContext: Self.textContext)
                     await settle(receipt, submission: submission, session: session, registersTurn: true)
                     host.readHistory(ofCreatedThread: threadID)
                     return
@@ -596,19 +601,10 @@ final class TurnDispatcher {
                     effort: settings.reasoning.effort?.rawValue,
                     cwd: cwd,
                     serviceTier: settings.serviceTier,
-                    additionalContext: submission.interactionMode.additionalContext
+                    additionalContext: Self.textContext
                 )
 
-                if !turns.hasCompleted(threadID: threadID, turnID: turnID) {
-                    let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID)
-                    host.turnsChanged(turns.acceptDispatch(
-                        ActiveJob(id: jobID, threadID: threadID),
-                        turn: TrackedTurn(threadID: threadID, turnID: turnID, jobID: jobID),
-                        conversationID: conversationID
-                    ))
-                    host.synchronizeConversationActivity()
-                }
-
+                register(.init(threadID: threadID, turnID: turnID), conversationID: conversationID, host: host)
                 await session.accepted(userMessageID, turnID: turnID)
                 readHistory(ofThreadCreatedBy: target, threadID: threadID, firstTurnID: turnID)
                 logger.notice("turn accepted thread=\(threadID) new=\(sessionID == nil) elapsed=\(String(describing: started.duration(to: .now)))")
@@ -664,7 +660,7 @@ final class TurnDispatcher {
                 dispatchAttempted = true
                 let receipt = try await submitToSwitchedChat(threadID: threadID, submission: submission, ifActive: .queue,
                     expectedRevision: revision, expectedTurnID: nil,
-                    additionalContext: submission.interactionMode.additionalContext)
+                    additionalContext: Self.textContext)
                 await settle(receipt, submission: submission, session: session, registersTurn: true)
             } catch is CancellationError {
                 await session.submissionFailed(submission.userMessageID,
@@ -727,17 +723,19 @@ final class TurnDispatcher {
 
     static let receiptReadWindow = Duration.seconds(120)
 
+    private func register(_ turn: RunningTurn, conversationID: UUID, host: any TurnDispatchHost) {
+        guard let change = turns.acceptDispatch(turn, conversationID: conversationID) else { return }
+        host.turnsChanged(change)
+        host.synchronizeConversationActivity()
+    }
+
     private func settle(_ receipt: ConversationInputReceipt, submission: Submission, session: ConversationSession,
                         registersTurn: Bool) async {
         let messageID = submission.userMessageID
         switch receipt.outcome {
         case .startedTurn(let turnID), .steered(let turnID):
-            if registersTurn, let host, !turns.hasCompleted(threadID: receipt.threadId, turnID: turnID) {
-                let jobID = GatewayNotificationRouting.jobID(threadID: receipt.threadId, turnID: turnID)
-                host.turnsChanged(turns.acceptDispatch(ActiveJob(id: jobID, threadID: receipt.threadId),
-                    turn: TrackedTurn(threadID: receipt.threadId, turnID: turnID, jobID: jobID),
-                    conversationID: submission.conversationID))
-                host.synchronizeConversationActivity()
+            if registersTurn, let host {
+                register(.init(threadID: receipt.threadId, turnID: turnID), conversationID: submission.conversationID, host: host)
             }
             await session.accepted(messageID, turnID: turnID)
         case .notSent(let reason):
@@ -759,7 +757,7 @@ final class TurnDispatcher {
         case .fork: host?.readHistory(ofCreatedThread: threadID)
         case .start:
             if turns.hasCompleted(threadID: threadID, turnID: firstTurnID) { host?.readHistory(ofCreatedThread: threadID) }
-            else { historyAwaitingFirstTurns.insert(Self.normalized(RunningTurn(threadID: threadID, turnID: firstTurnID))) }
+            else { historyAwaitingFirstTurns.insert(RunningTurn(threadID: threadID, turnID: firstTurnID).normalized) }
         }
     }
 

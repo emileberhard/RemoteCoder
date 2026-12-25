@@ -36,7 +36,7 @@ One line per term, with the type that owns it and the document that holds its co
 | Conversation switch header | The public address, saved selection, revision, current execution, observation mode and supported actions | Gateway, mirrored by `ConversationSwitchDirectory` and web `ConversationHeader` | [Model switching](model-switching.md#resolve-and-save) |
 | Input claim | Durable custody of a specific submission under a selection revision, independent of provider acceptance | Gateway `ChatStore` | [Model switching](model-switching.md#submit-and-reconcile) |
 | Switch divider | The first accepted turn under a changed selection, with context coverage | `turn.rcSwitch`, `HarnessSwitchDivider` | [Model switching](model-switching.md#resolve-and-save) |
-| Turn | One prompt and the agent's work until it ends, is interrupted or dies | `TurnRegistry`, `ActiveJob` | [Gateway](../host-daemon-rs/AGENTS.md) |
+| Turn | One prompt and the agent's work until it ends, is interrupted or dies | `TurnRegistry`, `RunningTurn` | [Gateway](../host-daemon-rs/AGENTS.md) |
 | Finished turn record | Content-free JSONL record of a terminal turn's identity, outcome, and observed activity and usage | `observability::journal` | [Host observability](host-observability.md#finished-turn-records) |
 | Native Antigravity checkpoint | A persisted Gemini context compaction, shown as a compaction item in the conversation timeline | `providers::antigravity` | [Tracing a Gemini turn](host-observability.md#tracing-a-gemini-turn) |
 | Item | One element of a turn: a message, tool call, command, file change or question | `ServerNotification` | [System architecture](system-architecture.md#history-and-live-state) |

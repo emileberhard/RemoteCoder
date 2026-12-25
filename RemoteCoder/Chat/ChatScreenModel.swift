@@ -852,11 +852,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
     }
 
-    func send() async -> Bool {
-        if ComposerSlashCommand.parse(composerControlInput) != .message { return await sendSlashCommand() }
-        return await send(interactionMode: .text)
-    }
-
     var canQueueCurrentMessage: Bool {
         composerSendState == .steer && currentConversationSupportsQueue
     }
@@ -1084,7 +1079,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
     }
 
-    private func send(interactionMode: CodexInteractionMode) async -> Bool {
+    func send() async -> Bool {
+        if ComposerSlashCommand.parse(composerControlInput) != .message { return await sendSlashCommand() }
         let feedback = target.feedbackForCurrentConversation()
         guard target.acceptsWork, acceptsConversationInput, composerSendState.canSend, let draft = currentDraft else { return false }
         let resolved = resolvedMessageForDispatch()
@@ -1093,7 +1089,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         defer { drafts.releaseSubmission(admission) }
         clearSendHeld()
         do {
-            try await dispatch(resolved, draft: draft, interactionMode: interactionMode)
+            try await dispatch(resolved, draft: draft)
         } catch {
             presentSendFailure(error, feedback: feedback)
             return false
@@ -1105,7 +1101,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     /// the running turn or a new turn. Only composed messages consume the composer draft.
     @discardableResult
     func dispatch(_ resolved: ResolvedDispatchMessage, draft: ComposerDraft,
-                  interactionMode: CodexInteractionMode, expectedQuestionVersion: QuestionVersion? = nil,
+                  expectedQuestionVersion: QuestionVersion? = nil,
                   visualSource: (VisualID, VisualVersion)? = nil, fixing: Bool = false) async throws -> UUID {
         let started = ContinuousClock.now
         refreshReasoningVisibility()
@@ -1175,7 +1171,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
         let submission = TurnDispatcher.Submission(
             draft: draft, conversationID: conversationID, userMessageID: userMessage.id, input: prepared.input,
-            interactionMode: interactionMode, settings: settings)
+            settings: settings)
         if let steering {
             target.dispatcher.steer(submission, outgoing: outgoing, activeTurn: steering.turn, context: steering.context)
         } else {
@@ -1750,7 +1746,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let activeConversationID = activeConversation?.id ?? "nil"
         let loading = loadingTranscriptID ?? "nil"
         let activeTurns = target.turns.trackedThreadIDs.sorted().joined(separator: ",")
-        return "conversation=\(currentConversationID.uuidString) activeSession=\(activeSession) activeConversation=\(activeConversationID) loading=\(loading) messages=\(messages.count) jobs=\(target.turns.jobs.count) activeTurns=[\(activeTurns)] dispatchedTurns=\(target.turns.dispatchedTurns.count)"
+        return "conversation=\(currentConversationID.uuidString) activeSession=\(activeSession) activeConversation=\(activeConversationID) loading=\(loading) messages=\(messages.count) jobs=\(target.turns.jobCount) activeTurns=[\(activeTurns)] dispatchedTurns=\(target.turns.dispatchedTurns.count)"
     }
 
     func micTapStart() async {
@@ -2123,7 +2119,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var runningTurn: RunningTurn? {
         activeSessionID.flatMap { threadID in
-            target.turns.turn(forThread: threadID).map { RunningTurn(threadID: $0.threadID, turnID: $0.turnID) }
+            target.turns.turn(forThread: threadID)
                 ?? (compaction?.isActive == true ? compaction?.turnID.map { RunningTurn(threadID: threadID, turnID: $0) } : nil)
         }
     }
@@ -3031,7 +3027,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard target.acceptsWork, areConversationSettingsReady, let draft = currentDraft else { throw ConversationState.QuestionSubmissionError.notReady }
         if let block = currentConversationDispatchBlock { throw block }
         let resolved = ResolvedDispatchMessage(content: .questionReply(entries), fileAttachments: [])
-        return try await dispatch(resolved, draft: draft, interactionMode: .text, expectedQuestionVersion: version)
+        return try await dispatch(resolved, draft: draft, expectedQuestionVersion: version)
     }
 
     func visualID(titled title: String) -> VisualID? {
@@ -3104,7 +3100,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             if !fixing { guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                text.utf8.count <= InlinePastedText.maximumPageSendBytes else { throw VisualStateError.unavailable } }
             try await dispatch(ResolvedDispatchMessage(content: .visualText(text), fileAttachments: []),
-                               draft: draft, interactionMode: .text, visualSource: (visual, version), fixing: fixing)
+                               draft: draft, visualSource: (visual, version), fixing: fixing)
         } catch {
             if !(error is CancellationError) { feedback(.refused) }
             throw error

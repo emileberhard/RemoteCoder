@@ -86,7 +86,7 @@ struct EditAsForkDispatchTests {
         let retry = ChatMessage(role: .user, text: "Edited again")
         _ = try await edit.session.submitDurably(retry, input: "Edited again")
         fixture.dispatcher.startTurn(.init(draft: edit.draft, conversationID: edit.conversationID, userMessageID: retry.id,
-                                           input: "Edited again", interactionMode: .text, settings: fixture.settings),
+                                           input: "Edited again", settings: fixture.settings),
                                      in: .fork(kept))
         await fixture.dispatcher.drain()
 
@@ -117,7 +117,7 @@ struct EditAsForkDispatchTests {
         _ = try await session.submitDurably(message, input: "Hello")
 
         fixture.dispatcher.startTurn(.init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: "Hello",
-                                           interactionMode: .text, settings: fixture.settings), in: .start)
+                                           settings: fixture.settings), in: .start)
         await fixture.dispatcher.drain()
         #expect(fixture.createdThreadReads.isEmpty)
 
@@ -154,6 +154,6 @@ struct EditAsForkDispatchTests {
         fixture.drafts.submitted(outgoing, conversationID: conversationID)
         return EditDraft(conversationID: conversationID, draft: draft, session: session,
                          submission: .init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: ConversationInput(text),
-                                           interactionMode: .text, settings: fixture.settings))
+                                           settings: fixture.settings))
     }
 }

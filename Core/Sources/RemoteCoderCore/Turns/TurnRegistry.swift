@@ -1,28 +1,25 @@
 import Foundation
 import Observation
 
-struct TrackedTurn: Equatable, Sendable {
+struct RunningTurn: Hashable, Sendable {
     let threadID: String
     let turnID: String
-    let jobID: String
+
+    var jobID: String { GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID) }
+
+    var normalized: Self {
+        Self(threadID: threadID, turnID: GatewayNotificationRouting.normalizeTurnID(turnID))
+    }
 }
 
 struct DispatchedTurn: Equatable, Sendable {
     let conversationID: UUID
     let threadID: String
-    let turnID: String
 }
 
 struct TurnRegistryChange: Equatable, Sendable {
     let countBefore: Int
     let countAfter: Int
-}
-
-struct CompletedTurn: Equatable, Sendable {
-    let threadID: String
-    let normalizedTurnID: String
-    let jobID: String
-    let change: TurnRegistryChange
 }
 
 enum TurnAdoption: Equatable, Sendable {
@@ -31,21 +28,25 @@ enum TurnAdoption: Equatable, Sendable {
     case adopted(TurnRegistryChange)
 }
 
-struct SessionDecision: Equatable, Sendable {
+struct RetiredThread: Equatable, Sendable {
     let threadID: String
-    let decision: GatewayBusyDecision
+    let jobIDs: [String]
+    let clearsActiveTurn: Bool
 }
 
 struct SnapshotOutcome: Sendable {
     let snapshot: CodexGatewayDaemon.ActiveTurnsResponse
-    let decisions: [SessionDecision]
+    let retired: [RetiredThread]
+    let needsConfirmation: Bool
     let change: TurnRegistryChange
 }
 
 @MainActor @Observable
 final class TurnRegistry {
-    private var turnsByThreadID: [String: TrackedTurn] = [:]
-    private(set) var jobs: [ActiveJob] = []
+    nonisolated static let confirmationWindow: TimeInterval = 1
+
+    private var turnsByThreadID: [String: RunningTurn] = [:]
+    private var displacedByJobID: [String: RunningTurn] = [:]
     private var inflightCountsByConversationID: [UUID: Int] = [:]
     private var inflightCountsByThreadID: [String: Int] = [:]
     private var steerCountsByThreadID: [String: Int] = [:]
@@ -58,23 +59,18 @@ final class TurnRegistry {
     var trackedThreadIDs: Set<String> { Set(turnsByThreadID.keys) }
     var trackedTurnCount: Int { turnsByThreadID.count }
 
-    var runningTurns: Set<RunningTurn> {
-        Set(turnsByThreadID.values.map { RunningTurn(threadID: $0.threadID, turnID: $0.turnID) })
+    var runningTurns: Set<RunningTurn> { Set(turnsByThreadID.values) }
+    var jobCount: Int { turnsByThreadID.count + displacedByJobID.count }
+
+    private var processingThreadIDs: Set<String> {
+        trackedThreadIDs.union(displacedByJobID.values.map(\.threadID))
     }
 
-    var busyThreadIDs: Set<String> {
-        Set(turnsByThreadID.keys)
-            .union(inflightCountsByThreadID.keys)
-            .union(jobs.map(\.threadID))
-    }
+    var busyThreadIDs: Set<String> { processingThreadIDs.union(inflightCountsByThreadID.keys) }
 
     var liveActivityTaskCount: Int {
-        max(
-            Set(jobs.map { owner(ofThread: $0.threadID) }).count,
-            Set(turnsByThreadID.keys.map(owner(ofThread:))).count,
-            inflightCountsByConversationID.count,
-            inflightCountsByThreadID.count
-        )
+        max(Set(processingThreadIDs.map(owner(ofThread:))).count,
+            inflightCountsByConversationID.count, inflightCountsByThreadID.count)
     }
 
     var isIdle: Bool { liveActivityTaskCount == 0 }
@@ -83,7 +79,7 @@ final class TurnRegistry {
         ownersByThreadID[threadID] ?? threadID
     }
 
-    func turn(forThread threadID: String) -> TrackedTurn? {
+    func turn(forThread threadID: String) -> RunningTurn? {
         turnsByThreadID[threadID]
     }
 
@@ -106,25 +102,20 @@ final class TurnRegistry {
         steerCountsByThreadID[threadID] != nil
     }
 
-    func register(_ job: ActiveJob) -> TurnRegistryChange {
-        measuring {
-            jobs.removeAll { $0.id == job.id }
-            jobs.append(job)
+    func acceptDispatch(_ turn: RunningTurn, conversationID: UUID) -> TurnRegistryChange? {
+        guard !hasCompleted(threadID: turn.threadID, turnID: turn.turnID) else { return nil }
+        return measuring {
+            if let previous = turnsByThreadID[turn.threadID], previous.jobID != turn.jobID {
+                displacedByJobID[previous.jobID] = previous
+            }
+            dispatchedTurnsByJobID[turn.jobID] = DispatchedTurn(conversationID: conversationID, threadID: turn.threadID)
+            track(turn)
         }
     }
 
-    func acceptDispatch(_ job: ActiveJob, turn: TrackedTurn, conversationID: UUID) -> TurnRegistryChange {
-        measuring {
-            dispatchedTurnsByJobID[job.id] = DispatchedTurn(
-                conversationID: conversationID, threadID: job.threadID, turnID: turn.turnID)
-            turnsByThreadID[turn.threadID] = turn
-            jobs.removeAll { $0.id == job.id }
-            jobs.append(job)
-        }
-    }
-
-    func finishDispatched(jobID: String) {
-        dispatchedTurnsByJobID[jobID] = nil
+    private func track(_ turn: RunningTurn) {
+        if !displacedByJobID.isEmpty { displacedByJobID[turn.jobID] = nil }
+        turnsByThreadID[turn.threadID] = turn
     }
 
     func endAllDispatched() {
@@ -132,41 +123,23 @@ final class TurnRegistry {
     }
 
     func adopt(threadID: String, turnID: String) -> TurnAdoption {
-        let normalizedTurnID = GatewayNotificationRouting.normalizeTurnID(turnID)
-        guard !tombstones.contains(threadID: threadID, normalizedTurnID: normalizedTurnID) else { return .ignored }
+        guard !hasCompleted(threadID: threadID, turnID: turnID) else { return .ignored }
         missingSinceByThreadID[threadID] = nil
-        let existing = turnsByThreadID[threadID]
-        guard existing.map({ GatewayNotificationRouting.normalizeTurnID($0.turnID) }) != normalizedTurnID else {
-            return .unchanged
-        }
-        let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID)
-        return .adopted(measuring {
-            if let existing { jobs.removeAll { $0.id == existing.jobID } }
-            turnsByThreadID[threadID] = TrackedTurn(threadID: threadID, turnID: turnID, jobID: jobID)
-            jobs.removeAll { $0.id == jobID }
-            jobs.append(ActiveJob(id: jobID, threadID: threadID))
-        })
+        let turn = RunningTurn(threadID: threadID, turnID: turnID)
+        guard turnsByThreadID[threadID]?.normalized != turn.normalized else { return .unchanged }
+        return .adopted(measuring { track(turn) })
     }
 
-    func complete(threadID: String, turnID: String) -> CompletedTurn? {
-        let normalizedTurnID = GatewayNotificationRouting.normalizeTurnID(turnID)
-        guard !tombstones.contains(threadID: threadID, normalizedTurnID: normalizedTurnID) else { return nil }
-        let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: normalizedTurnID)
-        let tracked = turnsByThreadID[threadID]
-        let trackedIsCompleted = tracked.map { GatewayNotificationRouting.normalizeTurnID($0.turnID) == normalizedTurnID } == true
-        let change = measuring {
-            tombstones.record(threadID: threadID, normalizedTurnID: normalizedTurnID)
-            replayedJobIDs.remove(jobID)
-            dispatchedTurnsByJobID[jobID] = nil
-            if trackedIsCompleted { turnsByThreadID[threadID] = nil }
-            missingSinceByThreadID[threadID] = nil
-            jobs.removeAll { $0.id == jobID }
-        }
-        return CompletedTurn(threadID: threadID, normalizedTurnID: normalizedTurnID, jobID: jobID, change: change)
+    func complete(threadID: String, turnID: String) -> TurnRegistryChange? {
+        guard !hasCompleted(threadID: threadID, turnID: turnID) else { return nil }
+        let turn = RunningTurn(threadID: threadID, turnID: turnID)
+        replayedJobIDs.remove(turn.jobID)
+        missingSinceByThreadID[threadID] = nil
+        return retire(turn)
     }
 
-    func retire(jobID: String, threadID: String, turnID: String?) -> TurnRegistryChange {
-        measuring { retireInPlace(jobID: jobID, threadID: threadID, turnID: turnID) }
+    func retire(_ turn: RunningTurn) -> TurnRegistryChange {
+        measuring { retireInPlace(turn) }
     }
 
     func apply(
@@ -187,50 +160,38 @@ final class TurnRegistry {
         )
         ownersByThreadID = snapshot.agentOwners
         for entry in snapshot.activeTurns {
-            let turnID = GatewayNotificationRouting.normalizeTurnID(entry.turnId)
-            let jobID = GatewayNotificationRouting.jobID(threadID: entry.threadId, turnID: turnID)
             missingSinceByThreadID[entry.threadId] = nil
-            let existing = turnsByThreadID[entry.threadId]
-            if existing?.turnID != entry.turnId || existing?.jobID != jobID {
-                if let existing { jobs.removeAll { $0.id == existing.jobID } }
-                turnsByThreadID[entry.threadId] = TrackedTurn(threadID: entry.threadId, turnID: entry.turnId, jobID: jobID)
-            }
-            if !jobs.contains(where: { $0.id == jobID }) {
-                jobs.append(ActiveJob(id: jobID, threadID: entry.threadId))
-            }
+            let turn = RunningTurn(threadID: entry.threadId, turnID: entry.turnId)
+            if turnsByThreadID[entry.threadId] != turn { track(turn) }
         }
 
-        var decisions: [SessionDecision] = []
-        for session in locallyBusySessions() {
-            let threadID = session.sessionID
-            let decision = Self.decide(
-                session,
-                snapshot: snapshot,
-                missingSince: missingSinceByThreadID[threadID],
-                observedAt: now
-            )
-            switch decision {
-            case .keepActive:
-                break
-            case .unknown:
+        let displaced = Dictionary(grouping: displacedByJobID.values, by: \.threadID)
+        let missing = trackedThreadIDs.union(displaced.keys).subtracting(snapshot.activeTurns.map(\.threadId))
+        var retired: [RetiredThread] = []
+        var needsConfirmation = false
+        for threadID in missing.sorted() {
+            // Unknown coverage is not proof of inactivity.
+            // Protects the window where `turn/start` has not returned.
+            guard snapshot.canConfirmInactivity(for: threadID), inflightCountsByThreadID[threadID] == nil else {
                 missingSinceByThreadID[threadID] = nil
-            case .pending(let since):
-                missingSinceByThreadID[threadID] = since
-            case .retire(let jobIDs, _):
-                missingSinceByThreadID[threadID] = nil
-                for jobID in jobIDs.sorted() {
-                    retireInPlace(
-                        jobID: jobID,
-                        threadID: threadID,
-                        turnID: GatewayNotificationRouting.normalizedTurnID(fromJobID: jobID, threadID: threadID)
-                    )
-                }
+                continue
             }
-            decisions.append(SessionDecision(threadID: threadID, decision: decision))
+            let since = missingSinceByThreadID[threadID] ?? now
+            guard now.timeIntervalSince(since) >= Self.confirmationWindow else {
+                missingSinceByThreadID[threadID] = since
+                needsConfirmation = true
+                continue
+            }
+            missingSinceByThreadID[threadID] = nil
+            let active = turnsByThreadID[threadID]
+            var turns = displaced[threadID] ?? []
+            if let active { turns.append(active) }
+            turns.sort { $0.jobID < $1.jobID }
+            retired.append(RetiredThread(threadID: threadID, jobIDs: turns.map(\.jobID), clearsActiveTurn: active != nil))
+            for turn in turns { retireInPlace(turn) }
         }
         return SnapshotOutcome(
-            snapshot: snapshot,
-            decisions: decisions,
+            snapshot: snapshot, retired: retired, needsConfirmation: needsConfirmation,
             change: TurnRegistryChange(countBefore: before, countAfter: liveActivityTaskCount)
         )
     }
@@ -276,7 +237,7 @@ final class TurnRegistry {
     func removeAll() -> TurnRegistryChange {
         measuring {
             turnsByThreadID.removeAll()
-            jobs.removeAll()
+            displacedByJobID.removeAll()
             dispatchedTurnsByJobID.removeAll()
             replayedJobIDs.removeAll()
             missingSinceByThreadID.removeAll()
@@ -289,92 +250,20 @@ final class TurnRegistry {
         return TurnRegistryChange(countBefore: before, countAfter: liveActivityTaskCount)
     }
 
-    private func retireInPlace(jobID: String, threadID: String, turnID: String?) {
-        if let turnID {
-            tombstones.record(threadID: threadID, normalizedTurnID: GatewayNotificationRouting.normalizeTurnID(turnID))
-        }
-        if turnsByThreadID[threadID]?.jobID == jobID {
-            turnsByThreadID[threadID] = nil
-            missingSinceByThreadID[threadID] = nil
+    private func retireInPlace(_ turn: RunningTurn) {
+        let jobID = turn.jobID
+        tombstones.record(threadID: turn.threadID, normalizedTurnID: turn.normalized.turnID)
+        if turnsByThreadID[turn.threadID]?.jobID == jobID {
+            turnsByThreadID[turn.threadID] = nil
+            missingSinceByThreadID[turn.threadID] = nil
         }
         dispatchedTurnsByJobID[jobID] = nil
-        jobs.removeAll { $0.id == jobID }
-    }
-
-    private func locallyBusySessions() -> [GatewayBusySession] {
-        var jobIDsByThreadID: [String: Set<String>] = [:]
-        for job in jobs { jobIDsByThreadID[job.threadID, default: []].insert(job.id) }
-        return Set(turnsByThreadID.keys).union(jobIDsByThreadID.keys).sorted().map { threadID in
-            GatewayBusySession(
-                sessionID: threadID,
-                activeJobID: turnsByThreadID[threadID]?.jobID,
-                processingJobIDs: jobIDsByThreadID[threadID] ?? [],
-                hasPendingDispatch: inflightCountsByThreadID[threadID, default: 0] > 0
-            )
-        }
+        if !displacedByJobID.isEmpty { displacedByJobID[jobID] = nil }
     }
 
     private static func decrement<Key: Hashable>(_ counts: inout [Key: Int], key: Key) {
         guard let current = counts[key] else { return }
         if current > 1 { counts[key] = current - 1 } else { counts[key] = nil }
-    }
-}
-
-/// One session's locally tracked gateway work.
-///
-/// The chat view model tracks busy state in three places — the active-turn map,
-/// the processing rows behind the history spinner, and the inflight dispatch
-/// counts. Only the first used to be reconciled against the daemon, so a
-/// processing row that lost its turn pinned the history row on "Working" until
-/// relaunch.
-private struct GatewayBusySession {
-    let sessionID: String
-    /// Exact job id of the tracked active turn, when the app has one.
-    let activeJobID: String?
-    /// Exact job ids of this session's processing rows.
-    let processingJobIDs: Set<String>
-    /// A dispatch whose `turn/start` has not returned, so the daemon cannot have
-    /// published it. The inflight lock is released as soon as the turn is
-    /// accepted, so a running turn stays retirable.
-    let hasPendingDispatch: Bool
-}
-
-/// What the daemon's active-turn snapshot says to do with one busy session.
-enum GatewayBusyDecision: Equatable, Sendable {
-    /// The daemon reports a turn for this session.
-    case keepActive
-    /// Inactivity cannot be confirmed. Keep local state, reset confirmations.
-    case unknown
-    /// Missing since this instant, not yet for the whole confirmation window.
-    case pending(since: Date)
-    /// Confirmed inactive: retire exactly these job ids.
-    case retire(jobIDs: Set<String>, clearsActiveTurn: Bool)
-}
-
-extension TurnRegistry {
-    nonisolated static let confirmationWindow: TimeInterval = 1
-
-    private static func decide(
-        _ session: GatewayBusySession,
-        snapshot: CodexGatewayDaemon.ActiveTurnsResponse,
-        missingSince: Date?,
-        observedAt now: Date
-    ) -> GatewayBusyDecision {
-        if snapshot.activeTurns.contains(where: { $0.threadId == session.sessionID }) {
-            return .keepActive
-        }
-        // Unknown coverage is not proof of inactivity.
-        guard snapshot.canConfirmInactivity(for: session.sessionID) else { return .unknown }
-
-        // Protects the window where `turn/start` has not returned.
-        guard session.hasPendingDispatch == false else { return .unknown }
-
-        guard let missingSince else { return .pending(since: now) }
-        guard now.timeIntervalSince(missingSince) >= confirmationWindow else { return .pending(since: missingSince) }
-
-        var jobIDs = session.processingJobIDs
-        if let activeJobID = session.activeJobID { jobIDs.insert(activeJobID) }
-        return .retire(jobIDs: jobIDs, clearsActiveTurn: session.activeJobID != nil)
     }
 }
 

@@ -39,8 +39,4 @@ enum ActiveTurnsFixture {
             agentOwners: agentOwners
         )
     }
-
-    static func job(thread: String, turn: String) -> ActiveJob {
-        ActiveJob(id: GatewayNotificationRouting.jobID(threadID: thread, turnID: turn), threadID: thread)
-    }
 }

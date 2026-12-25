@@ -35,7 +35,7 @@ struct VisualMessageDispatchTests {
         let resolved = ChatScreenModel.ResolvedDispatchMessage(content: .composed(document.content), fileAttachments: [])
         let sending = Task {
             if queue { return await screen.queue() }
-            try await screen.dispatch(resolved, draft: draft, interactionMode: .text)
+            try await screen.dispatch(resolved, draft: draft)
             return true
         }
         defer { sending.cancel() }

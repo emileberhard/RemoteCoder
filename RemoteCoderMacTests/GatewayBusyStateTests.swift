@@ -14,11 +14,7 @@ struct GatewayBusyStateTests {
         defer { await fixture.cleanUp() }
         let model = try #require(fixture.workspace.selectedScreen)
         model.target.reconcileWithDaemonActiveTurns(snapshot(active: [turn(thread: thread, id: "1")]), observedAt: Self.observed)
-        model.target.retireGatewayJob(
-            threadID: thread,
-            turnID: "1",
-            jobID: jobID(thread: thread, turn: "1")
-        )
+        model.target.retireGatewayJob(.init(threadID: thread, turnID: "1"))
         #expect(model.target.historyBusySessionIDs.isEmpty)
 
         await applyItemStarted(model, thread: thread, turn: "turn-1")
@@ -69,10 +65,6 @@ struct GatewayBusyStateTests {
 
         model.target.applyActivity(snapshot(revision: 6, active: [turn(thread: thread, id: "1")]), observedAt: .now)
         #expect(model.target.historyBusySessionIDs == [thread])
-    }
-
-    private func jobID(thread: String, turn: String) -> String {
-        GatewayNotificationRouting.jobID(threadID: thread, turnID: turn)
     }
 
     private func turn(thread: String, id: String) -> CodexGatewayDaemon.ActiveTurn {
