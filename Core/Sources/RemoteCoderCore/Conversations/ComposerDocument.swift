@@ -419,6 +419,17 @@ final class ComposerDocument {
         changed()
     }
 
+    func restoreDictations(_ saved: [ComposerDictationRestore], available: [ComposerDictationRestore]) {
+        let restored = saved.compactMap { entry -> ComposerDictationRestore? in
+            var entry = entry
+            if !available.contains(where: { $0.clip == entry.clip }) { entry.clip = nil }
+            return entry.everyone == nil && entry.clip == nil ? nil : entry
+        }
+        guard restored != dictationRestores else { return }
+        dictationRestores = restored
+        changed()
+    }
+
     private func dictationRange(_ text: String, range: NSRange, everyone: String?,
                                 clip: ComposerDictationClip?) -> ComposerDictationRestore {
         let before = range.location > 0 ? (buffer.string as NSString).substring(with: NSRange(location: range.location - 1, length: 1)) : ""

@@ -222,6 +222,50 @@ struct ComposerEditingTests {
         #expect(await waitUntil { screen.composerDocument?.content.pasted.first?.text == text })
     }
 
+    @Test func undoAfterDeletingPartOfAnInsertionRestoresTheDraft() async throws {
+        let document = ComposerDocument(content: .init(runs: []), onChange: {})
+        try await withComposer(document) { view in
+            document.edit(.replaceAll(.init(runs: [.text("start")])))
+            await layout(view)
+            document.edit(.insert(.init(runs: [.text("XYZ")])))
+            await layout(view)
+            view.deleteBackward()
+            await layout(view)
+            #expect(document.content.expandedText == "startXY")
+            view.undoManager?.undo()
+            await layout(view)
+            #expect(document.content.expandedText == "start")
+            #expect(view.selectedRange == NSRange(location: 5, length: 0))
+            view.undoManager?.redo()
+            await layout(view)
+            #expect(document.content.expandedText == "startXY")
+        }
+    }
+
+    @Test func undoKeepsDictatedPassagesOutsideTheChange() async throws {
+        let document = ComposerDocument(content: .init(runs: []), onChange: {})
+        try await withComposer(document) { view in
+            document.edit(.replaceAll(.init(runs: [.text("😀 ")])))
+            document.edit(.dictation("hello", everyone: "hello there"))
+            await layout(view)
+            let dictations = document.dictationRestores
+            #expect(dictations.count == 1)
+            document.edit(.insert(.init(runs: [.text("XYZ")])))
+            await layout(view)
+            view.deleteBackward()
+            view.selectedRange = NSRange(location: 0, length: 2)
+            view.insertText("😁")
+            await layout(view)
+            #expect(document.content.expandedText == "😁 helloXY")
+            while document.content.expandedText != "😀 hello", document.undoManager.canUndo {
+                document.undoManager.undo()
+                await layout(view)
+            }
+            #expect(document.content.expandedText == "😀 hello")
+            #expect(document.dictationRestores == dictations)
+        }
+    }
+
     @Test func inlinePasteSelectionCopyDeleteAndViewerEditShareNativeUndo() async throws {
         let document = ComposerDocument(content: .init(runs: [.text("before after")]), onChange: {})
         try await withComposer(document) { view in

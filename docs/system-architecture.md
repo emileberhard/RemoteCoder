@@ -918,7 +918,9 @@ and explicit replacements. Its main-actor attributed buffer is the native
 through TextKit 2. There is no synchronized second editable draft. A paste is
 one object-replacement character carrying its stable ID. Native selection and
 deletion treat it as one unit. Mounted editors share the draft's undo manager;
-chip insertion, deletion and viewer edits each create one undo group. Final
+chip insertion, deletion and viewer edits each create one undo group. On iOS, undoing
+one puts back the saved draft where it differs, since UIKit does not record every
+keystroke that follows an app edit. Final
 unmount clears native undo targets and retains a Foundation buffer snapshot.
 Paste classification ignores surrounding whitespace for the 1,500-character
 threshold, but inline text and chip payloads retain the exact clipboard text,
