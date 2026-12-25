@@ -3,14 +3,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
 use super::Gateway;
-use crate::agents::jobs::model::DeliveryState;
 use crate::agents::jobs::retry::{MAX_PROVIDER_RETRIES, retry_at_ms};
+use crate::providers::claude::ParentMessage;
+use crate::rpc::RpcError;
+use crate::rpc::error::RpcCode;
 use crate::storage::private_state;
 use crate::turns::TurnKey;
 
@@ -37,6 +39,7 @@ enum Phase {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CutOff {
     failed_turn_id: String,
+    failed_at_ms: i64,
     attempts: usize,
     phase: Phase,
 }
@@ -84,12 +87,13 @@ impl OutageResumes {
             *chats = Some(self.load()?);
         }
         let chats = chats.as_mut().context("outage resumes were not loaded")?;
-        let before = chats.clone();
-        let result = update(chats);
-        if before != *chats {
+        let mut next = chats.clone();
+        let result = update(&mut next);
+        if next != *chats {
             if let Some(path) = &self.path {
-                private_state::write_json(path, chats)?;
+                private_state::write_json(path, &next)?;
             }
+            *chats = next;
             self.changed.notify_one();
         }
         Ok(result)
@@ -105,7 +109,32 @@ impl OutageResumes {
                 }) if turn_id == turn.turn_id() => attempts,
                 _ => 0,
             };
-            schedule(chats, turn, attempts, now_ms, jitter);
+            schedule(chats, turn, now_ms, attempts, now_ms, jitter);
+        })
+        .await
+    }
+
+    async fn completed(&self, turn: &TurnKey) -> Result<()> {
+        self.access(|chats| {
+            if chats.get(turn.thread_id()).is_some_and(|cut_off| {
+                matches!(&cut_off.phase, Phase::Resumed { turn_id } if turn_id == turn.turn_id())
+            }) {
+                chats.remove(turn.thread_id());
+            }
+        })
+        .await
+    }
+
+    async fn cancel(&self, turn: &TurnKey) -> Result<bool> {
+        self.access(|chats| {
+            let waiting = chats.get(turn.thread_id()).is_some_and(|cut_off| {
+                cut_off.failed_turn_id == turn.turn_id()
+                    && matches!(cut_off.phase, Phase::Waiting { .. })
+            });
+            if waiting {
+                chats.remove(turn.thread_id());
+            }
+            waiting
         })
         .await
     }
@@ -140,7 +169,7 @@ impl OutageResumes {
         .await
     }
 
-    async fn dispatch(&self, turn: &TurnKey) -> Result<bool> {
+    async fn dispatch(&self, turn: &TurnKey) -> Result<Option<i64>> {
         self.access(|chats| {
             chats
                 .get_mut(turn.thread_id())
@@ -151,8 +180,8 @@ impl OutageResumes {
                 .map(|cut_off| {
                     cut_off.attempts += 1;
                     cut_off.phase = Phase::Dispatched;
+                    cut_off.failed_at_ms
                 })
-                .is_some()
         })
         .await
     }
@@ -163,9 +192,9 @@ impl OutageResumes {
                 && cut_off.failed_turn_id == turn.turn_id()
                 && cut_off.phase == Phase::Dispatched
             {
-                let attempts = cut_off.attempts;
+                let (failed_at_ms, attempts) = (cut_off.failed_at_ms, cut_off.attempts);
                 chats.remove(turn.thread_id());
-                schedule(chats, turn, attempts, now_ms, jitter);
+                schedule(chats, turn, failed_at_ms, attempts, now_ms, jitter);
             }
         })
         .await
@@ -184,12 +213,20 @@ impl OutageResumes {
     }
 }
 
-fn schedule(chats: &mut Chats, turn: &TurnKey, attempts: usize, now_ms: i64, jitter: u64) {
+fn schedule(
+    chats: &mut Chats,
+    turn: &TurnKey,
+    failed_at_ms: i64,
+    attempts: usize,
+    now_ms: i64,
+    jitter: u64,
+) {
     if attempts < MAX_PROVIDER_RETRIES {
         chats.insert(
             turn.thread_id().to_owned(),
             CutOff {
                 failed_turn_id: turn.turn_id().to_owned(),
+                failed_at_ms,
                 attempts,
                 phase: Phase::Waiting {
                     resume_at_ms: retry_at_ms(now_ms, attempts, jitter),
@@ -197,6 +234,13 @@ fn schedule(chats: &mut Chats, turn: &TurnKey, attempts: usize, now_ms: i64, jit
             },
         );
     }
+}
+
+#[derive(Debug)]
+enum Resume {
+    Sent,
+    Later(String),
+    Ended(String),
 }
 
 fn jitter() -> u64 {
@@ -218,14 +262,32 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn note_started_turn(&self, notification: &Value) {
-        if notification["method"] == "turn/started"
-            && let Some(thread) = notification["params"]["threadId"].as_str()
-            && let Some(turn) = notification["params"]["turn"]["id"].as_str()
-            && let Err(error) = self.outage_resumes.started(thread, turn).await
-        {
+    pub(super) async fn note_turn_boundary(&self, notification: &Value) {
+        let (Some(thread), Some(turn)) = (
+            notification["params"]["threadId"].as_str(),
+            notification["params"]["turn"]["id"].as_str(),
+        ) else {
+            return;
+        };
+        let noted = match notification["method"].as_str() {
+            Some("turn/started") => self.outage_resumes.started(thread, turn).await,
+            Some("turn/completed") if notification["params"]["turn"]["status"] != "failed" => {
+                self.outage_resumes
+                    .completed(&TurnKey::new(thread, turn))
+                    .await
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = noted {
             tracing::warn!(thread_id = thread, error = %format!("{error:#}"), "outage resumes could not be updated");
         }
+    }
+
+    pub(super) async fn cancel_outage_resume(&self, turn: &TurnKey) -> Result<bool, RpcError> {
+        self.outage_resumes
+            .cancel(turn)
+            .await
+            .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))
     }
 
     pub(crate) fn start_outage_driver(self: &Arc<Self>) -> Result<()> {
@@ -266,42 +328,88 @@ impl Gateway {
             return Ok(true);
         }
         let _operation = self.jobs.operations.read().await;
-        if self.is_draining() || !self.outage_resumes.dispatch(&turn).await? {
+        if self.is_draining() {
             return Ok(true);
         }
-        let outcome = self.resume_chat(&turn).await;
+        let Some(failed_at_ms) = self.outage_resumes.dispatch(&turn).await? else {
+            return Ok(true);
+        };
+        let outcome = self.resume_chat(&turn, failed_at_ms).await;
         self.journal.runtime(
             "outage_resume",
             json!({"threadId":turn.thread_id(),"turnId":turn.turn_id(),
-                "error":outcome.as_ref().err().map(|error| format!("{error:#}"))}),
+                "outcome":format!("{outcome:?}")}),
         );
         match outcome {
-            Ok(DeliveryState::Submitted { .. } | DeliveryState::Recorded { .. }) => {}
-            Ok(DeliveryState::Uncertain { .. }) => self.outage_resumes.forget(&turn).await?,
-            Ok(_) | Err(_) => {
+            Resume::Sent => {}
+            Resume::Later(_) => {
                 self.outage_resumes
                     .refused(&turn, crate::time::unix_millis(), jitter())
                     .await?;
             }
+            Resume::Ended(_) => self.outage_resumes.forget(&turn).await?,
         }
         Ok(true)
     }
 
-    async fn resume_chat(self: &Arc<Self>, turn: &TurnKey) -> Result<DeliveryState> {
+    async fn resume_chat(self: &Arc<Self>, turn: &TurnKey, failed_at_ms: i64) -> Resume {
         let thread = turn.thread_id();
         if self.switched_chat(thread).is_some() {
-            bail!("the chat moved to another provider");
+            return Resume::Ended("the chat moved to another provider".into());
         }
-        let response = self
-            .deliver_job_input(
-                &self.agent_conversation(thread)?,
-                &format!("outage:{}", turn.turn_id()),
-                NOTICE,
-                None,
-            )
+        self.external_activity.invalidate().await;
+        match self
+            .external_snapshot()
             .await
-            .map_err(|error| anyhow::anyhow!(error.message))?;
-        Ok(serde_json::from_value(response["deliveryState"].clone())?)
+            .and_then(|snapshot| snapshot.client_owners(thread))
+        {
+            Ok(owners) if owners.is_empty() => {}
+            Ok(_) => return Resume::Ended("the chat is open in another client".into()),
+            Err(error) => return Resume::Later(format!("{error:#}")),
+        }
+        match self
+            .claude_history
+            .read_projection(thread, None, move |projection, _, _| {
+                Ok(projection.prompted_since(failed_at_ms))
+            })
+            .await
+        {
+            Ok((false, _)) => {}
+            Ok((true, _)) => return Resume::Ended("the chat has a newer prompt".into()),
+            Err(error) => return Resume::Later(format!("{error:?}")),
+        }
+        let provider = match self.job_claude() {
+            Ok(provider) => provider,
+            Err(error) => return Resume::Later(error.message),
+        };
+        let message = ParentMessage {
+            thread_id: thread.to_owned(),
+            delivery_id: format!("outage:{}", turn.turn_id()),
+            text: NOTICE.to_owned(),
+        };
+        match provider
+            .continue_cut_off_turn(message, turn.turn_id())
+            .await
+        {
+            Ok(receipt) if receipt["duplicate"] == true => {
+                Resume::Ended("the notice was already delivered".into())
+            }
+            Ok(_) => Resume::Sent,
+            Err(error) => {
+                let error = RpcError::from(error);
+                if error.code == RpcCode::ServerBusy
+                    || error.code == RpcCode::Unavailable
+                        && !matches!(
+                            error.kind(),
+                            Some("inputDeliveryUncertain" | "parentUnreachable")
+                        )
+                {
+                    Resume::Later(error.message)
+                } else {
+                    Resume::Ended(error.message)
+                }
+            }
+        }
     }
 }
 
@@ -330,8 +438,8 @@ mod tests {
             resumes.failed(&failed, 0, 0).await.unwrap();
             resumes = open();
             assert_eq!(resumes.next_due().await.unwrap().unwrap().0, failed);
-            assert!(resumes.dispatch(&failed).await.unwrap());
-            assert!(!resumes.dispatch(&failed).await.unwrap());
+            assert_eq!(resumes.dispatch(&failed).await.unwrap(), Some(0));
+            assert_eq!(resumes.dispatch(&failed).await.unwrap(), None);
             assert_eq!(open().next_due().await.unwrap().unwrap(), (failed, 0));
             resumes
                 .started(THREAD, &format!("turn-{}", attempt + 1))
@@ -346,6 +454,11 @@ mod tests {
         assert!(resumes.next_due().await.unwrap().is_some());
         resumes.started(THREAD, "typed by the user").await.unwrap();
         assert_eq!(resumes.next_due().await.unwrap(), None);
+
+        resumes.failed(&turn("stopped"), 0, 0).await.unwrap();
+        assert!(!resumes.cancel(&turn("later")).await.unwrap());
+        assert!(resumes.cancel(&turn("stopped")).await.unwrap());
+        assert_eq!(open().next_due().await.unwrap(), None);
     }
 
     #[tokio::test]

@@ -681,6 +681,19 @@ impl Store {
             .await
     }
 
+    pub(crate) async fn is_latest_turn(&self, thread_id: &str, turn_id: &str) -> Result<bool> {
+        let turn_id = turn_id.to_owned();
+        self.read_index(thread_id, move |index| {
+            index.turns.get(&turn_id).is_some_and(|turn| {
+                index
+                    .turns
+                    .values()
+                    .all(|other| other.id == turn.id || other.started_at_ms < turn.started_at_ms)
+            })
+        })
+        .await
+    }
+
     pub(crate) async fn has_client_id(&self, thread_id: &str, client_id: &str) -> Result<bool> {
         let client_id = client_id.to_owned();
         self.read_index(thread_id, move |index| {

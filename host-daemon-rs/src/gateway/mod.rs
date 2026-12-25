@@ -841,7 +841,7 @@ impl Gateway {
         while let Some(message) = rx.recv().await {
             match message {
                 crate::providers::claude::ClaudeNotification::Event(value) => {
-                    self.note_started_turn(&value).await;
+                    self.note_turn_boundary(&value).await;
                     self.ingest_agent_notification(value).await
                 }
                 crate::providers::claude::ClaudeNotification::CutOff(turn) => {

@@ -14,6 +14,7 @@ use tracing::error;
 
 enum ParentTransport<'a> {
     Gateway,
+    Continuing(&'a str),
     Native(&'a NativeRoutes),
 }
 
@@ -214,6 +215,15 @@ impl ClaudeSupervisor {
             .await
     }
 
+    pub(crate) async fn continue_cut_off_turn(
+        self: &Arc<Self>,
+        message: ParentMessage,
+        turn_id: &str,
+    ) -> Result<Value, TurnStartError> {
+        self.deliver_message(message, ParentTransport::Continuing(turn_id))
+            .await
+    }
+
     pub(crate) async fn deliver_native_parent_message(
         self: &Arc<Self>,
         message: ParentMessage,
@@ -357,7 +367,9 @@ impl ClaudeSupervisor {
             ));
         }
         let expected_route = match transport {
-            ParentTransport::Gateway => ParentDeliveryRoute::Gateway,
+            ParentTransport::Gateway | ParentTransport::Continuing(_) => {
+                ParentDeliveryRoute::Gateway
+            }
             ParentTransport::Native(_) => ParentDeliveryRoute::Native,
         };
         if parent.delivery_route != expected_route {
@@ -370,6 +382,18 @@ impl ClaudeSupervisor {
             return self
                 .submit_native_message(message, fingerprint, stop_generation, routes)
                 .await;
+        }
+        if let ParentTransport::Continuing(turn_id) = transport
+            && (self.active_turn_id(&message.thread_id).await.is_some()
+                || !self
+                    .conversation_index
+                    .is_latest_turn(&message.thread_id, turn_id)
+                    .await
+                    .map_err(|error| {
+                        rejected(&format!("Claude turns could not be read: {error:#}"))
+                    })?)
+        {
+            return Err(rejected("A newer turn has started in this chat"));
         }
         let selection = parent.selection.ok_or_else(|| {
             rejected("Claude parent has not run a turn through this gateway, so this message cannot wake it")

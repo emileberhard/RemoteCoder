@@ -139,8 +139,10 @@ Retry-After header, so the job owner cannot observe provider-specific header del
 A Claude chat turn without a job that ends in the same kind of failure is owned
 by `OutageResumes` (`gateway/outage.rs`). It saves the failed turn and, once the
 router answers, sends one visible notice whose delivery ID derives from that
-turn, through the release pacing and retry budget jobs use. A newer turn, an
-uncertain delivery or a move to another provider ends it, and Stop refuses it.
+turn, through the release pacing and retry budget jobs use. It sends only while
+that turn is the chat's latest, no prompt followed it and no other client has the
+chat open; anything else, an uncertain delivery or a Stop naming the failed turn
+ends it.
 
 Antigravity dispatch has no native accepted-input contract: ACP v1's
 `session/prompt` carries no client id and cannot be reattached. The provider

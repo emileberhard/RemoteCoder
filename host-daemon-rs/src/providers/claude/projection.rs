@@ -485,6 +485,12 @@ pub(crate) struct Location {
 }
 
 impl Projection {
+    pub(crate) fn prompted_since(&self, at_ms: i64) -> bool {
+        self.items.iter().any(|item| {
+            item.source.is_user_message() && item.started_at_ms.is_some_and(|sent| sent > at_ms)
+        })
+    }
+
     pub(crate) fn compaction_summary(&self, file: &File) -> Result<Option<(i64, String)>> {
         let Some(summary) = self.compaction_summary else {
             return Ok(None);
