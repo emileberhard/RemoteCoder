@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { RpcError } from "../src/gateway";
 import { addressKey, type QueuedSubmission } from "../src/protocol/boundary";
 import { restorableComposerRuns } from "../src/workspace/sent-prompt-recall";
+import { encodeVisualContext } from "../src/workspace/visual-context";
 import { activity, cleanupWorkspaces, deferred, MemoryStorage, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
@@ -55,14 +56,6 @@ test("Send Now refuses while a turn runs", async () => {
   expect(harness.calls.map((call) => call.method)).not.toContain("thread/queue/start");
 });
 
-test("Edit removes the queued message and appends its text to the draft", async () => {
-  const { workspace } = await withQueue([queued("q1", "Queued follow-up")]);
-  workspace.updateDraft({ text: "Already typed" });
-  await workspace.editQueued(queued("q1", "Queued follow-up"));
-  expect(workspace.draft.text).toBe("Already typed\nQueued follow-up");
-  expect(workspace.selectedConversation?.queue).toMatchObject({ value: { entries: [] } });
-});
-
 test("Edit keeps the draft unchanged when the gateway had already started or removed the entry", async () => {
   const { workspace, alreadyGone } = await withQueue([queued("q1", "Queued follow-up")]);
   alreadyGone();
@@ -87,6 +80,15 @@ test("queued messages with uploaded files are not restorable into the composer",
 });
 
 test("queue Edit persists an ordered dictation reference before removing the gateway entry", async () => {
+  const version = "c".repeat(64);
+  const context = encodeVisualContext({
+    title: "Plan",
+    version,
+    open: false,
+    sent: false,
+    pins: [{ n: 1, label: "Total", selector: "#total" }],
+    errors: [],
+  });
   const submission: QueuedSubmission = {
     id: "q1",
     clientUserMessageId: "c1",
@@ -100,7 +102,7 @@ test("queue Edit persists an ordered dictation reference before removing the gat
       },
       {
         type: "text",
-        text: " next\n\nAttached files (uploaded to this host; use these absolute paths):\n- /tmp/uploads/a.png",
+        text: ` next\n\n${context}\n\nAttached files (uploaded to this host; use these absolute paths):\n- /tmp/uploads/a.png`,
         text_elements: [],
       },
     ],
@@ -121,6 +123,10 @@ test("queue Edit persists an ordered dictation reference before removing the gat
   expect(workspace.draft.dictationClips?.[0]).toMatchObject({ location: 9, length: 7, hostId: "mini" });
   expect(workspace.draft.uncertain).toBeUndefined();
   expect(workspace.draft.attachments[0]).toMatchObject({ name: "a.png", path: "/tmp/uploads/a.png" });
+  expect(workspace.draft.visualPins).toEqual([
+    { title: "Plan", version, label: "Total", selector: "#total" },
+  ]);
+  expect(workspace.selectedConversation?.queue).toMatchObject({ value: { entries: [] } });
 });
 
 test("a definitive queue edit refusal restores just the original draft", async () => {

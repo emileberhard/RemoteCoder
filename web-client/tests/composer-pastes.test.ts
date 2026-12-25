@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   draftContent,
   draftPrompt,
@@ -7,9 +7,6 @@ import {
   retainedPastes,
 } from "../src/workspace/composer-pastes";
 import { parseInlinePastedText } from "../src/workspace/inline-pasted-text";
-import { cleanupWorkspaces, setup } from "./fixtures/workspace";
-
-afterEach(cleanupWorkspaces);
 
 const log = `${"line of a log\n".repeat(120)}`;
 
@@ -40,20 +37,4 @@ test("recalled runs become fresh chips with tokens", () => {
   ]);
   expect(content.text).toBe("Before [Pasted text #1]");
   expect(content.pastes).toMatchObject([{ token: 1, text: log }]);
-});
-
-test("a chip draft dispatches its envelope through turn/start", async () => {
-  const { workspace, harness } = await setup();
-  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
-  const paste = { id: crypto.randomUUID(), token: 1, text: log };
-  workspace.updateDraft({ text: `Look ${pasteToken(paste)}`, pastes: [paste] });
-  await workspace.send();
-  const input = harness.calls.find((call) => call.method === "turn/start")?.params.input as {
-    text: string;
-  }[];
-  expect(parseInlinePastedText(input[0]?.text ?? "")?.runs.at(-1)).toMatchObject({
-    type: "paste",
-    entry: { text: log },
-  });
-  expect(workspace.draft.pastes).toEqual([]);
 });

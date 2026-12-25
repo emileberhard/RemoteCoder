@@ -25,7 +25,7 @@ test("a failed required flush restores the draft so retry inserts dictated text 
   expect(() => workspace.applyDictation(key, "dictated words")).toThrow("could not save your draft");
   expect(() => workspace.applyDictation(key, "dictated words")).toThrow("could not save your draft");
   expect(workspace.getSnapshot().drafts.get(key)?.text).toBe("Existing words");
-  await new Promise((resolve) => setTimeout(resolve, 1100));
+  workspace.flushDrafts();
   expect(storage.getItem("remotecoder.web.drafts.v1")).toContain("Existing words");
   expect(storage.getItem("remotecoder.web.drafts.v1")).not.toContain("dictated words");
   workspace.applyDictation(key, "dictated words");
@@ -33,31 +33,39 @@ test("a failed required flush restores the draft so retry inserts dictated text 
   expect(storage.getItem("remotecoder.web.drafts.v1")).toContain("Existing words\\ndictated words");
 });
 
-test("the per-draft limit refuses dictation without replacing durable drafts", () => {
-  const storage = new MemoryStorage();
-  const createStore = () =>
-    new ComposerDraftStore(
-      storage,
-      () => ({ key: "draft", host: undefined }),
-      () => new Set(),
-      () => undefined,
-    );
-  const drafts = createStore();
-  drafts.update({ text: "a".repeat(256_000) });
-  drafts.flushRequired();
-  const saved = storage.getItem("remotecoder.web.drafts.v1");
-  expect(() => drafts.applyDictation("draft", "b")).toThrow("storage limits");
-  expect(drafts.get("draft")?.text).toBe("a".repeat(256_000));
-  expect(storage.getItem("remotecoder.web.drafts.v1")).toBe(saved);
-  const restored = createStore();
-  restored.restore();
-  expect(restored.get("draft")?.text).toBe("a".repeat(256_000));
-  restored.update({ text: "under the limit" });
-  restored.flushRequired();
-  const after = createStore();
-  after.restore();
-  expect(after.get("draft")?.text).toBe("under the limit");
-});
+test.each([
+  { limit: "per-draft", drafts: 1, length: 256_000, dictated: 1 },
+  { limit: "total", drafts: 5, length: 209_400, dictated: 2_000 },
+])(
+  "the $limit limit refuses dictation without replacing durable drafts",
+  ({ drafts: count, length, dictated }) => {
+    const storage = new MemoryStorage();
+    const keys = Array.from({ length: count }, (_, index) => `draft-${index}`);
+    const createStore = () =>
+      new ComposerDraftStore(
+        storage,
+        () => ({ key: "draft-0", host: undefined }),
+        () => new Set(),
+        () => undefined,
+      );
+    const drafts = createStore();
+    for (const key of keys) drafts.update({ text: "a".repeat(length) }, key);
+    drafts.flushRequired();
+    const saved = storage.getItem("remotecoder.web.drafts.v1");
+    expect(() => drafts.applyDictation("draft-0", "b".repeat(dictated))).toThrow("storage limits");
+    expect(drafts.get("draft-0")?.text).toBe("a".repeat(length));
+    expect(storage.getItem("remotecoder.web.drafts.v1")).toBe(saved);
+    const restored = createStore();
+    restored.restore();
+    expect(restored.snapshot.size).toBe(count);
+    for (const key of keys) expect(restored.get(key)?.text).toBe("a".repeat(length));
+    restored.update({ text: "under the limit" });
+    restored.flushRequired();
+    const after = createStore();
+    after.restore();
+    expect(after.get("draft-0")?.text).toBe("under the limit");
+  },
+);
 
 test("editing before and after a draft recording preserves its wire position beside pasted text", async () => {
   const { workspace } = await setup(["mini"], new MemoryStorage());

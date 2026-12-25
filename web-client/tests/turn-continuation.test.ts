@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { RpcError } from "../src/gateway";
 import type { QueuedSubmission } from "../src/protocol/generated/v2/QueuedSubmission";
+import { userMessageText } from "../src/workspace/user-message-text";
 import { activity, cleanupWorkspaces, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
@@ -41,6 +42,7 @@ test("an expired steer stays editable once activity is idle and never starts a r
   harness.handler = (method, params) => {
     if (method === "turn/steer") {
       state.running = null;
+      workspace.updateDraft({ text: "Newer edit" });
       return Promise.reject(notRunning());
     }
     return previous?.(method, params);
@@ -50,7 +52,7 @@ test("an expired steer stays editable once activity is idle and never starts a r
   expect(harness.calls.map((call) => call.method)).not.toContain("turn/start");
   expect(workspace.selectedConversation?.activeTurnId).toBeNull();
   expect(workspace.selectedConversation?.rows.filter((row) => row.delivery)).toHaveLength(0);
-  expect(workspace.draft.text).toBe("Just as it ended");
+  expect(workspace.draft.text).toBe("Just as it ended\nNewer edit");
 });
 
 test("a turnNotRunning steer fails when activity still reports the turn", async () => {
@@ -80,6 +82,29 @@ test("after a stop, steers the stopped turn never consumed continue as one new t
   const start = harness.calls.find((call) => call.method === "turn/start");
   expect(start?.params.input).toMatchObject([{ text: "First steer\nSecond steer" }]);
   expect(workspace.selectedConversation?.rows.filter((row) => row.steer)).toHaveLength(0);
+});
+
+test("continuing after Stop resends a discarded pin-only steer with its pins", async () => {
+  const { workspace, harness, state } = await runningConversation();
+  workspace.updateDraft({
+    model: "test-model",
+    text: "",
+    visualPins: [{ title: "Plan", version: "c".repeat(64), label: "Total", selector: "#total" }],
+  });
+  await workspace.send();
+  harness.calls = [];
+  const previous = harness.handler;
+  harness.handler = (method, params) => {
+    if (method === "turn/interrupt") state.running = null;
+    return previous?.(method, params);
+  };
+  await workspace.interrupt();
+  await settle();
+  const start = harness.calls.find((call) => call.method === "turn/start");
+  const input = start?.params.input as { text: string }[] | undefined;
+  expect(userMessageText(input?.[0]?.text ?? "").visualContexts).toMatchObject([
+    { title: "Plan", pins: [{ label: "Total", selector: "#total" }] },
+  ]);
 });
 
 test("after a stop with no discarded steers, the first queued message starts", async () => {
