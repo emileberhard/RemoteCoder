@@ -588,8 +588,8 @@ struct ChatWorkspaceLifecycleTests {
 
     enum DictationHandOff: CaseIterable { case switchHost, call }
 
-    @Test(.timeLimit(.minutes(1)), arguments: DictationHandOff.allCases)
-    func dictationFinishesInItsOwnDraft(_ handOff: DictationHandOff) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: DictationHandOff.allCases, ["hands free note", ""])
+    func dictationFinishesInItsOwnDraft(_ handOff: DictationHandOff, text: String) async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
         let workspace = fixture.workspace
@@ -601,7 +601,7 @@ struct ChatWorkspaceLifecycleTests {
         defer { recorder.release() }
         let release = CaptureRelease()
         mini.target.voice = VoiceInputController(access: .fixture, owner: mini.executionTarget,
-            transcriber: StubTranscriber(text: "hands free note"), recorder: recorder,
+            transcriber: StubTranscriber(text: text), recorder: recorder,
             recordings: recordings.store, captureRelease: release, voices: recordings.voiceProfiles)
         try #require(await mini.prepareDraft())
         await mini.micTapStart()
@@ -627,11 +627,17 @@ struct ChatWorkspaceLifecycleTests {
         try #require(await waitUntil { recorder.isHeld })
         recorder.release()
         #expect(await handOffFinished.value)
-        #expect(await waitUntil { mini.input == "hands free note" })
+        if text.isEmpty {
+            try #require(await waitUntil { mini.recoverableDictations.first?.status == .waiting })
+            #expect(try await recordings.listedIDs() == Set(mini.recoverableDictations.map(\.id)))
+            #expect(mini.input.isEmpty)
+        } else {
+            #expect(await waitUntil { mini.input == text })
+            #expect(try await waitUntil { try await recordings.listedIDs().isEmpty })
+        }
         #expect(recorder.didStop)
         #expect(book.input.isEmpty)
         #expect(mini.target.voice.isTranscribing == false)
-        #expect(try await waitUntil { try await recordings.listedIDs().isEmpty })
     }
 
     @Test(arguments: ["manual", "newer-tap", "new-chat"])

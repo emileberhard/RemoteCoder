@@ -299,11 +299,13 @@ export class BrowserDictation {
       const audio: CapturedAudio | undefined =
         reference && !fileEligible ? { ...reference, directOnly: true } : reference;
       const spoke = Boolean(text.trim());
-      if (audio && !spoke) await this.onTranscript(audioOnlyLabel, everyone, audio, this.state.recording);
-      else if (spoke || everyone) await this.onTranscript(text, everyone, audio, this.state.recording);
-      if (generation !== this.generation || this.retired) return spoke;
-      await this.store.remove(recording.id);
-      if (this.unsaved?.id === recording.id) this.unsaved = undefined;
+      if (spoke || audio || everyone?.trim()) {
+        const words = audio && !spoke ? audioOnlyLabel : text;
+        await this.onTranscript(words, everyone, audio, this.state.recording);
+        if (generation !== this.generation || this.retired) return spoke;
+        await this.store.remove(recording.id);
+        if (this.unsaved?.id === recording.id) this.unsaved = undefined;
+      }
       if (generation === this.generation && !this.retired) this.publish({ status: "idle" });
       return spoke;
     } finally {
