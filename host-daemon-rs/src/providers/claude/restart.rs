@@ -269,10 +269,10 @@ impl Event {
         let time = crate::time::local_minutes(self.captured_at_unix_ms as i64);
         match self.cause {
             Cause::Restart => format!(
-                "At {time} this Mac's RemoteCoder gateway restarted for a planned restart or deploy, which ended this session's Claude Code process, and RemoteCoder has now resumed the session."
+                "At {time} this host's RemoteCoder gateway restarted for a planned restart or deploy, which ended this session's Claude Code process, and RemoteCoder has now resumed the session."
             ),
             Cause::Migration => format!(
-                "At {time} this session's Claude Code process ended before RemoteCoder consolidated its Claude profiles. RemoteCoder has now resumed the session in this Mac's host profile."
+                "At {time} this session's Claude Code process ended before RemoteCoder consolidated its Claude profiles. RemoteCoder has now resumed the session in this host's profile."
             ),
         }
     }
