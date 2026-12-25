@@ -200,7 +200,7 @@ pub(crate) fn resolve_thread_suffix(
     suffix: &str,
 ) -> Result<Vec<SessionHeader>> {
     let matches = match_thread_suffix(&*store.reader()?, host, suffix)?;
-    if !matches.is_empty() {
+    if matches.len() > 1 || matches.iter().any(|header| header.thread_id == suffix) {
         return Ok(matches);
     }
     let unlisted = super::ingest::unlisted(store)?;
