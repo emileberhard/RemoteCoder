@@ -6,8 +6,7 @@ struct ConversationSidebarRow: Identifiable, Equatable, Sendable {
     let id: String
     let address: ConversationAddress
     let hostName: String
-    /// False while only one host is configured, so the one-host drawer looks
-    /// exactly like it did before.
+    /// False while only one host is configured.
     let showsHostLabel: Bool
     var availabilityLabel: String? = nil
     let title: String

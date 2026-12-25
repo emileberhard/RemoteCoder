@@ -84,10 +84,6 @@ impl Gateway {
         )
     }
 
-    pub(crate) async fn check_account_identity(&self) -> Result<()> {
-        self.require_external_auth().await
-    }
-
     pub(crate) async fn verified_codex_identity(
         &self,
         account: &Value,
@@ -134,7 +130,7 @@ impl Gateway {
             && !crate::rpc::dispatch::claude_route(method, object)
             && !crate::rpc::dispatch::routes_antigravity(method, object)
             && self.external_providers.is_none()
-            && let Err(error) = self.check_account_identity().await
+            && let Err(error) = self.require_external_auth().await
         {
             return Some(error.to_string());
         }

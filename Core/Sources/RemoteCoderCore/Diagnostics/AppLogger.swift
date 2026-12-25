@@ -28,11 +28,6 @@ struct AppLogger: Sendable {
         AppLogSink.shared.append(record("error", message))
     }
 
-    func fault(_ message: String) {
-        logger.fault("\(message, privacy: .public)")
-        AppLogSink.shared.append(record("fault", message))
-    }
-
     private func record(_ level: String, _ message: String) -> AppLogRecord {
         var thread: UInt64 = 0
         pthread_threadid_np(nil, &thread)

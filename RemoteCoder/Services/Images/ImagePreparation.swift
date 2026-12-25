@@ -54,14 +54,10 @@ actor ImagePreparation {
         return DecodedImage.make(cgImage: image)
     }
 
-    func deviceToolPhoto(from data: Data) throws -> CodexImageAttachment {
-        guard let image = try thumbnail(data: data, maxDimension: 1568) else { throw PreparationError.cannotDecode }
-        return try attachment(from: image, maxDimension: 1568, maxBytes: 700_000)
-    }
-
-    private func attachment(from image: DecodedImage, maxDimension: Int, maxBytes: Int) throws -> CodexImageAttachment {
-        try Task.checkCancellation()
-        let originalPixelSize = image.orientedPixelSize
+    func deviceToolPhoto(from photo: Data) throws -> CodexImageAttachment {
+        let maxBytes = 700_000
+        guard var workingImage = try thumbnail(data: photo, maxDimension: 1568) else { throw PreparationError.cannotDecode }
+        var workingPixelSize = workingImage.orientedPixelSize
 
         // Camera photos can be huge, which can exceed the gateway's websocket frame size
         // once base64-encoded into JSON. Downscale aggressively and keep bytes bounded so sending remains reliable.
@@ -76,8 +72,6 @@ actor ImagePreparation {
             guard let resized = image.scaledOpaque(toPixelWidth: newWidth, height: newHeight) else { throw PreparationError.cannotEncode }
             return (resized, CodexImagePixelSize(width: newWidth, height: newHeight))
         }
-
-        var (workingImage, workingPixelSize) = try downscaleIfNeeded(image, pixelSize: originalPixelSize, maxDimension: maxDimension)
 
         func encodeJPEG(_ image: DecodedImage, targetBytes: Int) -> Data? {
             var quality: CGFloat = 0.82
@@ -98,7 +92,6 @@ actor ImagePreparation {
         }
 
         try Task.checkCancellation()
-        guard !data.isEmpty else { throw PreparationError.cannotEncode }
         guard data.count <= maxBytes else { throw PreparationError.tooLarge }
         return CodexImageAttachment(id: UUID(), data: data, format: .jpeg, pixelSize: workingPixelSize)
     }

@@ -452,9 +452,8 @@ enum MarkdownRendering {
 
     private static func parseTableAlignments(_ line: Substring) -> [TableAlignment] {
         parseTableCells(line).map { cell in
-            let trimmed = cell.trimmingCharacters(in: .whitespaces)
-            let left = trimmed.hasPrefix(":")
-            let right = trimmed.hasSuffix(":")
+            let left = cell.hasPrefix(":")
+            let right = cell.hasSuffix(":")
             if left && right { return .center }
             if right { return .trailing }
             return .leading

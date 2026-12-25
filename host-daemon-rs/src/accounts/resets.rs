@@ -148,28 +148,20 @@ impl std::fmt::Display for ResetAccountChanged {
 }
 impl std::error::Error for ResetAccountChanged {}
 
-pub(crate) struct ResetAccount {
-    pub key: String,
-    pub router_account_id: String,
-}
-
 impl super::Accounts {
     pub(crate) async fn router_account_for_reset(
         &self,
         key: &str,
         generation: u64,
-    ) -> Result<ResetAccount> {
+    ) -> Result<String> {
         ensure!(key == super::types::DEFAULT_CODEX, ResetAccountNotFound);
         ensure!(generation == 1, ResetAccountChanged);
-        Ok(ResetAccount {
-            key: key.to_owned(),
-            router_account_id: self
-                .claude
-                .router
-                .as_ref()
-                .ok_or(crate::providers::router::RouterError::NotConfigured)?
-                .codex_account()
-                .to_owned(),
-        })
+        Ok(self
+            .claude
+            .router
+            .as_ref()
+            .ok_or(crate::providers::router::RouterError::NotConfigured)?
+            .codex_account()
+            .to_owned())
     }
 }

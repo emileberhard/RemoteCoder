@@ -125,7 +125,7 @@ impl ProjectionCache {
                         key.session.length,
                         &index,
                         active_turn,
-                        Some(check),
+                        check,
                     )?);
                     let outcome = self.insert(path, key, Arc::clone(&projection));
                     (projection, outcome)

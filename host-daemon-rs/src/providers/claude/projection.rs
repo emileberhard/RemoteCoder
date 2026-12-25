@@ -407,68 +407,39 @@ impl Scan {
                 first
             });
             for (block, value) in blocks.iter().enumerate() {
-                match value.get("type").and_then(Value::as_str) {
+                let text = Source::Text {
+                    record: span,
+                    block,
+                    result: None,
+                };
+                let tool = Source::Tool {
+                    record: span,
+                    block,
+                    result: None,
+                };
+                let id = value.get("id").and_then(Value::as_str);
+                let row = match value.get("type").and_then(Value::as_str) {
                     Some(kind @ ("text" | "thinking"))
                         if kind == "text" || narration_text(value).is_some() =>
                     {
-                        if let Some(id) = provider_id {
-                            self.push_row(
-                                format!("{id}#{}", first_block + block),
-                                Source::Text {
-                                    record: span,
-                                    block,
-                                    result: None,
-                                },
-                                timestamp_ms,
-                            );
-                        }
+                        provider_id.map(|id| (format!("{id}#{}", first_block + block), text))
                     }
-                    Some("tool_use") => {
-                        let Some(id) = value.get("id").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        if sent_message_text(value).is_some() {
-                            self.push_row(
-                                id.to_string(),
-                                Source::Text {
-                                    record: span,
-                                    block,
-                                    result: None,
-                                },
-                                timestamp_ms,
-                            );
-                            continue;
-                        }
-                        if value.get("name").and_then(Value::as_str) == Some("TodoWrite") {
-                            continue;
-                        }
-                        self.push_row(
-                            id.to_string(),
-                            Source::Tool {
-                                record: span,
-                                block,
-                                result: None,
-                            },
-                            timestamp_ms,
-                        );
+                    Some("tool_use") if sent_message_text(value).is_some() => {
+                        id.map(|id| (id.to_string(), text))
                     }
+                    Some("tool_use") if value["name"] == "TodoWrite" => None,
+                    Some("tool_use") => id.map(|id| (id.to_string(), tool)),
                     Some("server_tool_use") if is_advisor_call(value) => {
-                        if let Some(id) = value.get("id").and_then(Value::as_str) {
-                            self.push_row(
-                                id.to_string(),
-                                Source::Tool {
-                                    record: span,
-                                    block,
-                                    result: None,
-                                },
-                                timestamp_ms,
-                            );
-                        }
+                        id.map(|id| (id.to_string(), tool))
                     }
                     Some("advisor_tool_result") => {
                         self.record_tool_result(value, span, block, timestamp_ms);
+                        None
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some((id, source)) = row {
+                    self.push_row(id, source, timestamp_ms);
                 }
             }
         }
@@ -520,16 +491,12 @@ impl Projection {
         length: u64,
         index: &Index,
         active_turn: Option<&str>,
-        check: Option<&dyn Fn() -> Result<()>>,
+        check: &dyn Fn() -> Result<()>,
     ) -> Result<Self> {
         let scan = scan(file, length, check)?;
-        if let Some(check) = check {
-            check()?;
-        }
+        check()?;
         let projection = project(scan, index, active_turn);
-        if let Some(check) = check {
-            check()?;
-        }
+        check()?;
         Ok(projection)
     }
 
@@ -875,20 +842,7 @@ impl Projection {
         let cursor_for = |position: usize, include_anchor: bool| {
             ItemsCursor::encode(&params.thread_id, &self.items[position].id, include_anchor)
         };
-        let backwards_cursor = page
-            .selected
-            .first()
-            .map(|position| cursor_for(*position, true))
-            .transpose()?;
-        let next_cursor = page
-            .has_more
-            .then(|| {
-                page.selected
-                    .last()
-                    .map(|position| cursor_for(*position, false))
-            })
-            .flatten()
-            .transpose()?;
+        let (next_cursor, backwards_cursor) = page.cursors(cursor_for);
         let mut records = RecordReader::new(file);
         let data = page
             .selected
@@ -897,8 +851,8 @@ impl Projection {
             .collect::<Result<Vec<_>>>()?;
         Ok(json!({
             "data": data,
-            "nextCursor": next_cursor,
-            "backwardsCursor": backwards_cursor,
+            "nextCursor": next_cursor.transpose()?,
+            "backwardsCursor": backwards_cursor.transpose()?,
         }))
     }
 
@@ -939,20 +893,7 @@ impl Projection {
             })
             .context("failed to serialize cursor")
         };
-        let backwards_cursor = page
-            .selected
-            .first()
-            .map(|position| cursor_for(*position, true))
-            .transpose()?;
-        let next_cursor = page
-            .has_more
-            .then(|| {
-                page.selected
-                    .last()
-                    .map(|position| cursor_for(*position, false))
-            })
-            .flatten()
-            .transpose()?;
+        let (next_cursor, backwards_cursor) = page.cursors(cursor_for);
         let view = params.items_view.unwrap_or(ItemsView::Summary);
         let mut records = RecordReader::new(file);
         let data = page
@@ -962,8 +903,8 @@ impl Projection {
             .collect::<Result<Vec<_>>>()?;
         Ok(json!({
             "data": data,
-            "nextCursor": next_cursor,
-            "backwardsCursor": backwards_cursor,
+            "nextCursor": next_cursor.transpose()?,
+            "backwardsCursor": backwards_cursor.transpose()?,
         }))
     }
 
@@ -1212,7 +1153,7 @@ fn validate_record_ids(record: &Value) -> Result<()> {
     Ok(())
 }
 
-fn scan(file: &File, length: u64, check: Option<&dyn Fn() -> Result<()>>) -> Result<Scan> {
+fn scan(file: &File, length: u64, check: &dyn Fn() -> Result<()>) -> Result<Scan> {
     let mut reader = BufReader::new(file.take(length));
     let mut scan = Scan::default();
     let mut block_offsets = HashMap::new();
@@ -1220,9 +1161,7 @@ fn scan(file: &File, length: u64, check: Option<&dyn Fn() -> Result<()>>) -> Res
     let mut line = Vec::new();
     let mut offset = 0u64;
     loop {
-        if let Some(check) = check {
-            check()?;
-        }
+        check()?;
         line.clear();
         let (read, kind) = read_bounded_line(&mut reader, &mut line, MAX_SESSION_RECORD_BYTES)
             .context("failed reading Claude session")?;
@@ -1318,13 +1257,11 @@ fn project(mut scan: Scan, index: &Index, active_turn: Option<&str>) -> Projecti
     let mut synthetic = index
         .items
         .values()
-        .filter(|item| item.synthetic_item.is_some() && !seen.contains(&item.id))
+        .filter(|item| !seen.contains(&item.id))
+        .filter_map(|item| Some((item, item.synthetic_item.clone()?)))
         .collect::<Vec<_>>();
-    synthetic.sort_by_key(|item| item.started_at_ordinal);
-    for item in synthetic {
-        let Some(value) = item.synthetic_item.clone() else {
-            continue;
-        };
+    synthetic.sort_by_key(|(item, _)| item.started_at_ordinal);
+    for (item, value) in synthetic {
         let row = Row {
             id: item.id.clone(),
             source: Source::Synthetic(value),
@@ -1494,6 +1431,18 @@ fn ordered_by_index(rows: Vec<Row>, index: &Index) -> Vec<Row> {
 pub(crate) struct Page {
     pub(crate) selected: Vec<usize>,
     pub(crate) has_more: bool,
+}
+
+impl Page {
+    pub(crate) fn cursors<T>(&self, encode: impl Fn(usize, bool) -> T) -> (Option<T>, Option<T>) {
+        let next = self.selected.last().filter(|_| self.has_more);
+        (
+            next.map(|position| encode(*position, false)),
+            self.selected
+                .first()
+                .map(|position| encode(*position, true)),
+        )
+    }
 }
 
 pub(crate) fn paginate(

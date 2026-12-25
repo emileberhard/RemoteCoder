@@ -31,11 +31,16 @@ const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
 const READINGS_FILE: &str = "quota-readings.jsonl";
 const READINGS_MAX_BYTES: u64 = 1 << 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Phase {
+    #[default]
     Idle,
-    Waiting { until: Instant },
-    Reading { again: bool },
+    Waiting {
+        until: Instant,
+    },
+    Reading {
+        again: bool,
+    },
     Stopped,
 }
 
@@ -87,25 +92,13 @@ pub(super) struct QuotaSnapshot {
     pub(super) started_at: Option<Instant>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct QuotaState {
     phase: Phase,
     windows: Option<Vec<UsageWindow>>,
     error: Option<QuotaError>,
     last_read: Option<Instant>,
     revision: u64,
-}
-
-impl Default for QuotaState {
-    fn default() -> Self {
-        Self {
-            phase: Phase::Idle,
-            windows: None,
-            error: None,
-            last_read: None,
-            revision: 0,
-        }
-    }
 }
 
 impl QuotaState {

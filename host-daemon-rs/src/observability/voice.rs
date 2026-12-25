@@ -124,14 +124,7 @@ impl VoiceLog {
 }
 
 fn stamped(event: &str, fields: Value) -> Value {
-    let mut object = match fields {
-        Value::Object(map) => map,
-        other => {
-            let mut map = serde_json::Map::new();
-            map.insert("value".to_string(), other);
-            map
-        }
-    };
+    let mut object = super::journal::object_fields(fields);
     object.insert("ts".to_string(), json!(unix_seconds()));
     object.insert("event".to_string(), json!(event));
     Value::Object(object)

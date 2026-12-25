@@ -77,7 +77,7 @@ impl ClaudeSupervisor {
         let mut admission =
             super::ProcessAdmission::new(group, std::sync::Arc::clone(&self.process_registry));
         let Some((runtime, stopped_turn)) = self
-            .take_runtime_recording_turn(thread_id, Some(group), "interrupted", None)
+            .take_runtime_recording_turn(thread_id, group, "interrupted", None)
             .await
         else {
             admission.accept();

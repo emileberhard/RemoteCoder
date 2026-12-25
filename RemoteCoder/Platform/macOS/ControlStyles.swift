@@ -4,8 +4,6 @@ import SwiftUI
 extension View {
     func noAutocapitalization() -> some View { self }
 
-    func wordAutocapitalization() -> some View { self }
-
     func numericKeyboard() -> some View { self }
 
     func drillDownPickerStyle() -> some View {

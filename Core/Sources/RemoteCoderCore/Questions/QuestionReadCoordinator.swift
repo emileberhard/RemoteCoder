@@ -7,9 +7,8 @@ final class QuestionReadCoordinator {
     private let asksQuestions: @MainActor (String) -> Bool
     private let receive: @MainActor (String, [Int64]?) -> Void
     private var interests: [String: Set<String>] = [:]
-    private struct Version { let epoch: String; let revision: UInt64 }
-    private var known: [String: Version] = [:]
-    private var invalidations: [String: Version] = [:]
+    private var known: [String: QuestionVersion] = [:]
+    private var invalidations: [String: QuestionVersion] = [:]
     private var pending: Set<String> = []
     private var recency: [String] = []
     private var lifetime = UUID()
@@ -44,7 +43,7 @@ final class QuestionReadCoordinator {
 
     func changed(threadID: String, epoch: String, revision: UInt64, itemIDs: [String]) {
         if let current = known[threadID], current.epoch == epoch, current.revision >= revision { return }
-        invalidations[threadID] = Version(epoch: epoch, revision: revision)
+        invalidations[threadID] = QuestionVersion(epoch: epoch, revision: revision)
         request(threadID: threadID, itemIDs: itemIDs)
     }
 
@@ -109,7 +108,7 @@ final class QuestionReadCoordinator {
                     let ids = Set(snapshot.pendingItemIds ?? [])
                     interests[snapshot.threadId] = ids.union(interests[snapshot.threadId, default: []].subtracting(ids).sorted().prefix(max(0, 128 - ids.count)))
                     known[snapshot.threadId] = snapshot.coverage == .ready
-                        ? Version(epoch: snapshot.epoch, revision: snapshot.revision) : nil
+                        ? QuestionVersion(epoch: snapshot.epoch, revision: snapshot.revision) : nil
                     let served = Set(snapshot.records.map(\.itemId) + snapshot.missingItemIds)
                     let desired = invalidations[snapshot.threadId]
                     if desired == nil || desired?.epoch == snapshot.epoch && (desired?.revision ?? 0) <= snapshot.revision {

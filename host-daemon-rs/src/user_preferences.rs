@@ -81,16 +81,18 @@ struct Document {
     entries: BTreeMap<String, Entry>,
 }
 
-impl PrivateDocument for Document {
-    const NAME: &'static str = "user preferences";
-    const MAXIMUM_BYTES: u64 = MAXIMUM_STORE_BYTES;
-
-    fn empty() -> Self {
+impl Default for Document {
+    fn default() -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             entries: BTreeMap::new(),
         }
     }
+}
+
+impl PrivateDocument for Document {
+    const NAME: &'static str = "user preferences";
+    const MAXIMUM_BYTES: u64 = MAXIMUM_STORE_BYTES;
 
     fn validate(&self) -> Result<()> {
         ensure!(

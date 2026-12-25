@@ -530,9 +530,6 @@ fn escape_xml(text: &str) -> String {
 
 pub(crate) fn transcript_tail_envelope(text: &str) -> Option<&str> {
     let text = text.trim();
-    if !text.starts_with("<realtime_delegation>") || !text.ends_with("</realtime_delegation>") {
-        return None;
-    }
     let body = text
         .strip_prefix("<realtime_delegation>")?
         .strip_suffix("</realtime_delegation>")?;

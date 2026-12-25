@@ -96,17 +96,6 @@ impl Gateway {
         call_id: &str,
         reason: &str,
     ) -> Result<()> {
-        if let Some(record) = self.record_delivery_failure(call_id, reason).await? {
-            self.publish_call_state_awaiting_capacity(&record).await;
-        }
-        Ok(())
-    }
-
-    async fn record_delivery_failure(
-        self: &Arc<Self>,
-        call_id: &str,
-        reason: &str,
-    ) -> Result<Option<super::CallRecord>> {
         let reason = reason.to_string();
         let recorded = self
             .calls
@@ -127,11 +116,14 @@ impl Gateway {
             })
             .await;
         match recorded {
-            Ok(record) if record.state != CallState::Unresolved => Ok(Some(record)),
+            Ok(record) if record.state != CallState::Unresolved => {
+                self.publish_call_state_awaiting_capacity(&record).await;
+                Ok(())
+            }
             Ok(_) => self
                 .end_agent_call(call_id, "delivery failed")
                 .await
-                .map(|_| None),
+                .map(drop),
             Err(error) => {
                 let _ = self
                     .end_agent_call(call_id, "call persistence failed")

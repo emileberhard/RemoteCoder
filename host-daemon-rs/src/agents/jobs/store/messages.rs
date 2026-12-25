@@ -187,17 +187,8 @@ impl JobStore {
 
 impl Inner {
     pub(super) fn load_messages(&mut self) -> Result<()> {
-        private_state::ensure_private_directory(&self.root.join("messages"))?;
-        for entry in std::fs::read_dir(self.root.join("messages"))? {
-            let entry = entry?;
-            if entry
-                .path()
-                .extension()
-                .is_none_or(|extension| extension != "json")
-            {
-                continue;
-            }
-            let record: MessageRecord = read(&entry.path(), MAX_JOB_BYTES)?;
+        for path in records(&self.root.join("messages"))? {
+            let record: MessageRecord = read(&path, MAX_JOB_BYTES)?;
             ensure!(
                 !record.delivery_id.is_empty()
                     && record.delivery_id.len() <= 512
@@ -212,7 +203,7 @@ impl Inner {
                 "persisted message envelope differs from its fingerprint"
             );
             ensure!(
-                entry.path() == self.message_path(&record.delivery_id),
+                path == self.message_path(&record.delivery_id),
                 "message filename differs from its identity"
             );
             self.inputs.message(&record);

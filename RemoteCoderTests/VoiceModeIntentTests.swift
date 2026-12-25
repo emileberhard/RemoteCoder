@@ -80,7 +80,7 @@ struct VoiceModeIntentTests {
         let intent = RemoteCoderVoiceChatIntent()
         intent.destination = .model(CodexModelEntity.appDefault(in: fixture.workspace))
         #expect(try intent.voiceConfiguration
-            == RemoteCoderVoiceConfiguration(modelID: nil, reasoningSelectionID: nil, fastModeEnabled: NewChatDefaults.fastModeEnabled()))
+            == RemoteCoderVoiceConfiguration(modelID: nil, reasoningSelectionID: nil, fastModeEnabled: NewChatDefaults.speed().isAccelerated))
 
         try model.prepareForVoiceModePresentation(startsFreshChat: true, configuration: try intent.voiceConfiguration)
 
@@ -89,7 +89,7 @@ struct VoiceModeIntentTests {
         #expect(expected.id == CodexModelFixtures.solID)
         #expect(model.selectedModel == expected)
         #expect(model.reasoningSelection == reasoning)
-        #expect(model.fastModeEnabled == (NewChatDefaults.fastModeEnabled() && expected.supportsFastMode))
+        #expect(model.fastModeEnabled == (NewChatDefaults.speed().isAccelerated && expected.supportsFastMode))
     }
 
     @Test func hiddenModelsStillRunWhileMissingModelsFail() async throws {

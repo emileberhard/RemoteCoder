@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct ComposerWaveformView: View {
-    let isActive: Bool
     let tint: Color
     let levels: () -> AsyncStream<[Float]>
     @Environment(\.scenePhase) private var scenePhase
@@ -11,12 +10,12 @@ struct ComposerWaveformView: View {
     @State private var renderer = ComposerWaveformRenderer()
 
     private var isAnimating: Bool {
-        isActive && scenePhase == .active && surfaceVisibility.isVisible && !reduceMotion
+        scenePhase == .active && surfaceVisibility.isVisible && !reduceMotion
     }
 
     var body: some View {
         let glides = !energyPolicy.conservesEnergy
-        NativeComposerWaveform(renderer: renderer, tint: tint.opacity(isActive ? 0.95 : 0.35))
+        NativeComposerWaveform(renderer: renderer, tint: tint.opacity(0.95))
             .task(id: Playback(active: isAnimating, glides: glides)) {
                 guard isAnimating else { return }
                 defer { renderer.stop() }

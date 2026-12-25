@@ -48,16 +48,7 @@ pub(crate) fn read_bounded_line(
 }
 
 pub(crate) fn read_record(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>> {
-    private_state::read_bounded(path, max_bytes).map_err(|error| match error {
-        private_state::ReadError::Io(error) => error.into(),
-        private_state::ReadError::NotRegular => {
-            anyhow::anyhow!("{} is not a regular file", path.display())
-        }
-        private_state::ReadError::TooLargeBeforeRead
-        | private_state::ReadError::TooLargeAfterRead => {
-            anyhow::anyhow!("{} is too large", path.display())
-        }
-    })
+    private_state::read_bounded(path, max_bytes).map_err(|error| error.naming(path.display()))
 }
 
 #[cfg(test)]

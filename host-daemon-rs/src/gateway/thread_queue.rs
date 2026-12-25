@@ -12,7 +12,7 @@ use crate::providers::ConversationProvider;
 use crate::providers::antigravity::Antigravity;
 use crate::providers::claude::ClaudeSupervisor;
 use crate::providers::queued_messages::{
-    Queue, QueueAddError, QueueWriteUncertain, QueuedMessage, QueuedOutcome,
+    Queue, QueueAddError, QueueDrains, QueueWriteUncertain, QueuedMessage, QueuedOutcome,
 };
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
@@ -30,11 +30,50 @@ fn required<'a>(params: &'a Value, field: &str) -> Result<&'a str, RpcError> {
         .ok_or_else(|| RpcError::new(RpcCode::InvalidParams, format!("{field} is required")))
 }
 
-fn submission(entry: &QueuedMessage) -> Value {
+pub(super) fn submission(entry: &QueuedMessage) -> Value {
     json!({"id": entry.id, "input": entry.input, "clientUserMessageId": entry.id})
 }
 
-fn started_turn(turn_id: &str) -> Value {
+pub(super) fn queue_page(queue: &Queue, params: &Value) -> RpcResult {
+    let offset = match params.get("cursor").filter(|cursor| !cursor.is_null()) {
+        Some(cursor) => cursor
+            .as_str()
+            .and_then(|cursor| cursor.parse::<usize>().ok())
+            .ok_or_else(|| {
+                RpcError::new(RpcCode::InvalidRequest, "invalid queue pagination cursor")
+            })?,
+        None => 0,
+    };
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(MAX_LIST_PAGE, |limit| {
+            (limit as usize).clamp(1, MAX_LIST_PAGE)
+        });
+    let data = queue
+        .entries
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(submission)
+        .collect::<Vec<_>>();
+    let next_cursor =
+        (offset + data.len() < queue.entries.len()).then(|| (offset + data.len()).to_string());
+    let mut response = json!({"data": data, "nextCursor": next_cursor});
+    if let Some(hold) = &queue.hold {
+        response["hold"] = json!(hold);
+    }
+    Ok(response)
+}
+
+pub(super) fn id_conflict() -> RpcError {
+    RpcError::new(
+        RpcCode::Conflict,
+        "A different message is already queued with this clientUserMessageId",
+    )
+}
+
+pub(super) fn started_turn(turn_id: &str) -> Value {
     json!({"turn": {"id": turn_id, "items": [], "itemsView": "full", "status": "inProgress"}})
 }
 
@@ -67,10 +106,8 @@ trait QueueHost: Send + Sync + 'static {
         thread: &str,
         entry: &QueuedMessage,
     ) -> impl Future<Output = Result<String, RpcError>> + Send;
-    fn queue_drain_requests(&self) -> impl Future<Output = Vec<String>> + Send;
-    fn finish_queue_drain(&self, thread: &str) -> bool;
     fn sweep_queue_drains(&self);
-    fn defer_queue(&self, thread: &str, reason: &str) -> bool;
+    fn drains(&self) -> &QueueDrains;
 }
 
 #[derive(Clone)]
@@ -157,17 +194,12 @@ impl QueueHost for ClaudeQueueHost {
             .map_err(RpcError::from)
     }
 
-    async fn queue_drain_requests(&self) -> Vec<String> {
-        self.agent.queue_drain_requests().await
-    }
-    fn finish_queue_drain(&self, thread: &str) -> bool {
-        self.agent.finish_queue_drain(thread)
-    }
     fn sweep_queue_drains(&self) {
         self.agent.sweep_queue_drains();
     }
-    fn defer_queue(&self, thread: &str, reason: &str) -> bool {
-        self.agent.defer_queue(thread, reason)
+
+    fn drains(&self) -> &QueueDrains {
+        self.agent.queue_drains()
     }
 }
 
@@ -244,20 +276,12 @@ impl QueueHost for AntigravityQueueHost {
         Ok(turn)
     }
 
-    async fn queue_drain_requests(&self) -> Vec<String> {
-        self.provider.queue_drain_requests().await
-    }
-
-    fn finish_queue_drain(&self, thread: &str) -> bool {
-        self.provider.finish_queue_drain(thread)
-    }
-
     fn sweep_queue_drains(&self) {
         self.provider.sweep_queue_drains();
     }
 
-    fn defer_queue(&self, thread: &str, reason: &str) -> bool {
-        self.provider.defer_queue(thread, reason)
+    fn drains(&self) -> &QueueDrains {
+        self.provider.queue_drains()
     }
 }
 
@@ -354,49 +378,18 @@ impl Gateway {
                 Err(RpcError::new(RpcCode::InvalidParams, message))
             }
             Err(QueueAddError::Started) => Err(already_started()),
-            Err(QueueAddError::Conflict) => Err(RpcError::new(
-                RpcCode::Conflict,
-                "A different message is already queued with this clientUserMessageId",
-            )),
+            Err(QueueAddError::Conflict) => Err(id_conflict()),
             Err(QueueAddError::Failed(error)) => Err(queue_error(thread, error)),
         }
     }
 
     async fn thread_queue_list(&self, agent: &impl QueueHost, params: &Value) -> RpcResult {
         let thread = required(params, "threadId")?;
-        let offset = match params.get("cursor").filter(|cursor| !cursor.is_null()) {
-            Some(cursor) => cursor
-                .as_str()
-                .and_then(|cursor| cursor.parse::<usize>().ok())
-                .ok_or_else(|| {
-                    RpcError::new(RpcCode::InvalidRequest, "invalid queue pagination cursor")
-                })?,
-            None => 0,
-        };
-        let limit = params
-            .get("limit")
-            .and_then(Value::as_u64)
-            .map_or(MAX_LIST_PAGE, |limit| {
-                (limit as usize).clamp(1, MAX_LIST_PAGE)
-            });
         let queue = agent
             .queued_messages(thread)
             .await
             .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))?;
-        let data = queue
-            .entries
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .map(submission)
-            .collect::<Vec<_>>();
-        let next_cursor =
-            (offset + data.len() < queue.entries.len()).then(|| (offset + data.len()).to_string());
-        let mut response = json!({"data": data, "nextCursor": next_cursor});
-        if let Some(hold) = queue.hold {
-            response["hold"] = json!(hold);
-        }
-        Ok(response)
+        queue_page(&queue, params)
     }
 
     async fn thread_queue_delete(&self, agent: &impl QueueHost, params: &Value) -> RpcResult {
@@ -563,7 +556,7 @@ impl Gateway {
                         return;
                     };
                     gateway.drain_thread_queue(&host, &thread).await;
-                    if !host.finish_queue_drain(&thread) {
+                    if !host.drains().finish(&thread) {
                         return;
                     }
                 }
@@ -628,7 +621,7 @@ impl Gateway {
     }
 
     fn defer_thread_queue(&self, agent: &impl QueueHost, thread: &str, reason: &str) {
-        if agent.defer_queue(thread, reason) {
+        if agent.drains().defer(thread, reason) {
             self.journal.runtime(
                 "queued_start_deferred",
                 json!({"provider":agent.provider().as_str(),"threadId":thread,"error":reason}),
@@ -659,7 +652,7 @@ impl Gateway {
 
 async fn drain_requests(host: Option<&impl QueueHost>) -> Vec<String> {
     match host {
-        Some(host) => host.queue_drain_requests().await,
+        Some(host) => host.drains().next().await,
         None => std::future::pending().await,
     }
 }
@@ -671,7 +664,7 @@ fn already_started() -> RpcError {
     )
 }
 
-fn queue_error(thread: &str, error: anyhow::Error) -> RpcError {
+pub(super) fn queue_error(thread: &str, error: anyhow::Error) -> RpcError {
     if error.is::<QueueWriteUncertain>() {
         return RpcError::queue_change_uncertain(thread, &error);
     }

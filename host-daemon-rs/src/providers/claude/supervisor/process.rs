@@ -105,10 +105,7 @@ impl ClaudeSupervisor {
             .ok_or_else(|| std::io::Error::other("claude exited before it could be tracked"))?
             as i32;
         let admission = ProcessAdmission::new(process_group_id, Arc::clone(&self.process_registry));
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let identity = crate::platform::process::identify_instance(process_group_id);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let identity: anyhow::Result<Option<crate::platform::process::ProcessInstance>> = Ok(None);
         let (reaped, reap_state) = tokio::sync::watch::channel(ReapState::Running);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -130,7 +127,7 @@ impl ClaudeSupervisor {
                 .groups
                 .remove(&process_group_id);
         });
-        let group = OwnedGroup {
+        Ok(OwnedGroup {
             admission,
             process_group_id,
             process_identity: identity.map_err(std::io::Error::other)?,
@@ -138,8 +135,7 @@ impl ClaudeSupervisor {
             stdin,
             stdout,
             stderr,
-        };
-        Ok(group)
+        })
     }
 
     pub(super) async fn recover_stored_cwd(

@@ -3,18 +3,10 @@ use crate::wire::cluster::{AgentAddress, CancelFence, IntentState, RemoteIntent}
 
 impl Inner {
     pub(super) fn load_cluster(&mut self) -> Result<()> {
-        for entry in std::fs::read_dir(self.root.join("remote-intents"))? {
-            let entry = entry?;
-            if entry
-                .path()
-                .extension()
-                .is_none_or(|extension| extension != "json")
-            {
-                continue;
-            }
-            let intent: RemoteIntent = read(&entry.path(), MAX_JOB_BYTES)?;
+        for path in records(&self.root.join("remote-intents"))? {
+            let intent: RemoteIntent = read(&path, MAX_JOB_BYTES)?;
             ensure!(
-                entry.file_name().to_str()
+                path.file_name().and_then(|name| name.to_str())
                     == Some(format!("{}.json", intent.request.job_id.as_str()).as_str()),
                 "intent filename differs from its job identity"
             );
@@ -23,23 +15,27 @@ impl Inner {
                 "duplicate remote intent"
             );
         }
-        for entry in std::fs::read_dir(self.root.join("cancel-fences"))? {
-            let entry = entry?;
-            if entry
-                .path()
-                .extension()
-                .is_none_or(|extension| extension != "json")
-            {
-                continue;
-            }
-            let fence: CancelFence = read(&entry.path(), MAX_AGENT_BYTES)?;
+        for path in records(&self.root.join("cancel-fences"))? {
+            let fence: CancelFence = read(&path, MAX_AGENT_BYTES)?;
             let key = fence_key(&fence.membership, &fence.job_id);
             ensure!(
-                entry.path().file_stem().and_then(|name| name.to_str()) == Some(key.as_str()),
+                path.file_stem().and_then(|name| name.to_str()) == Some(key.as_str()),
                 "cancel-fence filename differs from its identity"
             );
             self.fences.insert(key, fence);
         }
+        Ok(())
+    }
+
+    fn save_intent(&mut self, intent: RemoteIntent) -> Result<()> {
+        private_state::write_json(
+            &self
+                .root
+                .join("remote-intents")
+                .join(format!("{}.json", intent.request.job_id.as_str())),
+            &intent,
+        )?;
+        self.insert_intent(intent);
         Ok(())
     }
 }
@@ -193,14 +189,7 @@ impl JobStore {
                 "intent has no requested Stop"
             );
             intent.stop_confirmed = true;
-            private_state::write_json(
-                &inner
-                    .root
-                    .join("remote-intents")
-                    .join(format!("{}.json", id.as_str())),
-                &intent,
-            )?;
-            inner.insert_intent(intent);
+            inner.save_intent(intent)?;
             Ok(())
         })
         .await
@@ -226,14 +215,7 @@ impl JobStore {
             );
             let uncertain = intent.transmission_uncertain || intent.state == IntentState::Admitted;
             intent.transmission_uncertain = true;
-            private_state::write_json(
-                &inner
-                    .root
-                    .join("remote-intents")
-                    .join(format!("{}.json", id.as_str())),
-                &intent,
-            )?;
-            inner.insert_intent(intent.clone());
+            inner.save_intent(intent.clone())?;
             Ok((intent, uncertain))
         })
         .await
@@ -314,14 +296,7 @@ impl JobStore {
                 "Stop cannot be undone by a late admission receipt"
             );
             intent.state = next;
-            private_state::write_json(
-                &inner
-                    .root
-                    .join("remote-intents")
-                    .join(format!("{}.json", id.as_str())),
-                &intent,
-            )?;
-            inner.insert_intent(intent.clone());
+            inner.save_intent(intent.clone())?;
             Ok(intent)
         })
         .await

@@ -24,15 +24,7 @@ const CODEX_RECONNECT_PROBE_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
-pub(crate) enum CodexHealth {
-    Ready,
-    Fallback { reason: String, fallback: String },
-    Unavailable { reason: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
-pub(crate) enum ClaudeHealth {
+pub(crate) enum AgentHealth {
     Ready,
     Fallback { reason: String, fallback: String },
     Unavailable { reason: String },
@@ -40,9 +32,9 @@ pub(crate) enum ClaudeHealth {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ProviderHealth {
-    codex: CodexHealth,
+    codex: AgentHealth,
     #[serde(skip_serializing_if = "Option::is_none")]
-    claude: Option<ClaudeHealth>,
+    claude: Option<AgentHealth>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,7 +82,7 @@ impl Default for ProviderHealthOwner {
             native: std::sync::Mutex::default(),
             native_refresh: tokio::sync::Mutex::default(),
             published: std::sync::Mutex::new(ProviderHealth {
-                codex: CodexHealth::Unavailable {
+                codex: AgentHealth::Unavailable {
                     reason: CODEX_NOT_RUNNING.into(),
                 },
                 claude: None,
@@ -98,6 +90,30 @@ impl Default for ProviderHealthOwner {
             refresh: tokio::sync::Mutex::default(),
             degraded_clients: std::sync::Mutex::default(),
         }
+    }
+}
+
+fn agent_health(
+    own: &Readiness,
+    other: &Readiness,
+    other_name: &str,
+    external: Option<&str>,
+) -> AgentHealth {
+    let reason = match own {
+        Readiness::Ready => return AgentHealth::Ready,
+        Readiness::Unknown(reason) | Readiness::Unavailable(reason) => reason.clone(),
+    };
+    let fallback = match (own, other) {
+        (Readiness::Unavailable(_), Readiness::Ready) => Some(other_name),
+        (Readiness::Unavailable(_), Readiness::Unavailable(_)) => external,
+        _ => None,
+    };
+    match fallback {
+        Some(fallback) => AgentHealth::Fallback {
+            reason,
+            fallback: fallback.into(),
+        },
+        None => AgentHealth::Unavailable { reason },
     }
 }
 
@@ -116,12 +132,7 @@ impl Gateway {
         };
         if self.codex_ready().await {
             CodexControl::Ready
-        } else if generation
-            .auth
-            .lock()
-            .expect("Codex auth state poisoned")
-            .holds_recovery
-        {
+        } else if generation.auth().holds_recovery {
             CodexControl::AwaitingSignIn
         } else {
             CodexControl::Starting
@@ -262,46 +273,14 @@ impl Gateway {
             .external_providers
             .as_deref()
             .and_then(ExternalProviders::fallback);
-        let codex = match &codex_readiness {
-            Readiness::Ready => CodexHealth::Ready,
-            Readiness::Unknown(reason) => CodexHealth::Unavailable {
-                reason: reason.clone(),
-            },
-            Readiness::Unavailable(reason) => {
-                let fallback = match &claude_readiness {
-                    Readiness::Ready => Some("claude"),
-                    Readiness::Unavailable(_) if control_ready => external,
-                    _ => None,
-                };
-                match fallback {
-                    Some(fallback) => CodexHealth::Fallback {
-                        reason: reason.clone(),
-                        fallback: fallback.into(),
-                    },
-                    None => CodexHealth::Unavailable {
-                        reason: reason.clone(),
-                    },
-                }
-            }
-        };
-        let claude = Some(match claude_readiness {
-            Readiness::Ready => ClaudeHealth::Ready,
-            Readiness::Unknown(reason) => ClaudeHealth::Unavailable { reason },
-            Readiness::Unavailable(reason) => {
-                let fallback = match &codex_readiness {
-                    Readiness::Ready => Some("codex"),
-                    Readiness::Unavailable(_) if control_ready => external,
-                    _ => None,
-                };
-                match fallback {
-                    Some(fallback) => ClaudeHealth::Fallback {
-                        reason,
-                        fallback: fallback.into(),
-                    },
-                    None => ClaudeHealth::Unavailable { reason },
-                }
-            }
-        });
+        let external = external.filter(|_| control_ready);
+        let codex = agent_health(&codex_readiness, &claude_readiness, "claude", external);
+        let claude = Some(agent_health(
+            &claude_readiness,
+            &codex_readiness,
+            "codex",
+            external,
+        ));
         let health = ProviderHealth { codex, claude };
         let mut published = self
             .provider_health
@@ -330,7 +309,7 @@ impl Gateway {
     }
 
     #[cfg(test)]
-    pub(super) fn published_codex_health(&self) -> CodexHealth {
+    pub(super) fn published_codex_health(&self) -> AgentHealth {
         self.provider_health
             .published
             .lock()

@@ -1,11 +1,8 @@
 import SwiftUI
 
 enum AppControlHaptics {
-    static let standardEvent: HapticEvent = .buttonPress
-    static let iconEvent: HapticEvent = .iconPress
-
-    static var standard: ResponsiveButtonStyle { ResponsiveButtonStyle(feedback: standardEvent) }
-    static var icon: ResponsiveButtonStyle { ResponsiveButtonStyle(feedback: iconEvent) }
+    static var standard: ResponsiveButtonStyle { ResponsiveButtonStyle(feedback: .buttonPress) }
+    static var icon: ResponsiveButtonStyle { ResponsiveButtonStyle(feedback: .iconPress) }
 }
 
 enum AppControlMotion {

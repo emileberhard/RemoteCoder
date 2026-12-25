@@ -110,7 +110,7 @@ enum ComposerEditingBench {
         throw Failure("composer fixture did not mount")
     }
 
-    private static func findEditor(in view: NSView) -> NSTextView? {
+    static func findEditor(in view: NSView) -> NSTextView? {
         if let text = view as? NSTextView, text.isEditable, text.accessibilityIdentifier() == "codex-composer-input" { return text }
         for child in view.subviews { if let text = findEditor(in: child) { return text } }
         return nil

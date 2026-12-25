@@ -197,12 +197,7 @@ struct AccountSummaryRow: View {
         VStack(alignment: .leading, spacing: 12) {
             Button(action: onDetails) { title }
                 .buttonStyle(.plain)
-            if group.provider == .codex {
-                usage
-            } else if let reason = group.sample.notReadyReason {
-                Label(reason, systemImage: "exclamationmark.triangle")
-                    .scaledFont(.caption).foregroundStyle(.secondary)
-            }
+            usage
         }
         .padding(.vertical, 6)
     }

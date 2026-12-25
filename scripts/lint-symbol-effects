@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 
-import argparse
 import re
 from pathlib import Path
 
-from swift_sources import code_only, source_files
+from swift_sources import code_only, run_lint
 
 
 EFFECT = re.compile(r"\.(?:symbolEffect|addSymbolEffect)\s*\(")
@@ -35,23 +34,5 @@ def violations(path: Path, source: str) -> list[str]:
     return errors
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Keep repeating symbol effects inside WorkingSymbol.")
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
-    root = parser.parse_args().root
-    if not (root / "RemoteCoder").is_dir():
-        parser.error(f"Missing app sources at {root / 'RemoteCoder'}")
-    errors = [
-        error
-        for path in source_files(root)
-        for error in violations(path, (root / path).read_text())
-    ]
-    if errors:
-        print("\n".join(errors))
-        return 1
-    print("lint-symbol-effects: repeating symbol effects use WorkingSymbol.")
-    return 0
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_lint(violations, "lint-symbol-effects: repeating symbol effects use WorkingSymbol."))

@@ -107,7 +107,7 @@ extension CodexAppServerV2 {
         let text: String
     }
 
-    struct AgentMessagePhase: RawRepresentable, Sendable, Hashable {
+    struct AgentMessagePhase: RawRepresentable, Codable, Sendable, Hashable {
         let rawValue: String
         init(rawValue: String) { self.rawValue = rawValue }
         static let commentary = Self(rawValue: "commentary")
@@ -116,7 +116,7 @@ extension CodexAppServerV2 {
 
     /// `async` marks a message the model emitted without waiting for a reply;
     /// today that is only a `request_user_input_async` question item.
-    struct AgentMessageDelivery: RawRepresentable, Sendable, Hashable {
+    struct AgentMessageDelivery: RawRepresentable, Codable, Sendable, Hashable {
         let rawValue: String
         init(rawValue: String) { self.rawValue = rawValue }
         static let `async` = Self(rawValue: "async")
@@ -194,7 +194,7 @@ extension CodexAppServerV2 {
         case failed
     }
 
-    struct CollabAgentToolCallStatus: RawRepresentable, Sendable, Hashable {
+    struct CollabAgentToolCallStatus: RawRepresentable, Codable, Sendable, Hashable {
         let rawValue: String
         init(rawValue: String) { self.rawValue = rawValue }
         static let inProgress = Self(rawValue: "inProgress")
@@ -212,46 +212,6 @@ extension CodexAppServerV2 {
     }
 
 
-}
-
-extension CodexAppServerV2.AgentMessagePhase: Codable {
-    init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-}
-
-extension CodexAppServerV2.AgentMessageDelivery: Codable {
-    init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-}
-
-extension CodexAppServerV2.CollabAgentToolCallStatus: Codable {
-    init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-}
-
-extension CodexAppServerV2.TextElement {
-    private enum CodingKeys: String, CodingKey {
-        case byteRange
-        case placeholder
-    }
 }
 
 extension CodexAppServerV2.UserInput: Codable {
@@ -655,10 +615,7 @@ extension CodexAppServerV2.ThreadItem: Codable {
             }
             merged["id"] = .string(id)
             merged["type"] = .string(type)
-            var dynamicContainer = encoder.container(keyedBy: CodexAppServerV2.DynamicCodingKey.self)
-            for (key, value) in merged {
-                try dynamicContainer.encode(value, forKey: CodexAppServerV2.DynamicCodingKey(key))
-            }
+            try merged.encode(to: encoder)
         }
     }
 }

@@ -519,7 +519,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 
     private func loadHistory(_ edge: HistoryEdge) {
         guard historyRead == nil, historyEdgeStatus[edge.kind] != .loading, let task = onLoadHistory(edge.kind) else { return }
-        historyRead = TranscriptHistoryRead(edge: edge, task: task)
+        historyRead = TranscriptHistoryRead(task: task)
     }
 
     private func applyRowRequest() {
@@ -1053,7 +1053,6 @@ private struct TranscriptPolicyContent<Content: View>: View {
 /// transcript cancels its restoration; saved targets retain identity and alignment.
 private struct TranscriptHistoryRead: Identifiable {
     let id = UUID()
-    let edge: HistoryEdge
     let task: Task<Void, Never>
     var isLoaded = false
 }

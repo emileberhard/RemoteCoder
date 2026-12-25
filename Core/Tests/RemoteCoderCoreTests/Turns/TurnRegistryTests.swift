@@ -222,23 +222,6 @@ struct TurnRegistryTests {
         #expect(registry.busyThreadIDs.isEmpty)
     }
 
-    @Test func clearingAnInterruptedTurnRemovesItsJobEvenWhenAnotherTurnIsTracked() {
-        let thread = Fixture.codexThread
-        let registry = TurnRegistry()
-        _ = registry.register(Fixture.job(thread: thread, turn: "1"))
-        _ = apply(registry, Fixture.snapshot(active: [Fixture.turn(thread: thread, id: "2")]), at: Fixture.observed)
-
-        _ = registry.clearTurn(threadID: thread, turnID: "turn-1")
-
-        #expect(registry.turn(forThread: thread)?.turnID == "2")
-        #expect(registry.jobs.map(\.id) == [jobID(thread, "2")])
-
-        _ = registry.clearTurn(threadID: thread, turnID: "2")
-
-        #expect(registry.turn(forThread: thread) == nil)
-        #expect(registry.jobs.isEmpty)
-    }
-
     @Test func busyMeansAnyOfTheTrackedTurnTheJobsOrAnInflightDispatch() {
         let registry = TurnRegistry()
         let thread = Fixture.codexThread

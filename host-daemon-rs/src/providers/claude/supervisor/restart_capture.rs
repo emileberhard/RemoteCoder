@@ -7,7 +7,6 @@ use crate::providers::claude::restart::{Cause, Item, ItemStatus, ScheduledWake};
 use crate::providers::claude::supervisor::input_writer::InputWriter;
 use crate::providers::claude::wake_hold::ScheduledWork;
 use crate::providers::claude::{ClaudeSelection, ClaudeTurnRequest, ClaudeUserInput};
-use crate::rpc::error::RpcCode;
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -215,7 +214,9 @@ impl ClaudeSupervisor {
             .parent(&item.thread_id)
             .await
             .map_err(|error| {
-                resume_error(format!("Claude job ownership could not be read: {error:#}"))
+                TurnStartError::internal(format!(
+                    "Claude job ownership could not be read: {error:#}"
+                ))
             })?;
         if let Some(handle) = parent.active_job {
             let saved = self
@@ -223,9 +224,11 @@ impl ClaudeSupervisor {
                 .job(&item.thread_id, &handle)
                 .await
                 .map_err(|error| {
-                    resume_error(format!("Claude job evidence could not be read: {error:#}"))
+                    TurnStartError::internal(format!(
+                        "Claude job evidence could not be read: {error:#}"
+                    ))
                 })?
-                .ok_or_else(|| resume_error("Claude job evidence is missing".into()))?;
+                .ok_or_else(|| TurnStartError::internal("Claude job evidence is missing"))?;
             let finished = matches!(saved.phase, JobPhase::Finished { .. });
             if matches!(saved.phase, JobPhase::Stopping)
                 || (finished && item.job.as_ref() == Some(&handle.job_id))
@@ -236,32 +239,14 @@ impl ClaudeSupervisor {
                 && !self.has_runtime(&item.thread_id).await
                 && let Some(owner) = saved.owner
             {
-                let group = owner.pid;
-                let alive = tokio::task::spawn_blocking(move || owner.alive())
-                    .await
-                    .map_err(|error| resume_error(error.to_string()))?
-                    .map_err(|error| {
-                        resume_error(format!(
-                            "Claude's exact execution owner is unknown: {error:#}"
-                        ))
-                    })?;
-                if alive {
-                    return Err(TurnStartError::unresponsive(
-                        "Claude's exact job process still lives; refusing a second execution",
-                    ));
-                }
-                if super::group_exists(nix::unistd::Pid::from_raw(group)) {
-                    return Err(TurnStartError::unresponsive(
-                        "Claude's execution process group still exists; refusing a second execution",
-                    ));
-                }
+                super::jobs::ensure_job_process_ended(owner).await?;
             }
         }
         let stop_generation = self
             .stop_generation(&item.thread_id)
             .await
             .map_err(|error| {
-                resume_error(format!("the Stop state could not be read: {error:#}"))
+                TurnStartError::internal(format!("the Stop state could not be read: {error:#}"))
             })?;
         if let Some(captured) = item.stop_generation
             && stop_generation > captured
@@ -269,7 +254,7 @@ impl ClaudeSupervisor {
             return Ok(ResumeDelivery::Stopped);
         }
         let frames = self.undelivered(item).await.map_err(|error| {
-            resume_error(format!(
+            TurnStartError::internal(format!(
                 "the resumed messages could not be checked against the history: {error:#}"
             ))
         })?;
@@ -336,9 +321,8 @@ impl ClaudeSupervisor {
                         (runtime.input.clone(), runtime.process_group_id)
                     })
                     .ok_or_else(|| {
-                        resume_error(
-                            "the resumed Claude process ended before its messages were delivered"
-                                .to_owned(),
+                        TurnStartError::internal(
+                            "the resumed Claude process ended before its messages were delivered",
                         )
                     })?;
                 (ResumeDelivery::Started(turn_id), input, group)
@@ -423,7 +407,7 @@ impl ClaudeSupervisor {
             })
             .await
             .map_err(|error| {
-                resume_error(format!(
+                TurnStartError::internal(format!(
                     "captured callbacks could not be prepared for resubmission: {error:#}"
                 ))
             })
@@ -467,7 +451,9 @@ impl ClaudeSupervisor {
                 })
                 .map(|runtime| runtime.launch.clone())
                 .ok_or_else(|| {
-                    resume_error("Claude's recovery runtime stopped before input submission".into())
+                    TurnStartError::internal(
+                        "Claude's recovery runtime stopped before input submission",
+                    )
                 })?;
             (admitted, policy)
         };
@@ -496,15 +482,7 @@ impl ClaudeSupervisor {
         let message = format!("failed writing a resumed message to Claude: {error}");
         self.retire_after_write_failure(thread_id, group, &message)
             .await;
-        Err(resume_error(message))
-    }
-}
-
-fn resume_error(message: String) -> TurnStartError {
-    TurnStartError {
-        data: None,
-        code: RpcCode::Internal,
-        message,
+        Err(TurnStartError::internal(message))
     }
 }
 

@@ -183,11 +183,7 @@ impl CodexAppServer {
         } else {
             parent
         };
-        let codex_home = self
-            .pid_file
-            .parent()
-            .and_then(Path::parent)
-            .context("Codex daemon state has no home")?;
+        let codex_home = self.provider_home()?;
         package::prepare(codex_home, approved)
     }
 
@@ -749,11 +745,6 @@ async fn process_identity_matches(pid: i32, identity: &ProcessIdentity) -> Resul
                 && actual.start_ticks == *start_ticks
         }),
     )
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-async fn process_identity_matches(_pid: i32, _identity: &ProcessIdentity) -> Result<bool> {
-    Ok(false)
 }
 
 #[cfg(not(target_os = "macos"))]

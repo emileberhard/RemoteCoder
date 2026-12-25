@@ -595,18 +595,18 @@ impl Gateway {
     }
 
     /// Asks GPT Live to stop the realtime call of a session that is already
-    /// draining. Returns whether there was a session to drain.
+    /// draining.
     pub(super) async fn stop_draining_voice_session(
         self: &Arc<Self>,
         realtime_thread_id: Option<String>,
         reason: &'static str,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let Some(realtime_thread_id) = realtime_thread_id else {
             info!(
                 reason,
                 "realtime voice stop requested without an active session"
             );
-            return Ok(false);
+            return Ok(());
         };
         info!(
             realtime_thread_id,
@@ -616,8 +616,7 @@ impl Gateway {
         // tail-flush handoff emitted by the stop can still reach the executor.
         let stop_result = self.stop_live(&realtime_thread_id).await;
         self.spawn_voice_finalize(realtime_thread_id);
-        stop_result?;
-        Ok(true)
+        stop_result
     }
 }
 

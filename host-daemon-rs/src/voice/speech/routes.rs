@@ -100,23 +100,6 @@ pub(crate) struct Operation {
 }
 
 #[derive(Clone, Copy)]
-enum Verb {
-    Get,
-    Post,
-    Delete,
-}
-
-impl Verb {
-    fn matches(self, method: &Method) -> bool {
-        match self {
-            Verb::Get => method == Method::GET,
-            Verb::Post => method == Method::POST,
-            Verb::Delete => method == Method::DELETE,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 enum Segment {
     Exact(&'static str),
     Identifier,
@@ -137,14 +120,14 @@ impl Segment {
 
 struct Route {
     provider: Provider,
-    verb: Verb,
+    method: Method,
     segments: &'static [Segment],
     operation: Operation,
 }
 
 const fn route(
     provider: Provider,
-    verb: Verb,
+    method: Method,
     segments: &'static [Segment],
     name: &'static str,
     transport: Transport,
@@ -152,7 +135,7 @@ const fn route(
 ) -> Route {
     Route {
         provider,
-        verb,
+        method,
         segments,
         operation: Operation {
             name,
@@ -167,7 +150,7 @@ use Segment::{Exact, Identifier, IdentifierWithSuffix};
 const ROUTES: &[Route] = &[
     route(
         Provider::OpenAi,
-        Verb::Get,
+        Method::GET,
         &[Exact("v1"), Exact("realtime")],
         "realtime",
         Transport::WebSocket,
@@ -175,7 +158,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::OpenAi,
-        Verb::Post,
+        Method::POST,
         &[Exact("v1"), Exact("audio"), Exact("transcriptions")],
         "transcription",
         Transport::Http,
@@ -183,7 +166,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::ElevenLabs,
-        Verb::Get,
+        Method::GET,
         &[Exact("v1"), Exact("speech-to-text"), Exact("realtime")],
         "realtime",
         Transport::WebSocket,
@@ -191,7 +174,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::ElevenLabs,
-        Verb::Post,
+        Method::POST,
         &[Exact("v1"), Exact("speech-to-text")],
         "transcription",
         Transport::Http,
@@ -199,7 +182,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::Gemini,
-        Verb::Get,
+        Method::GET,
         &[
             Exact("ws"),
             Exact("google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"),
@@ -210,7 +193,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::Gemini,
-        Verb::Post,
+        Method::POST,
         &[
             Exact("v1beta"),
             Exact("models"),
@@ -222,7 +205,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::Gemini,
-        Verb::Post,
+        Method::POST,
         &[
             Exact("v1beta"),
             Exact("models"),
@@ -234,7 +217,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::Gemini,
-        Verb::Post,
+        Method::POST,
         &[Exact("upload"), Exact("v1beta"), Exact("files")],
         "fileUpload",
         Transport::Http,
@@ -242,7 +225,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::Gemini,
-        Verb::Post,
+        Method::POST,
         &[Exact("v1beta"), Exact("interactions")],
         "interaction",
         Transport::Http,
@@ -250,7 +233,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::Gemini,
-        Verb::Delete,
+        Method::DELETE,
         &[Exact("v1beta"), Exact("files"), Identifier],
         "fileDelete",
         Transport::Http,
@@ -258,7 +241,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::AssemblyAi,
-        Verb::Get,
+        Method::GET,
         &[Exact("v3"), Exact("ws")],
         "realtime",
         Transport::WebSocket,
@@ -266,7 +249,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::AssemblyAi,
-        Verb::Post,
+        Method::POST,
         &[Exact("v2"), Exact("upload")],
         "upload",
         Transport::Http,
@@ -274,7 +257,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::AssemblyAi,
-        Verb::Post,
+        Method::POST,
         &[Exact("v2"), Exact("transcript")],
         "transcript",
         Transport::Http,
@@ -282,7 +265,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::AssemblyAi,
-        Verb::Get,
+        Method::GET,
         &[Exact("v2"), Exact("transcript"), Identifier],
         "transcriptStatus",
         Transport::Http,
@@ -290,7 +273,7 @@ const ROUTES: &[Route] = &[
     ),
     route(
         Provider::Azure,
-        Verb::Post,
+        Method::POST,
         &[Exact("speechtotext"), Exact("transcriptions:transcribe")],
         "transcription",
         Transport::Http,
@@ -313,7 +296,7 @@ pub(crate) fn operation(
         .find(|route| {
             route.provider == provider
                 && route.operation.transport == transport
-                && route.verb.matches(method)
+                && route.method == *method
                 && route.segments.len() == segments.len()
                 && route
                     .segments

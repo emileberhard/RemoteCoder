@@ -178,11 +178,11 @@ enum LiveNavigationCommandStore {
         return try JSONDecoder().decode(LiveNavigationStoredState.self, from: data)
     }
 
-    static func save(command: LiveNavigationCommand, lastSequence: UInt64 = 0) throws {
+    static func save(command: LiveNavigationCommand) throws {
         try command.validate()
         try withStateLock { url in
             try saveUnlocked(
-                LiveNavigationStoredState(command: command, lastSequence: lastSequence),
+                LiveNavigationStoredState(command: command, lastSequence: 0),
                 to: url
             )
         }
@@ -255,7 +255,6 @@ enum LiveNavigationError: LocalizedError {
     case appGroupUnavailable
     case commandStoreUnavailable(String)
     case invalidCommand(String)
-    case invalidPayload
     case invalidServerKey
     case invalidUploadResponse(Int, String)
     case unexpectedAcceptedSequence(expected: UInt64, actual: UInt64)
@@ -268,8 +267,6 @@ enum LiveNavigationError: LocalizedError {
             return "The shared live-navigation command store is unavailable: \(detail)."
         case .invalidCommand(let detail):
             return "Invalid live-navigation command: \(detail)."
-        case .invalidPayload:
-            return "The location push did not contain a valid live-navigation command."
         case .invalidServerKey:
             return "The live-navigation server public key is invalid."
         case .invalidUploadResponse(let status, let body):

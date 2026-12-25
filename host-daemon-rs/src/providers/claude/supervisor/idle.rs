@@ -17,21 +17,13 @@ impl ClaudeSupervisor {
         process_group_id: i32,
         lifecycle_generation: u64,
     ) {
-        if self
-            .runtimes
-            .lock()
-            .await
-            .get(&thread_id)
-            .is_some_and(|runtime| runtime.launch.job().is_some())
-        {
-            return;
-        }
         let (idle, cancelled) = {
             let mut runtimes = self.runtimes.lock().await;
             let Some(runtime) = runtimes.get_mut(&thread_id).filter(|runtime| {
                 runtime.process_group_id == process_group_id
                     && runtime.is_idle()
                     && runtime.lifecycle_generation == lifecycle_generation
+                    && runtime.launch.job().is_none()
             }) else {
                 return;
             };
@@ -325,7 +317,7 @@ impl ClaudeSupervisor {
         error_message: Option<String>,
     ) {
         let Some((runtime, stopped_turn)) = self
-            .take_runtime_recording_turn(thread_id, Some(process_group_id), status, error_message)
+            .take_runtime_recording_turn(thread_id, process_group_id, status, error_message)
             .await
         else {
             return;
@@ -364,31 +356,14 @@ impl ClaudeSupervisor {
             status
         };
         self.terminate_group(Pid::from_raw(process_group_id)).await;
-        let Some(stopped_turn) = stopped_turn else {
-            self.record_runtime_stop(thread_id, process_group_id, status, &runtime, None);
-            self.release_ended_input(thread_id, &runtime).await;
-            return;
+        let error_message = match stopped_turn {
+            Some(stopped_turn) => {
+                self.publish(stopped_turn.completed).await;
+                info!(thread_id, status, "claude runtime stopped");
+                stopped_turn.message
+            }
+            None => None,
         };
-        self.publish(stopped_turn.completed).await;
-        info!(thread_id, status, "claude runtime stopped");
-        self.record_runtime_stop(
-            thread_id,
-            process_group_id,
-            status,
-            &runtime,
-            stopped_turn.message.as_deref(),
-        );
-        self.release_ended_input(thread_id, &runtime).await;
-    }
-
-    fn record_runtime_stop(
-        &self,
-        thread_id: &str,
-        process_group_id: i32,
-        status: &str,
-        runtime: &ClaudeRuntime,
-        error_message: Option<&str>,
-    ) {
         self.journal.runtime(
             "stop",
             serde_json::json!({
@@ -401,6 +376,7 @@ impl ClaudeSupervisor {
                 "error": error_message,
             }),
         );
+        self.release_ended_input(thread_id, &runtime).await;
     }
 
     pub(super) fn schedule_runtime_start_timeout(

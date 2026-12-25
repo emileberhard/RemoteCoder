@@ -1,5 +1,5 @@
 import { decodeAddress, type ExecutionTarget, sameBinding } from "../execution-context";
-import { providerForThread, providerNames, providerTraits } from "../protocol/agent-provider";
+import { providerNames, providerTraits } from "../protocol/agent-provider";
 import {
   type Address,
   addressKey,
@@ -1196,13 +1196,6 @@ export class ConversationSession {
           : header.extra,
       };
       this.actions.observeSettings(conversation, settings);
-      this.publish();
-      return;
-    }
-    if (notification.method === "thread/started") {
-      const record = object(params.thread);
-      this.hosts.recordThread(host, conversationHeader(record, providerForThread(identifier(record.id))));
-      void this.hosts.refreshAgentClassifications(host);
       this.publish();
       return;
     }

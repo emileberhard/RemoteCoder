@@ -1,15 +1,13 @@
 //! One transaction owner for session preferences. Client snapshots never replace
 //! the host map. The file lock also covers a second gateway process during handoff.
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
 
-const MAXIMUM_STORE_BYTES: u64 = 16 * 1024 * 1024;
+use crate::storage::private_document::{PrivateDocument, PrivateDocumentStore};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -127,19 +125,37 @@ impl Default for Document {
     }
 }
 
+impl PrivateDocument for Document {
+    const NAME: &'static str = "session metadata";
+    const MAXIMUM_BYTES: u64 = 16 * 1024 * 1024;
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.schema_version == 1,
+            "unsupported session metadata version"
+        );
+        for (id, record) in &self.records {
+            record.selection.validate()?;
+            ensure!(
+                id == &record.selection.session_id
+                    && record.server_revision > 0
+                    && record.updated_at.is_finite(),
+                "invalid session metadata record"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ConversationMetadataStore {
-    path: Option<PathBuf>,
-    // The permit moves into spawn_blocking. Cancelling an async waiter cannot
-    // release capacity while its actual file operation is still running.
-    admission: Arc<Semaphore>,
+    documents: Option<PrivateDocumentStore<Document>>,
 }
 
 impl ConversationMetadataStore {
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
-            path,
-            admission: Arc::new(Semaphore::new(1)),
+            documents: path.map(PrivateDocumentStore::new),
         }
     }
 
@@ -208,7 +224,7 @@ impl ConversationMetadataStore {
     }
 
     pub(crate) fn is_configured(&self) -> bool {
-        self.path.is_some()
+        self.documents.is_some()
     }
 
     pub(crate) async fn fork(&self, source_id: String, target_id: String) -> Result<()> {
@@ -242,74 +258,18 @@ impl ConversationMetadataStore {
         &self,
         operation: impl FnOnce(&mut Document) -> Result<(T, bool)> + Send + 'static,
     ) -> Result<T> {
-        let path = self
-            .path
-            .clone()
-            .context("session metadata storage is not configured")?;
-        let permit = Arc::clone(&self.admission).acquire_owned().await?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            crate::storage::private_state::transaction(
-                &path,
-                "metadata path has no parent",
-                load,
-                operation,
-                |path, document| {
-                    ensure!(
-                        serde_json::to_vec(document)?.len() as u64 <= MAXIMUM_STORE_BYTES,
-                        "session metadata capacity exceeded"
-                    );
-                    crate::storage::private_state::write_json(path, document)
-                },
-            )
-        })
-        .await
-        .context("session metadata worker failed")?
+        self.documents
+            .as_ref()
+            .context("session metadata storage is not configured")?
+            .transaction(operation)
+            .await
     }
-}
-
-fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
-    use crate::storage::private_state::ReadError;
-
-    crate::storage::private_state::read_bounded(path, MAXIMUM_STORE_BYTES).map_err(|error| {
-        match error {
-            ReadError::Io(error) => error.into(),
-            ReadError::NotRegular => anyhow::anyhow!("metadata must be a regular file"),
-            ReadError::TooLargeBeforeRead => {
-                anyhow::anyhow!("session metadata file exceeds its size limit")
-            }
-            ReadError::TooLargeAfterRead => {
-                anyhow::anyhow!("session metadata file grew beyond its size limit")
-            }
-        }
-    })
-}
-
-fn load(path: &Path) -> Result<Document> {
-    if let Some(bytes) = read_file(path)? {
-        let document: Document =
-            serde_json::from_slice(&bytes).context("unreadable metadata; original preserved")?;
-        ensure!(
-            document.schema_version == 1,
-            "unsupported session metadata version"
-        );
-        for (id, record) in &document.records {
-            record.selection.validate()?;
-            ensure!(
-                id == &record.selection.session_id
-                    && record.server_revision > 0
-                    && record.updated_at.is_finite(),
-                "invalid session metadata record"
-            );
-        }
-        return Ok(document);
-    }
-    Ok(Document::default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::private_document::load;
     use std::fs;
     use std::os::unix::fs::MetadataExt;
 
@@ -451,7 +411,7 @@ mod tests {
             Snapshot::Unchanged { revision }
         );
 
-        let mut same_revisions = load(&path).unwrap();
+        let mut same_revisions = load::<Document>(&path).unwrap();
         let record = same_revisions.records.get_mut("high").unwrap();
         record.selection.model_id = "restored".into();
         fs::write(&path, serde_json::to_vec(&same_revisions).unwrap()).unwrap();

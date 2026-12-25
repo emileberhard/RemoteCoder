@@ -42,10 +42,6 @@ enum NewChatDefaults {
         defaults.set(selection.id, forKey: reasoningSelectionKey)
     }
 
-    static func fastModeEnabled(defaults: UserDefaults = AppStorageScope.current.defaults) -> Bool {
-        speed(defaults: defaults).isAccelerated
-    }
-
     static func speed(defaults: UserDefaults = AppStorageScope.current.defaults) -> ConversationSpeed {
         if defaults.string(forKey: fastModeKey) == ConversationSpeed.ultrafast.rawValue { return .ultrafast }
         return ConversationSpeed(accelerated: defaults.bool(forKey: fastModeKey))
@@ -57,9 +53,5 @@ enum NewChatDefaults {
         } else {
             defaults.set(speed.isAccelerated, forKey: fastModeKey)
         }
-    }
-
-    static func setFastModeEnabled(_ enabled: Bool, defaults: UserDefaults = AppStorageScope.current.defaults) {
-        recordSpeed(ConversationSpeed(accelerated: enabled), defaults: defaults)
     }
 }

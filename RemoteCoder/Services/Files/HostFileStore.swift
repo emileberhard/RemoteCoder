@@ -84,12 +84,6 @@ actor HostFileStore {
 
     func openVisual(reference: HTMLVisualReference,
                     progress: @escaping @Sendable (HostFileProgress) -> Void) async throws -> HostFileLease {
-        #if RC_PERF_HARNESS
-        if AppStorageScope.isOfflineReplay {
-            PerformanceReplayHTTP.omitVisual()
-            throw URLError(.resourceUnavailable)
-        }
-        #endif
         return try await open(acquisition: .visual(reference), progress: progress)
     }
 
@@ -162,7 +156,6 @@ actor HostFileStore {
         case .downloaded(let metadata, let url):
             try source.validate(metadata)
             let reference = try acquisition.reference(hostID: hostID, metadata: metadata)
-            guard metadata.bytes <= source.maximumBytes else { throw HostFileError.tooLarge }
             guard url == originalDirectory.appendingPathComponent(metadata.name, isDirectory: false),
                   let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   Int64(bytes) == metadata.bytes else { throw HostFileError.invalidResponse }

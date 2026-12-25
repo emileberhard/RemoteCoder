@@ -21,13 +21,6 @@ struct HTMLVisualTests {
         }
     }
 
-    @Test func markdownReferencesFollowTheGatewayEmbedOncePerDigest() {
-        let other = String(repeating: "a", count: 64)
-        let text = "![One](rc-visual:\(emptyDigest)) text ![Two](rc-visual:\(other)) ![Again](rc-visual:\(emptyDigest)) "
-            + "![Short](rc-visual:abc) [plain](https://example.com)"
-        #expect(HTMLVisualReference.references(inMarkdown: text).map(\.digest) == [emptyDigest, other])
-    }
-
     @Test func verificationRejectsChangedBytesEncodingAndOversize() throws {
         let url = try #require(URL(string: "rc-visual:" + emptyDigest))
         let reference = try #require(HTMLVisualReference(url: url))

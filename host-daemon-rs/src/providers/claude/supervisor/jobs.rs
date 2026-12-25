@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use super::{ClaudeSupervisor, TurnOrigin, TurnStartError, process::ReapState};
 use crate::agents::jobs::model::{
-    ConversationIdentity, EffectEvidence, ExecutionBinding, ExecutionSettings, JobId, JobOutcome,
-    JobSpec, Provider, ProviderHome, ToolScope,
+    ConversationIdentity, EffectEvidence, ExecutionBinding, ExecutionSettings, JobOutcome, JobSpec,
+    Provider, ProviderHome, ToolScope,
 };
 use crate::providers::claude::conversation_index::job::{
     Candidate, JobEvidence, JobHandle, JobInput, JobPhase, ProcessOwner, RecoveryInput,
@@ -112,6 +112,22 @@ pub(crate) enum ClaudeJobInspection {
     },
 }
 
+fn job_selection(settings: &ExecutionSettings) -> Result<ClaudeSelection> {
+    let ExecutionSettings::Claude {
+        model,
+        effort,
+        fast,
+    } = settings
+    else {
+        anyhow::bail!("Claude job has settings for another provider");
+    };
+    Ok(ClaudeSelection {
+        model: model.clone(),
+        effort: effort.clone(),
+        fast: *fast,
+    })
+}
+
 impl ClaudeSupervisor {
     pub(crate) fn subscribe_job_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.job_changes.subscribe()
@@ -146,14 +162,7 @@ impl ClaudeSupervisor {
         coordination_socket: &Path,
     ) -> Result<Option<ExecutionBinding>> {
         self.validate_job_conversation(conversation)?;
-        let ExecutionSettings::Claude {
-            model,
-            effort,
-            fast,
-        } = &spec.settings
-        else {
-            anyhow::bail!("Claude job has settings for another provider");
-        };
+        let requested = job_selection(&spec.settings)?;
         let session_uuid = session_uuid_from_thread_id(&conversation.thread_id)
             .context("Claude session is missing")?
             .to_owned();
@@ -255,17 +264,10 @@ impl ClaudeSupervisor {
                 Ok(())
             })
             .await?;
-        let (selection, claude_account) = match selection {
-            Some((selection, _, account)) => (selection, account),
-            None => (
-                ClaudeSelection {
-                    model: model.clone(),
-                    effort: effort.clone(),
-                    fast: *fast,
-                },
-                None,
-            ),
-        };
+        let (selection, claude_account) = selection
+            .map_or((requested, None), |(selection, _, account)| {
+                (selection, account)
+            });
         let request = ClaudeTurnRequest {
             claude_account,
             thread_id: conversation.thread_id.clone(),
@@ -322,18 +324,13 @@ impl ClaudeSupervisor {
 
     pub(crate) async fn inspect_job(
         &self,
-        job_id: &JobId,
+        handle: &JobHandle,
         conversation: &ConversationIdentity,
-        evidence_path: &Path,
     ) -> Result<ClaudeJobInspection> {
         self.validate_job_conversation(conversation)?;
-        let handle = JobHandle {
-            job_id: job_id.clone(),
-            evidence_path: evidence_path.to_owned(),
-        };
         let Some(evidence) = self
             .conversation_index
-            .job(&conversation.thread_id, &handle)
+            .job(&conversation.thread_id, handle)
             .await?
         else {
             return Ok(ClaudeJobInspection::Unknown {
@@ -345,7 +342,7 @@ impl ClaudeSupervisor {
             "Claude job conversation identity conflicts"
         );
         let evidence = self
-            .reconcile_job_input(&conversation.thread_id, &handle, evidence)
+            .reconcile_job_input(&conversation.thread_id, handle, evidence)
             .await?;
         if let JobPhase::Finished { ref outcome } = evidence.phase {
             return Ok(ClaudeJobInspection::Finished {
@@ -359,7 +356,7 @@ impl ClaudeSupervisor {
             .lock()
             .await
             .get(&conversation.thread_id)
-            .is_some_and(|runtime| runtime.launch.job() == Some(&handle));
+            .is_some_and(|runtime| runtime.launch.job() == Some(handle));
         if live {
             return Ok(match binding(&evidence) {
                 Some(binding) => ClaudeJobInspection::Running { binding },
@@ -398,11 +395,10 @@ impl ClaudeSupervisor {
 
     pub(crate) async fn prepare_job_retry(
         &self,
-        job_id: &JobId,
+        handle: &JobHandle,
         previous: &ExecutionBinding,
         spec: &JobSpec,
         input_id: &str,
-        evidence_path: &Path,
     ) -> Result<()> {
         self.validate_job_conversation(&previous.conversation)?;
         let session = session_uuid_from_thread_id(&previous.conversation.thread_id)
@@ -412,10 +408,6 @@ impl ClaudeSupervisor {
                 .is_some(),
             "Claude retry history is unavailable; refusing a new session"
         );
-        let handle = JobHandle {
-            job_id: job_id.clone(),
-            evidence_path: evidence_path.to_owned(),
-        };
         let next = JobInput {
             id: input_id.to_owned(),
             fingerprint: crate::ids::sha256_hex(spec.prompt.as_bytes()),
@@ -424,7 +416,7 @@ impl ClaudeSupervisor {
         let thread = previous.conversation.thread_id.clone();
         let generation = self.stop_generation(&thread).await?;
         self.conversation_index
-            .update_job(&thread, &handle, move |saved| {
+            .update_job(&thread, handle, move |saved| {
                 ensure!(
                     saved.stop_generation == generation,
                     "Claude Stop superseded provider retry"
@@ -473,57 +465,34 @@ impl ClaudeSupervisor {
 
     pub(crate) async fn recover_job(
         self: &Arc<Self>,
-        job_id: &JobId,
+        handle: &JobHandle,
         conversation: &ConversationIdentity,
         spec: &JobSpec,
         recovery_input_id: &str,
         coordination_socket: &Path,
-        evidence_path: &Path,
     ) -> Result<super::ResumeDelivery> {
         self.validate_job_conversation(conversation)?;
-        match self
-            .inspect_job(job_id, conversation, evidence_path)
-            .await?
-        {
+        match self.inspect_job(handle, conversation).await? {
             ClaudeJobInspection::Recoverable { .. } => {}
             ClaudeJobInspection::PreparedRecovery {
                 recovery_input_id: saved,
             } if saved == recovery_input_id => {}
             _ => anyhow::bail!("Claude job has no exact recoverable execution evidence"),
         }
-        let ExecutionSettings::Claude {
-            model,
-            effort,
-            fast,
-        } = &spec.settings
-        else {
-            anyhow::bail!("Claude job has settings for another provider");
-        };
+        let requested = job_selection(&spec.settings)?;
         let _lifecycle = self.lifecycles.lock(&conversation.thread_id).await;
-        let (selection, claude_account) = match self
+        let (selection, claude_account) = self
             .recorded_selection(&conversation.thread_id)
             .await
             .map_err(|error| anyhow::anyhow!(error.message))?
-        {
-            Some((selection, _, account)) => (selection, account),
-            None => (
-                ClaudeSelection {
-                    model: model.clone(),
-                    effort: effort.clone(),
-                    fast: *fast,
-                },
-                None,
-            ),
-        };
-        let handle = JobHandle {
-            job_id: job_id.clone(),
-            evidence_path: evidence_path.to_owned(),
-        };
+            .map_or((requested, None), |(selection, _, account)| {
+                (selection, account)
+            });
         let socket = coordination_socket.to_owned();
         let expected_recovery = recovery_input_id.to_owned();
         let evidence = self
             .conversation_index
-            .update_job(&conversation.thread_id, &handle, move |saved| {
+            .update_job(&conversation.thread_id, handle, move |saved| {
                 ensure!(
                     !matches!(saved.phase, JobPhase::Stopping | JobPhase::Finished { .. }),
                     "Claude job cannot recover after Stop or finalization"
@@ -575,25 +544,20 @@ impl ClaudeSupervisor {
 
     pub(crate) async fn acknowledge_job_terminal(
         &self,
-        job_id: &JobId,
+        handle: &JobHandle,
         conversation: &ConversationIdentity,
-        evidence_path: &Path,
     ) -> Result<()> {
         self.validate_job_conversation(conversation)?;
-        let handle = JobHandle {
-            job_id: job_id.clone(),
-            evidence_path: evidence_path.to_owned(),
-        };
         if self
             .conversation_index
-            .job(&conversation.thread_id, &handle)
+            .job(&conversation.thread_id, handle)
             .await?
             .is_none()
         {
             return Ok(());
         }
         self.conversation_index
-            .update_job(&conversation.thread_id, &handle, |saved| {
+            .update_job(&conversation.thread_id, handle, |saved| {
                 ensure!(
                     matches!(saved.phase, JobPhase::Finished { .. }),
                     "Claude job has no final result to acknowledge"
@@ -607,18 +571,13 @@ impl ClaudeSupervisor {
 
     pub(crate) async fn stop_job(
         &self,
-        job_id: &JobId,
+        handle: &JobHandle,
         conversation: &ConversationIdentity,
-        evidence_path: &Path,
     ) -> Result<()> {
         self.validate_job_conversation(conversation)?;
-        let handle = JobHandle {
-            job_id: job_id.clone(),
-            evidence_path: evidence_path.to_owned(),
-        };
         let Some(evidence) = self
             .conversation_index
-            .job(&conversation.thread_id, &handle)
+            .job(&conversation.thread_id, handle)
             .await?
         else {
             return Ok(());
@@ -628,7 +587,7 @@ impl ClaudeSupervisor {
         }
         let stopping = self
             .conversation_index
-            .update_job(&conversation.thread_id, &handle, |saved| {
+            .update_job(&conversation.thread_id, handle, |saved| {
                 if matches!(saved.phase, JobPhase::Finished { .. }) {
                     return Ok(None);
                 }
@@ -663,7 +622,7 @@ impl ClaudeSupervisor {
             EffectEvidence::NotStarted
         };
         self.conversation_index
-            .update_job(&conversation.thread_id, &handle, move |saved| {
+            .update_job(&conversation.thread_id, handle, move |saved| {
                 ensure!(
                     matches!(saved.phase, JobPhase::Stopping),
                     "Claude job Stop lost its execution fence"
@@ -803,25 +762,7 @@ impl ClaudeSupervisor {
             ));
         }
         if let Some(owner) = saved.owner.clone() {
-            let group = owner.pid;
-            let alive = tokio::task::spawn_blocking(move || owner.alive())
-                .await
-                .map_err(|error| TurnStartError::internal(error.to_string()))?
-                .map_err(|error| {
-                    TurnStartError::internal(format!(
-                        "Claude process ownership is unknown: {error:#}"
-                    ))
-                })?;
-            if alive {
-                return Err(TurnStartError::unresponsive(
-                    "Claude's exact job process still lives; refusing a second execution",
-                ));
-            }
-            if super::group_exists(nix::unistd::Pid::from_raw(group)) {
-                return Err(TurnStartError::unresponsive(
-                    "Claude's execution process group still exists; refusing a second execution",
-                ));
-            }
+            ensure_job_process_ended(owner).await?;
         }
         let notice = request.input.notice.as_ref().ok_or_else(|| TurnStartError::delivery_uncertain("Claude job needs exact recovery with a history/state inspection notice; its original input will not be replayed"))?;
         let recovery = RecoveryInput {
@@ -1244,5 +1185,25 @@ fn binding(evidence: &JobEvidence) -> Option<ExecutionBinding> {
     })
 }
 
+pub(super) async fn ensure_job_process_ended(owner: ProcessOwner) -> Result<(), TurnStartError> {
+    let group = owner.pid;
+    let alive = tokio::task::spawn_blocking(move || owner.alive())
+        .await
+        .map_err(|error| TurnStartError::internal(error.to_string()))?
+        .map_err(|error| {
+            TurnStartError::internal(format!("Claude process ownership is unknown: {error:#}"))
+        })?;
+    if alive {
+        return Err(TurnStartError::unresponsive(
+            "Claude's exact job process still lives; refusing a second execution",
+        ));
+    }
+    if super::group_exists(nix::unistd::Pid::from_raw(group)) {
+        return Err(TurnStartError::unresponsive(
+            "Claude's execution process group still exists; refusing a second execution",
+        ));
+    }
+    Ok(())
+}
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;

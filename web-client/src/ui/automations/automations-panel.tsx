@@ -21,11 +21,11 @@ import {
   ActionFields,
   type AutomationExecution,
   ConditionFields,
+  chooseAction,
+  record,
   TriggerFields,
+  triggerList,
 } from "./automation-editor-fields";
-
-const record = (value: unknown) =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 export function setDefinitionField(
   definition: Record<string, unknown>,
   path: string[],
@@ -45,23 +45,17 @@ export const hostDefault = (definition: Record<string, unknown>) =>
     : setDefinitionField(definition, ["run", "agent", "account"], undefined);
 type AutomationDefaults = { hostname: string; homeDirectory: string };
 export function newAutomation(defaults: AutomationDefaults): Record<string, unknown> {
-  return {
-    id: "",
-    enabled: false,
-    cwd: defaults.homeDirectory,
-    timeout: 7200,
-    when: { every: "1h", timezone: "Europe/Stockholm" },
-    run: {
-      agent: {
-        provider: "codex",
-        prompt: "",
-        gateway_host: defaults.hostname,
-        session: "fresh",
-        access: "full-access",
-        if_active: "queue",
-      },
+  return chooseAction(
+    {
+      id: "",
+      enabled: false,
+      cwd: defaults.homeDirectory,
+      timeout: 7200,
+      when: { every: "1h", timezone: "Europe/Stockholm" },
     },
-  };
+    "agent",
+    defaults.hostname,
+  );
 }
 const activeRun = (state: string) => ["queued", "running", "uncertain"].includes(state);
 function usePolling(active: boolean, loading: boolean, refresh: () => void, interval: number) {
@@ -348,12 +342,7 @@ function AutomationDetail({
       setEarlier((previous) => ({ ...previous, loading: false }));
     }
   }
-  const triggers = detail.value
-    ? (Array.isArray(detail.value.definition.when)
-        ? detail.value.definition.when
-        : [detail.value.definition.when]
-      ).map(record)
-    : [];
+  const triggers = detail.value ? triggerList(detail.value.definition) : [];
   const needsEvent =
     triggers.length > 0 &&
     triggers.every((trigger) => typeof trigger.event === "string" || trigger.imessage != null);

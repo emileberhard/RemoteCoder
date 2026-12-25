@@ -171,20 +171,8 @@ async fn execute(command: &Command, env_file: Option<&Path>) -> Result<Value> {
             ),
         };
     }
-    let paths = crate::config::HostPaths::from_env()?;
-    let default_file = paths.state("codex-gateway.env");
-    let sources = crate::config::ConfigSources::load(
-        env_file.or_else(|| default_file.exists().then_some(default_file.as_path())),
-    )?;
-    let endpoint = crate::config::GatewayEndpoint::load(&sources)?;
-    let response = super::transport::call(&endpoint, method, params).await?;
-    if let Some(error) = response.get("error") {
-        return Err(super::RpcFailure(error.clone()).into());
-    }
-    response
-        .get("result")
-        .cloned()
-        .context("Gateway returned no session result")
+    let endpoint = super::endpoint(env_file)?.local;
+    super::response_value(super::transport::call(&endpoint, method, params).await?)
 }
 
 pub(crate) async fn run(command: Command, env_file: Option<&Path>) -> Result<i32> {

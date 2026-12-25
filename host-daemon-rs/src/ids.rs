@@ -1,5 +1,3 @@
-use std::fs;
-
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
@@ -80,11 +78,7 @@ pub(crate) fn hash_uuid(scope: &str, fields: &[&str]) -> String {
 /// bits are set explicitly.
 pub(crate) fn new_session_uuid() -> String {
     let mut bytes = [0u8; 16];
-    std::io::Read::read_exact(
-        &mut fs::File::open("/dev/urandom").expect("/dev/urandom is unavailable"),
-        &mut bytes,
-    )
-    .expect("failed reading /dev/urandom");
+    getrandom::fill(&mut bytes).expect("operating system entropy");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     format_uuid(UuidBytes(bytes))

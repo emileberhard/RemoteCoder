@@ -169,19 +169,6 @@ final class TurnRegistry {
         measuring { retireInPlace(jobID: jobID, threadID: threadID, turnID: turnID) }
     }
 
-    func clearTurn(threadID: String, turnID: String) -> TurnRegistryChange {
-        let normalizedTurnID = GatewayNotificationRouting.normalizeTurnID(turnID)
-        let matched = turnsByThreadID[threadID].flatMap {
-            GatewayNotificationRouting.normalizeTurnID($0.turnID) == normalizedTurnID ? $0 : nil
-        }
-        let jobID = matched?.jobID ?? GatewayNotificationRouting.jobID(threadID: threadID, turnID: normalizedTurnID)
-        return measuring {
-            if matched != nil { turnsByThreadID[threadID] = nil }
-            missingSinceByThreadID[threadID] = nil
-            jobs.removeAll { $0.id == jobID }
-        }
-    }
-
     func apply(
         _ reported: CodexGatewayDaemon.ActiveTurnsResponse,
         observedAt now: Date

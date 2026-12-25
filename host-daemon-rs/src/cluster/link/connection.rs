@@ -14,16 +14,15 @@ struct Request {
 pub(super) struct Connection {
     requests: mpsc::Sender<Request>,
     alive: Arc<AtomicBool>,
-    wake: Option<tokio::sync::watch::Sender<u64>>,
+    wake: tokio::sync::watch::Sender<u64>,
     _reader: AbortOnDropHandle<()>,
     pub(super) hello: HelloReceipt,
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        if let Some(wake) = &self.wake {
-            wake.send_modify(|revision| *revision = revision.wrapping_add(1));
-        }
+        self.wake
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 }
 
@@ -32,7 +31,7 @@ impl Connection {
         socket: Socket,
         hello: HelloReceipt,
         slot: Weak<Mutex<Option<Self>>>,
-        wake: Option<tokio::sync::watch::Sender<u64>>,
+        wake: tokio::sync::watch::Sender<u64>,
     ) -> Self {
         let (requests, receiver) = mpsc::channel(1);
         let alive = Arc::new(AtomicBool::new(true));

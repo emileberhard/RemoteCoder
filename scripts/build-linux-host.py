@@ -88,13 +88,8 @@ def inventory(root):
     return records
 
 
-def verify_tree(root, version, commit):
-    manifest_path = root / "manifest.json"
-    if manifest_path.is_symlink() or manifest_path.stat().st_size > 16 << 20:
-        raise ValueError("Linux artifact manifest is not a bounded regular file")
-    manifest = json.loads(manifest_path.read_text())
-    codex, claude = pins()
-    expected = {
+def manifest_identity(version, commit, codex, claude):
+    return {
         "schemaVersion": 1,
         "version": version,
         "sourceCommit": commit,
@@ -105,7 +100,17 @@ def verify_tree(root, version, commit):
         "claudeVersion": claude["version"],
         "claudeSHA256": claude["linuxX64"]["sha256"],
     }
-    if {key: value for key, value in manifest.items() if key != "files"} != expected:
+
+
+def verify_tree(root, version, commit):
+    manifest_path = root / "manifest.json"
+    if manifest_path.is_symlink() or manifest_path.stat().st_size > 16 << 20:
+        raise ValueError("Linux artifact manifest is not a bounded regular file")
+    manifest = json.loads(manifest_path.read_text())
+    codex, claude = pins()
+    if {key: value for key, value in manifest.items() if key != "files"} != manifest_identity(
+        version, commit, codex, claude
+    ):
         raise ValueError(
             "Linux artifact identity differs from the admitted release and runtime pins"
         )
@@ -285,15 +290,7 @@ def build(args):
             if not path.is_symlink():
                 path.chmod(path.stat().st_mode & 0o755)
         manifest = {
-            "schemaVersion": 1,
-            "version": args.version,
-            "sourceCommit": args.commit,
-            "gatewayTarget": GATEWAY_TARGET,
-            "codexTarget": CODEX_TARGET,
-            "codexSourceCommit": codex["sourceCommit"],
-            "codexPackageSHA256": codex["runtimePackageSHA256"],
-            "claudeVersion": claude["version"],
-            "claudeSHA256": claude["linuxX64"]["sha256"],
+            **manifest_identity(args.version, args.commit, codex, claude),
             "files": inventory(root),
         }
         (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

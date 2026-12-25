@@ -112,6 +112,17 @@ impl Gateway {
         .await
     }
 
+    async fn unsubscribe_recovery_thread(&self, thread_id: &str) {
+        if let Err(error) = self
+            .send_control_request_untracked(
+                "thread/unsubscribe",
+                serde_json::json!({"threadId": thread_id}),
+            )
+            .await
+        {
+            warn!(%error, thread_id, "failed to unsubscribe recovery thread");
+        }
+    }
     pub(super) async fn claude_suspended_turns(
         &self,
         thread_id: &str,
@@ -246,15 +257,7 @@ impl Gateway {
                     )
                     .await?;
                     task_statuses.insert(task.thread_id.clone(), RecoveryTaskStatus::Failed);
-                    if let Err(error) = self
-                        .send_control_request_untracked(
-                            "thread/unsubscribe",
-                            serde_json::json!({"threadId": &task.thread_id}),
-                        )
-                        .await
-                    {
-                        warn!(%error, "failed to unsubscribe recovery thread with an unapplied Stop");
-                    }
+                    self.unsubscribe_recovery_thread(&task.thread_id).await;
                     continue;
                 }
                 if let Some(parent_thread_id) = task.parent_thread_id.as_ref()
@@ -275,15 +278,7 @@ impl Gateway {
                         )
                         .await?;
                         task_statuses.insert(task.thread_id.clone(), RecoveryTaskStatus::Failed);
-                        if let Err(error) = self
-                            .send_control_request_untracked(
-                                "thread/unsubscribe",
-                                serde_json::json!({"threadId": &task.thread_id}),
-                            )
-                            .await
-                        {
-                            warn!(%error, "failed to unsubscribe child of failed recovery parent");
-                        }
+                        self.unsubscribe_recovery_thread(&task.thread_id).await;
                         continue;
                     }
                     if matches!(
@@ -340,15 +335,7 @@ impl Gateway {
                             )
                             .await?;
                             task_statuses.insert(thread_id.clone(), RecoveryTaskStatus::Failed);
-                            if let Err(error) = self
-                                .send_control_request_untracked(
-                                    "thread/unsubscribe",
-                                    serde_json::json!({"threadId": thread_id}),
-                                )
-                                .await
-                            {
-                                warn!(%error, "failed to unsubscribe invalid recovery thread");
-                            }
+                            self.unsubscribe_recovery_thread(&thread_id).await;
                             continue;
                         }
                     },
@@ -371,14 +358,8 @@ impl Gateway {
                         if status == RecoveryTaskStatus::Retryable {
                             retryable_errors
                                 .push(format!("{}:{}: {message}", task.thread_id, task.turn_id));
-                        } else if let Err(error) = self
-                            .send_control_request_untracked(
-                                "thread/unsubscribe",
-                                serde_json::json!({"threadId": &task.thread_id}),
-                            )
-                            .await
-                        {
-                            warn!(%error, "failed to unsubscribe exhausted recovery thread");
+                        } else {
+                            self.unsubscribe_recovery_thread(&task.thread_id).await;
                         }
                         task_statuses.insert(task.thread_id.clone(), status);
                         continue;
@@ -394,15 +375,7 @@ impl Gateway {
                         )
                         .await?;
                         task_statuses.insert(task.thread_id.clone(), RecoveryTaskStatus::Failed);
-                        if let Err(unsubscribe_error) = self
-                            .send_control_request_untracked(
-                                "thread/unsubscribe",
-                                serde_json::json!({"threadId": &task.thread_id}),
-                            )
-                            .await
-                        {
-                            warn!(%unsubscribe_error, "failed to unsubscribe failed recovery thread");
-                        }
+                        self.unsubscribe_recovery_thread(&task.thread_id).await;
                         continue;
                     }
                 };
@@ -421,15 +394,8 @@ impl Gateway {
                 )
                 .await?;
                 task_statuses.insert(thread_id.clone(), status);
-                if terminal
-                    && let Err(error) = self
-                        .send_control_request_untracked(
-                            "thread/unsubscribe",
-                            serde_json::json!({"threadId": thread_id}),
-                        )
-                        .await
-                {
-                    warn!(%error, "failed to unsubscribe terminal recovery thread");
+                if terminal {
+                    self.unsubscribe_recovery_thread(&thread_id).await;
                 }
             }
             if retryable_errors.is_empty() {
@@ -531,32 +497,16 @@ impl Gateway {
             let mut core = self.core.lock().await;
             if status == RecoveryTaskStatus::Running {
                 core.recovered_turn_keys.insert(recovered_turn_key);
-            } else if matches!(
-                status,
-                RecoveryTaskStatus::Completed | RecoveryTaskStatus::Failed
-            ) {
+            } else {
                 core.recovered_turn_keys.remove(&recovered_turn_key);
             }
         }
         match result {
             Err(error) => warn!(%error, "failed to persist restart recovery notification"),
-            Ok(true)
-                if matches!(
-                    status,
-                    RecoveryTaskStatus::Completed | RecoveryTaskStatus::Failed
-                ) =>
-            {
+            Ok(true) if status != RecoveryTaskStatus::Running => {
                 let gateway = Arc::clone(self);
                 tokio::spawn(async move {
-                    if let Err(error) = gateway
-                        .send_control_request_untracked(
-                            "thread/unsubscribe",
-                            serde_json::json!({"threadId": thread_id}),
-                        )
-                        .await
-                    {
-                        warn!(%error, "failed to unsubscribe terminal recovery thread");
-                    }
+                    gateway.unsubscribe_recovery_thread(&thread_id).await;
                 });
             }
             Ok(_) => {}

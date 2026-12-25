@@ -806,7 +806,6 @@ struct ChatComposerView: View {
             .layoutPriority(1)
             if phase.isHeld, !dynamicTypeSize.isAccessibilitySize {
                 ComposerWaveformView(
-                    isActive: true,
                     tint: .white,
                     levels: { screen.target.voice.levels() }
                 )
@@ -837,7 +836,6 @@ struct ChatComposerView: View {
     private var recordingComposerBar: some View {
         HStack(spacing: 10) {
             ComposerWaveformView(
-                isActive: true,
                 tint: .white,
                 levels: { screen.target.voice.levels() }
             )

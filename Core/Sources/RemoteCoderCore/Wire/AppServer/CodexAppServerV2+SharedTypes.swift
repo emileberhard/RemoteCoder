@@ -17,23 +17,6 @@ extension CodexAppServerV2 {
             rawValue = validatedRawValue
         }
 
-        init(from decoder: Decoder) throws {
-            let container = try decoder.singleValueContainer()
-            let rawValue = try container.decode(String.self)
-            guard let value = Self(rawValue: rawValue) else {
-                throw DecodingError.dataCorruptedError(
-                    in: container,
-                    debugDescription: "Reasoning effort must not be empty"
-                )
-            }
-            self = value
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.singleValueContainer()
-            try container.encode(rawValue)
-        }
-
         static let none = Self(validatedRawValue: "none")
         static let minimal = Self(validatedRawValue: "minimal")
         static let low = Self(validatedRawValue: "low")

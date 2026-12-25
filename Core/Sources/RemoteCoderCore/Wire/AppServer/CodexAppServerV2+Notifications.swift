@@ -47,11 +47,4 @@ extension CodexAppServerV2 {
         let totalTokens: Int64
     }
 
-    struct AgentMessageDeltaNotification: Codable, Sendable {
-        let threadId: String
-        let turnId: String
-        let itemId: String
-        let delta: String
-    }
-
 }

@@ -202,7 +202,7 @@ private struct MarkdownTableView: View {
                         .padding(.vertical, 7)
                 }
             }
-            .background(tableHeaderBackground, in: UnevenRoundedRectangle(
+            .background(Color.appSelectedFill, in: UnevenRoundedRectangle(
                 topLeadingRadius: TranscriptContentCard.cornerRadius,
                 topTrailingRadius: TranscriptContentCard.cornerRadius))
 
@@ -223,21 +223,13 @@ private struct MarkdownTableView: View {
                             .padding(.vertical, 6)
                     }
                 }
-                .background(rowIdx.isMultiple(of: 2) ? Color.clear : tableAltRowBackground)
+                .background(rowIdx.isMultiple(of: 2) ? Color.clear : .appSubtleFill)
 
                 if rowIdx < rows.count - 1 {
                     Divider().opacity(0.15)
                 }
             }
         }
-    }
-
-    private var tableHeaderBackground: Color {
-        .appSelectedFill
-    }
-
-    private var tableAltRowBackground: Color {
-        .appSubtleFill
     }
 
     private func alignment(for colIdx: Int) -> Alignment {
@@ -303,7 +295,6 @@ private struct CodeBlockView: View {
                         .fontWeight(.medium)
                         .fontDesign(.monospaced)
                         .foregroundStyle(.secondary)
-                        .textCase(.lowercase)
                 }
 
                 Spacer()

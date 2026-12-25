@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::storage::private_state::{self, ReadError};
+use crate::storage::private_state;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -22,10 +22,8 @@ struct Document {
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
-    private_state::read_bounded(path, 4096).map_err(|error| match error {
-        ReadError::Io(error) => error.into(),
-        error => anyhow::anyhow!("invalid identity state {}: {error:?}", path.display()),
-    })
+    private_state::read_bounded(path, 4096)
+        .map_err(|error| error.naming(format_args!("identity state {}", path.display())))
 }
 
 fn uuid(value: &str) -> Result<()> {

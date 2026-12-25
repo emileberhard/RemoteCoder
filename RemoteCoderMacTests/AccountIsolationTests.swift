@@ -12,7 +12,7 @@ struct AccountIsolationTests {
             ProviderAccountSnapshot(id: id, provider: .codex, label: "Main", enabled: true, generation: 1,
                 isDefault: isDefault, identity: identity, plan: "pro", state: .ready,
                 windows: [.init(id: "weekly", label: "Weekly", durationMinutes: 10080, usedPercent: percent, resetsAt: nil, model: nil)],
-                observedAt: 100, stale: false, error: nil, activeTurns: 0, incomingCallRoutingId: nil)
+                observedAt: 100, stale: false, error: nil, activeTurns: 0)
         }
         let current = snapshot("default-codex", isDefault: true, percent: 41)
         let retired = snapshot(UUID().uuidString, isDefault: false, percent: 99)

@@ -93,7 +93,11 @@ fn config_for_executable(paths: &HostPaths, executable: &Path) -> Result<PathBuf
     }
 }
 
-fn prune_versions(root: &Path, keep: &[PathBuf]) -> Result<()> {
+fn prune_unselected(root: &Path) -> Result<()> {
+    let keep = [selected(root, "current")?, selected(root, "previous")?]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     let versions = root.join("versions");
     if !versions.exists() {
         return Ok(());
@@ -278,11 +282,7 @@ impl Pair {
                 }
             }
         }
-        let keep = [selected(&root, "current")?, selected(&root, "previous")?]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        prune_versions(&root, &keep)?;
+        prune_unselected(&root)?;
         let source = match selected(&root, "current")? {
             Some(source) => Some(source),
             None if root.join(BINARY).exists() => {
@@ -349,14 +349,7 @@ impl Pair {
     }
 
     pub(super) fn prune(&self) -> Result<()> {
-        let keep = [
-            selected(&self.directory, "current")?,
-            selected(&self.directory, "previous")?,
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-        prune_versions(&self.directory, &keep)
+        prune_unselected(&self.directory)
     }
 }
 

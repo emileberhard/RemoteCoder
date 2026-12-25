@@ -357,15 +357,15 @@ impl Journal {
     }
 }
 
-fn with_event(event: &str, fields: Value) -> Value {
-    let mut object = match fields {
+pub(super) fn object_fields(fields: Value) -> Map<String, Value> {
+    match fields {
         Value::Object(map) => map,
-        other => {
-            let mut map = Map::new();
-            map.insert("value".to_string(), other);
-            map
-        }
-    };
+        other => Map::from_iter([("value".to_string(), other)]),
+    }
+}
+
+fn with_event(event: &str, fields: Value) -> Value {
+    let mut object = object_fields(fields);
     object.insert("event".to_string(), json!(event));
     Value::Object(object)
 }

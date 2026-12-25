@@ -60,7 +60,7 @@ pub(super) struct ThreadRecord {
     pub(super) turns: Vec<TurnRecord>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TurnRecord {
     #[serde(default, skip_serializing_if = "TurnKind::is_user")]
@@ -458,9 +458,10 @@ impl TurnRecord {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum TurnStatus {
+    #[default]
     InProgress,
     Completed,
     Interrupted,
@@ -775,16 +776,8 @@ impl Store {
     }
 
     fn read_forks(path: &Path) -> Result<NativeForks> {
-        let bytes = private_state::read_bounded(path, 32 << 10).map_err(|error| match error {
-            private_state::ReadError::Io(error) => anyhow::Error::from(error),
-            private_state::ReadError::NotRegular => {
-                anyhow::anyhow!("Antigravity fork state must be a regular file")
-            }
-            private_state::ReadError::TooLargeBeforeRead
-            | private_state::ReadError::TooLargeAfterRead => {
-                anyhow::anyhow!("Antigravity fork state exceeds its size limit")
-            }
-        })?;
+        let bytes = private_state::read_bounded(path, 32 << 10)
+            .map_err(|error| error.naming("Antigravity fork state"))?;
         let Some(bytes) = bytes else {
             return Ok(NativeForks {
                 version: 1,
@@ -1044,14 +1037,8 @@ impl Store {
         }
     }
 
-    pub(super) fn save(&self, mut record: ThreadRecord) -> Result<ThreadRecord> {
-        let _publication = self
-            .publication
-            .lock()
-            .expect("Antigravity publication poisoned");
-        self.overlay(&mut record);
-        self.publish(&record)?;
-        Ok(record)
+    pub(super) fn save(&self, record: ThreadRecord) -> Result<ThreadRecord> {
+        self.save_selection(record, None, None)
     }
 
     pub(super) fn rename(&self, thread_id: &str, title: &str) -> Result<Option<ThreadRecord>> {

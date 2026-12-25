@@ -435,7 +435,7 @@ impl CodexSettings {
     pub(crate) fn load(sources: &ConfigSources) -> Result<Self> {
         let codex_path =
             resolve_executable_path(sources.required_path("RC_CODEX_GATEWAY_CODEX_PATH")?);
-        let runtime = validate_codex_runtime(&codex_path)?;
+        let runtime = validate_codex_runtime_for_version(&codex_path, REQUIRED_CODEX_VERSION)?;
         Ok(Self {
             codex_path,
             codex_code_mode_host_path: runtime.code_mode_host_path,
@@ -466,10 +466,6 @@ impl CodexSettings {
 struct CodexRuntime {
     code_mode_host_path: PathBuf,
     version: String,
-}
-
-fn validate_codex_runtime(codex_path: &Path) -> Result<CodexRuntime> {
-    validate_codex_runtime_for_version(codex_path, REQUIRED_CODEX_VERSION)
 }
 
 fn validate_codex_runtime_for_version(
@@ -587,7 +583,7 @@ fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
 /// directory it writes to. Rotation is UTC, matching the journal's day files.
 pub(crate) fn rolling_log_appender()
 -> Result<(tracing_appender::rolling::RollingFileAppender, String)> {
-    let dir = log_dir()?;
+    let dir = HostPaths::from_env()?.logs_dir();
     fs::create_dir_all(&dir)
         .with_context(|| format!("failed creating log directory {}", dir.display()))?;
     let appender = tracing_appender::rolling::Builder::new()
@@ -598,10 +594,6 @@ pub(crate) fn rolling_log_appender()
         .build(&dir)
         .with_context(|| format!("failed opening rolling logs in {}", dir.display()))?;
     Ok((appender, dir.display().to_string()))
-}
-
-fn log_dir() -> Result<PathBuf> {
-    Ok(HostPaths::from_env()?.logs_dir())
 }
 
 /// The gateway env file and the process environment, with one precedence:
@@ -1084,8 +1076,11 @@ mod tests {
             ("codex 0.148.0 alpha.9", "unexpected Codex version output"),
         ] {
             let temp = TempDir::new().expect("temp dir");
-            let error = validate_codex_runtime(&codex_stub(temp.path(), output))
-                .expect_err("another version is refused");
+            let error = validate_codex_runtime_for_version(
+                &codex_stub(temp.path(), output),
+                REQUIRED_CODEX_VERSION,
+            )
+            .expect_err("another version is refused");
             assert!(format!("{error:#}").contains(message), "{error:#}");
         }
     }

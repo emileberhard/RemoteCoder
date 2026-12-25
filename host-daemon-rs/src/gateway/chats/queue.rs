@@ -10,16 +10,17 @@ use tokio::sync::OwnedMutexGuard;
 use super::submit::{Retry, Submission, SubmitRequest};
 use crate::chats::{Disposition, IfActive};
 use crate::gateway::Gateway;
+use crate::gateway::thread_queue::{
+    id_conflict, queue_error, queue_page, started_turn, submission,
+};
 use crate::providers::queued_messages::{
-    Queue, QueueDrains, QueueHold, QueuedMessage, QueuedMessages, check_entry,
+    MAX_START_FAILURES, Queue, QueueDrains, QueueHold, QueuedMessage, QueuedMessages, check_entry,
 };
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
 const PRODUCER: &str = "queue";
-const MAX_LIST_PAGE: usize = 100;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
-const MAX_RETRIES: u8 = 3;
 
 pub(super) struct ChatQueue {
     messages: Option<Arc<QueuedMessages>>,
@@ -48,14 +49,6 @@ fn required<'a>(params: &'a Value, field: &str) -> Result<&'a str, RpcError> {
         .and_then(Value::as_str)
         .filter(|value| crate::chats::valid_id(value))
         .ok_or_else(|| RpcError::new(RpcCode::InvalidParams, format!("{field} is required")))
-}
-
-fn submission(entry: &QueuedMessage) -> Value {
-    json!({"id": entry.id, "input": entry.input, "clientUserMessageId": entry.id})
-}
-
-fn failed(error: anyhow::Error) -> RpcError {
-    RpcError::new(RpcCode::Internal, format!("{error:#}"))
 }
 
 impl Gateway {
@@ -110,12 +103,12 @@ impl Gateway {
     }
 
     async fn chat_queue(&self, chat: &str) -> Result<Queue, RpcError> {
-        let messages = self.chats.queue.messages()?;
-        let chat = chat.to_owned();
-        tokio::task::spawn_blocking(move || messages.load(&chat))
+        self.chats
+            .queue
+            .messages()?
+            .read(chat)
             .await
-            .map_err(|error| failed(error.into()))?
-            .map_err(failed)
+            .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))
     }
 
     async fn update_chat_queue<T: Send + 'static>(
@@ -123,22 +116,17 @@ impl Gateway {
         chat: &str,
         operation: impl FnOnce(&mut Queue) -> Result<T> + Send + 'static,
     ) -> Result<T, RpcError> {
-        let messages = self.chats.queue.messages()?;
-        let thread = chat.to_owned();
-        let (result, listed) = tokio::task::spawn_blocking(move || {
-            messages.update(&thread, |queue| {
-                let previous = queue.clone();
-                let result = operation(queue)?;
-                Ok((result, !queue.lists_like(&previous)))
-            })
-        })
-        .await
-        .map_err(|error| failed(error.into()))?
-        .map_err(|error| RpcError::queue_change_uncertain(chat, &error))?;
-        if listed {
+        let edit = self
+            .chats
+            .queue
+            .messages()?
+            .edit(chat, operation)
+            .await
+            .map_err(|error| queue_error(chat, error))?;
+        if edit.listing_changed {
             self.publish_chat_queue_changed(chat);
         }
-        Ok(result)
+        Ok(edit.result)
     }
 
     pub(super) fn publish_chat_queue_changed(&self, chat: &str) {
@@ -192,69 +180,17 @@ impl Gateway {
                         "This message has already started",
                     ));
                 }
-                let entry = QueuedMessage {
-                    id: id.clone(),
-                    input,
-                    delivery: Default::default(),
-                    failures: 0,
-                };
-                let stored = entry.clone();
                 let added = self
-                    .update_chat_queue(chat, move |queue| {
-                        if let Some(existing) = queue.entry(&stored.id) {
-                            return Ok(existing.input == stored.input);
-                        }
-                        anyhow::ensure!(
-                            queue.entries.len()
-                                < crate::providers::queued_messages::MAX_THREAD_ENTRIES,
-                            "this conversation already holds its maximum of queued messages"
-                        );
-                        queue.entries.push(stored);
-                        Ok(true)
-                    })
-                    .await?;
-                if !added {
-                    return Err(RpcError::new(
-                        RpcCode::Conflict,
-                        "A different message is already queued with this clientUserMessageId",
-                    ));
-                }
+                    .update_chat_queue(chat, move |queue| Ok(queue.add(id, input)))
+                    .await?
+                    .ok_or_else(id_conflict)?;
                 self.request_chat_drain(chat);
-                Ok(json!({"queuedSubmission": submission(&entry)}))
+                Ok(json!({"queuedSubmission": submission(&added.message)}))
             }
             "thread/queue/list" => {
-                let offset = match params.get("cursor").filter(|cursor| !cursor.is_null()) {
-                    Some(cursor) => cursor
-                        .as_str()
-                        .and_then(|cursor| cursor.parse::<usize>().ok())
-                        .ok_or_else(|| {
-                            RpcError::new(
-                                RpcCode::InvalidRequest,
-                                "invalid queue pagination cursor",
-                            )
-                        })?,
-                    None => 0,
-                };
-                let limit = params
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .map_or(MAX_LIST_PAGE, |limit| {
-                        (limit as usize).clamp(1, MAX_LIST_PAGE)
-                    });
                 let queue = self.chat_queue(chat).await?;
-                let data = queue
-                    .entries
-                    .iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(submission)
-                    .collect::<Vec<_>>();
-                let next_cursor = (offset + data.len() < queue.entries.len())
-                    .then(|| (offset + data.len()).to_string());
-                let mut response = json!({"data": data, "nextCursor": next_cursor});
-                if let Some(hold) = queue.hold {
-                    response["hold"] = json!(hold);
-                } else if self.chats.store.input_hold(chat).await?.is_some() {
+                let mut response = queue_page(&queue, params)?;
+                if queue.hold.is_none() && self.chats.store.input_hold(chat).await?.is_some() {
                     response["hold"] = json!({"message":super::submit::HOLD_MESSAGE});
                 }
                 Ok(response)
@@ -279,14 +215,7 @@ impl Gateway {
                     ));
                 }
                 let deleted = self
-                    .update_chat_queue(chat, move |queue| {
-                        let previous = queue.entries.len();
-                        queue.entries.retain(|entry| entry.id != id);
-                        if queue.entries.is_empty() {
-                            queue.hold = None;
-                        }
-                        Ok(queue.entries.len() != previous)
-                    })
+                    .update_chat_queue(chat, move |queue| Ok(queue.remove(&id)))
                     .await?;
                 Ok(json!({"deleted": deleted}))
             }
@@ -320,16 +249,14 @@ impl Gateway {
                     .settled()
                     .await;
                 self.settle_queued(chat, &entry.id, &reply).await;
-                match reply["disposition"].as_str() {
-                    Some("wait") => Err(RpcError::new(
+                match (reply["disposition"].as_str(), reply["turnId"].as_str()) {
+                    (Some("wait"), _) => Err(RpcError::new(
                         RpcCode::InvalidRequest,
                         reply["message"]
                             .as_str()
                             .unwrap_or("thread already has an active or pending turn"),
                     )),
-                    _ if reply["turnId"].is_string() => Ok(
-                        json!({"turn":{"id":reply["turnId"],"items":[],"itemsView":"full","status":"inProgress"}}),
-                    ),
+                    (_, Some(turn)) => Ok(started_turn(turn)),
                     _ => Err(RpcError::new(
                         RpcCode::InvalidRequest,
                         reply["message"]
@@ -384,7 +311,7 @@ impl Gateway {
                             return Ok(());
                         };
                         entry.failures = entry.failures.saturating_add(1);
-                        if entry.failures >= MAX_RETRIES {
+                        if entry.failures >= MAX_START_FAILURES {
                             queue.hold = Some(QueueHold { message });
                         }
                         Ok(())
@@ -401,10 +328,7 @@ impl Gateway {
                 let id = id.to_owned();
                 let _ = self
                     .update_chat_queue(chat, move |queue| {
-                        queue.entries.retain(|entry| entry.id != id);
-                        if queue.entries.is_empty() {
-                            queue.hold = None;
-                        }
+                        queue.remove(&id);
                         Ok(())
                     })
                     .await;

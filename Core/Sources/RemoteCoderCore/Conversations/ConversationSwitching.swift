@@ -20,23 +20,6 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
 
         private enum CodingKeys: String, CodingKey { case provider, model, effort, serviceTier, summary }
 
-        init(provider: AgentProvider, model: String, effort: String?, serviceTier: String?, summary: String?) {
-            self.provider = provider
-            self.model = model
-            self.effort = effort
-            self.serviceTier = serviceTier
-            self.summary = summary
-        }
-
-        init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            provider = try values.decode(AgentProvider.self, forKey: .provider)
-            model = try values.decode(String.self, forKey: .model)
-            effort = try values.decodeIfPresent(String.self, forKey: .effort)
-            serviceTier = try values.decodeIfPresent(String.self, forKey: .serviceTier)
-            summary = try values.decodeIfPresent(String.self, forKey: .summary)
-        }
-
         func encode(to encoder: Encoder) throws {
             var values = encoder.container(keyedBy: CodingKeys.self)
             try values.encode(provider, forKey: .provider)
@@ -206,8 +189,6 @@ final class ConversationSwitchDirectory {
         Dictionary(uniqueKeysWithValues: headers.values.lazy.filter(\.switched).map { ($0.threadId, $0.coverageHarnesses) })
     }
 
-    var switchedThreads: Set<String> { Set(headers.values.lazy.filter(\.switched).map(\.threadId)) }
-
     var observationModes: [String: ConversationSwitchHeader.ObservationMode] {
         headers.mapValues(\.observationMode)
     }
@@ -249,22 +230,6 @@ struct ConversationInputSubmission: Encodable, Sendable {
     let expectedTurnId: String?
     let additionalContext: [String: CodexAppServerV2.AdditionalContextEntry]?
     let cyberAccessProgram: CodexAppServerV2.CyberAccessProgram?
-
-    private enum CodingKeys: String, CodingKey {
-        case threadId, inputId, input, ifActive, expectedRevision, expectedTurnId, additionalContext, cyberAccessProgram
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(threadId, forKey: .threadId)
-        try values.encode(inputId, forKey: .inputId)
-        try values.encode(input, forKey: .input)
-        try values.encode(ifActive, forKey: .ifActive)
-        try values.encodeIfPresent(expectedRevision, forKey: .expectedRevision)
-        try values.encodeIfPresent(expectedTurnId, forKey: .expectedTurnId)
-        try values.encodeIfPresent(additionalContext, forKey: .additionalContext)
-        try values.encodeIfPresent(cyberAccessProgram, forKey: .cyberAccessProgram)
-    }
 }
 
 struct ConversationInputReceipt: Decodable, Sendable, Equatable {
@@ -292,21 +257,15 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         }
     }
 
-    enum Mode: String, Decodable, Sendable { case start, steer }
-
     let threadId: String
     let inputId: String
     let disposition: Disposition
-    let attempt: Int?
-    let revision: UInt64?
     let turnId: String?
-    let provider: AgentProvider?
-    let mode: Mode?
     let reason: String?
     let message: String?
 
     private enum CodingKeys: String, CodingKey {
-        case threadId, inputId, disposition, attempt, revision, turnId, provider, mode, reason, message
+        case threadId, inputId, disposition, turnId, reason, message
     }
 
     init(from decoder: Decoder) throws {
@@ -314,11 +273,7 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         threadId = try values.decode(String.self, forKey: .threadId)
         inputId = try values.decode(String.self, forKey: .inputId)
         disposition = Disposition(try values.decode(String.self, forKey: .disposition))
-        attempt = try values.decodeIfPresent(Int.self, forKey: .attempt)
-        revision = try values.decodeIfPresent(UInt64.self, forKey: .revision)
         turnId = try values.decodeIfPresent(String.self, forKey: .turnId)
-        provider = try? values.decodeIfPresent(AgentProvider.self, forKey: .provider)
-        mode = try? values.decodeIfPresent(Mode.self, forKey: .mode)
         reason = try values.decodeIfPresent(String.self, forKey: .reason)
         let message = try? values.decodeIfPresent(String.self, forKey: .message)
         self.message = message.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }

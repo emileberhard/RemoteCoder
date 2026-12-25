@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,11 +15,10 @@ use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::sync::Semaphore;
+
+use crate::storage::private_document::{PrivateDocument, PrivateDocumentStore};
 
 const LEASE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
-
-const MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Subcommand)]
 pub(crate) enum CredentialCommand {
@@ -70,10 +69,30 @@ impl Default for Document {
     }
 }
 
+impl PrivateDocument for Document {
+    const NAME: &'static str = "credential store";
+    const MAXIMUM_BYTES: u64 = 1024 * 1024;
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.schema_version == 1,
+            "unsupported credential store version"
+        );
+        for (id, record) in &self.records {
+            ensure!(
+                valid_id(id)
+                    && record.digest.len() == 43
+                    && record.parent.as_ref().is_none_or(|parent| valid_id(parent)),
+                "invalid installation credential record"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct InstallationCredentials {
-    path: PathBuf,
-    admission: Arc<Semaphore>,
+    documents: PrivateDocumentStore<Document>,
     members: Arc<crate::cluster::members::Members>,
 }
 
@@ -118,9 +137,8 @@ impl InstallationCredentials {
 
     pub fn new(path: PathBuf, members: Arc<crate::cluster::members::Members>) -> Self {
         Self {
-            path,
+            documents: PrivateDocumentStore::new(path),
             members,
-            admission: Arc::new(Semaphore::new(8)),
         }
     }
 
@@ -178,16 +196,17 @@ impl InstallationCredentials {
         };
         let id = id.clone();
         let digest = digest.clone();
-        self.transaction(move |document| {
-            Ok((
-                document.records.get(&id).is_some_and(|record| {
-                    active(document, &id)
-                        && bool::from(record.digest.as_bytes().ct_eq(digest.as_bytes()))
-                }),
-                false,
-            ))
-        })
-        .await
+        self.documents
+            .transaction(move |document| {
+                Ok((
+                    document.records.get(&id).is_some_and(|record| {
+                        active(document, &id)
+                            && bool::from(record.digest.as_bytes().ct_eq(digest.as_bytes()))
+                    }),
+                    false,
+                ))
+            })
+            .await
     }
 
     pub(crate) async fn enroll(&self, request: Enrollment, operator: &str) -> Result<String> {
@@ -223,29 +242,31 @@ impl InstallationCredentials {
         let Grant::Installation { id, digest } = grant else {
             anyhow::bail!("an installation credential is required to share enrollment");
         };
-        self.transaction(move |document| {
-            let record = document.records.get(&id).context("unknown installation")?;
-            ensure!(
-                active(document, &id)
-                    && bool::from(record.digest.as_bytes().ct_eq(digest.as_bytes())),
-                "installation is no longer authorized"
-            );
-            Ok((sharing_token(&id, record, &operator)?, false))
-        })
-        .await
+        self.documents
+            .transaction(move |document| {
+                let record = document.records.get(&id).context("unknown installation")?;
+                ensure!(
+                    active(document, &id)
+                        && bool::from(record.digest.as_bytes().ct_eq(digest.as_bytes())),
+                    "installation is no longer authorized"
+                );
+                Ok((sharing_token(&id, record, &operator)?, false))
+            })
+            .await
     }
 
     pub(crate) async fn can_enroll(&self, token: String, operator: String) -> Result<bool> {
         if operator_matches(&token, &operator) {
             return Ok(true);
         }
-        self.transaction(move |document| {
-            Ok((
-                sharing_parent(document, &token, &operator)?.is_some(),
-                false,
-            ))
-        })
-        .await
+        self.documents
+            .transaction(move |document| {
+                Ok((
+                    sharing_parent(document, &token, &operator)?.is_some(),
+                    false,
+                ))
+            })
+            .await
     }
 
     pub(crate) async fn enroll_shared(
@@ -262,72 +283,49 @@ impl InstallationCredentials {
             !request.label.trim().is_empty() && request.label.len() <= 128,
             "invalid installation label"
         );
-        self.transaction(move |document| {
-            let parent = sharing_parent(document, &token, &operator)?
-                .context("enrollment credential is no longer authorized")?;
-            let mut secret = [0_u8; 32];
-            Hkdf::<Sha256>::new(
-                Some(b"RemoteCoder delegated installation v1"),
-                token.as_bytes(),
-            )
-            .expand(request.installation_id.as_bytes(), &mut secret)
-            .map_err(|_| anyhow::anyhow!("installation derivation failed"))?;
-            let token = format!(
-                "rc1.{}.{}",
-                request.installation_id,
-                URL_SAFE_NO_PAD.encode(secret)
-            );
-            register(
-                document,
-                request.installation_id,
-                request.label,
-                token,
-                Some(parent),
-            )
-        })
-        .await
+        self.documents
+            .transaction(move |document| {
+                let parent = sharing_parent(document, &token, &operator)?
+                    .context("enrollment credential is no longer authorized")?;
+                let mut secret = [0_u8; 32];
+                Hkdf::<Sha256>::new(
+                    Some(b"RemoteCoder delegated installation v1"),
+                    token.as_bytes(),
+                )
+                .expand(request.installation_id.as_bytes(), &mut secret)
+                .map_err(|_| anyhow::anyhow!("installation derivation failed"))?;
+                let token = format!(
+                    "rc1.{}.{}",
+                    request.installation_id,
+                    URL_SAFE_NO_PAD.encode(secret)
+                );
+                register(
+                    document,
+                    request.installation_id,
+                    request.label,
+                    token,
+                    Some(parent),
+                )
+            })
+            .await
     }
 
     async fn register(&self, id: String, label: String, token: String) -> Result<String> {
-        self.transaction(move |document| register(document, id, label, token, None))
+        self.documents
+            .transaction(move |document| register(document, id, label, token, None))
             .await
     }
 
     pub(crate) async fn revoke(&self, id: String) -> Result<bool> {
-        self.transaction(move |document| {
-            let Some(record) = document.records.get_mut(&id) else {
-                return Ok((false, false));
-            };
-            record.revoked = true;
-            Ok((true, true))
-        })
-        .await
-    }
-
-    async fn transaction<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&mut Document) -> Result<(T, bool)> + Send + 'static,
-    ) -> Result<T> {
-        let path = self.path.clone();
-        let permit = Arc::clone(&self.admission).acquire_owned().await?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            crate::storage::private_state::transaction(
-                &path,
-                "credential path has no parent",
-                load,
-                operation,
-                |path, document| {
-                    ensure!(
-                        serde_json::to_vec(document)?.len() as u64 <= MAX_BYTES,
-                        "credential store capacity exceeded"
-                    );
-                    crate::storage::private_state::write_json(path, document)
-                },
-            )
-        })
-        .await
-        .context("credential storage worker failed")?
+        self.documents
+            .transaction(move |document| {
+                let Some(record) = document.records.get_mut(&id) else {
+                    return Ok((false, false));
+                };
+                record.revoked = true;
+                Ok((true, true))
+            })
+            .await
     }
 }
 
@@ -413,38 +411,6 @@ fn register(
     Ok((token, true))
 }
 
-fn load(path: &Path) -> Result<Document> {
-    use crate::storage::private_state::ReadError;
-
-    let Some(bytes) = crate::storage::private_state::read_bounded(path, MAX_BYTES).map_err(
-        |error| match error {
-            ReadError::Io(error) => error.into(),
-            ReadError::NotRegular => anyhow::anyhow!("credential store must be a regular file"),
-            ReadError::TooLargeBeforeRead | ReadError::TooLargeAfterRead => {
-                anyhow::anyhow!("credential store is oversized")
-            }
-        },
-    )?
-    else {
-        return Ok(Document::default());
-    };
-    let document: Document = serde_json::from_slice(&bytes)
-        .context("unreadable credential store; original preserved")?;
-    ensure!(
-        document.schema_version == 1,
-        "unsupported credential store version"
-    );
-    for (id, record) in &document.records {
-        ensure!(
-            valid_id(id)
-                && record.digest.len() == 43
-                && record.parent.as_ref().is_none_or(|parent| valid_id(parent)),
-            "invalid installation credential record"
-        );
-    }
-    Ok(document)
-}
-
 pub(crate) async fn run(command: CredentialCommand) -> Result<()> {
     let path = InstallationCredentials::default_path()?;
     let members = Arc::new(crate::cluster::members::Members::new(
@@ -484,7 +450,7 @@ pub(crate) async fn run(command: CredentialCommand) -> Result<()> {
             );
         }
         CredentialCommand::List => {
-            let entries = store.transaction(|document| Ok((document.records.iter().map(|(id, record)|
+            let entries = store.documents.transaction(|document| Ok((document.records.iter().map(|(id, record)|
                 serde_json::json!({"installationId": id, "label": record.label, "createdAt": record.created_at, "revoked": !active(document, id), "parent": record.parent}))
                 .collect::<Vec<_>>(), false))).await?;
             println!("{}", serde_json::to_string(&entries)?);

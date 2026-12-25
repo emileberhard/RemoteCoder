@@ -17,7 +17,7 @@ struct VisualStateStoreTests {
         let own = await store.updates(for: visual, to: origin)
         let elsewhere = await store.updates(for: visual, to: peer)
         #expect(try await store.load(visual).json == nil)
-        let saving = Task { try await store.save("true", for: visual, from: origin) }
+        let saving = Task { try await store.stageSave("true", for: visual, from: origin).value() }
         var peerEvents = elsewhere.makeAsyncIterator()
         #expect(await peerEvents.next()?.json == "true")
         #expect(try await store.load(visual).json == "true")

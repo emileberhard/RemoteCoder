@@ -299,14 +299,11 @@ impl Antigravity {
             ForkWork::Detach => 30,
         });
         tokio::time::timeout(limit, async {
-            let mut superseded = false;
-            for _ in 0..3 {
-                match self.route_fork(thread_id, work.clone()).await {
-                    Err(ForkError::Superseded) if !superseded => superseded = true,
-                    other => return other.map_err(ForkError::into_rpc),
-                }
-            }
-            Err(ForkError::Superseded.into_rpc())
+            let outcome = match self.route_fork(thread_id, work.clone()).await {
+                Err(ForkError::Superseded) => self.route_fork(thread_id, work).await,
+                outcome => outcome,
+            };
+            outcome.map_err(ForkError::into_rpc)
         })
         .await
         .map_err(|_| RpcError::request_timed_out(limit))?

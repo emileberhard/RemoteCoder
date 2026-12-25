@@ -85,10 +85,6 @@ final class RenderedMessageStore {
             atMost: TranscriptReadingRestoration.renderReadinessTimeout)
     }
 
-    func hasRendered(_ messages: [ChatMessage]) -> Bool {
-        tailIsReady(messages)
-    }
-
     func htmlVisualReferences(in rows: some Sequence<TranscriptRow>) -> [HTMLVisualReference] {
         rows.flatMap { row -> [HTMLVisualReference] in
             if case .content(.visual(let visual)) = row.kind, visual.placement == .latest { return [visual.version.reference] }
@@ -110,7 +106,7 @@ final class RenderedMessageStore {
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 for await _ in events {
-                    if await self.tailIsReady(missing) { return }
+                    if await self.hasRendered(missing) { return }
                 }
             }
             group.addTask { try? await Task.sleep(for: deadline) }
@@ -119,7 +115,7 @@ final class RenderedMessageStore {
         }
     }
 
-    private func tailIsReady(_ messages: [ChatMessage]) -> Bool { messages.allSatisfy { isReady($0) } }
+    func hasRendered(_ messages: [ChatMessage]) -> Bool { messages.allSatisfy { isReady($0) } }
 
     func isReady(_ message: ChatMessage) -> Bool { isRetired || isRendered(message) }
 

@@ -277,7 +277,7 @@ struct DeviceToolHostTests {
         let restoredHistory = try await gateway.historyPageData(method: "thread/items/list",
             params: .object(["threadId": .string("claude_b"), "limit": .number(10)]))
         try assertRecoveredHistory(restoredHistory)
-        let replay = try await gateway.replayThreadNotifications(afterSequence: 0, epoch: nil, threadID: "claude_b")
+        let replay = try await gateway.replayNotifications(afterSequence: 0, epoch: nil, threadID: "claude_b")
         #expect(replay.notifications.count == 1)
         #expect(replay.notifications[0].message == DeviceToolSocketFixture.completedMessage)
         await gateway.replaceContentSubscriptions(threadIDs: [], revision: 3)

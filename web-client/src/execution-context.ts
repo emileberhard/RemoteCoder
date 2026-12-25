@@ -30,8 +30,7 @@ export class ExecutionContextError extends Error {
       | "directoryUnknown"
       | "preferredAccountMissing"
       | "accountUnavailable"
-      | "staleGeneration"
-      | "selectionUnknown",
+      | "staleGeneration",
     message: string,
   ) {
     super(message);
@@ -118,14 +117,6 @@ export function persistentTargetKey(target: ExecutionTarget): string {
 }
 export function sameBinding(first: ExecutionTarget, second: ExecutionTarget): boolean {
   return targetKey(first) === targetKey(second);
-}
-export function targetForProvider(
-  target: ExecutionTarget,
-  provider: "codex" | "claude" | "antigravity",
-): ExecutionTarget {
-  if (provider !== "codex" && provider !== "claude" && provider !== "antigravity")
-    throw new ExecutionContextError("invalidContext", "Unknown execution provider");
-  return executionTarget(target.hostId, provider === "codex" ? target.enrollment : undefined);
 }
 export function conversationAddress(target: ExecutionTarget, threadId: string): ConversationAddress {
   const thread = identifier(threadId, "thread ID");
@@ -234,54 +225,6 @@ export function accountCatalog(hostId: string, value?: unknown): AccountCatalog 
     choices: Object.freeze(choices),
     retiredClaudeAccountIds: Object.freeze(retired),
   });
-}
-export function usableCodexChoices(catalog: AccountCatalog): readonly CodexChoice[] {
-  return Object.freeze(catalog.choices.filter((choice) => choice.usable));
-}
-export function initialCodexPreference(
-  catalog: AccountCatalog,
-  currentTarget: ExecutionTarget,
-): string | undefined {
-  if (catalog.hostId !== currentTarget.hostId || catalog.status !== "ready") return undefined;
-  const current = catalog.choices.find((choice) => sameBinding(choice.target, currentTarget));
-  return current?.groupId;
-}
-export function resolveCodexChoice(
-  catalogs: readonly AccountCatalog[],
-  preferredGroupId: string | undefined,
-  currentHostId: string,
-): CodexChoice {
-  identifier(currentHostId, "physical host ID");
-  if (!preferredGroupId)
-    throw new ExecutionContextError(
-      "selectionUnknown",
-      "Choose a verified Codex account before starting new work",
-    );
-  identifier(preferredGroupId, "preferred Codex identity");
-  const matching = catalogs
-    .flatMap((catalog) => catalog.choices)
-    .filter((choice) => choice.groupId === preferredGroupId);
-  if (!matching.length) {
-    if (catalogs.length === 0 || catalogs.some((catalog) => catalog.status !== "ready"))
-      throw new ExecutionContextError("directoryUnknown", "Account membership is not available yet");
-    throw new ExecutionContextError(
-      "preferredAccountMissing",
-      "The preferred Codex account is missing. Choose an account explicitly.",
-    );
-  }
-  const usable = matching.filter((choice) => choice.usable);
-  usable.sort(
-    (a, b) =>
-      Number(b.target.hostId === currentHostId) - Number(a.target.hostId === currentHostId) ||
-      Number(a.isDefault) - Number(b.isDefault),
-  );
-  const selected = usable[0];
-  if (!selected)
-    throw new ExecutionContextError(
-      "accountUnavailable",
-      "The preferred Codex account has no ready connection",
-    );
-  return selected;
 }
 export function requireCurrentEnrollment(target: ExecutionTarget, catalog: AccountCatalog): ExecutionTarget {
   const valid = executionTarget(target.hostId, target.enrollment);

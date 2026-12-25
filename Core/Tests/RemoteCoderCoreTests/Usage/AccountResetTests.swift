@@ -29,7 +29,6 @@ struct AccountResetTests {
         if let offer = codex.resets?.offers?.first {
             #expect(offer.expiresAt == nil)
             #expect(offer.usableNow == nil)
-            #expect(offer.clears == nil)
             #expect(offer.canUse(now: Date(timeIntervalSince1970: 1792236840)))
         }
     }
@@ -38,8 +37,6 @@ struct AccountResetTests {
         let data = Data(#"{"id":"grant","title":null,"remaining":2,"expiresAt":1793300000,"usableNow":true,"requiresLimit":true,"clears":["five_hour","seven_day"]}"#.utf8)
         let offer = try JSONDecoder().decode(AccountResetOffer.self, from: data)
         #expect(offer.remaining == 2)
-        #expect(offer.requiresLimit == true)
-        #expect(offer.clears == ["five_hour", "seven_day"])
         #expect(offer.canUse(now: Date(timeIntervalSince1970: 1793299999)))
         #expect(!offer.canUse(now: Date(timeIntervalSince1970: 1793300000)))
         let blocked = try JSONDecoder().decode(AccountResetOffer.self, from:
@@ -299,7 +296,7 @@ struct AccountResetTests {
         let storage = HostStorage(root: root)
         let redemptions = AccountResetRedemptions(storage: storage, provider: .codex, beginBackgroundExecution: { _ in {} })
         let oversized = AccountResetOffer(id: "one", title: String(repeating: "x", count: 128 * 1_024),
-            remaining: 1, expiresAt: nil, usableNow: nil, requiresLimit: nil, clears: nil)
+            remaining: 1, expiresAt: nil, usableNow: nil)
         var refreshes = 0
         await redemptions.redeem(accountID: "one", accountName: "One", hostID: hostID, gatewayAccountID: "gateway-one", offer: oversized, operation: { _ in
             Issue.record("A reset was submitted before its attempt could be saved")
@@ -454,6 +451,6 @@ struct AccountResetTests {
 
     private func offer(_ id: String) -> AccountResetOffer {
         AccountResetOffer(id: id, title: "Full reset", remaining: 1, expiresAt: nil,
-                          usableNow: nil, requiresLimit: nil, clears: nil)
+                          usableNow: nil)
     }
 }

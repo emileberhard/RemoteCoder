@@ -722,11 +722,7 @@ export class TurnDispatcher {
     if (!plain && host.connection) await host.connection.connect();
     const switched = current.header.switching?.switched === true;
     if (mode !== "queue" && current.resumeRequired && !switched) {
-      await host.rpc.call(
-        "thread/resume",
-        { threadId: current.address.threadId, excludeTurns: true },
-        { timeout: 150000 },
-      );
+      await this.resume(host, current.address.threadId);
       session.markResumed();
     }
     validateDraft?.();
@@ -1004,11 +1000,7 @@ export class TurnDispatcher {
     let prepared = false;
     try {
       if (conversation.resumeRequired) {
-        await host.rpc.call(
-          "thread/resume",
-          { threadId: conversation.address.threadId, excludeTurns: true },
-          { timeout: 150000 },
-        );
+        await this.resume(host, conversation.address.threadId);
         session.markResumed();
       }
       prepared = true;
@@ -1051,6 +1043,9 @@ export class TurnDispatcher {
       return;
     this.compactions.idleConfirmed(key, current.requestId);
     this.publish();
+  }
+  private resume(host: HostState, threadId: string) {
+    return host.rpc.call("thread/resume", { threadId, excludeTurns: true }, { timeout: 150000 });
   }
   private async readActivity(host: HostState) {
     const read = this.hosts.beginActivityRead(host);
@@ -1115,11 +1110,7 @@ export class TurnDispatcher {
       await this.validateExecution(host);
       await this.verifyDispatchAllowed(host, conversation.address);
       if (conversation.resumeRequired) {
-        await host.rpc.call(
-          "thread/resume",
-          { threadId: conversation.address.threadId, excludeTurns: true },
-          { timeout: 150000 },
-        );
+        await this.resume(host, conversation.address.threadId);
         session.markResumed();
       }
       const result = object(

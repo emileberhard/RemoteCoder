@@ -103,18 +103,6 @@ extension GatewayClient {
         )
     }
 
-    func execCommand(
-        command: [String],
-        cwd: String? = nil
-    ) async throws -> CodexAppServerV2.CommandExecResponse {
-        precondition(!command.isEmpty, "command/exec requires a non-empty command")
-        let params = CodexAppServerV2.CommandExecParams(
-            command: command,
-            cwd: cwd
-        )
-        return try await execCommand(params, deadline: timeouts.commandExec)
-    }
-
     private func execCommand(_ params: CodexAppServerV2.CommandExecParams,
                              deadline: Duration) async throws -> CodexAppServerV2.CommandExecResponse {
         try await callDecodable(method: "command/exec", params: encodeToJSONValue(params), timeout: deadline)

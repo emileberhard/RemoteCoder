@@ -113,22 +113,11 @@ impl ClaudeRestartDriver {
         &self,
         thread_id: &str,
     ) -> Result<Vec<restart::SuspendedTurn>> {
-        let mut turns = Vec::new();
-        if self.store.is_none() {
-            return Ok(turns);
-        }
-        let journal = self
-            .with_store(|store| store.load())
-            .await
-            .context("Claude restart recovery journal cannot be read")?;
-        turns.extend(
-            journal
-                .into_iter()
-                .flat_map(|journal| journal.items)
-                .filter(|item| item.thread_id == thread_id && item.status.is_pending())
-                .filter_map(|item| item.suspended_turn()),
-        );
-        Ok(turns)
+        Ok(self
+            .pending_items(thread_id)
+            .await?
+            .filter_map(|item| item.suspended_turn())
+            .collect())
     }
 
     pub(crate) async fn capture_and_suspend(&self, agent: &ClaudeSupervisor) -> Result<()> {

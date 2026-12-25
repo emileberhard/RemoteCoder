@@ -23,7 +23,6 @@ struct ChatWindowCommandState: Equatable, Sendable {
     let drawerMode: ConversationDrawerMode
     let isUnreadOnly: Bool
     let isConversationSettled: Bool
-    let hasDraft: Bool
     let enabledCommands: Set<ChatCommand>
 }
 
@@ -66,7 +65,7 @@ struct ChatWindowActions: Equatable, Sendable {
 }
 
 @MainActor
-fileprivate final class ChatWindowActionPerformer {
+final class ChatWindowActionPerformer {
     fileprivate var context: ChatWindowActionContext?
 }
 
@@ -175,7 +174,7 @@ enum ChatCommand: String, CaseIterable, Hashable, Sendable {
         case .commandPalette: "Command Palette…"
         case .toggleSidebar: actions?.isSidebarOpen == true ? "Hide Sidebar" : "Show Sidebar"
         case .toggleInspector: actions?.isInspectorOpen == true ? "Hide Inspector" : "Show Inspector"
-        case .reviewChanges: actions.map { $0.isInspectorOpen && $0.isReviewingChanges } == true ? "Hide Changes" : "Review Changes"
+        case .reviewChanges: actions?.isReviewingChanges == true ? "Hide Changes" : "Review Changes"
         case .refresh: "Refresh"
         case .send: "Send"
         case .stop: "Stop"
@@ -231,75 +230,19 @@ extension FocusedValues {
 }
 
 struct ChatWindowActionsPublisher: View {
-    let workspace: ChatWorkspaceModel
-    let window: ChatWindowModel
-    let screen: ChatScreenModel
-    let find: TranscriptFind
-    let drawerLayout: ConversationDrawerLayout?
-    let isSidebarOpen: Bool
-    let isInspectorOpen: Bool
-    let isReviewingChanges: Bool
-    let newChat: () -> Void
-    let newChatInHomeFolder: () -> Void
-    let newChatOnHost: (UUID) -> Void
-    let toggleSidebar: () -> Void
-    let toggleInspector: () -> Void
-    let reviewChanges: () -> Void
-    let focusComposer: () -> Void
-    let chooseFolder: () -> Void
-    let returnToParent: () -> Void
-    let selectConversation: (ConversationAddress) -> Void
-    let fork: (ConversationAddress) -> Void
-    let renameChat: (ConversationAddress) -> Void
-    let regenerateName: (ConversationAddress) -> Void
-    let toggleAgents: () -> Void
-    let attachFile: () -> Void
-    let toggleCommandPalette: (ChatWindowActions) -> Void
+    let context: ChatWindowActionContext
     @State private var performer = ChatWindowActionPerformer()
 
     var body: some View {
-        let context = context
+        var context = context
+        context.performer = performer
         performer.context = context
-        #if os(macOS)
         return ChatWindowFocusPublication(actions: ChatWindowActions(state: context.commandState, performer: performer)).equatable()
-        #else
-        return Color.clear.frame(width: 0, height: 0)
-        #endif
-    }
-
-    private var context: ChatWindowActionContext {
-        ChatWindowActionContext(
-            workspace: workspace,
-            window: window,
-            screen: screen,
-            find: find,
-            drawerLayout: drawerLayout,
-            isSidebarOpen: isSidebarOpen,
-            isInspectorOpen: isInspectorOpen,
-            isReviewingChanges: isReviewingChanges,
-            newChat: newChat,
-            newChatInHomeFolder: newChatInHomeFolder,
-            newChatOnHost: newChatOnHost,
-            toggleSidebar: toggleSidebar,
-            toggleInspector: toggleInspector,
-            reviewChanges: reviewChanges,
-            focusComposer: focusComposer,
-            chooseFolder: chooseFolder,
-            returnToParent: returnToParent,
-            selectConversation: selectConversation,
-            fork: fork,
-            renameChat: renameChat,
-            regenerateName: regenerateName,
-            toggleAgents: toggleAgents,
-            attachFile: attachFile,
-            toggleCommandPalette: toggleCommandPalette,
-            performer: performer
-        )
     }
 }
 
 @MainActor
-fileprivate struct ChatWindowActionContext {
+struct ChatWindowActionContext {
     let workspace: ChatWorkspaceModel
     let window: ChatWindowModel
     let screen: ChatScreenModel
@@ -375,7 +318,6 @@ fileprivate struct ChatWindowActionContext {
             drawerMode: workspace.drawerPreferences.mode,
             isUnreadOnly: workspace.drawerPreferences.unreadOnly,
             isConversationSettled: settlement == .settled,
-            hasDraft: screen.composerDocument?.hasContent == true,
             enabledCommands: enabled
         )
     }

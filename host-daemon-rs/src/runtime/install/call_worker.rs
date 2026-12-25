@@ -55,18 +55,37 @@ impl Drop for Lease {
 }
 
 pub(crate) async fn settle(paths: &HostPaths) -> Result<()> {
+    finish(paths, |reservation| {
+        let selected = super::pair::selected_worker(paths)?;
+        ensure!(
+            selected.as_ref() == Some(&reservation.target_hash)
+                || selected == reservation.source_hash,
+            "Worker activation does not match the selected gateway pair"
+        );
+        Ok(selected)
+    })
+    .await
+}
+
+pub(crate) async fn confirm_current(paths: &HostPaths) -> Result<()> {
+    finish(paths, |_| {
+        Ok(Some(crate::build_identity::IDENTITY.worker_hash.to_owned()))
+    })
+    .await
+}
+
+async fn finish(
+    paths: &HostPaths,
+    select: impl FnOnce(&Reservation) -> Result<Option<String>>,
+) -> Result<()> {
     let path = paths.state("worker-activation.json");
     let Some(bytes) = crate::storage::private_state::read_bounded(&path, 4096)
-        .map_err(|error| anyhow::anyhow!("Cannot read worker activation: {error:?}"))?
+        .map_err(|error| error.naming("worker activation"))?
     else {
         return Ok(());
     };
     let reservation: Reservation = serde_json::from_slice(&bytes)?;
-    let selected = super::pair::selected_worker(paths)?;
-    ensure!(
-        selected.as_ref() == Some(&reservation.target_hash) || selected == reservation.source_hash,
-        "Worker activation does not match the selected gateway pair"
-    );
+    let selected = select(&reservation)?;
     install_on(&reservation.host, &serde_json::to_vec(&serde_json::json!({
         "operation": "finish", "originHost": reservation.origin, "reservation": reservation.generation,
         "selectedHash": selected, "sourceHash": reservation.source_hash, "targetHash": reservation.target_hash,
@@ -132,24 +151,6 @@ pub(super) async fn prepare(paths: &HostPaths) -> Result<Option<Vec<u8>>> {
     };
     let config = config.select_worker(installed.worker_path)?;
     Ok(Some(serde_json::to_vec_pretty(&config)?))
-}
-
-pub(crate) async fn confirm_current(paths: &HostPaths) -> Result<()> {
-    let path = paths.state("worker-activation.json");
-    let Some(bytes) = crate::storage::private_state::read_bounded(&path, 4096)
-        .map_err(|error| anyhow::anyhow!("Cannot read worker activation: {error:?}"))?
-    else {
-        return Ok(());
-    };
-    let reservation: Reservation = serde_json::from_slice(&bytes)?;
-    install_on(&reservation.host, &serde_json::to_vec(&serde_json::json!({
-        "operation": "finish", "originHost": reservation.origin, "reservation": reservation.generation,
-        "selectedHash": crate::build_identity::IDENTITY.worker_hash,
-        "sourceHash": reservation.source_hash, "targetHash": reservation.target_hash,
-    }))?).await?;
-    std::fs::remove_file(path)?;
-    std::fs::File::open(paths.state_directory())?.sync_all()?;
-    Ok(())
 }
 
 async fn install_on(host: &str, input: &[u8]) -> Result<Vec<u8>> {

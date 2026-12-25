@@ -48,7 +48,6 @@ struct BenchPlan: Decodable, Sendable {
     let stream: BenchStreamPlan?
     let capture: Capture
     let delivery: Delivery
-    let quit: Bool
     let checkInteraction: Interaction?
     let switches: Bool?
     let persistence: Bool?

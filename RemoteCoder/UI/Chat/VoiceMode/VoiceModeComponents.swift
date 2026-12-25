@@ -171,7 +171,7 @@ struct RealtimeVoiceTranscript: View {
 }
 
 private struct VoiceTranscriptRow: View {
-    let role: RealtimeVoiceTranscriptEntry.Role
+    let role: RealtimeVoiceRole
     let text: String
 
     var body: some View {

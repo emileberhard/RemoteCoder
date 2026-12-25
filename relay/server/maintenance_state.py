@@ -113,6 +113,14 @@ def _reboot_window():
     return current.hour == 6 and current.minute == 33
 
 
+def _sync_directory():
+    directory_fd = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
 def _write_atomic(path, value):
     fd, temporary = tempfile.mkstemp(
         prefix=".maintenance-", suffix=".tmp", dir=DIRECTORY
@@ -124,11 +132,7 @@ def _write_atomic(path, value):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        directory_fd = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        _sync_directory()
     finally:
         try:
             os.unlink(temporary)
@@ -149,11 +153,7 @@ def _remove_stale_temporaries():
         path.unlink()
         removed = True
     if removed:
-        directory_fd = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        _sync_directory()
 
 
 def remove_fence_and_marker():
@@ -173,11 +173,7 @@ def remove_fence_and_marker():
     if result.returncode:
         raise RuntimeError("could not reopen relay admission; keep the marker")
     MARKER.unlink()
-    directory_fd = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
+    _sync_directory()
 
 
 class RelayTransaction:

@@ -157,7 +157,7 @@ final class GatewayEventPump {
             while true {
                 try Task.checkCancellation()
                 guard generation == self.generation, isLive else { throw CancellationError() }
-                let response = try await gateway.replayThreadNotifications(
+                let response = try await gateway.replayNotifications(
                     afterSequence: progress.nextAfterSequence,
                     epoch: progress.cursor.epoch,
                     threadID: threadID,
@@ -251,7 +251,7 @@ final class GatewayEventPump {
         guard generation == self.generation, !Task.isCancelled else { return }
         if stored.epoch == cursor.epoch, let sequence = stored.sequence {
             cursor.advance(to: sequence)
-        } else if generation == self.generation {
+        } else {
             cursor = stored
         }
     }

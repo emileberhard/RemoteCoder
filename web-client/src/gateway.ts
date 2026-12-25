@@ -1,4 +1,4 @@
-import type { Enrollment } from "./execution-context";
+import { type Enrollment, gatewayPath } from "./execution-context";
 import { type Frame, frame, type Receipt } from "./protocol/boundary";
 
 export class RpcError extends Error {
@@ -81,11 +81,7 @@ export class GatewayConnection implements Rpc {
     } finally {
       if (this.bootstrap === controller) this.bootstrap = undefined;
     }
-    const url = new URL(`/api/hosts/${encodeURIComponent(this.hostId)}/ws`, location.href);
-    if (this.enrollment) {
-      url.searchParams.set("accountId", this.enrollment.accountId);
-      url.searchParams.set("accountGeneration", String(this.enrollment.generation));
-    }
+    const url = new URL(gatewayPath({ hostId: this.hostId, enrollment: this.enrollment }), location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
     this.socket = socket;

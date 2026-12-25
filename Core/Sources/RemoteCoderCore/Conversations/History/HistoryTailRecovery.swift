@@ -7,7 +7,5 @@ nonisolated struct HistoryTailRecovery: Sendable {
         if pending != .latest { pending = request }
     }
 
-    mutating func loaded() { pending = nil }
-
     mutating func reset() { pending = nil }
 }

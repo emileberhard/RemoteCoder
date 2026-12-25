@@ -652,7 +652,7 @@ async fn answer_reset_account(gateway: &Arc<Gateway>, control: &mut FakeControl)
 
 #[tokio::test]
 async fn interrupted_work_waits_a_bounded_time_for_sign_in_and_nothing_pending_starts_without_it() {
-    use crate::gateway::provider_health::CodexHealth;
+    use crate::gateway::provider_health::AgentHealth;
     use crate::runtime::recovery::{
         RecoveryJournal, RecoveryStore, RecoveryTask, RecoveryTaskStatus,
     };
@@ -693,7 +693,7 @@ async fn interrupted_work_waits_a_bounded_time_for_sign_in_and_nothing_pending_s
     let gateway = Arc::clone(&fixture.gateway);
     let owner = Arc::clone(&generation);
     let waiting = tokio::spawn(async move { gateway.sign_in_before_recovery(&owner).await });
-    let awaiting = CodexHealth::Unavailable {
+    let awaiting = AgentHealth::Unavailable {
         reason: "Codex is waiting for its subscription sign-in to resume interrupted work".into(),
     };
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -736,7 +736,7 @@ async fn a_router_token_failure_leaves_codex_ready_and_starts_new_chats_on_the_f
     fixture.gateway.refresh_provider_health().await;
     assert_eq!(
         fixture.gateway.published_codex_health(),
-        crate::gateway::provider_health::CodexHealth::Fallback {
+        crate::gateway::provider_health::AgentHealth::Fallback {
             reason: "Codex subscription sign-in failed".into(),
             fallback: "copilot".into(),
         }

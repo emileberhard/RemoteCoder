@@ -27,7 +27,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::config::DEFAULT_LOG_RETENTION_DAYS;
@@ -121,14 +121,7 @@ impl DesktopJournal {
     /// (`ts`, `event`, `invocation`, `operation`, `trigger`) is stamped here
     /// so no call site can emit an uncorrelated record.
     pub(crate) fn event(&self, event: &str, fields: Value) {
-        let mut object = match fields {
-            Value::Object(map) => map,
-            other => {
-                let mut map = Map::new();
-                map.insert("value".to_string(), other);
-                map
-            }
-        };
+        let mut object = super::journal::object_fields(fields);
         object.insert("ts".to_string(), json!(now_rfc3339_millis()));
         object.insert("event".to_string(), json!(event));
         object.insert("invocation".to_string(), json!(self.invocation));
@@ -205,38 +198,10 @@ fn open_day_file(path: &Path, retention_days: u64) -> Option<Mutex<std::fs::File
     }
 }
 
-/// 8 bytes of OS randomness, hex encoded. Falls back to a pid/time value
-/// rather than failing reconciliation, because the id only has to correlate
-/// records inside one day file.
 fn invocation_id() -> String {
-    use std::io::Read;
-
     let mut bytes = [0u8; 8];
-    if std::fs::File::open("/dev/urandom")
-        .and_then(|mut urandom| urandom.read_exact(&mut bytes))
-        .is_ok()
-    {
-        return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    }
-    fallback_invocation_id(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default(),
-    )
-}
-
-fn fallback_invocation_id(elapsed: std::time::Duration) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_FALLBACK: AtomicU64 = AtomicU64::new(0);
-    let sequence = NEXT_FALLBACK.fetch_add(1, Ordering::Relaxed);
-    let nanos = elapsed.as_nanos();
-    format!(
-        "{:08x}{:08x}{:032x}{sequence:016x}",
-        (nanos as u32).wrapping_add(sequence as u32),
-        std::process::id(),
-        nanos
-    )
+    getrandom::fill(&mut bytes).expect("operating system entropy");
+    crate::ids::lower_hex(&bytes)
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::jobs::model::JobId;
 use crate::agents::mcp::McpTokens;
 use crate::observability::journal::Journal;
 use crate::providers::claude::restart::ItemStatus;
@@ -24,12 +25,12 @@ async fn a_stopped_job_before_provider_preparation_does_not_interrupt_the_conver
     let before = fixture.agent.stop_generation(THREAD).await.unwrap();
     fixture
         .agent
-        .stop_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+        .stop_job(&fixture.handle(), &fixture.conversation)
         .await
         .unwrap();
     fixture
         .agent
-        .acknowledge_job_terminal(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+        .acknowledge_job_terminal(&fixture.handle(), &fixture.conversation)
         .await
         .unwrap();
     assert_eq!(fixture.agent.stop_generation(THREAD).await.unwrap(), before);
@@ -78,11 +79,15 @@ impl Fixture {
         }
     }
 
-    async fn wait_for_consumed_input(&self) {
-        let handle = JobHandle {
+    fn handle(&self) -> JobHandle {
+        JobHandle {
             job_id: self.job_id.clone(),
             evidence_path: self.evidence.clone(),
-        };
+        }
+    }
+
+    async fn wait_for_consumed_input(&self) {
+        let handle = self.handle();
         for _ in 0..1000 {
             let saved = self
                 .agent
@@ -129,10 +134,7 @@ impl Fixture {
     async fn try_start(&self) -> Result<Option<ExecutionBinding>> {
         self.agent
             .start_job(
-                JobHandle {
-                    job_id: self.job_id.clone(),
-                    evidence_path: self.evidence.clone(),
-                },
+                self.handle(),
                 &self.conversation,
                 &self.spec,
                 false,
@@ -144,7 +146,7 @@ impl Fixture {
 
     async fn inspect(&self) -> ClaudeJobInspection {
         self.agent
-            .inspect_job(&self.job_id, &self.conversation, &self.evidence)
+            .inspect_job(&self.handle(), &self.conversation)
             .await
             .unwrap()
     }
@@ -355,7 +357,7 @@ async fn final_result_waits_for_background_work_eof_and_reap_and_survives_replac
     );
     assert!(matches!(
         replacement
-            .inspect_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+            .inspect_job(&fixture.handle(), &fixture.conversation)
             .await
             .unwrap(),
         ClaudeJobInspection::Finished { .. }
@@ -529,7 +531,7 @@ async fn a_job_that_never_launched_does_not_block_or_stop_its_conversation() {
 
     fixture
         .agent
-        .stop_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+        .stop_job(&fixture.handle(), &fixture.conversation)
         .await
         .unwrap();
     assert!(matches!(
@@ -605,7 +607,7 @@ async fn an_exact_orphan_process_blocks_a_second_process_and_stop_keeps_final_ev
     );
     assert!(matches!(
         replacement
-            .inspect_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+            .inspect_job(&fixture.handle(), &fixture.conversation)
             .await
             .unwrap(),
         ClaudeJobInspection::Unknown { .. }
@@ -613,12 +615,11 @@ async fn an_exact_orphan_process_blocks_a_second_process_and_stop_keeps_final_ev
     assert!(
         replacement
             .recover_job(
-                &fixture.job_id,
+                &fixture.handle(),
                 &fixture.conversation,
                 &fixture.spec,
                 "22222222-2222-4333-8444-666666666666",
-                &fixture.socket,
-                &fixture.evidence
+                &fixture.socket
             )
             .await
             .is_err()
@@ -626,7 +627,7 @@ async fn an_exact_orphan_process_blocks_a_second_process_and_stop_keeps_final_ev
     assert_eq!(fixture.stub.log("launches.jsonl").len(), 1);
     fixture
         .agent
-        .stop_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+        .stop_job(&fixture.handle(), &fixture.conversation)
         .await
         .unwrap();
     assert!(matches!(
@@ -647,7 +648,7 @@ async fn continuation_without_exact_history_cannot_start_fresh_under_the_old_ses
     fixture.stub.wait_for_log("received.jsonl", 1).await;
     fixture
         .agent
-        .stop_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+        .stop_job(&fixture.handle(), &fixture.conversation)
         .await
         .unwrap();
     fs::remove_file(fixture.stub.history(SESSION)).unwrap();
@@ -682,10 +683,7 @@ async fn canonical_input_identity_recovers_a_missing_receipt_without_claiming_co
     let binding = fixture.start().await;
     fixture.stub.wait_for_log("received.jsonl", 1).await;
     assert!(fixture.agent.suspend(THREAD).await);
-    let handle = JobHandle {
-        job_id: fixture.job_id.clone(),
-        evidence_path: fixture.evidence.clone(),
-    };
+    let handle = fixture.handle();
     fixture
         .agent
         .conversation_index
@@ -730,10 +728,7 @@ async fn an_unproven_owner_with_a_live_group_cannot_be_declared_stopped() {
     let fixture = Fixture::new();
     fixture.start().await;
     fixture.stub.wait_for_log("received.jsonl", 1).await;
-    let handle = JobHandle {
-        job_id: fixture.job_id.clone(),
-        evidence_path: fixture.evidence.clone(),
-    };
+    let handle = fixture.handle();
     fixture
         .agent
         .conversation_index
@@ -759,7 +754,7 @@ async fn an_unproven_owner_with_a_live_group_cannot_be_declared_stopped() {
         McpTokens::default(),
     );
     let error = replacement
-        .stop_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+        .stop_job(&fixture.handle(), &fixture.conversation)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Stop stays pending"));
@@ -786,10 +781,7 @@ async fn prepared_recovery_retries_only_its_frozen_input_and_never_the_original_
     item.recovery_id = "22222222-2222-4333-8444-666666666666".into();
     item.interrupted_turn_id = Some(original.turn_id.clone());
     item.captured_at_unix_ms = 1_700_000_000_000;
-    let handle = JobHandle {
-        job_id: fixture.job_id.clone(),
-        evidence_path: fixture.evidence.clone(),
-    };
+    let handle = fixture.handle();
     let policy = LaunchPolicy::Job {
         handle: handle.clone(),
         scope: fixture.spec.tool_scope.clone(),
@@ -819,10 +811,7 @@ async fn prepared_recovery_retries_only_its_frozen_input_and_never_the_original_
     let original_retry = fixture
         .agent
         .start_job(
-            JobHandle {
-                job_id: fixture.job_id.clone(),
-                evidence_path: fixture.evidence.clone(),
-            },
+            fixture.handle(),
             &fixture.conversation,
             &fixture.spec,
             false,
@@ -842,24 +831,22 @@ async fn prepared_recovery_retries_only_its_frozen_input_and_never_the_original_
     assert!(
         replacement
             .recover_job(
-                &fixture.job_id,
+                &fixture.handle(),
                 &fixture.conversation,
                 &fixture.spec,
                 "33333333-2222-4333-8444-666666666666",
-                &fixture.socket,
-                &fixture.evidence
+                &fixture.socket
             )
             .await
             .is_err()
     );
     replacement
         .recover_job(
-            &fixture.job_id,
+            &fixture.handle(),
             &fixture.conversation,
             &fixture.spec,
             &item.recovery_id,
             &fixture.socket,
-            &fixture.evidence,
         )
         .await
         .unwrap();
@@ -879,7 +866,7 @@ async fn prepared_recovery_retries_only_its_frozen_input_and_never_the_original_
         item.captured_at_unix_ms
     );
     replacement
-        .stop_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+        .stop_job(&fixture.handle(), &fixture.conversation)
         .await
         .unwrap();
 }
@@ -940,13 +927,7 @@ for line in sys.stdin:
     for _ in 0..2 {
         fixture
             .agent
-            .prepare_job_retry(
-                &fixture.job_id,
-                &failed,
-                &spec,
-                successor,
-                &fixture.evidence,
-            )
+            .prepare_job_retry(&fixture.handle(), &failed, &spec, successor)
             .await
             .unwrap();
     }
@@ -955,23 +936,14 @@ for line in sys.stdin:
     assert!(
         fixture
             .agent
-            .prepare_job_retry(
-                &fixture.job_id,
-                &failed,
-                &changed,
-                successor,
-                &fixture.evidence
-            )
+            .prepare_job_retry(&fixture.handle(), &failed, &changed, successor)
             .await
             .is_err()
     );
     let resumed = fixture
         .agent
         .start_job(
-            JobHandle {
-                job_id: fixture.job_id.clone(),
-                evidence_path: fixture.evidence.clone(),
-            },
+            fixture.handle(),
             &fixture.conversation,
             &spec,
             false,
@@ -985,13 +957,7 @@ for line in sys.stdin:
     assert_ne!(resumed.turn_id, original.turn_id);
     fixture
         .agent
-        .prepare_job_retry(
-            &fixture.job_id,
-            &failed,
-            &spec,
-            successor,
-            &fixture.evidence,
-        )
+        .prepare_job_retry(&fixture.handle(), &failed, &spec, successor)
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -1019,11 +985,10 @@ for line in sys.stdin:
         fixture
             .agent
             .prepare_job_retry(
-                &fixture.job_id,
+                &fixture.handle(),
                 &resumed,
                 &spec,
-                "33333333-2222-4333-8444-666666666666",
-                &fixture.evidence
+                "33333333-2222-4333-8444-666666666666"
             )
             .await
             .is_err()

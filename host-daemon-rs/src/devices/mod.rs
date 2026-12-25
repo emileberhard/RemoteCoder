@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use crate::config::{ConfigSources, HostPaths};
 use crate::push::PushEnvironment;
-use crate::storage::private_state::{self, ReadError};
+use crate::storage::private_state;
 use crate::time::unix_millis;
 pub(crate) use model::{
     CapacityExceeded, DeviceRegistration, NavigationStartInputs, Token, TokenKind, fleet_hosts,
@@ -355,14 +355,8 @@ fn transaction<T>(
 }
 
 fn load(path: &Path) -> Result<Option<DeviceStore>> {
-    let Some(bytes) =
-        private_state::read_bounded(path, MAX_STORE_BYTES).map_err(|error| match error {
-            ReadError::Io(error) => anyhow::Error::from(error).context("reading device registry"),
-            ReadError::NotRegular => anyhow::anyhow!("device registry is not a regular file"),
-            ReadError::TooLargeBeforeRead | ReadError::TooLargeAfterRead => {
-                anyhow::anyhow!("device registry capacity exceeded")
-            }
-        })?
+    let Some(bytes) = private_state::read_bounded(path, MAX_STORE_BYTES)
+        .map_err(|error| error.naming("device registry"))?
     else {
         return Ok(None);
     };

@@ -131,7 +131,6 @@ final class PerfHarness {
             Self.emit(["error": "report not written: \(error)"])
         }
         logger.notice("perf bench finished label=\(plan.label)")
-        if plan.quit { NSApp.terminate(nil) }
     }
 
     fileprivate static func readingBookmark(_ position: TranscriptReadingPosition) -> [String: Any] {

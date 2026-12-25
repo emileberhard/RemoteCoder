@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ChatScreenPresentations: ViewModifier {
     let workspace: ChatWorkspaceModel
-    let screen: ChatScreenModel
     @Binding var presentedQuestion: QuestionAddress?
     @Binding var showDirectoryPicker: Bool
 

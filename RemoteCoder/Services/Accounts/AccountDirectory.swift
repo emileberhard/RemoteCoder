@@ -183,11 +183,7 @@ final class AccountDirectory {
             guard let cached = await store.load(hostID: hostID), epochs[hostID] == epoch,
                   let index = hosts.firstIndex(where: { $0.id == hostID }), hosts[index].accounts.isEmpty else { continue }
             hosts[index].managedCodex = cached.managedCodex
-            hosts[index].accounts = cached.accounts.filter(\.isDefault).map { account in
-                var stale = account
-                stale.stale = true
-                return stale
-            }
+            hosts[index].accounts = cached.accounts.filter(\.isDefault)
         }
         regroup()
     }

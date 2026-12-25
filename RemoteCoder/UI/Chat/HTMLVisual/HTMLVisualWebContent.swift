@@ -217,7 +217,7 @@ final class HTMLVisualWebContent {
     }
 
     static func apply(_ page: WebPage, theme: HTMLVisualTheme, viewerMargin: Double?) async throws {
-        let variables = await prepareVariables(theme)
+        let variables = theme.variables
         try Task.checkCancellation()
         try await page.callJavaScript("""
             const root = document.documentElement.style;
@@ -289,11 +289,6 @@ final class HTMLVisualWebContent {
                 setTimeout(resolve, 250);
             });
             """, contentWorld: .defaultClient)
-    }
-
-    @concurrent
-    private static func prepareVariables(_ theme: HTMLVisualTheme) async -> [String: String] {
-        theme.variables
     }
 
     private static let contentSecurityPolicy = "sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock; default-src 'self' * wss: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'"

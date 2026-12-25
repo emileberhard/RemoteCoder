@@ -10,7 +10,6 @@ final class HostStore {
     private(set) var activeHostID: UUID?
     private(set) var errorMessage: String?
     private(set) var syncFailure: String?
-    private(set) var configurationIssue: String?
     private(set) var identityMigration: GatewayIdentityImport?
     @ObservationIgnored private var completingIdentityMigration = false
     private(set) var localConfiguration = LocalConfiguration()
@@ -62,12 +61,9 @@ final class HostStore {
         self.defaults = defaults
         self.credentials = credentials
         self.sharedDirectory = SharedHostDirectory(storage: sharedDirectory)
-        switch configuration {
-        case .success(let configuration):
+        if case .success(let configuration) = configuration {
             localConfiguration = configuration
             seedHosts = GatewayHostConfiguration.builtInDefaults(from: configuration)
-        case .failure(let error):
-            configurationIssue = error.localizedDescription
         }
         reload()
     }

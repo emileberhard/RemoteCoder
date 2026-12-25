@@ -237,16 +237,13 @@ async def cmd_active_turns(args: argparse.Namespace) -> int:
     async with await _ws_connect(cfg) as ws:
         _ = await _drain_ready(ws, timeout_s=args.timeout)
         await _initialize(ws, timeout_s=args.timeout)
-        req_id = 1
-        await ws.send(_json({"id": req_id, "method": "daemon/activeTurns", "params": {}}))
-        while True:
-            msg = await _ws_recv_json(ws, timeout_s=args.timeout)
-            if msg.get("id") != req_id:
-                continue
-            if "error" in msg:
-                raise RuntimeError(msg["error"].get("message", "daemon/activeTurns failed"))
-            result = msg.get("result", {})
-            break
+        result, _, _ = await _timed_rpc(
+            ws,
+            req_id=1,
+            method="daemon/activeTurns",
+            params={},
+            timeout_s=args.timeout,
+        )
 
         if args.json:
             print(json.dumps(result, indent=2, ensure_ascii=True))
@@ -593,14 +590,8 @@ def _data_url_for_image_path(path: Path) -> str:
     #
     # This is a dev tool; keep the conversion best-effort and avoid extra deps.
     mime, _enc = mimetypes.guess_type(str(path))
-    suffix = path.suffix.lower()
     if mime is None:
-        if suffix == ".png":
-            mime = "image/png"
-        elif suffix in (".jpg", ".jpeg"):
-            mime = "image/jpeg"
-        else:
-            raise RuntimeError(f"unsupported image extension: {path}")
+        raise RuntimeError(f"unsupported image extension: {path}")
 
     data: bytes | None = None
     if mime == "image/png":
@@ -627,11 +618,7 @@ def _data_url_for_image_path(path: Path) -> str:
     if not data:
         raise RuntimeError(f"image is empty: {path}")
 
-    encoded = base64.b64encode(data).decode("ascii")
-    if not encoded:
-        raise RuntimeError(f"failed to base64-encode image: {path}")
-
-    return f"data:{mime};base64,{encoded}"
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def _add_native_page_flags(s: argparse.ArgumentParser) -> None:
@@ -1233,12 +1220,8 @@ async def _amain() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
-    func = getattr(args, "func", None)
-    if func is None:
-        raise SystemExit("missing subcommand")
-
     try:
-        return await func(args)
+        return await args.func(args)
     except TurnDispatchUnavailable as exc:
         if getattr(args, "debug", False):
             raise

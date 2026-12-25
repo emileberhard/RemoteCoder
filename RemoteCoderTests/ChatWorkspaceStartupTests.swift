@@ -16,8 +16,7 @@ struct ChatWorkspaceStartupTests {
             enabled: true, generation: 1, isDefault: false,
             identity: .init(key: "saved-account", email: nil, workspace: nil),
             plan: "pro", state: .ready, windows: [], observedAt: 100,
-            stale: false, error: nil, activeTurns: 0,
-            incomingCallRoutingId: nil
+            stale: false, error: nil, activeTurns: 0
         )
         try await AccountDirectoryStore(storage: fixture.temporaryStorage.storage).save(
             .init(schemaVersion: 2, accounts: [account], refreshing: false),

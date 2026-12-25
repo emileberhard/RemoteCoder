@@ -277,20 +277,11 @@ impl ExternalActivity {
         *self.fixture.lock().expect("inventory fixture poisoned") = None;
     }
 
-    pub(crate) async fn snapshot(
-        &self,
-        settings: &ClaudeSettings,
-        codex_home: PathBuf,
-        managed_pid: Option<ManagedCodex>,
-    ) -> Snapshot {
-        self.read(settings, codex_home, managed_pid).await
-    }
-
     pub(crate) async fn invalidate(&self) {
         *self.cache.lock().await = None;
     }
 
-    async fn read(
+    pub(crate) async fn snapshot(
         &self,
         settings: &ClaudeSettings,
         codex_home: PathBuf,

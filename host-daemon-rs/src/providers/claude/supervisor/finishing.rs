@@ -76,19 +76,18 @@ impl ClaudeSupervisor {
     pub(super) async fn take_runtime_recording_turn(
         &self,
         thread_id: &str,
-        process_group_id: Option<i32>,
+        process_group_id: i32,
         status: &str,
         error_message: Option<String>,
     ) -> Option<(ClaudeRuntime, Option<StoppedTurn>)> {
-        let (group, pending) = {
+        let pending = {
             let mut runtimes = self.runtimes.lock().await;
-            let runtime = runtimes.get_mut(thread_id).filter(|runtime| {
-                process_group_id.is_none_or(|group| runtime.process_group_id == group)
-            })?;
-            let group = runtime.process_group_id;
+            let runtime = runtimes
+                .get_mut(thread_id)
+                .filter(|runtime| runtime.process_group_id == process_group_id)?;
             let pending = runtime.begin_stop(status, error_message).await;
             match pending {
-                Some(pending) => (group, pending),
+                Some(pending) => pending,
                 None => return runtimes.remove(thread_id).map(|runtime| (runtime, None)),
             }
         };
@@ -102,7 +101,7 @@ impl ClaudeSupervisor {
             let mut runtimes = self.runtimes.lock().await;
             if runtimes
                 .get(thread_id)
-                .is_some_and(|runtime| runtime.process_group_id == group)
+                .is_some_and(|runtime| runtime.process_group_id == process_group_id)
             {
                 runtimes.remove(thread_id)
             } else {

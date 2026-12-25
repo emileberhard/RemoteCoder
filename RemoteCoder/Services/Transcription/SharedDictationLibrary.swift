@@ -529,7 +529,6 @@ extension TranscriptionModel {
         switch self {
         case .elevenLabsScribeV2Realtime: TranscriptionModel.elevenLabsScribeV2.libraryID
         case .assemblyAIUniversal35ProRealtime: TranscriptionModel.assemblyAIUniversal35Pro.libraryID
-        case .azureMAITranscribe2: "azure/MAI-Transcribe-2/batch"
         default: libraryID
         }
     }

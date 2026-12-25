@@ -8,11 +8,9 @@ use tracing::warn;
 use super::{ClaudeSupervisor, TurnErrorData, TurnOrigin, TurnStartError};
 use crate::providers::claude::{ClaudeTurnRequest, ClaudeUserInput, session_uuid_from_thread_id};
 use crate::providers::queued_messages::{
-    Delivery, Queue, QueueAddError, QueueHold, QueueWriteUncertain, QueuedMessage, QueuedOutcome,
+    Delivery, MAX_START_FAILURES, Queue, QueueAddError, QueueDrains, QueuedMessage, QueuedOutcome,
 };
 use crate::rpc::error::RpcCode;
-
-const MAX_START_FAILURES: u8 = 3;
 
 #[derive(Default)]
 pub(crate) struct QueuedWrites(std::sync::Mutex<HashMap<String, (String, i32)>>);
@@ -56,12 +54,8 @@ impl TurnStartError {
 }
 
 impl ClaudeSupervisor {
-    pub(crate) async fn queue_drain_requests(&self) -> Vec<String> {
-        self.queue_drains.next().await
-    }
-
-    pub(crate) fn finish_queue_drain(&self, thread_id: &str) -> bool {
-        self.queue_drains.finish(thread_id)
+    pub(crate) fn queue_drains(&self) -> &QueueDrains {
+        &self.queue_drains
     }
 
     pub(crate) fn request_queue_drain(&self, thread_id: &str) {
@@ -71,35 +65,11 @@ impl ClaudeSupervisor {
     }
 
     pub(crate) fn sweep_queue_drains(&self) {
-        let threads = self.queued_messages.threads();
-        self.queue_drains
-            .deferrals()
-            .retain(|thread, _| threads.contains(thread));
-        for thread in &threads {
-            self.queue_drains.request(thread);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn queue_deferral(&self, thread_id: &str) -> Option<String> {
-        self.queue_drains.deferrals().get(thread_id).cloned()
-    }
-
-    pub(crate) fn defer_queue(&self, thread_id: &str, reason: &str) -> bool {
-        let mut deferrals = self.queue_drains.deferrals();
-        if deferrals.get(thread_id).is_some_and(|last| last == reason) {
-            return false;
-        }
-        deferrals.insert(thread_id.to_owned(), reason.to_owned());
-        true
+        self.queue_drains.request_all(&self.queued_messages);
     }
 
     pub(crate) async fn queued_messages(&self, thread_id: &str) -> Result<Queue> {
-        let store = Arc::clone(&self.queued_messages);
-        let thread = thread_id.to_owned();
-        tokio::task::spawn_blocking(move || store.load(&thread))
-            .await
-            .context("Claude queue worker failed")?
+        self.queued_messages.read(thread_id).await
     }
 
     async fn update_queue<T: Send + 'static>(
@@ -107,23 +77,13 @@ impl ClaudeSupervisor {
         thread_id: &str,
         operation: impl FnOnce(&mut Queue) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let store = Arc::clone(&self.queued_messages);
-        let thread = thread_id.to_owned();
-        let (result, listed) = tokio::task::spawn_blocking(move || {
-            store.update(&thread, |queue| {
-                let previous = queue.clone();
-                let result = operation(queue)?;
-                Ok((result, !queue.lists_like(&previous)))
-            })
-        })
-        .await
-        .map_err(|error| anyhow::Error::from(error).context(QueueWriteUncertain))??;
-        if listed {
+        let edit = self.queued_messages.edit(thread_id, operation).await?;
+        if edit.listing_changed {
             let _ = self
                 .deliver(json!({"method":"thread/queue/changed","params":{"threadId":thread_id}}))
                 .await;
         }
-        Ok(result)
+        Ok(edit.result)
     }
 
     pub(crate) async fn queue_add(
@@ -154,39 +114,24 @@ impl ClaudeSupervisor {
         {
             return Err(QueueAddError::Started);
         }
-        let message = QueuedMessage {
-            id: id.to_owned(),
-            input,
-            delivery: Delivery::Queued,
-            failures: 0,
-        };
+        let message_id = id.to_owned();
         let added = self
-            .update_queue(thread_id, move |queue| {
-                if let Some(existing) = queue.entry(&message.id) {
-                    return Ok((existing.input == message.input).then(|| existing.clone()));
-                }
-                queue.entries.push(message.clone());
-                Ok(Some(message))
-            })
+            .update_queue(thread_id, move |queue| Ok(queue.add(message_id, input)))
             .await
             .map_err(QueueAddError::Failed)?
             .ok_or(QueueAddError::Conflict)?;
         drop(lifecycle);
         self.request_queue_drain(thread_id);
-        Ok(added)
+        Ok(added.message)
     }
 
     pub(crate) async fn queue_delete(&self, thread_id: &str, id: &str) -> Result<bool> {
         let id = id.to_owned();
         self.update_queue(thread_id, move |queue| {
-            let before = queue.entries.len();
-            queue
-                .entries
-                .retain(|entry| entry.id != id || entry.delivery != Delivery::Queued);
-            if queue.entries.is_empty() {
-                queue.hold = None;
-            }
-            Ok(queue.entries.len() < before)
+            let waiting = queue
+                .entry(&id)
+                .is_none_or(|entry| entry.delivery == Delivery::Queued);
+            Ok(waiting && queue.remove(&id))
         })
         .await
     }
@@ -293,7 +238,7 @@ impl ClaudeSupervisor {
         }
         match self.start_entry(thread_id, head).await {
             EntryStart::Started(turn_id) => {
-                self.queue_drains.deferrals().remove(thread_id);
+                self.queue_drains.forget_deferral(thread_id);
                 QueuedOutcome::Started(turn_id)
             }
             EntryStart::Vanished => QueuedOutcome::Changed,
@@ -408,10 +353,7 @@ impl ClaudeSupervisor {
         let started = id.to_owned();
         if let Err(error) = self
             .update_queue(thread_id, move |queue| {
-                queue.entries.retain(|entry| entry.id != started);
-                if queue.entries.is_empty() {
-                    queue.hold = None;
-                }
+                queue.remove(&started);
                 Ok(())
             })
             .await
@@ -430,29 +372,11 @@ impl ClaudeSupervisor {
         let persistent = error.queue_hold();
         let held = self
             .update_queue(thread_id, move |queue| {
-                let Some(head) = queue
-                    .entries
-                    .first_mut()
-                    .filter(|head| head.id == id && head.delivery == Delivery::Queued)
-                else {
-                    return Ok(None);
-                };
-                head.failures = head.failures.saturating_add(1);
-                let message = match persistent {
-                    Some(message) => message.to_owned(),
-                    None if head.failures >= MAX_START_FAILURES => format!(
+                Ok(queue.count_start_failure(&id, persistent, || {
+                    format!(
                         "It failed to start {MAX_START_FAILURES} times in a row. Retry, or check the gateway log."
-                    ),
-                    None => return Ok(None),
-                };
-                head.failures = 0;
-                if queue.hold.is_some() {
-                    return Ok(None);
-                }
-                queue.hold = Some(QueueHold {
-                    message: message.clone(),
-                });
-                Ok(Some(message))
+                    )
+                }))
             })
             .await;
         held.unwrap_or_else(|error| {
@@ -633,5 +557,24 @@ fn queue_unreadable(error: &anyhow::Error) -> TurnStartError {
         data: None,
         code: RpcCode::Internal,
         message: format!("the Claude queue could not be read or updated: {error:#}"),
+    }
+}
+
+#[cfg(test)]
+impl ClaudeSupervisor {
+    pub(crate) async fn queue_drain_requests(&self) -> Vec<String> {
+        self.queue_drains.next().await
+    }
+
+    pub(crate) fn finish_queue_drain(&self, thread_id: &str) -> bool {
+        self.queue_drains.finish(thread_id)
+    }
+
+    pub(crate) fn defer_queue(&self, thread_id: &str, reason: &str) -> bool {
+        self.queue_drains.defer(thread_id, reason)
+    }
+
+    pub(crate) fn queue_deferral(&self, thread_id: &str) -> Option<String> {
+        self.queue_drains.deferral(thread_id)
     }
 }

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::{OnceCell, watch};
 
-use crate::storage::private_state::{self, ReadError};
+use crate::storage::private_state;
 use crate::wire::cluster::*;
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -87,10 +87,8 @@ pub(crate) fn digest(token: &str) -> String {
 }
 
 fn load(path: &Path) -> Result<Document> {
-    let bytes = private_state::read_bounded(path, MAX_BYTES).map_err(|error| match error {
-        ReadError::Io(error) => anyhow::Error::from(error),
-        error => anyhow::anyhow!("invalid cluster membership state: {error:?}"),
-    })?;
+    let bytes = private_state::read_bounded(path, MAX_BYTES)
+        .map_err(|error| error.naming("cluster membership state"))?;
     match bytes {
         Some(bytes) => {
             serde_json::from_slice(&bytes).context("invalid cluster membership document")
@@ -189,7 +187,7 @@ impl Members {
                     Ok((result, changed))
                 },
                 |path, current| {
-                    ensure!(serde_json::to_vec(&current.document)?.len() as u64 <= MAX_BYTES, "membership capacity exceeded; retained removal tombstones cannot be discarded");
+                    ensure!((serde_json::to_vec(&current.document)?.len() as u64) < MAX_BYTES, "membership capacity exceeded; retained removal tombstones cannot be discarded");
                     private_state::write_json(path, &current.document)?;
                     let previous = {
                         let mut cached = cache.lock().map_err(|_| anyhow::anyhow!("membership snapshot lock poisoned"))?;

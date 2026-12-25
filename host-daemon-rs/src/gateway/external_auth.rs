@@ -53,7 +53,7 @@ impl Gateway {
             self.require_auth_generation(generation)?;
             let token = auth.router.issue(&auth.account_id).await?;
             self.install_external_token(generation, &token).await?;
-            let mut installed = generation.auth.lock().expect("Codex auth state poisoned");
+            let mut installed = generation.auth();
             installed.token = Some(token);
             installed.error = None;
             Ok(())
@@ -62,11 +62,7 @@ impl Gateway {
         if let Err(error) = &result
             && self.require_auth_generation(generation).is_ok()
         {
-            generation
-                .auth
-                .lock()
-                .expect("Codex auth state poisoned")
-                .error = Some(error.to_string());
+            generation.auth().error = Some(error.to_string());
         }
         self.refresh_provider_health().await;
         result
@@ -85,11 +81,7 @@ impl Gateway {
             return Ok(());
         }
         tracing::warn!(%error, "Codex subscription sign-in failed; interrupted Codex work waits for it");
-        generation
-            .auth
-            .lock()
-            .expect("Codex auth state poisoned")
-            .holds_recovery = true;
+        generation.auth().holds_recovery = true;
         self.refresh_provider_health().await;
         let deadline = tokio::time::Instant::now() + RECOVERY_SIGN_IN_WAIT;
         loop {
@@ -105,11 +97,7 @@ impl Gateway {
                 break;
             }
         }
-        generation
-            .auth
-            .lock()
-            .expect("Codex auth state poisoned")
-            .holds_recovery = false;
+        generation.auth().holds_recovery = false;
         self.refresh_provider_health().await;
         Ok(())
     }
@@ -140,7 +128,7 @@ impl Gateway {
         generation.spawn("Codex proactive authentication", async move {
             loop {
                 let wait = {
-                    let installed = owner.auth.lock().expect("Codex auth state poisoned");
+                    let installed = owner.auth();
                     match (&installed.token, &installed.error) {
                         (Some(token), None) => Duration::from_secs(
                             (token.expiry()?
@@ -182,9 +170,7 @@ impl Gateway {
             .as_str()
             .map(str::to_owned);
         let rejected = generation
-            .auth
-            .lock()
-            .expect("Codex auth state poisoned")
+            .auth()
             .token
             .as_ref()
             .map(|token| token.generation.clone());
@@ -206,8 +192,7 @@ impl Gateway {
                         Ok(Err(error)) => error.to_string(),
                         _ => "Codex router refresh timed out".to_owned(),
                     };
-                    owner.auth.lock().expect("Codex auth state poisoned").error =
-                        Some(error.clone());
+                    owner.auth().error = Some(error.clone());
                     tracing::warn!(%error, "Codex reactive router renewal failed");
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":error}})
                 }
@@ -220,7 +205,7 @@ impl Gateway {
             .context("Codex refresh reply queue timed out")
             .and_then(|sent| sent.context("Codex refresh reply connection closed"));
             if sent.is_err() {
-                owner.auth.lock().expect("Codex auth state poisoned").error =
+                owner.auth().error =
                     Some("Codex refresh reply failed; login must be restored".into());
             }
             owner.auth_changed.notify_one();
@@ -239,11 +224,7 @@ impl Gateway {
         let Some(generation) = self.control.current() else {
             return;
         };
-        generation
-            .auth
-            .lock()
-            .expect("Codex auth state poisoned")
-            .error = Some(
+        generation.auth().error = Some(
             "Codex authentication changed outside RemoteCoder; reinstalling llm-router tokens"
                 .into(),
         );
@@ -276,9 +257,7 @@ impl Gateway {
         let _change = generation.auth_change.lock().await;
         self.require_auth_generation(generation)?;
         let current = generation
-            .auth
-            .lock()
-            .expect("Codex auth state poisoned")
+            .auth()
             .token
             .clone()
             .context("Codex external auth was not installed")?;
@@ -289,7 +268,7 @@ impl Gateway {
         let token = auth.router.renew(&auth.account_id, rejected).await?;
         self.require_auth_generation(generation)?;
         self.install_external_token(generation, &token).await?;
-        let mut installed = generation.auth.lock().expect("Codex auth state poisoned");
+        let mut installed = generation.auth();
         installed.token = Some(token.clone());
         installed.error = None;
         Ok(token)
@@ -303,7 +282,7 @@ impl Gateway {
             .control
             .current()
             .context("Codex authentication is unavailable")?;
-        let installed = generation.auth.lock().expect("Codex auth state poisoned");
+        let installed = generation.auth();
         let token = installed
             .token
             .as_ref()
@@ -317,14 +296,9 @@ impl Gateway {
 
     pub(crate) fn external_auth_error(&self) -> Option<String> {
         self.external_auth.as_ref()?;
-        self.control.current().and_then(|owner| {
-            owner
-                .auth
-                .lock()
-                .expect("Codex auth state poisoned")
-                .error
-                .clone()
-        })
+        self.control
+            .current()
+            .and_then(|owner| owner.auth().error.clone())
     }
 }
 

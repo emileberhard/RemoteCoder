@@ -7,7 +7,7 @@ struct HistoryTailRecoveryTests {
         recovery.request(.latest)
         recovery.request(.reload)
         #expect(recovery.pending == .latest)
-        recovery.loaded()
+        recovery.reset()
         #expect(recovery.pending == nil)
         recovery.request(.reload)
         #expect(recovery.pending == .reload)

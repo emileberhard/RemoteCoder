@@ -831,9 +831,7 @@ def fresh_open(device: Simulator | Device, host: str, thread: str, settle: float
 
 
 def measured(device: Simulator | Device, command: dict, timeout: float, quiet_seconds: float) -> dict:
-    result = send(device, command, timeout, quiet_seconds=quiet_seconds)
-    if result is None or "error" in result:
-        raise SystemExit(f"{command['cmd']} failed: {result['error'] if result else 'timed out'}")
+    result = completed(device, command, timeout, quiet_seconds=quiet_seconds)
     if not result["activeThroughout"] or result["conservedEnergy"]:
         raise SystemExit("invalid window: the app left the active state or conserved energy "
                          f"(activeThroughout={result['activeThroughout']}, "
@@ -1084,8 +1082,7 @@ def run_calibration(args, device: Simulator | Device) -> None:
     if not isinstance(device, Device):
         raise SystemExit("live calibration requires the explicit test iPad")
     identity = json.loads((device.derived / "perf-build-identity.json").read_text())
-    if hashlib.sha256((device.app / PROCESS).read_bytes()).hexdigest() != identity["appExecutableSHA256"]:
-        raise SystemExit("app artifact changed; rebuild before calibration")
+    verify_scenario_artifact(device, identity)
     asyncio.run(perf_calibration.run(args, device, sys.modules[__name__]))
 
 
@@ -1126,9 +1123,7 @@ def run_scenario(args, device: Simulator | Device, index: int, deadline: float) 
         preparation_timeout = deadline - time.monotonic() - hold_seconds - 30
         if preparation_timeout <= 0:
             raise TimeoutError("repeat has no preparation budget remaining")
-        loaded = send(device, {"cmd": "scenario-load"}, preparation_timeout)
-        if loaded is None or "error" in loaded:
-            raise SystemExit(f"scenario-load failed: {loaded}")
+        completed(device, {"cmd": "scenario-load"}, preparation_timeout)
         print(f"preparation complete run={index + 1} seconds={time.monotonic() - preparation_started:.1f}", file=sys.stderr, flush=True)
         time.sleep(args.settle)
         load = os.getloadavg()[0]
@@ -1215,9 +1210,7 @@ def stream(args, device: Simulator | Device) -> None:
     for index in range(args.runs):
         fresh_open(device, args.host, args.thread, args.settle)
         device.put(recording.name, recording.read_bytes())
-        loaded = send(device, {"cmd": "load", "file": recording.name}, 60)
-        if loaded is None or "error" in loaded:
-            raise SystemExit(f"load failed: {loaded['error'] if loaded else 'timed out'}")
+        completed(device, {"cmd": "load", "file": recording.name}, 60)
         load = os.getloadavg()[0]
         trace_path = f"{args.trace_dir}/{args.label}-{index + 1}.trace" if args.trace_template else None
         with (tracing(device, args.trace_template, args.instrument, args.trace_seconds, trace_path)

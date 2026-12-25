@@ -345,15 +345,15 @@ export class ConversationSessions {
       this.publish();
       return;
     }
-    if (session) {
-      session.ingest(notification);
-      return;
-    }
     if (notification.method === "thread/started") {
       const record = object(params.thread);
       this.hosts.recordThread(host, conversationHeader(record, threadProvider(host, identifier(record.id))));
       void this.hosts.refreshAgentClassifications(host);
       this.publish();
+      return;
+    }
+    if (session) {
+      session.ingest(notification);
       return;
     }
     if (notification.method === "turn/completed") this.publish();

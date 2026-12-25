@@ -119,7 +119,7 @@ pub(super) struct BrokerSendResponse {
     pub(super) apns_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct BrokerErrorResponse {
     detail: Option<String>,
     apns_reason: Option<String>,
@@ -234,16 +234,10 @@ where
             });
     }
 
-    let error_body =
-        response
-            .json::<BrokerErrorResponse>()
-            .await
-            .ok()
-            .unwrap_or(BrokerErrorResponse {
-                detail: None,
-                apns_reason: None,
-                apns_id: None,
-            });
+    let error_body = response
+        .json::<BrokerErrorResponse>()
+        .await
+        .unwrap_or_default();
 
     Err(BrokerRequestError {
         status: Some(status.as_u16()),

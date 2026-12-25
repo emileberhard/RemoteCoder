@@ -5,7 +5,6 @@ import {
   encodeInlinePrompt,
   expandedText,
   type InlineRun,
-  inlineSummary,
   parseInlinePastedText,
   pastedEntries,
   pastedTextTitle,
@@ -34,7 +33,6 @@ test("native pasted-text fixtures decode, reject malformed markers and round-tri
       expect(parsed, fixture.name).toBeDefined();
       const document = parsed?.runs ?? [];
       expect(expandedText(document), fixture.name).toBe(fixture.expanded);
-      expect(inlineSummary(document), fixture.name).toBe(fixture.summary);
       expect(ids(pastedEntries(document)), fixture.name).toEqual(ids(fixture.entries));
       if (!("legacyVisualReply" in fixture))
         expect(parseInlinePastedText(encodeInlinePrompt(document))?.runs, fixture.name).toEqual(document);

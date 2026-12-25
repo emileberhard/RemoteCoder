@@ -314,16 +314,8 @@ impl HistoryIndex {
     }
 
     fn header(&mut self, path: &Path) -> Result<Option<Value>> {
-        self.header_with_admission(path, CacheAdmission::Read)
-    }
-
-    fn header_with_admission(
-        &mut self,
-        path: &Path,
-        admission: CacheAdmission,
-    ) -> Result<Option<Value>> {
         let indexed = self.look_up(path)?;
-        Ok(self.admit(path, indexed, admission))
+        Ok(self.admit(path, indexed, CacheAdmission::Read))
     }
 
     fn look_up_all(&self, paths: &[PathBuf]) -> Vec<Result<Indexed>> {
