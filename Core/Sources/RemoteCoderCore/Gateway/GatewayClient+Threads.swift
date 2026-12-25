@@ -191,21 +191,6 @@ extension GatewayClient {
         )
     }
 
-    func replayThreadNotifications(
-        afterSequence: UInt64,
-        epoch: String?,
-        threadID: String,
-        limit: Int? = nil
-    ) async throws -> CodexGatewayDaemon.ReplayNotificationsResponse {
-        if let limit { precondition(limit > 0, "daemon/replayNotifications limit requires limit > 0") }
-        return try await callDecodable(
-            method: "daemon/replayNotifications",
-            params: encodeToJSONValue(GatewayRequestParams.ReplayNotifications(
-                afterSequence: afterSequence, epoch: epoch, threadId: threadID, limit: limit)),
-            timeout: timeouts.request
-        )
-    }
-
     func listThreads(
         limit: Int,
         cursor: String? = nil,

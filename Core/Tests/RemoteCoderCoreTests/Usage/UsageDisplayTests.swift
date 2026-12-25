@@ -39,7 +39,7 @@ struct UsageDisplayTests {
             windows: [
                 .init(id: "five", label: "5-hour", durationMinutes: 300, usedPercent: 90, resetsAt: now + 3600, model: nil),
                 .init(id: "week", label: "Weekly", durationMinutes: 10080, usedPercent: 99, resetsAt: now + 3600, model: nil)
-            ], observedAt: now, stale: false, error: nil, activeTurns: 0, incomingCallRoutingId: nil
+            ], observedAt: now, stale: false, error: nil, activeTurns: 0
         )
         let rows = sample.usageRows
         #expect(rows.first { $0.kind == .fiveHour }?.runOutWarning != nil)
@@ -50,7 +50,7 @@ struct UsageDisplayTests {
         func claude(_ state: ProviderAccountSnapshot.State, stale: Bool, error: String?) -> ProviderAccountSnapshot {
             ProviderAccountSnapshot(id: "default-claude", provider: .claude, label: "Claude", enabled: true, generation: 1,
                                     isDefault: true, identity: nil, plan: nil, state: state, windows: [], observedAt: nil,
-                                    stale: stale, error: error, activeTurns: 0, incomingCallRoutingId: nil)
+                                    stale: stale, error: error, activeTurns: 0)
         }
         #expect(claude(.ready, stale: false, error: nil).notReadyReason == nil)
         #expect(claude(.unavailable, stale: false, error: "llm-router key is not readable").notReadyReason == "llm-router key is not readable")

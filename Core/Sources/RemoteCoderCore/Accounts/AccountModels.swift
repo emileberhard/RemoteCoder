@@ -55,7 +55,6 @@ struct ProviderAccountSnapshot: Codable, Hashable, Sendable, Identifiable {
     var stale: Bool
     var error: String?
     let activeTurns: Int
-    let incomingCallRoutingId: String?
     var resets: AccountResets? = nil
 
     var observedDate: Date? { observedAt.map(Date.init(timeIntervalSince1970:)) }

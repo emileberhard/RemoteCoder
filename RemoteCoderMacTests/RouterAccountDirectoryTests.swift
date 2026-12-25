@@ -50,7 +50,7 @@ struct RouterAccountDirectoryTests {
         let identity = ProviderAccountIdentity(key: "verified", email: "one@example.test", workspace: "one")
         let snapshot = ProviderAccountSnapshot(id: "default-codex", provider: .codex, label: "Main", enabled: true,
             generation: 1, isDefault: true, identity: identity, plan: "plus", state: .ready, windows: [],
-            observedAt: 100, stale: false, error: nil, activeTurns: 0, incomingCallRoutingId: nil)
+            observedAt: 100, stale: false, error: nil, activeTurns: 0)
         var hostInventory = AccountDirectoryResponse(schemaVersion: 2, accounts: [snapshot], refreshing: false)
         hostInventory.managedCodex = true
         await gateway.serveAccounts(hostInventory)

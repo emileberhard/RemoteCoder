@@ -234,7 +234,7 @@ final class HistoryEdgeReader {
             if let operation { AppPerformanceDiagnostics.shared.finishHistory(operationID: operation) }
             guard !Task.isCancelled, self.host?.presentsTranscript(identity) == true else { return }
             self.reads[kind] = nil
-            if loadedTail { self.tailRecovery.loaded() }
+            if loadedTail { self.tailRecovery.reset() }
             guard request == .latest else {
                 self.status[kind] = outcome
                 if priority == .prefetch, failureMessage == nil { self.continuePrefetch() }

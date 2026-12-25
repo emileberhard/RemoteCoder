@@ -86,10 +86,6 @@ actor VisualStateStore {
         return state
     }
 
-    func save(_ json: String, for id: VisualID, from surface: SurfaceID) async throws(VisualStateError) -> VisualState {
-        try await stageSave(json, for: id, from: surface).value()
-    }
-
     func stageSave(_ json: String, for id: VisualID, from surface: SurfaceID) throws(VisualStateError) -> SaveReceipt {
         guard connected else { throw .unavailable }
         let waiters = pending[id]?.waiters ?? []
