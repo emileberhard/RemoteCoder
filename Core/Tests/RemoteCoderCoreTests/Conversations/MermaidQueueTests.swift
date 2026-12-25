@@ -8,30 +8,25 @@ struct MermaidQueueTests {
         MermaidRequest(source: source, isDark: dark, highContrast: false)
     }
 
-    @Test func rejectsQueueOverflowAndAllowsRetryAfterDraining() async throws {
+    @Test func aFullQueueRejectsOverflowAndSkipsCancelledWork() async throws {
         let gate = MermaidTestGate()
         let renderer = MermaidRenderer(cacheLimit: 3, byteLimit: 4096, makeRender: { { try await gate.render($0) } })
-        let first = Task { try await renderer.diagram(for: request("active")) }
+        let active = request("active")
+        let first = Task { try await renderer.diagram(for: active) }
         await gate.waitForStart()
-        var pending: [Task<MermaidDiagram, any Error>] = []
-        for index in 0...MermaidRenderer.maxQueuedRequests {
-            let registered = AsyncStream<Void>.makeStream()
-            pending.append(Task {
-                registered.continuation.yield(())
-                return try await renderer.diagram(for: request("queued-\(index)"))
-            })
-            var iterator = registered.stream.makeAsyncIterator()
-            _ = await iterator.next(isolation: #isolation)
-        }
+        let queued = (0..<MermaidRenderer.maxQueuedRequests).map { request("queued-\($0)") }
+        let pending = queued.map { input in Task.immediate { try await renderer.diagram(for: input) } }
+        let retry = request("overflow")
+        let overflow = Task.immediate { try await renderer.diagram(for: retry) }
+        let cancelled = try #require(pending.first)
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
         gate.releaseAll()
         _ = try await first.value
-        for task in pending.dropLast() { _ = try await task.value }
-        let overflow = try #require(pending.last)
+        for task in pending.dropFirst() { _ = try await task.value }
         await #expect(throws: MermaidAdmissionError.busy) { try await overflow.value }
-        let retry = request("queued-\(MermaidRenderer.maxQueuedRequests)")
         _ = try await renderer.diagram(for: retry)
-        #expect(gate.requests.last == retry)
-        #expect(gate.requests.count == MermaidRenderer.maxQueuedRequests + 2)
+        #expect(gate.requests == [active] + Array(queued.dropFirst()) + [retry])
     }
 
     @Test func boundsSubscribersEvenWhenTheyShareOneRequest() async throws {
@@ -40,15 +35,8 @@ struct MermaidQueueTests {
         let input = request("shared")
         let first = Task { try await renderer.diagram(for: input) }
         await gate.waitForStart()
-        var pending: [Task<MermaidDiagram, any Error>] = []
-        for _ in 0..<MermaidRenderer.maxSubscribers {
-            let registered = AsyncStream<Void>.makeStream()
-            pending.append(Task {
-                registered.continuation.yield(())
-                return try await renderer.diagram(for: input)
-            })
-            var iterator = registered.stream.makeAsyncIterator()
-            _ = await iterator.next(isolation: #isolation)
+        let pending = (0..<MermaidRenderer.maxSubscribers).map { _ in
+            Task.immediate { try await renderer.diagram(for: input) }
         }
         gate.releaseAll()
         _ = try await first.value
@@ -64,32 +52,14 @@ struct MermaidQueueTests {
         let input = request("one")
         let first = Task { try await renderer.diagram(for: input) }
         await gate.waitForStart()
-        let second = Task { try await renderer.diagram(for: input) }
-        // Let the second subscriber register while the external renderer is blocked.
-        await Task.yield()
+        let second = Task.immediate { try await renderer.diagram(for: input) }
         first.cancel()
-        do { _ = try await first.value; Issue.record("Cancelled subscriber received a result") }
-        catch is CancellationError { }
+        await #expect(throws: CancellationError.self) { try await first.value }
         gate.release()
         _ = try await second.value
         #expect(gate.requests == [input])
         _ = try await renderer.diagram(for: input)
         #expect(gate.requests.count == 1)
-    }
-
-    @Test func cancelledQueuedWorkNeverStarts() async throws {
-        let gate = MermaidTestGate()
-        let renderer = MermaidRenderer(cacheLimit: 3, byteLimit: 4096, makeRender: { { try await gate.render($0) } })
-        let first = Task { try await renderer.diagram(for: request("one")) }
-        await gate.waitForStart()
-        let second = Task { try await renderer.diagram(for: request("two")) }
-        await Task.yield()
-        second.cancel()
-        do { _ = try await second.value; Issue.record("Expected cancellation") }
-        catch is CancellationError { }
-        gate.release()
-        _ = try await first.value
-        #expect(gate.requests.map(\.source) == ["one"])
     }
 
     @Test func serializesDifferentSourcesAndReleasesTheIdleSession() async throws {
@@ -101,8 +71,7 @@ struct MermaidQueueTests {
         })
         let first = Task { try await renderer.diagram(for: request("one")) }
         await gate.waitForStart()
-        let second = Task { try await renderer.diagram(for: request("two")) }
-        await Task.yield()
+        let second = Task.immediate { try await renderer.diagram(for: request("two")) }
         #expect(gate.requests.count == 1)
         gate.release()
         _ = try await first.value
