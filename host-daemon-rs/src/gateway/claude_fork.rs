@@ -538,6 +538,45 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_that_opens_during_a_history_read_is_read_as_running() {
+        let fixture = Arc::new(Fixture::new().await);
+        let started = Arc::new(std::sync::OnceLock::new());
+        let (statuses, _) = fixture
+            .gateway
+            .read_claude_history(SOURCE_THREAD, {
+                let runtime = tokio::runtime::Handle::current();
+                let fixture = Arc::clone(&fixture);
+                let started = Arc::clone(&started);
+                move |projection, file| {
+                    started.get_or_init(|| {
+                        let response = runtime.block_on(fixture.call(
+                            "turn/start",
+                            json!({"threadId": SOURCE_THREAD, "cwd": fixture.stub.cwd,
+                                "input": [{"type": "text", "text": "Now"}], "model": "opus"}),
+                        ));
+                        response["result"]["turn"]["id"].clone()
+                    });
+                    let turns = projection.thread_turns(file, 1 << 20)?;
+                    Ok(turns
+                        .iter()
+                        .map(|turn| json!([turn["id"], turn["status"]]))
+                        .collect::<Vec<_>>())
+                }
+            })
+            .await
+            .unwrap();
+        fixture.agent.stop_all().await;
+        assert_eq!(
+            statuses,
+            [
+                json!(["claude-turn-a", "completed"]),
+                json!(["claude-turn-b", "completed"]),
+                json!([started.get(), "inProgress"]),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_fork_from_a_turn_is_a_new_resumable_thread_with_that_history() {
         let fixture = Fixture::new().await;
         let source_before = std::fs::read(fixture.stub.history(SOURCE)).unwrap();

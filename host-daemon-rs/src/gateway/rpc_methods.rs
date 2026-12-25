@@ -9,6 +9,7 @@ use crate::navigation::{
 };
 use crate::observability::journal::Source;
 use crate::providers::claude::TurnControlError;
+use crate::providers::claude::projection::{CacheOutcome, HistoryError, Projection};
 use crate::rpc::dispatch::{ClaudeMethod, OwnedRoute, OwnedTarget};
 use crate::rpc::error::{ErrorKind, RETRY_AFTER_MS, RpcCode, RpcData};
 use crate::rpc::{HISTORY_PAGE_RESPONSE_BUDGET, HistoryPageRequest, RpcError, RpcResult};
@@ -17,6 +18,7 @@ use crate::turns::TurnKey;
 use crate::wire::gateway::{ConversationSettingsUpdate, HostInfoResponse};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
+use std::fs::File;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1220,10 +1222,8 @@ impl Gateway {
             include_turns,
         } = decode_params(params.clone())?;
         if include_turns {
-            let active_turn = self.claude_active_turn_id(&thread_id).await;
             let (turns, _) = self
-                .claude_history
-                .read_projection(&thread_id, active_turn, |projection, file, _| {
+                .read_claude_history(&thread_id, |projection, file| {
                     projection.thread_turns(file, HISTORY_PAGE_RESPONSE_BUDGET)
                 })
                 .await
@@ -1356,13 +1356,36 @@ impl Gateway {
         }
     }
 
+    pub(crate) async fn read_claude_history<T: Send + 'static>(
+        &self,
+        thread_id: &str,
+        read: impl Fn(&Projection, &File) -> Result<T, HistoryError> + Send + Sync + 'static,
+    ) -> Result<(T, CacheOutcome), HistoryError> {
+        let read = Arc::new(read);
+        let mut active_turn = self.claude_active_turn_id(thread_id).await;
+        loop {
+            let attempt = Arc::clone(&read);
+            let result = self
+                .claude_history
+                .read_projection(
+                    thread_id,
+                    active_turn.clone(),
+                    move |projection, file, _| attempt(projection, file),
+                )
+                .await;
+            let current = self.claude_active_turn_id(thread_id).await;
+            if current == active_turn {
+                return result;
+            }
+            active_turn = current;
+        }
+    }
+
     async fn claude_token_usage_replay(&self, thread_id: &str) -> Option<Value> {
-        let active_turn = self.claude_active_turn_id(thread_id).await;
         let settings = self.claude_settings.clone();
         let owned_thread_id = thread_id.to_string();
         let replay = self
-            .claude_history
-            .read_projection(thread_id, active_turn, move |projection, _, _| {
+            .read_claude_history(thread_id, move |projection, _| {
                 Ok(projection.token_usage_replay(&owned_thread_id, &settings))
             })
             .await;
@@ -1411,21 +1434,15 @@ impl Gateway {
             }
         };
         let thread_id = request.thread_id().to_string();
-        let active_turn = self.claude_active_turn_id(&thread_id).await;
         let page = self
-            .claude_history
-            .read_projection(
-                &thread_id,
-                active_turn,
-                move |projection, file, _| match &request {
-                    HistoryPageRequest::Items(params) => projection.items_page(file, params),
-                    HistoryPageRequest::Turns(params) => projection.turns_page(file, params),
-                },
-            )
+            .read_claude_history(&thread_id, move |projection, file| match &request {
+                HistoryPageRequest::Items(params) => projection.items_page(file, params),
+                HistoryPageRequest::Turns(params) => projection.turns_page(file, params),
+            })
             .await;
         let (result, cache) = match page {
             Ok(page) => page,
-            Err(crate::providers::claude::projection::HistoryError::InvalidRequest(message)) => {
+            Err(HistoryError::InvalidRequest(message)) => {
                 return self
                     .respond(
                         out_tx,
@@ -1436,7 +1453,7 @@ impl Gateway {
                     .await
                     .map(|_| ());
             }
-            Err(crate::providers::claude::projection::HistoryError::InvalidCursor(message)) => {
+            Err(HistoryError::InvalidCursor(message)) => {
                 return self
                     .respond(
                         out_tx,
@@ -1448,13 +1465,13 @@ impl Gateway {
                     .await
                     .map(|_| ());
             }
-            Err(crate::providers::claude::projection::HistoryError::Capacity(capacity)) => {
+            Err(HistoryError::Capacity(capacity)) => {
                 return self
                     .respond(out_tx, req_id, Err(capacity.into()), None)
                     .await
                     .map(|_| ());
             }
-            Err(crate::providers::claude::projection::HistoryError::Internal(error)) => {
+            Err(HistoryError::Internal(error)) => {
                 return self
                     .respond(
                         out_tx,
@@ -2090,10 +2107,7 @@ pub(super) fn decode_params<T: serde::de::DeserializeOwned>(params: Value) -> Re
         .map_err(|error| RpcError::new(RpcCode::InvalidParams, error.to_string()))
 }
 
-pub(super) fn claude_history_error(
-    error: crate::providers::claude::projection::HistoryError,
-) -> RpcError {
-    use crate::providers::claude::projection::HistoryError;
+pub(super) fn claude_history_error(error: HistoryError) -> RpcError {
     match error {
         HistoryError::InvalidRequest(message) => RpcError::new(RpcCode::InvalidParams, message),
         HistoryError::InvalidCursor(message) => RpcError::new(RpcCode::InvalidRequest, message)
