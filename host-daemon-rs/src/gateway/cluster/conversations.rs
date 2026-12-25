@@ -179,10 +179,8 @@ impl Gateway {
                 }
             });
         }
-        let active = self.claude_active_turn_id(&thread).await;
         let (page, _) = self
-            .claude_history
-            .read_projection(&thread, active, move |projection, file, _| match &request {
+            .read_claude_history(&thread, move |projection, file| match &request {
                 crate::rpc::HistoryPageRequest::Items(params) => {
                     projection.items_page(file, params)
                 }
