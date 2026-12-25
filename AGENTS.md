@@ -241,10 +241,17 @@ uses the shared Rust selector for `gateway` and `gateway-linux`; Clippy runs on
 Linux only, so `just gateway-check` owns lints in macOS-only gateway code.
 Swift tooling reads the whole tree. App keys omit standalone Core tests.
 Both app keys include SharedSupport, `RemoteCoderTestSupport` and their own test
-target; the harness key includes no tests. Update `app_inputs` when target membership changes. Each lane publishes its own
+target; the harness key includes no tests. Update the script when target membership changes. Each lane publishes its own
 marker. Reuse requires a successful producing job. The `passed` job remains
 the single verdict for the exact main commit, required by the store track and
 maintainer delivery.
+`scripts/ci-lane-inputs` owns which files each lane checks. A lane that runs
+continues from main's last build: the `Build state` workflow compiles the lanes
+whose inputs changed on main and saves one build per lane, and pull requests only
+read it. `restore-build` owns the saved folders. It derives file modification times
+from committed content for the Xcode and Swift lanes, because their build systems
+compare times; Cargo needs the checkout's own newer times, so never apply it there.
+Release builds start clean and restore nothing.
 `scripts/select-xcode` selects `.xcode-version`
 without changing the host's default Xcode.
 
