@@ -105,8 +105,8 @@ up to five successor attempts in the same job and exact conversation. Each faile
 binding and outcome, retry deadline and deterministic successor input identity is
 durable before dispatch. Exponential delays include jitter; restart preserves the
 budget and deadline. Before a due successor starts,
-the gateway asks llm-router's `/health`. While that fails, the job stays waiting
-without spending an attempt; afterwards one job per two seconds resumes on each
+the gateway asks llm-router's `/health`. While llm-router itself does not answer
+(its own degraded report counts as an answer), the job stays waiting without spending an attempt; afterwards one job per two seconds resumes on each
 host, so an outage does not end in a rush. Stop during backoff prevents the successor. A successor asks
 the agent to continue from history and inspect existing effects; it never replays
 the original task. Unknown acceptance or outcome remains reconciliation work,

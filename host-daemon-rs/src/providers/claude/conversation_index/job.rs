@@ -83,6 +83,8 @@ impl ProcessOwner {
     }
 }
 
+const CONNECTION_FAILED: &str = "connection_failed";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Candidate {
@@ -94,8 +96,6 @@ pub(crate) struct Candidate {
     pub api_error_status: Option<u16>,
     #[serde(default)]
     pub terminal_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub connection_failed: bool,
 }
 
 impl Candidate {
@@ -105,12 +105,13 @@ impl Candidate {
                 self.failure.as_deref(),
                 Some("success" | "error_during_execution")
             )
-            && self
-                .terminal_reason
-                .as_deref()
-                .is_none_or(|reason| reason == "api_error")
-            && (self.connection_failed
-                || matches!(self.api_error_status, Some(408 | 429 | 500..=599)))
+            && match self.terminal_reason.as_deref() {
+                Some(CONNECTION_FAILED) => true,
+                None | Some("api_error") => {
+                    matches!(self.api_error_status, Some(408 | 429 | 500..=599))
+                }
+                Some(_) => false,
+            }
     }
 
     pub(crate) fn from_result(frame: &Value) -> Self {
@@ -143,11 +144,15 @@ impl Candidate {
                 .get("api_error_status")
                 .and_then(Value::as_u64)
                 .and_then(|status| u16::try_from(status).ok()),
-            connection_failed: frame.get("api_error").and_then(Value::as_str)
-                == Some("connection_failed"),
             terminal_reason: frame
                 .get("terminal_reason")
                 .and_then(Value::as_str)
+                .map(
+                    |reason| match (reason, frame.get("api_error").and_then(Value::as_str)) {
+                        ("api_error", Some(CONNECTION_FAILED)) => CONNECTION_FAILED,
+                        _ => reason,
+                    },
+                )
                 .map(|reason| reason.chars().take(128).collect()),
             failure: failed.then(|| {
                 frame
