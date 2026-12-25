@@ -194,8 +194,32 @@ pub(super) fn session_header(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionH
 
 pub(super) const THREAD_SUFFIX_SQL: &str = "SELECT s.session_key,s.origin_host,s.provider,s.thread_id,s.cwd,s.title,s.started_at,s.last_at,s.parent_session_key,src.present FROM session s JOIN source src USING(source_id) WHERE s.origin_host=?1 AND s.thread_id_reversed>=?2 AND s.thread_id_reversed<?3 AND src.present=1 LIMIT 2";
 
+pub(crate) fn resolve_thread_suffix(
+    store: &super::store::Store,
+    host: &str,
+    suffix: &str,
+) -> Result<Vec<SessionHeader>> {
+    let matches = match_thread_suffix(&*store.reader()?, host, suffix)?;
+    if !matches.is_empty() {
+        return Ok(matches);
+    }
+    let unlisted = super::ingest::unlisted(store)?;
+    let mut matches = match_thread_suffix(&*store.reader()?, host, suffix)?;
+    if let Some(unlisted) = unlisted {
+        for header in match_thread_suffix(&unlisted, host, suffix)? {
+            if !matches
+                .iter()
+                .any(|known| known.session_key == header.session_key)
+            {
+                matches.push(header);
+            }
+        }
+    }
+    Ok(matches)
+}
+
 pub(crate) fn match_thread_suffix(
-    db: &super::store::Reader,
+    db: &rusqlite::Connection,
     host: &str,
     suffix: &str,
 ) -> Result<Vec<SessionHeader>> {

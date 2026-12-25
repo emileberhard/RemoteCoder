@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const RECONCILE: Duration = Duration::from_secs(600);
 const PENDING_PATHS: usize = 512;
+const CATCH_UP: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Pending {
@@ -60,8 +61,36 @@ impl Mailbox {
             .context("unavailable: session projection worker stopped")?
     }
 
+    pub fn unlisted(&self, store: &Store) -> Result<Option<rusqlite::Connection>> {
+        let deadline = Instant::now() + CATCH_UP;
+        let (origins, discovery) = loop {
+            anyhow::ensure!(
+                !self.stop.load(Ordering::Acquire),
+                "unavailable: session worker stopped"
+            );
+            if let Ok(mut current) = self.discovery.try_lock() {
+                let (origins, discovery) = &mut *current;
+                discovery.refresh(origins, Some(deadline))?;
+                if !discovery.has_pending()
+                    || discovery.headers_present(&*store.reader()?, origins, deadline)?
+                {
+                    return Ok(None);
+                }
+                break (origins.clone(), discovery.clone());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "unavailable: session discovery stayed busy for five seconds"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        discovery
+            .into_catalog(&origins, &self.stop, deadline)
+            .map(Some)
+    }
+
     pub fn inventory(&self, store: &Store) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + CATCH_UP;
         anyhow::ensure!(
             !self.stop.load(Ordering::Acquire),
             "unavailable: session worker stopped"

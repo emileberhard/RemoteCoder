@@ -11,7 +11,7 @@ use std::time::Instant;
 const CAPACITY: usize = 100_000;
 const HEADER_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM source JOIN session USING(source_id) WHERE source.origin_host=?1 AND source.path=?2)";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Discovery {
     directories: BTreeMap<PathBuf, Option<FileRevision>>,
     pending: BTreeSet<PathBuf>,
@@ -126,7 +126,7 @@ impl Discovery {
         deadline: Instant,
     ) -> Result<bool> {
         let mut header = db.prepare(HEADER_EXISTS)?;
-        for path in &self.pending {
+        for path in self.pending.iter().cloned().collect::<Vec<_>>() {
             ensure!(
                 Instant::now() < deadline,
                 "unavailable: inventory catch-up exceeded five seconds"
@@ -135,17 +135,28 @@ impl Discovery {
                 .iter()
                 .find(|origin| path.starts_with(origin.path()))
             else {
-                return Ok(false);
+                continue;
             };
-            let original = origin.original(path)?;
-            if !header.query_row(params![origin.host, original.to_string_lossy()], |r| {
+            let original = origin.original(&path)?;
+            if header.query_row(params![origin.host, original.to_string_lossy()], |r| {
                 r.get::<_, bool>(0)
             })? {
-                return Ok(false);
+                self.pending.remove(&path);
             }
         }
-        self.pending.clear();
-        Ok(true)
+        Ok(self.pending.is_empty())
+    }
+
+    pub fn into_catalog(
+        mut self,
+        origins: &[Origin],
+        stop: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<Connection> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        self.headers(&mut db, origins, stop, Some(deadline))?;
+        Ok(db)
     }
 
     pub fn headers(
