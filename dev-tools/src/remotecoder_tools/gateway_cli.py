@@ -237,16 +237,13 @@ async def cmd_active_turns(args: argparse.Namespace) -> int:
     async with await _ws_connect(cfg) as ws:
         _ = await _drain_ready(ws, timeout_s=args.timeout)
         await _initialize(ws, timeout_s=args.timeout)
-        req_id = 1
-        await ws.send(_json({"id": req_id, "method": "daemon/activeTurns", "params": {}}))
-        while True:
-            msg = await _ws_recv_json(ws, timeout_s=args.timeout)
-            if msg.get("id") != req_id:
-                continue
-            if "error" in msg:
-                raise RuntimeError(msg["error"].get("message", "daemon/activeTurns failed"))
-            result = msg.get("result", {})
-            break
+        result, _, _ = await _timed_rpc(
+            ws,
+            req_id=1,
+            method="daemon/activeTurns",
+            params={},
+            timeout_s=args.timeout,
+        )
 
         if args.json:
             print(json.dumps(result, indent=2, ensure_ascii=True))
