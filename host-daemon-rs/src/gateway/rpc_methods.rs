@@ -2126,6 +2126,16 @@ pub(super) fn claude_history_error(error: HistoryError) -> RpcError {
     }
 }
 
+pub(super) fn short_hostname() -> Option<String> {
+    nix::unistd::gethostname()
+        .ok()?
+        .to_str()?
+        .split('.')
+        .next()
+        .filter(|host| !host.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
 async fn host_info(gateway: &Gateway) -> RpcResult {
     let identity = gateway
         .host_identity()
@@ -2140,14 +2150,8 @@ async fn host_info(gateway: &Gateway) -> RpcResult {
         .to_owned();
     let automations_authority = crate::config::host_profile::AutomationAuthority::authority()
         .map_err(|error| RpcError::new(RpcCode::Unavailable, format!("{error:#}")))?;
-    let hostname = nix::unistd::gethostname()
-        .map_err(|_| RpcError::new(RpcCode::Unavailable, "Physical hostname is unavailable"))?;
-    let hostname = hostname
-        .to_str()
-        .and_then(|host| host.split('.').next())
-        .filter(|host| !host.is_empty())
-        .ok_or_else(|| RpcError::new(RpcCode::Unavailable, "Physical hostname is unavailable"))?
-        .to_ascii_lowercase();
+    let hostname = short_hostname()
+        .ok_or_else(|| RpcError::new(RpcCode::Unavailable, "Physical hostname is unavailable"))?;
     Ok(json!(HostInfoResponse {
         host_id: Some(identity.host_id),
         conversation_search_owner_id: gateway.session_catalog.conversation_search_owner_id.clone(),

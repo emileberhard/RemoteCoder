@@ -14,6 +14,8 @@ use tracing::{info, warn};
 pub(super) const PROVIDER_HEALTH_METHOD: &str = "gateway/providerHealth";
 const CODEX_NOT_RUNNING: &str = "Codex app-server is not running";
 const CODEX_STARTING: &str = "Codex is starting";
+const CODEX_RECOVERY_FAILING: &str =
+    "Codex is running but could not resume its interrupted work; RemoteCoder keeps trying";
 const CODEX_AWAITING_SIGN_IN: &str =
     "Codex is waiting for its subscription sign-in to resume interrupted work";
 const CODEX_SIGN_IN_FAILED: &str = "Codex subscription sign-in failed";
@@ -42,6 +44,7 @@ pub(super) enum CodexControl {
     Disconnected,
     Starting,
     AwaitingSignIn,
+    RecoveryFailing,
     Ready,
 }
 
@@ -128,12 +131,18 @@ impl Gateway {
 
     async fn codex_control(&self) -> CodexControl {
         let Some(generation) = self.control.current() else {
-            return CodexControl::Disconnected;
+            return if self.control.recovery_is_failing() {
+                CodexControl::RecoveryFailing
+            } else {
+                CodexControl::Disconnected
+            };
         };
         if self.codex_ready().await {
             CodexControl::Ready
         } else if generation.auth().holds_recovery {
             CodexControl::AwaitingSignIn
+        } else if self.control.recovery_is_failing() {
+            CodexControl::RecoveryFailing
         } else {
             CodexControl::Starting
         }
@@ -145,6 +154,9 @@ impl Gateway {
             CodexControl::Starting => return Readiness::Unknown(CODEX_STARTING.into()),
             CodexControl::AwaitingSignIn => {
                 return Readiness::Unknown(CODEX_AWAITING_SIGN_IN.into());
+            }
+            CodexControl::RecoveryFailing => {
+                return Readiness::Unknown(CODEX_RECOVERY_FAILING.into());
             }
             CodexControl::Ready => (),
         }
@@ -323,6 +335,7 @@ impl Gateway {
             CodexControl::Disconnected => (CODEX_NOT_RUNNING, true),
             CodexControl::Starting => (CODEX_STARTING, true),
             CodexControl::AwaitingSignIn => (CODEX_AWAITING_SIGN_IN, false),
+            CodexControl::RecoveryFailing => (CODEX_RECOVERY_FAILING, true),
             CodexControl::Ready => (CODEX_CONNECTION_FAILED, true),
         };
         CodexUnavailable {

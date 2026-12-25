@@ -210,3 +210,81 @@ async fn claude_uses_cached_auth_and_requires_its_supervisor_without_codex() {
         }
     );
 }
+
+#[tokio::test]
+async fn codex_recovery_that_keeps_failing_is_named_until_it_succeeds() {
+    use crate::providers::claude::settings::ClaudeSettings;
+    use crate::providers::codex::daemon::CodexAppServer;
+    use crate::runtime::recovery::{RecoveryJournal, RecoveryStore};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let directory = tempfile::tempdir().unwrap();
+    let codex = Arc::new(CodexAppServer::new_for_test_socket(directory.path().into()));
+    std::fs::create_dir_all(codex.socket_path().parent().unwrap()).unwrap();
+    let listener = tokio::net::UnixListener::bind(codex.socket_path()).unwrap();
+    let app_server = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(message)) = socket.next().await {
+                    let Message::Text(raw) = message else {
+                        continue;
+                    };
+                    let request: Value = serde_json::from_str(&raw).unwrap();
+                    if let Some(id) = request.get("id") {
+                        let reply = json!({"jsonrpc": "2.0", "id": id, "result": {}});
+                        if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let recovery_path = directory.path().join("recovery.json");
+    RecoveryStore::new(recovery_path.clone())
+        .write(
+            &RecoveryJournal::new(
+                "generation-1".into(),
+                "0123456789abcdef0123456789abcdef".into(),
+                Vec::new(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let claude = ClaudeSettings::isolated_for_test();
+    let gateway = Gateway::with_state_paths(
+        codex,
+        claude.settings.clone(),
+        crate::observability::journal::Journal::disabled(),
+        Some(directory.path().join("turns.json")),
+        Some(recovery_path.clone()),
+        None,
+    );
+    let control = tokio::spawn(Arc::clone(&gateway).codex_control_loop());
+    let failing = AgentHealth::Unavailable {
+        reason: CODEX_RECOVERY_FAILING.into(),
+    };
+    let reaches = async |expected: bool| {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while (gateway.published_codex_health() == failing) != expected
+                || gateway.codex_ready().await == expected
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    reaches(true).await;
+    assert_eq!(
+        gateway.codex_unavailable().await.reason,
+        CODEX_RECOVERY_FAILING
+    );
+    std::fs::remove_file(recovery_path).unwrap();
+    reaches(false).await;
+    control.abort();
+    app_server.abort();
+}
