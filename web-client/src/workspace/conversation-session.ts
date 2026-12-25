@@ -198,6 +198,7 @@ export class ConversationSession {
       cursor &&
       conversation.status === "ready" &&
       !conversation.observationBuffer &&
+      !conversation.observationError &&
       conversation.observationReceipt?.connection === cursor.connection &&
       replaysFromGatewayHistory(conversation.header)
         ? { epoch: cursor.epoch, sequence: cursor.sequence }
