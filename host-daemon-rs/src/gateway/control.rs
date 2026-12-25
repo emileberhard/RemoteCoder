@@ -78,6 +78,17 @@ impl ControlConnection {
             .is_some()
     }
 
+    fn recovery_alert_sent(&self) {
+        if let Some(failing) = self
+            .failing_recovery
+            .lock()
+            .expect("recovery state poisoned")
+            .as_mut()
+        {
+            failing.alerted = true;
+        }
+    }
+
     fn recovery_failed(&self) -> bool {
         let now = tokio::time::Instant::now();
         let mut state = self
@@ -88,9 +99,7 @@ impl ControlConnection {
             since: now,
             alerted: false,
         });
-        let alert = !failing.alerted && now - failing.since >= RECOVERY_ALERT_AFTER;
-        failing.alerted |= alert;
-        alert
+        !failing.alerted && now - failing.since >= RECOVERY_ALERT_AFTER
     }
 
     pub(super) fn publish(&self, out_tx: mpsc::Sender<String>) -> Arc<ControlGeneration> {
@@ -452,7 +461,7 @@ impl Gateway {
             return;
         }
         let host = super::rpc_methods::short_hostname().unwrap_or_else(|| "this host".into());
-        if let Err(error) = self
+        match self
             .apns
             .send_user_alert(
                 &format!("Codex on {host} is not resuming its work"),
@@ -461,7 +470,8 @@ impl Gateway {
             )
             .await
         {
-            warn!(%error, "failing recovery alert was not delivered");
+            Ok(_) => self.control.recovery_alert_sent(),
+            Err(error) => warn!(%error, "failing recovery alert was not delivered"),
         }
     }
 
@@ -1193,6 +1203,7 @@ mod tests {
         assert!(control.recovery_is_failing());
         tokio::time::advance(RECOVERY_ALERT_AFTER).await;
         assert!(control.recovery_failed());
+        control.recovery_alert_sent();
         assert!(!control.recovery_failed());
         assert!(control.end_failing_recovery());
         assert!(!control.recovery_is_failing());
