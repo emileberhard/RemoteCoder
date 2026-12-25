@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, Notify};
 
 use super::Gateway;
 use crate::agents::jobs::retry::{MAX_PROVIDER_RETRIES, retry_at_ms};
+use crate::conversation_marks::Change;
 use crate::providers::claude::ParentMessage;
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
@@ -137,6 +138,11 @@ impl OutageResumes {
             waiting
         })
         .await
+    }
+
+    async fn abandon(&self, threads: &[&str]) -> Result<()> {
+        self.access(|chats| chats.retain(|thread, _| !threads.contains(&thread.as_str())))
+            .await
     }
 
     async fn started(&self, thread_id: &str, turn_id: &str) -> Result<()> {
@@ -281,6 +287,22 @@ impl Gateway {
         };
         if let Err(error) = noted {
             tracing::warn!(thread_id = thread, error = %format!("{error:#}"), "outage resumes could not be updated");
+        }
+    }
+
+    pub(super) async fn note_settled_chats(&self, changes: &[Change]) {
+        let settled: Vec<&str> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Settle { thread_id, .. } => Some(thread_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if settled.is_empty() {
+            return;
+        }
+        if let Err(error) = self.outage_resumes.abandon(&settled).await {
+            tracing::warn!(error = %format!("{error:#}"), "settled chats may still resume after an outage");
         }
     }
 
@@ -481,6 +503,35 @@ mod tests {
         let prompt = json!({"type":"user","uuid":"typed-in-a-terminal","sessionId":SESSION,
             "timestamp":"2100-01-01T00:00:00Z","message":{"role":"user","content":"Never mind"}});
         assert_eq!(inputs_after_an_outage(Some(prompt)).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn settling_a_cut_off_chat_keeps_it_from_continuing() {
+        let stub = StubClaude::new();
+        let gateway = Gateway::with_turn_state(
+            Arc::new(
+                crate::providers::codex::daemon::CodexAppServer::new_for_test_socket(
+                    stub.state.join("codex"),
+                ),
+            ),
+            stub.settings.clone(),
+            crate::observability::journal::Journal::disabled(),
+            Some(stub.turn_state_path()),
+        );
+        let resumes = &gateway.outage_resumes;
+        resumes.failed(&turn("failed"), 0, 0).await.unwrap();
+        for (op, waiting) in [("markRead", true), ("settle", false)] {
+            gateway
+                .marks_rpc(
+                    "conversation/marks/update",
+                    json!({"changes":[{"op":op,"threadId":THREAD,"through":1}]}),
+                    false,
+                )
+                .await
+                .unwrap();
+            assert_eq!(resumes.next_due().await.unwrap().is_some(), waiting, "{op}");
+        }
+        gateway.stop().await.unwrap();
     }
 
     async fn inputs_after_an_outage(newer_record: Option<Value>) -> Vec<Value> {

@@ -248,7 +248,7 @@ impl Gateway {
         }
     }
 
-    async fn marks_rpc(
+    pub(super) async fn marks_rpc(
         self: &Arc<Self>,
         method: &str,
         params: Value,
@@ -278,6 +278,7 @@ impl Gateway {
                 let Update { changes } = decode_params(params)?;
                 crate::conversation_marks::validate(&changes)
                     .map_err(|error| RpcError::new(RpcCode::InvalidParams, format!("{error:#}")))?;
+                self.note_settled_chats(&changes).await;
                 if changes.iter().any(|change| {
                     matches!(
                         change,

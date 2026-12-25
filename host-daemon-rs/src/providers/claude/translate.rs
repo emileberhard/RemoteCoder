@@ -695,14 +695,15 @@ impl TurnTranslator {
             None
         };
 
+        let candidate = super::conversation_index::job::Candidate::from_result(value);
         out.result = Some(TurnResult {
             status: status.to_string(),
             error_message,
             error_info,
             session_id: value["session_id"].as_str().map(str::to_owned),
             transient: !self.manual_compaction
-                && super::conversation_index::job::Candidate::from_result(value)
-                    .transient_failure(),
+                && candidate.api_error_status != Some(429)
+                && candidate.transient_failure(),
         });
         self.end_live_state();
     }
@@ -1246,6 +1247,16 @@ mod tests {
             }
             let failed = json!({"type":"result","subtype":"success","is_error":true,"result":"no"});
             assert_eq!(t.handle(&failed).result.expect("result").error_info, None);
+        }
+    }
+
+    #[test]
+    fn a_used_up_limit_is_not_an_outage() {
+        for (status, outage) in [(429, false), (529, true)] {
+            let failed = json!({"type":"result","subtype":"success","is_error":true,
+                "api_error_status":status,"terminal_reason":"api_error","result":"no"});
+            let result = translator().handle(&failed).result.expect("result");
+            assert_eq!(result.transient, outage, "{status}");
         }
     }
 
