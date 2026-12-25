@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { GatewayConnection } from "../src/gateway";
 import { Workspace } from "../src/workspace/workspace";
-import { Harness, host } from "./fixtures/workspace";
+import { deferred, Harness, host } from "./fixtures/workspace";
 
 const globals = new Map<string, PropertyDescriptor | undefined>();
 const connections: GatewayConnection[] = [];
@@ -9,6 +9,7 @@ const nextEventLoop = setImmediate;
 let response: ((socket: FakeSocket, method: string, params: Record<string, unknown>) => unknown) | undefined;
 let sockets: FakeSocket[];
 let requests: string[];
+let sent: { id?: string; method?: string; params?: Record<string, unknown> }[];
 function install(name: string, value: unknown) {
   if (!globals.has(name)) globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
   Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -30,6 +31,7 @@ class FakeSocket extends EventTarget {
   }
   send(text: string) {
     const value = JSON.parse(text);
+    sent.push(value);
     requests.push(value.method ?? "reply");
     if (value.id)
       queueMicrotask(async () => {
@@ -47,6 +49,7 @@ class FakeSocket extends EventTarget {
 beforeEach(() => {
   sockets = [];
   requests = [];
+  sent = [];
   response = undefined;
   install("location", new URL("https://bridge.example:8762/"));
   install("WebSocket", FakeSocket);
@@ -83,23 +86,28 @@ test("concurrent callers recover the bridge session once before opening the exac
   );
 });
 test("a bridge disconnect retries session recovery before creating its replacement socket", async () => {
-  let resolve: () => void = () => undefined;
-  const restored = new Promise<void>((done) => {
-    resolve = done;
-  });
-  const connection = new GatewayConnection(
-    "mini",
-    () => undefined,
-    () => undefined,
-    resolve,
-  );
-  connections.push(connection);
-  await connection.connect();
-  sockets[0]?.close(1008, "Bridge restarted");
-  await restored;
-  expect(sockets).toHaveLength(2);
-  expect(requests.filter((value) => value === "session")).toHaveLength(2);
-  expect(requests.slice(5, 7)).toEqual(["session", "socket"]);
+  jest.useFakeTimers();
+  try {
+    const restored = deferred<void>();
+    const connection = new GatewayConnection(
+      "mini",
+      () => undefined,
+      () => undefined,
+      () => restored.resolve(),
+    );
+    connections.push(connection);
+    await connection.connect();
+    sockets[0]?.close(1008, "Bridge restarted");
+    jest.advanceTimersByTime(999);
+    expect(requests.filter((value) => value === "session")).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    await restored.promise;
+    expect(sockets).toHaveLength(2);
+    expect(requests.filter((value) => value === "session")).toHaveLength(2);
+    expect(requests.slice(5, 7)).toEqual(["session", "socket"]);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 test("retirement during session recovery cancels its HTTP owner and fences a late socket", async () => {
   let signal: AbortSignal | undefined;
@@ -137,6 +145,32 @@ test("an access-key deployment cannot open a socket from an unauthenticated sess
   await expect(connection.connect()).rejects.toThrow("sign in");
   expect(sockets).toHaveLength(0);
   expect(statuses.at(-1)).toMatchObject({ state: "disconnected" });
+});
+
+test("canceling browser dictation sends its exact RPC id", async () => {
+  response = (_socket, method) =>
+    method === "dictation/transcribe" ? new Promise<never>(() => undefined) : undefined;
+  const connection = new GatewayConnection(
+    "mini",
+    () => undefined,
+    () => undefined,
+    () => undefined,
+  );
+  connections.push(connection);
+  await connection.connect();
+  const controller = new AbortController();
+  const pending = connection.call(
+    "dictation/transcribe",
+    { path: "/upload", durationMs: 10 },
+    { signal: controller.signal },
+  );
+  await Promise.resolve();
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  const request = sent.find((message) => message.method === "dictation/transcribe");
+  const cancellation = sent.find((message) => message.method === "$/cancelRequest");
+  expect(request?.id).toBeDefined();
+  expect(cancellation?.params?.id).toBe(request?.id);
 });
 
 test("search reads host info once per connection and reruns only for an owner reconnect while visible", async () => {

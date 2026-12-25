@@ -75,49 +75,57 @@ function hosts(ids = ["mini"], reader?: (hostId: string) => Promise<unknown>, rp
   return services;
 }
 
-test("native weekly and projected five-hour rings keep model limits separate", async () => {
-  const services = hosts();
-  const store = new AccountUsageStore(
-    () => services.snapshot,
-    () => {},
-    async () =>
-      directory(
-        account({
-          windows: [window(10080, 99, { id: "fable", model: "Fable" }), window(10080, 20), window(300, 70)],
-        }),
-      ),
-  );
-  await store.refresh("codex");
-  const usage = store.snapshot(now, { hostId: "mini" }).codex;
-  expect(usage.weekly?.remainingPercent).toBe(80);
-  const fable = usage.account?.rows.find((row) => row.model === "Fable");
-  expect([fable?.kind, fable?.title, fable?.remainingPercent]).toEqual(["other", "Limit", 1]);
-  expect(usage.innerRing?.remainingPercent).toBe(30);
-  expect(usage.innerRing?.runOutWarning?.leadSeconds).toBeCloseTo(7714.285714);
-  expect(usage.innerRing?.runOutWarning?.severity).toBe(1);
-  expect(store.snapshot(now + 10_800, { hostId: "mini" }).codex.innerRing).toBeUndefined();
-  store.dispose();
-  services.dispose();
-});
-
-test("five-hour usage alone and model-specific weekly limits never invent an overall weekly allowance", async () => {
-  const services = hosts();
-  for (const used of [0, 40, 70, 100]) {
+test.each(["codex", "claude"] as const)(
+  "%s weekly and projected five-hour rings keep model limits separate",
+  async (provider) => {
+    const services = hosts();
+    let windows = [
+      window(10080, 99, {
+        id: "fable-weekly",
+        label: "Fable weekly",
+        model: "fable",
+        observedAt: now - 1000,
+      }),
+      window(1440, 10, { id: "daily", label: "Daily" }),
+      window(10080, 20, { id: "weekly", label: "Seven days" }),
+      window(300, 70, { id: "five-hour", label: "Five hours" }),
+    ];
     const store = new AccountUsageStore(
       () => services.snapshot,
       () => {},
       async () =>
-        directory(account({ windows: [window(300, used), window(10080, 50, { model: "model-only" })] })),
+        provider === "codex"
+          ? directory(account({ windows }))
+          : router({ accounts: router().accounts.map((entry) => ({ ...entry, windows })) }),
     );
-    await store.refresh("codex");
-    const usage = store.snapshot(now, { hostId: "mini" }).codex;
-    expect(usage.weekly).toBeUndefined();
-    expect(usage.fiveHour?.remainingPercent).toBe(100 - used);
-    expect(Boolean(usage.innerRing)).toBe(used > 40);
+    await store.refresh(provider, false);
+    const usage = store.snapshot(now, { hostId: "mini" })[provider];
+    expect(usage.weekly?.remainingPercent).toBe(80);
+    expect(usage.fiveHour?.remainingPercent).toBe(30);
+    expect(
+      usage.account?.rows.map(
+        (row) => [row.title, row.kind, row.model, row.remainingPercent, row.stale] as const,
+      ),
+    ).toEqual([
+      ["Fable weekly", "other", "fable", 1, provider === "claude"],
+      ["Daily", "other", undefined, 90, false],
+      ["Weekly", "weekly", undefined, 80, false],
+      ["5-hour", "fiveHour", undefined, 30, false],
+    ]);
+    expect(usage.innerRing?.remainingPercent).toBe(30);
+    expect(usage.innerRing?.runOutWarning?.leadSeconds).toBeCloseTo(7714.285714);
+    expect(usage.innerRing?.runOutWarning?.severity).toBe(1);
+    expect(store.snapshot(now + 10_800, { hostId: "mini" })[provider].innerRing).toBeUndefined();
+    windows = [window(300, 40), window(10080, 50, { id: "model", model: "model-only" })];
+    await store.refresh(provider, false);
+    const partial = store.snapshot(now, { hostId: "mini" })[provider];
+    expect(partial.weekly).toBeUndefined();
+    expect(partial.fiveHour?.remainingPercent).toBe(60);
+    expect(partial.innerRing).toBeUndefined();
     store.dispose();
-  }
-  services.dispose();
-});
+    services.dispose();
+  },
+);
 
 test("verified identities deduplicate across hosts while selection preserves exact enrollment generation", async () => {
   const services = hosts(["mini", "book"]);
@@ -157,53 +165,6 @@ test("verified identities deduplicate across hosts while selection preserves exa
   services.dispose();
 });
 
-test("unknown usage stays absent and failed refresh retains stale observations", async () => {
-  const services = hosts();
-  let fail = false;
-  const store = new AccountUsageStore(
-    () => services.snapshot,
-    () => {},
-    async () => {
-      if (fail) throw new Error("offline");
-      return directory(account({ windows: [window(10080, 100)] }));
-    },
-  );
-  expect(store.snapshot(now, { hostId: "mini" }).codex.weekly).toBeUndefined();
-  await store.refresh("codex");
-  expect(store.snapshot(now, { hostId: "mini" }).codex.weekly?.remainingPercent).toBe(0);
-  fail = true;
-  await store.refresh("codex");
-  const failed = store.snapshot(now, { hostId: "mini" }).codex;
-  expect(failed.error).toContain("offline");
-  expect(failed.account?.notice).toContain("offline · Last checked");
-  expect(failed.weekly?.remainingPercent).toBe(0);
-  expect(failed.weekly?.stale).toBe(true);
-  store.dispose();
-  services.dispose();
-});
-
-test("Codex inventory adds unhosted subscriptions only once and keeps the host binding", async () => {
-  const services = hosts();
-  const store = new AccountUsageStore(
-    () => services.snapshot,
-    () => {},
-    async (path) =>
-      path.includes("claude/accounts")
-        ? router({ codexAccounts: router().accounts })
-        : directory(
-            account({ identity: { key: "work", workspace: "first", email: "primary@example.test" } }),
-          ),
-  );
-  await store.refresh("codex");
-  await store.refresh("claude", false);
-  const usage = store.snapshot(now, { hostId: "mini" }).codex;
-  expect(usage.accounts.map((a) => a.title)).toEqual(["primary@example.test", "second"]);
-  expect(usage.account?.title).toBe("primary@example.test");
-  expect(usage.accounts[1]?.redeemable).toBe(false);
-  expect(usage.automatic).toBeUndefined();
-  store.dispose();
-  services.dispose();
-});
 test("one scoped refresh checks hosted and unhosted managed logins after a pending cached read", async () => {
   const services = hosts(["mini", "book", "linux"]);
   const pending = deferred<unknown>();
@@ -263,7 +224,7 @@ test("one scoped refresh checks hosted and unhosted managed logins after a pendi
 
 test("the Codex ring follows the router's automatic subscription", async () => {
   const services = hosts();
-  let automatic = "second";
+  let automatic: string | undefined;
   const store = new AccountUsageStore(
     () => services.snapshot,
     () => {},
@@ -285,7 +246,14 @@ test("the Codex ring follows the router's automatic subscription", async () => {
   );
   await store.refresh("codex");
   await store.refresh("claude", false);
-  const unhosted = store.snapshot(now, { hostId: "mini" }).codex;
+  const unrouted = store.snapshot(now, { hostId: "mini" }).codex;
+  expect(unrouted.automatic).toBeUndefined();
+  expect(unrouted.account?.title).toBe("primary@example.test");
+  expect(unrouted.accounts.map((account) => account.title)).toEqual(["primary@example.test", "second"]);
+  expect(unrouted.accounts[1]?.redeemable).toBe(false);
+  automatic = "second";
+  await store.refresh("claude", false);
+  const unhosted = store.snapshot(now + 1, { hostId: "mini" }).codex;
   expect(unhosted.account?.title).toBe("second");
   expect(unhosted.automatic).toBe(unhosted.accounts[1]?.id);
   expect(unhosted.weekly?.remainingPercent).toBe(55);
@@ -300,14 +268,14 @@ test("the Codex ring follows the router's automatic subscription", async () => {
   expect(unhosted.accounts[1]?.redeemable).toBe(false);
   automatic = "first";
   await store.refresh("claude", false);
-  const hosted = store.snapshot(now + 1, { hostId: "mini" }).codex;
+  const hosted = store.snapshot(now + 2, { hostId: "mini" }).codex;
   expect(hosted.account?.title).toBe("primary@example.test");
   expect(hosted.automatic).toBe(hosted.accounts[0]?.id);
   expect(hosted.weekly?.remainingPercent).toBe(0);
   expect(hosted.accounts.map((account) => automaticMarks(hosted, account.id))).toEqual([["Automatic"], []]);
   automatic = "missing";
   await store.refresh("claude", false);
-  expect(store.snapshot(now + 2, { hostId: "mini" }).claude.error).toContain("unavailable account");
+  expect(store.snapshot(now + 3, { hostId: "mini" }).claude.error).toContain("unavailable account");
   store.dispose();
   services.dispose();
 });
@@ -330,36 +298,12 @@ test("Claude inventories are shared and staleness follows the native 900-second 
   services.dispose();
 });
 
-test("Claude model limits keep their own rows and only the overall 7-day window drives Week", async () => {
-  const services = hosts();
-  const windows = [
-    window(10080, 90, { id: "fable-weekly", label: "Fable weekly", model: "fable", observedAt: now - 1000 }),
-    window(1440, 10, { id: "daily", label: "Daily" }),
-    window(10080, 50, { id: "weekly", label: "Seven days" }),
-    window(300, 20, { id: "five-hour", label: "Five hours" }),
-  ];
-  const store = new AccountUsageStore(
-    () => services.snapshot,
-    () => {},
-    async () => router({ accounts: router().accounts.map((account) => ({ ...account, windows })) }),
-  );
-  await store.refresh("claude", false);
-  const usage = store.snapshot(now, { hostId: "mini" }).claude;
-  expect(usage.weekly?.remainingPercent).toBe(50);
-  expect(usage.fiveHour?.remainingPercent).toBe(80);
-  expect(usage.account?.rows.map((row) => [row.title, row.kind, row.model, row.stale] as const)).toEqual([
-    ["Fable weekly", "other", "fable", true],
-    ["Daily", "other", undefined, false],
-    ["Weekly", "weekly", undefined, false],
-    ["5-hour", "fiveHour", undefined, false],
-  ]);
-  store.dispose();
-  services.dispose();
-});
-
 test("Claude per-model automatic routing marks native accounts and rejects inconsistent choices", () => {
   const parsed = parseClaudeUsageDirectory(
     router({
+      accounts: router().accounts.map((entry) =>
+        entry.id === "first" ? { ...entry, models: ["mythos", "opus"], cyberVerified: true } : entry,
+      ),
       models: [
         { model: "sonnet", automatic: "first", availableAt: null },
         { model: "fable", automatic: "second", availableAt: null },
@@ -367,6 +311,10 @@ test("Claude per-model automatic routing marks native accounts and rejects incon
       ],
     }),
   );
+  expect(parsed.accounts.map((entry) => [entry.models, entry.cyberVerified])).toEqual([
+    [["mythos", "opus"], true],
+    [undefined, false],
+  ]);
   expect(automaticMarks(parsed, "first")).toEqual(["Others", "Sonnet"]);
   expect(automaticMarks(parsed, "second")).toEqual(["Fable"]);
   const uniform = parseClaudeUsageDirectory(
@@ -385,34 +333,8 @@ test("Claude per-model automatic routing marks native accounts and rejects incon
     [{ model: "", automatic: null, availableAt: null }],
   ])
     expect(() => parseClaudeUsageDirectory(router({ models }))).toThrow("model routing");
-});
-
-test("uncertain Claude preference writes read back without resubmitting through another host", async () => {
-  const services = hosts(["mini", "book"]);
-  let preference: string | null = null;
-  let writes = 0;
-  const store = new AccountUsageStore(
-    () => services.snapshot,
-    () => {},
-    async (_path, init) => {
-      if (init?.method === "PUT") {
-        writes++;
-        preference = JSON.parse(String(init.body)).account;
-        throw new Error("acknowledgment lost");
-      }
-      return router({ preference });
-    },
-  );
-  await store.refresh("claude", false);
-  await store.select({ provider: "claude", choice: { kind: "account", id: "second" } });
-  expect(store.snapshot(now, undefined).claude.account?.id).toBe("second");
-  expect(store.snapshot(now, undefined).claude.error).toBeUndefined();
-  expect(writes).toBe(1);
-  await store.select({ provider: "claude", choice: { kind: "automatic" } });
-  expect(store.snapshot(now, undefined).claude.account?.id).toBe("first");
-  expect(writes).toBe(2);
-  store.dispose();
-  services.dispose();
+  for (const choice of [{ preference: "retired" }, { automatic: "retired" }])
+    expect(() => parseClaudeUsageDirectory(router(choice))).toThrow("unavailable account");
 });
 
 test("retiring and replacing a physical host fences delayed reads and aborts their transport", async () => {
@@ -436,21 +358,6 @@ test("retiring and replacing a physical host fences delayed reads and aborts the
   delayed.resolve(directory(account()));
   await old;
   expect(store.snapshot(now, { hostId: "mini" }).codex.weekly?.remainingPercent).toBe(20);
-  store.dispose();
-  services.dispose();
-});
-
-test("malformed usage fails its owning read without presenting zero", async () => {
-  const services = hosts();
-  const store = new AccountUsageStore(
-    () => services.snapshot,
-    () => {},
-    async () => directory(account({ windows: [window(10080, Number.NaN)] })),
-  );
-  await store.refresh("codex");
-  const usage = store.snapshot(now, { hostId: "mini" }).codex;
-  expect(usage.error).toContain("Invalid account usage");
-  expect(usage.weekly).toBeUndefined();
   store.dispose();
   services.dispose();
 });
@@ -540,17 +447,19 @@ test("foreground stop fences pending samples while explicit background reads rem
 });
 
 test("Claude settings use the shared validated inventory and retain uncertain selection readback while hidden", async () => {
-  const services = hosts();
+  const services = hosts(["mini", "book"]);
   const written = deferred<void>();
   const acknowledgment = deferred<unknown>();
   let preference: string | null = null;
   let writeSignal: AbortSignal | null | undefined;
+  let writes = 0;
   let malformed = false;
   const store = new AccountUsageStore(
     () => services.snapshot,
     () => {},
     async (path, init) => {
       if (path.includes("preference")) {
+        writes++;
         writeSignal = init?.signal;
         preference = JSON.parse(String(init?.body)).account;
         written.resolve();
@@ -582,6 +491,11 @@ test("Claude settings use the shared validated inventory and retain uncertain se
     selecting: false,
   });
   expect(store.snapshot(now, undefined).claude.account?.id).toBe("second");
+  expect(store.snapshot(now, undefined).claude.error).toBeUndefined();
+  expect(writes).toBe(1);
+  await store.select({ provider: "claude", choice: { kind: "automatic" } });
+  expect(store.snapshot(now, undefined).claude.account?.id).toBe("first");
+  expect(writes).toBe(2);
   malformed = true;
   await store.refresh("claude", false);
   expect(store.snapshot(now, undefined).claude.status).toBe("failed");
@@ -600,27 +514,6 @@ test("unread usage remains absent and invalid usage or duplicate account identit
   expect(() => parseCodexUsageDirectory("mini", directory(account({ windows: [window(300, 101)] })))).toThrow(
     "usage",
   );
-});
-
-test("routing requires exact account membership", () => {
-  const account = {
-    id: "personal",
-    label: "Personal",
-    plan: "pro",
-    shared: false,
-    credential: "ready",
-    availability: "available",
-    windows: [],
-  };
-  expect(
-    parseClaudeUsageDirectory({ automatic: "personal", preference: null, accounts: [account] }).preference,
-  ).toBeNull();
-  expect(() =>
-    parseClaudeUsageDirectory({ automatic: "personal", preference: "retired", accounts: [account] }),
-  ).toThrow("unavailable account");
-  expect(() =>
-    parseClaudeUsageDirectory({ automatic: "retired", preference: null, accounts: [account] }),
-  ).toThrow("unavailable account");
 });
 
 test("a pull during a cached read verifies a shared upgrade once", async () => {
@@ -741,36 +634,13 @@ test("provider coverage distinguishes unread, empty, loading, and partial host f
   const failed = store.snapshot(now, { hostId: "mini" }).codex;
   expect(failed.status).toBe("failed");
   expect(failed.error).toContain("mini offline");
+  expect(failed.account?.notice).toContain("mini offline · Last checked");
   expect(failed.weekly).toMatchObject({ remainingPercent: 80, stale: true });
   failMini = false;
   await store.refreshHost("mini");
   expect(store.snapshot(now, { hostId: "mini" }).codex).toMatchObject({ status: "ready", loading: false });
   store.dispose();
   services.dispose();
-});
-
-test("claude accounts keep their families and Cyber Verification status", () => {
-  const account = {
-    id: "personal",
-    label: "Personal",
-    plan: "max",
-    shared: false,
-    credential: "ready",
-    availability: "available",
-    windows: [],
-  };
-  const directory = parseClaudeUsageDirectory({
-    automatic: "personal",
-    preference: "personal",
-    accounts: [
-      { ...account, models: ["mythos", "opus"], cyberVerified: true },
-      { ...account, id: "older" },
-    ],
-  });
-  expect(directory.accounts.map((sample) => [sample.models, sample.cyberVerified])).toEqual([
-    [["mythos", "opus"], true],
-    [undefined, false],
-  ]);
 });
 
 test("route selections send the router's shapes and Copilot shows its dollar budget", async () => {
@@ -1018,4 +888,6 @@ test("synced nicknames rename the selected Codex account and leave others untouc
   expect(named.codex.account?.title).toBe("Work");
   expect(named.codex.accounts.map((entry) => entry.title)).toEqual(["Work"]);
   expect(namedAccountUsage(usage, { "codex:other": "Ignored" })).toBe(usage);
+  store.dispose();
+  services.dispose();
 });

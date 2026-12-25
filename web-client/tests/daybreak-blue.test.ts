@@ -1,37 +1,30 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanupWorkspaces, model, setup } from "./fixtures/workspace";
+import { cleanupWorkspaces, header, model, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
 
-test("a Daybreak Blue model is marked and its turns request the cyber access program", async () => {
+test("only a Daybreak Blue model is marked and has its turns request the cyber access program", async () => {
   const { workspace, harness } = await setup();
-  const cyber = { ...model, availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] } };
+  const catalog: unknown[] = [model];
   harness.handler = (method, params) => {
-    if (method === "model/list") return { data: [cyber], nextCursor: null };
+    if (method === "model/list") return { data: catalog, nextCursor: null };
     if (method === "turn/start") return { turn: { id: "turn-1", status: "inProgress" } };
-    if (method === "thread/resume") return { thread: { id: params.threadId } };
+    if (method === "thread/read" || method === "thread/resume")
+      return { thread: header(String(params.threadId)) };
   };
-  harness.calls = [];
-  await workspace.retryModelSettings();
-  const choice = workspace.choices().find((entry) => entry.id === model.id);
-  expect(choice?.daybreakBlue).toBe(true);
-  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
-  workspace.updateDraft({ text: "Scan this" });
-  await workspace.send();
-  const start = harness.calls.find((call) => call.method === "turn/start")?.params;
-  expect(start?.cyberAccessProgram).toBe("daybreakBlue");
-});
-
-test("models without Daybreak Blue send no cyber access program", async () => {
-  const { workspace, harness } = await setup();
-  harness.handler = (method, params) => {
-    if (method === "turn/start") return { turn: { id: "turn-1", status: "inProgress" } };
-    if (method === "thread/resume") return { thread: { id: params.threadId } };
+  const send = async (text: string) => {
+    harness.calls = [];
+    workspace.updateDraft({ text });
+    await workspace.send();
+    return harness.calls.find((call) => call.method === "turn/start")?.params;
   };
   await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
-  workspace.updateDraft({ text: "Hello" });
-  await workspace.send();
-  expect(harness.calls.find((call) => call.method === "turn/start")?.params).not.toHaveProperty(
-    "cyberAccessProgram",
-  );
+  const plain = await send("Hello");
+  expect(plain).toMatchObject({ threadId: "shared" });
+  expect(plain).not.toHaveProperty("cyberAccessProgram");
+  harness.emit("turn/completed", { threadId: "shared", turn: { id: "turn-1", status: "completed" } });
+  catalog[0] = { ...model, availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] } };
+  await workspace.refreshModelCatalog();
+  expect(workspace.choices().find((entry) => entry.id === model.id)?.daybreakBlue).toBe(true);
+  expect((await send("Scan this"))?.cyberAccessProgram).toBe("daybreakBlue");
 });

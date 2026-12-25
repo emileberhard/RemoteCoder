@@ -153,39 +153,6 @@ def staging_directory():
     shutil.rmtree(temporary)
 
 
-def snapshot_legacy(release, lock):
-    if not release:
-        return None
-    metadata = json.loads((release / "dist/deployment.json").read_text())
-    if "bunSha256" in metadata:
-        runtime(release)
-        return release
-    definition = plistlib.loads((release / "service.plist").read_bytes())
-    bun = Path(definition["ProgramArguments"][0])
-    check_budget(size(release) + bun.stat().st_size + 65536)
-    with staging_directory() as temporary:
-        built = Path(temporary) / "release"
-        shutil.copytree(release, built)
-        copied_bun = built / "bun"
-        version, bun_hash = copy_runtime(bun, copied_bun, lock)
-        if version != metadata["bun"]:
-            raise RuntimeError(f"Expected Bun {metadata['bun']}, found {version}")
-        identity = hashlib.sha256((release.name + bun_hash).encode() + (release / "service.plist").read_bytes()).hexdigest()
-        snapshot = RELEASES / identity
-        if not snapshot.exists():
-            definition["ProgramArguments"] = [str(snapshot / "bun"), str(snapshot / "service.js")]
-            (built / "service.plist").write_bytes(plistlib.dumps(definition))
-            metadata["bunSha256"] = bun_hash
-            metadata["release"] = identity
-            metadata["serviceSha256"] = digest(built / "service.plist")
-            (built / "dist/deployment.json").write_text(json.dumps(metadata) + "\n")
-            write_manifest(built)
-            check_budget()
-            built.rename(snapshot)
-    runtime(snapshot)
-    return snapshot
-
-
 def staged_process(arguments, lock, timeout, **options):
     return subprocess.Popen(
         [sys.executable, str(WORKER), str(timeout), str(lock.fileno()), *(str(value) for value in arguments)],
@@ -315,9 +282,9 @@ def main():
             shutil.rmtree(stale)
         prune()
         current = (ROOT / "current").resolve() if (ROOT / "current").exists() else None
-        snapshot = snapshot_legacy(current, lock)
-        if snapshot:
-            point("staged-previous", snapshot)
+        if current:
+            runtime(current)
+            point("staged-previous", current)
         with staging_directory() as temporary:
             staging = Path(temporary)
             check_budget(bun.stat().st_size)
@@ -372,7 +339,7 @@ def main():
         check_budget()
         point("staged", release)
         prune()
-        print(json.dumps({"status": "staged", "release": identity, "revision": revision, "bun": actual_version, "bunSha256": bun_hash, "rollbackSnapshot": snapshot.name if snapshot else None, "retainedBytes": size(RELEASES), "budgetBytes": MAX_TOTAL_BYTES, "activation": "pending", "reason": "Activate separately with the private bridge owner after validating the staged revision"}), flush=True)
+        print(json.dumps({"status": "staged", "release": identity, "revision": revision, "bun": actual_version, "bunSha256": bun_hash, "rollbackSnapshot": current.name if current else None, "retainedBytes": size(RELEASES), "budgetBytes": MAX_TOTAL_BYTES, "activation": "pending", "reason": "Activate separately with the private bridge owner after validating the staged revision"}), flush=True)
         return 0
 
 

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanupWorkspaces, MemoryStorage, setup } from "./fixtures/workspace";
+import { cleanupWorkspaces, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
 
@@ -36,21 +36,4 @@ test("a failed settings update stays with its conversation and Retry reapplies i
   await workspace.retrySettings();
   expect(workspace.draft.effort).toBe("");
   expect(workspace.settingsFeedback).toBeUndefined();
-});
-
-test("a draft the browser can't save offers Retry saving draft", async () => {
-  const storage = new MemoryStorage();
-  const { workspace } = await setup(["mini"], storage);
-  const setItem = storage.setItem.bind(storage);
-  storage.setItem = () => {
-    throw new DOMException("Quota exceeded", "QuotaExceededError");
-  };
-  workspace.updateDraft({ text: "Unsaved" });
-  workspace.flushDrafts();
-  expect(workspace.draftSaveError).toBe(
-    "The browser could not save your draft. Keep this tab open until it is sent.",
-  );
-  storage.setItem = setItem;
-  workspace.retryDraftSave();
-  expect(workspace.draftSaveError).toBeUndefined();
 });

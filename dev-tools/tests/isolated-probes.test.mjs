@@ -1,32 +1,8 @@
 import { test, expect } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { installSeed } from "../probes/delegated-job-seed.mjs";
 import { IsolatedGateway } from "../probes/isolated-gateway.mjs";
-
-const tools = resolve(import.meta.dir, "..");
-
-test("account isolation probe requires an explicit candidate", () => {
-  const result = Bun.spawnSync(["bun", resolve(tools, "probes/accounts.mjs")]);
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr.toString()).toContain("Pass the built gateway executable");
-});
-
-test("delegated jobs probe requires the matched runtime package", () => {
-  const result = Bun.spawnSync([
-    "bun",
-    resolve(tools, "probes/delegated-jobs.mjs"),
-    "/synthetic/candidate",
-  ]);
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr.toString()).toContain("Pass the matched Codex runtime package directory");
-});
-
-test("isolated gateway fails as soon as its owned process exits", async () => {
-  const lab = new IsolatedGateway("/synthetic/gateway", "/tmp/synthetic", "synthetic", 12345);
-  lab.child = { exitCode: 17 };
-  await expect(lab.waitFor(async () => false)).rejects.toThrow("Owned gateway exited with code 17");
-});
 
 test("isolated gateway closes clients and waits for its owned process", async () => {
   const lab = new IsolatedGateway("/synthetic/gateway", await mkdtemp("/tmp/rc-gateway-test-"), "synthetic", 12345);

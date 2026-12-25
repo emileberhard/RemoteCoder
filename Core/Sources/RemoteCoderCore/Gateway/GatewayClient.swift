@@ -346,7 +346,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     private func establishConnection(trigger: ReconnectTrigger) async throws {
         let started = ContinuousClock.now
         let step = reconnect.failures
-        let candidates = await routes?.connectionRoutes() ?? [.configured]
+        let candidates = await routes?.connectionCandidates() ?? GatewayRoutes.candidates([.configured])
         do {
             let route = try await connectOverAvailableRoute(candidates, startedAt: started)
             logger.notice("Gateway connection attempt trigger=\(trigger.rawValue) step=\(step) routes=\(candidates.count) elapsedMs=\(started.duration(to: .now) / .milliseconds(1)) outcome=connected route=\(String(describing: route))")
@@ -372,8 +372,8 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         }
     }
 
-    private func connectOverAvailableRoute(_ candidates: [GatewayRoute], startedAt started: ContinuousClock.Instant)
-        async throws -> GatewayRoute.Kind {
+    private func connectOverAvailableRoute(_ candidates: [(route: GatewayRoute, headStart: Duration)],
+                                           startedAt started: ContinuousClock.Instant) async throws -> GatewayRoute.Kind {
         guard !isRetired else { throw ClientError.retired }
         try Task.checkCancellation()
         if let webSocket {
@@ -424,10 +424,10 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         let unrecorded: [GatewayRoute]
     }
 
-    private func race(_ candidates: [GatewayRoute]) async throws -> RaceWinner {
+    private func race(_ candidates: [(route: GatewayRoute, headStart: Duration)]) async throws -> RaceWinner {
         let started = ContinuousClock.now
         let outcome = await GatewayRouteRace(
-            candidates: candidates.map { ($0, GatewayRoutes.headStart(for: $0)) },
+            candidates: candidates,
             attempt: { [self] in try await handshake($0) },
             discard: { $0.task.cancel(with: .goingAway, reason: nil) }
         ).run()
@@ -610,7 +610,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         logger.notice("Gateway peer silent; racing a standby connection")
         let ordered = await routes?.connectionRoutes() ?? [.configured]
         let started = ContinuousClock.now
-        guard let race = try? await race(ordered.filter { $0 != stalled } + ordered.filter { $0 == stalled }) else {
+        guard let race = try? await race(GatewayRoutes.candidates(ordered.filter { $0 != stalled } + ordered.filter { $0 == stalled })) else {
             if generation == connectionGeneration { standby = nil }
             return
         }
@@ -715,7 +715,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         guard generation == connectionGeneration, isIdleForRouteHandover else { return .deferred }
         let candidates = await routes.preferredRoutes(over: current)
         let started = ContinuousClock.now
-        guard !candidates.isEmpty, let race = try? await race(candidates) else { return .settled }
+        guard !candidates.isEmpty, let race = try? await race(GatewayRoutes.candidates(candidates)) else { return .settled }
         let stillAllowed = await allowed()
         guard stillAllowed, !Task.isCancelled, generation == connectionGeneration, isIdleForRouteHandover else {
             race.socket.task.cancel(with: .goingAway, reason: nil)

@@ -229,7 +229,7 @@ struct GatewayRoutePolicy: Sendable {
     private var state = LANState.untested
     private var configuredFailures = PathFailures()
     private var relayFailures = PathFailures()
-    private var lastConnectedFallback: GatewayRoute?
+    private(set) var lastConnectedFallback: GatewayRoute?
 
     init(endpoint: GatewayLANEndpoint?, usesLearnedRoutes: Bool) {
         self.endpoint = endpoint
@@ -333,8 +333,7 @@ actor GatewayRoutes {
     private static let configuredTimeout: TimeInterval = 10
     private static let configuredTimeoutBeforeRelay: TimeInterval = 5
     private static let relayTimeout: TimeInterval = 10
-    private static let lanHeadStart = Duration.milliseconds(500)
-    private static let fallbackHeadStart = Duration.seconds(1)
+    private static let headStart = Duration.milliseconds(500)
     private static let relearnInterval = Duration.seconds(600)
 
     private let lanSessions: Sessions
@@ -450,6 +449,13 @@ actor GatewayRoutes {
         return restricted(policy.connectionRoutes(at: .now))
     }
 
+    func connectionCandidates() -> [(route: GatewayRoute, headStart: Duration)] {
+        var candidates = Self.candidates(connectionRoutes())
+        let last = candidates.firstIndex { $0.route == policy.lastConnectedFallback } ?? 0
+        for index in 0..<last { candidates[index].headStart = .zero }
+        return candidates
+    }
+
     func preferredRoute() -> GatewayRoute {
         requestRoutes().first ?? .configured
     }
@@ -458,11 +464,8 @@ actor GatewayRoutes {
         trust.accepts(serverTrust)
     }
 
-    nonisolated static func headStart(for route: GatewayRoute) -> Duration {
-        switch route {
-        case .lan: lanHeadStart
-        case .configured, .relay: fallbackHeadStart
-        }
+    nonisolated static func candidates(_ routes: [GatewayRoute]) -> [(route: GatewayRoute, headStart: Duration)] {
+        routes.map { ($0, headStart) }
     }
 
     func preferredRoutes(over current: GatewayRoute) -> [GatewayRoute] {

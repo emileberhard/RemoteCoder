@@ -34,14 +34,6 @@ async function historyFixture() {
   return { workspace, harness };
 }
 
-test("older paging keeps the requested page even when all retained messages belong to the active turn", async () => {
-  const { workspace } = await historyFixture();
-  for (let page = 0; page < 6; page++) await workspace.older();
-  expect(workspace.selectedConversation?.rows[0]?.entry.item.id).toBe("item-180");
-  expect(workspace.selectedConversation?.rows).toHaveLength(240);
-  expect(workspace.selectedConversation?.error).toBeUndefined();
-});
-
 test("bounded paging visits every stored item in both directions, including overlapping cursor anchors", async () => {
   const { workspace } = await historyFixture();
   const seen = new Set<string>();

@@ -6,6 +6,7 @@ import type { Address } from "../src/protocol/boundary";
 import type { HostState } from "../src/workspace/host-services";
 import { parseInlinePastedText } from "../src/workspace/inline-pasted-text";
 import { VisualPages } from "../src/workspace/visual-pages";
+import { deferred } from "./fixtures/workspace";
 
 const address: Address = { hostId: "host", threadId: "thread" };
 const digest = "a".repeat(64);
@@ -17,6 +18,7 @@ function harness(
   const calls: { method: string; params: Record<string, unknown>; timeout?: number }[] = [];
   const sent: string[] = [];
   const state = { revision: 0, json: null as string | null };
+  const reading = deferred<void>();
   let failWrite: Error | undefined;
   const host = {
     controller: new AbortController(),
@@ -24,6 +26,7 @@ function harness(
       async call(method: string, params: Record<string, unknown>, request?: { timeout?: number }) {
         calls.push({ method, params, timeout: request?.timeout });
         if (method === "visual/state/read") {
+          reading.resolve();
           await options.readGate;
           return { title: params.title, ...state, path: "/state/plan.json" };
         }
@@ -52,6 +55,7 @@ function harness(
     calls,
     sent,
     state,
+    reading: reading.promise,
     failWrites: (error: Error) => {
       failWrite = error;
     },
@@ -109,13 +113,13 @@ describe("visual page state", () => {
   });
 
   test("a read that settles after a disconnect is discarded", async () => {
-    let open = () => {};
-    const { pages, calls } = harness({ readGate: new Promise((resolve) => (open = resolve)) });
+    const gate = deferred<void>();
+    const { pages, reading } = harness({ readGate: gate.promise });
     const page = pages.open(visual, () => {});
     const loading = page.load();
-    while (!calls.length) await Bun.sleep(1);
+    await reading;
     pages.disconnected("host");
-    open();
+    gate.resolve();
     await expect(loading).rejects.toThrow("Saved visual state is unavailable.");
   });
 });

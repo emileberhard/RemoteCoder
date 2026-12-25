@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Item, VisualPublication } from "../src/protocol/boundary";
-import { type Agent, agentIdentityTone, buildAgentRoster, parseAgents } from "../src/ui/agents/agent-roster";
+import { type Agent, buildAgentRoster, parseAgents } from "../src/ui/agents/agent-roster";
 import { buildVisualCatalog } from "../src/ui/chat/visual/visual-list";
 import {
   decodeChangeSummary,
@@ -119,17 +119,11 @@ describe("visual catalog projection", () => {
     ];
     const catalog = buildVisualCatalog(rows, true);
     expect(catalog.isComplete).toBe(true);
+    expect(buildVisualCatalog(rows, false).isComplete).toBe(false);
     expect(catalog.visuals).toEqual([
       { title: "Plan", latestDigest: digest3, versionCount: 2, versions: [digest, digest3] },
       { title: "Metrics", latestDigest: digest2, versionCount: 1, versions: [digest2] },
     ]);
-  });
-
-  test("preserves incomplete window coverage flag", () => {
-    const digest = "d".repeat(64);
-    const catalog = buildVisualCatalog([visualRow("v1", "t1", { title: "Diagram", digest })], false);
-    expect(catalog.isComplete).toBe(false);
-    expect(catalog.visuals).toHaveLength(1);
   });
 });
 
@@ -161,12 +155,6 @@ describe("agent roster projection", () => {
     ]);
     expect(roster.active.map((agent) => agent.id)).toEqual(["child"]);
     expect(roster.done.map((agent) => agent.id)).toEqual(["orphan", "cycle"]);
-  });
-
-  test("maps identity keys deterministically to one of the palette tones", () => {
-    const tone = agentIdentityTone("thread-123");
-    expect(agentIdentityTone("thread-123")).toBe(tone);
-    expect(["blue", "green", "purple", "pink", "teal", "indigo"]).toContain(tone);
   });
 });
 

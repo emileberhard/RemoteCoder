@@ -101,16 +101,17 @@ describe("native conversation sidebar projection", () => {
       thread("unread"),
       thread("running"),
       thread("question"),
-      thread("pin10"),
-      thread("pin2"),
+      { ...thread("pin10"), name: "Task 10" },
+      { ...thread("pin2"), name: "Task 2" },
       thread("waiting"),
     ];
     const state = host(rows, {
       marks: {
         ...marks,
+        schemaVersion: 5,
         threads: {
-          pin10: { revision: 1, markedUnread: false, pinName: "Task 10" },
-          pin2: { revision: 1, markedUnread: false, pinName: "Task 2" },
+          pin10: { revision: 1, markedUnread: false, pinned: true },
+          pin2: { revision: 1, markedUnread: false, pinned: true },
           unread: { revision: 1, markedUnread: true },
         },
       },
@@ -141,13 +142,22 @@ describe("native conversation sidebar projection", () => {
     const state = host([old, thread("seen")], {
       activity: new Map([["old", "waiting"]]),
       waitingSince: new Map([["old", now - 4 * 86400]]),
-      questionAskTimes: new Map([["seen", [(now - 100) * 1000]]]),
-      marks: { ...marks, threads: { seen: { revision: 1, markedUnread: false, seenThrough: now } } },
+      questionAskTimes: new Map([
+        ["old", [(now - 4 * 86400) * 1000]],
+        ["seen", [(now - 100) * 1000]],
+      ]),
+      marks: {
+        ...marks,
+        readBaseline: 0,
+        threads: { seen: { revision: 1, markedUnread: false, seenThrough: now } },
+      },
     });
     const result = project([state], { isSettledFolded: false });
-    expect(result.sections.find((section) => section.kind === "settled")?.rows[0]?.address.threadId).toBe(
-      "old",
-    );
+    expect(result.sections.find((section) => section.kind === "settled")?.rows[0]).toMatchObject({
+      address: { threadId: "old" },
+      questionCount: 0,
+      settlement: "settled",
+    });
     expect(result.sections.flatMap((section) => section.rows).every((row) => !row.needsInput)).toBe(true);
     expect(result.sections[0]?.rows[0]?.questionCount).toBe(0);
   });
@@ -206,7 +216,14 @@ describe("native conversation sidebar projection", () => {
     const probe = thread("probe");
     const settled = thread("settled", now - 5 * 86400);
     const state = host([delegated, thread("root"), probe, settled], {
-      marks: { ...marks, threads: { probe: { revision: 1, markedUnread: false, purpose: "probe" } } },
+      marks: {
+        ...marks,
+        schemaVersion: 5,
+        threads: {
+          child: { revision: 1, markedUnread: false, pinned: true },
+          probe: { revision: 1, markedUnread: false, purpose: "probe" },
+        },
+      },
     });
     expect(ids(project([state]))).toEqual(["root"]);
     const selected = projectConversationSidebar(
@@ -365,24 +382,6 @@ describe("native conversation sidebar projection", () => {
   });
 });
 
-test("automatic settlement covers old unseen question badges", () => {
-  const requested = now - 4 * 86400;
-  const result = project(
-    [
-      host([thread("old", requested)], {
-        marks: { ...marks, readBaseline: 0 },
-        questionAskTimes: new Map([["old", [requested * 1000]]]),
-      }),
-    ],
-    { isSettledFolded: false },
-  );
-  expect(result.sections[0]?.rows[0]).toMatchObject({
-    questionCount: 0,
-    needsInput: false,
-    settlement: "settled",
-  });
-});
-
 test("drawer text filtering folds case and diacritics with token AND semantics", () => {
   const candidate = { ...thread("folded"), name: "École Straße", cwd: "/workspace/project" };
   expect(ids(project([host([candidate])], { query: "ECOLE strasse project" }))).toEqual(["folded"]);
@@ -463,18 +462,6 @@ test("schema 5 pins use conversation titles for sorting and search, with unknown
   });
   expect(ids(project([legacy], { query: "legacy name" }))).toEqual(["a"]);
   expect(legacyRows.find((row) => row.address.threadId === "missing")).toBeUndefined();
-});
-
-test("a loaded delegated pin does not become an unloaded root row", () => {
-  const child = { ...thread("child"), nativeParentThreadId: "root" };
-  const state = host([child], {
-    marks: {
-      ...marks,
-      schemaVersion: 5,
-      threads: { child: { revision: 1, markedUnread: false, pinned: true } },
-    },
-  });
-  expect(ids(project([state]))).toEqual([]);
 });
 
 test("rows on an unavailable host carry the native offline label", () => {

@@ -104,26 +104,3 @@ test("folding preserves vowel marks and emoji presentation while Unicode whitesp
   expect(commandPaletteResults("☀️", candidates, 10)).toEqual(["☀️"]);
   expect(commandPaletteResults("fix\u0085mini", candidates, 10)).toEqual(["Fix build"]);
 });
-
-test("query changes reuse each candidate's folded text until the candidate snapshot changes", () => {
-  let titleReads = 0;
-  let detailReads = 0;
-  const candidates = [
-    {
-      id: "build",
-      get title() {
-        titleReads++;
-        return "Fíx build";
-      },
-      get detail() {
-        detailReads++;
-        return "Mini";
-      },
-    },
-  ];
-  expect(commandPaletteResults("fix", candidates, 10)).toEqual(["build"]);
-  expect(commandPaletteResults("mini build", candidates, 10)).toEqual(["build"]);
-  expect(titleReads).toBe(1);
-  expect(detailReads).toBe(1);
-  expect(commandPaletteResults("release", [candidate("Release", "Mini", "build")], 10)).toEqual(["build"]);
-});

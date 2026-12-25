@@ -198,6 +198,29 @@ struct GatewayRoutePolicyTests {
         #expect(policy.requestRoutes(at: now) == [.configured, .relay(relay)])
     }
 
+    @Test func aReconnectStartsTheLastConnectedRouteTogetherWithTheOnesPreferredOverIt() async throws {
+        let fixture = try RoutesFixture(endpoint: endpoint, relay: relay)
+        defer { fixture.remove() }
+        var changes = await fixture.routes.networkPathChanges().makeAsyncIterator()
+        fixture.updates.yield(unavailablePath)
+        _ = await changes.next()
+        await fixture.routes.connected(over: .relay(relay), startedAt: .now, afterFailing: [])
+        fixture.updates.yield(firstPath)
+        _ = await changes.next()
+        let head = GatewayRoutes.candidates([.configured])[0].headStart
+
+        let reconnect = await fixture.routes.connectionCandidates()
+        #expect(reconnect.map(\.route) == [.lan(endpoint), .configured, .relay(relay)])
+        #expect(reconnect.map(\.headStart) == [.zero, .zero, head])
+        #expect(await fixture.routes.preferredRoutes(over: .relay(relay)) == [.lan(endpoint), .configured])
+
+        await fixture.routes.connected(over: .lan(endpoint), startedAt: .now, afterFailing: [])
+        let atHome = await fixture.routes.connectionCandidates()
+        #expect(atHome.map(\.route) == [.lan(endpoint), .configured, .relay(relay)])
+        #expect(atHome.map(\.headStart) == [head, head, head])
+        await fixture.routes.retire()
+    }
+
     @Test func aFailureFromBeforeANetworkChangeLeavesTheRouteOrder() async throws {
         let fixture = try RoutesFixture(endpoint: endpoint, relay: relay)
         defer { fixture.remove() }

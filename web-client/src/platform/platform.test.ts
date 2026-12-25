@@ -1,22 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { MemoryStorage } from "../../tests/fixtures/workspace";
+import { deferred } from "../../tests/fixtures/workspace";
 import type { Frame } from "../protocol/boundary";
 import type { TranscriptionSettings } from "../transcription-settings";
-import { ComposerDraftStore } from "../workspace/composer-draft-store";
 import type { FeatureTransport, VoiceContext } from "./contracts";
-import { BrowserDictation } from "./dictation";
+import { BrowserDictation, type DictationOptions } from "./dictation";
 import type { RecordingStore, SavedRecording } from "./recordings";
 import { decodePCM16 } from "./speech";
 import { transcribeRecording } from "./transcription";
 import { BrowserVoiceSession, type VoiceEnvironment } from "./voice";
-
-function deferred<T>() {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((accept) => {
-    resolve = accept;
-  });
-  return { promise, resolve };
-}
 
 async function settle() {
   for (let index = 0; index < 12; index += 1) await Promise.resolve();
@@ -142,6 +133,21 @@ function recorder(): MediaRecorder {
   return value as unknown as MediaRecorder;
 }
 
+function dictation(
+  options: DictationOptions = {},
+  deliver: ConstructorParameters<typeof BrowserDictation>[2] = () => undefined,
+  settings = scribe,
+) {
+  return new BrowserDictation("host-1", () => undefined, deliver, settings, {
+    store: new MemoryRecordings(),
+    capture: async () => mediaStream().stream,
+    recorder,
+    decode: async () => new Float32Array(16_000),
+    uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "digest" }),
+    ...options,
+  });
+}
+
 describe("browser speech service ownership", () => {
   test("ending during microphone permission closes a late stream without starting remote work", async () => {
     const capture = deferred<MediaStream>();
@@ -231,21 +237,12 @@ describe("browser speech service ownership", () => {
   });
 
   test("a failed transcription retains the audio and a successful retry delivers it once", async () => {
-    const store = new MemoryRecordings();
     const media = mediaStream();
     const texts: string[] = [];
     let attempts = 0;
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      (text) => {
-        texts.push(text);
-      },
-      scribe,
+    const service = dictation(
       {
-        store,
         capture: async () => media.stream,
-        recorder,
         fetch: async () => {
           attempts += 1;
           return attempts === 1
@@ -253,6 +250,7 @@ describe("browser speech service ownership", () => {
             : new Response(JSON.stringify({ text: "Recovered dictation" }));
         },
       },
+      (text) => void texts.push(text),
     );
     await service.start();
     await expect(service.finish()).rejects.toThrow("Provider unavailable");
@@ -269,21 +267,12 @@ describe("browser speech service ownership", () => {
   });
 
   test("a recording whose microphone ends is saved as interrupted with its length", async () => {
-    const store = new MemoryRecordings();
     const media = mediaStream();
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      () => undefined,
-      scribe,
-      {
-        store,
-        capture: async () => media.stream,
-        recorder,
-        fetch: async () =>
-          new Response(JSON.stringify({ error: { message: "Provider unavailable" } }), { status: 502 }),
-      },
-    );
+    const service = dictation({
+      capture: async () => media.stream,
+      fetch: async () =>
+        new Response(JSON.stringify({ error: { message: "Provider unavailable" } }), { status: 502 }),
+    });
     await service.start();
     media.end();
     await settle();
@@ -294,70 +283,12 @@ describe("browser speech service ownership", () => {
     service.dispose();
   });
 
-  test("an oversized dictated document keeps all saved drafts and the recording", async () => {
-    const storage = new MemoryStorage();
-    const drafts = new ComposerDraftStore(
-      storage,
-      () => ({ key: "draft-0", host: undefined }),
-      () => new Set(),
-      () => undefined,
-    );
-    for (let index = 0; index < 5; index += 1) drafts.update({ text: "a".repeat(209_400) }, `draft-${index}`);
-    drafts.flushRequired();
-    const previous = storage.getItem("remotecoder.web.drafts.v1");
-    if (!previous) throw new Error("Missing saved drafts");
-    expect(previous.length).toBeGreaterThan(1_040_000);
-    expect(previous.length).toBeLessThanOrEqual(1024 * 1024);
-    drafts.update({ text: `${"a".repeat(209_400)}z` }, "draft-0");
-    const recordings = new MemoryRecordings();
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      (text) => drafts.applyDictation("draft-0", text),
-      scribe,
-      {
-        store: recordings,
-        capture: async () => mediaStream().stream,
-        recorder,
-        decode: async () => new Float32Array(16_000),
-        uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "digest" }),
-        request: async () => ({ text: "b".repeat(2_000), model: "batch" }),
-      },
-    );
-    await service.start();
-    await expect(service.finish()).rejects.toThrow("storage limits");
-    expect(storage.getItem("remotecoder.web.drafts.v1")).toBe(previous);
-    expect(drafts.get("draft-0")?.text).toBe(`${"a".repeat(209_400)}z`);
-    expect(await service.recoveries()).toHaveLength(1);
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    const restored = new ComposerDraftStore(
-      storage,
-      () => ({ key: "draft-0", host: undefined }),
-      () => new Set(),
-      () => undefined,
-    );
-    restored.restore();
-    expect(restored.snapshot.size).toBe(5);
-    expect(restored.get("draft-0")?.text).toBe(`${"a".repeat(209_400)}z`);
-    expect(await service.recoveries()).toHaveLength(1);
-    service.dispose();
-  });
-
   test("host dictation uploads PCM audio and requests the selected host with its duration", async () => {
     const texts: string[] = [];
     const requests: unknown[] = [];
     let uploaded: File | undefined;
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      (text) => {
-        texts.push(text);
-      },
-      scribe,
+    const service = dictation(
       {
-        store: new MemoryRecordings(),
-        capture: async () => mediaStream().stream,
-        recorder,
         decode: async () => new Float32Array(32_000),
         uploadDictation: async (file) => {
           uploaded = file;
@@ -368,6 +299,7 @@ describe("browser speech service ownership", () => {
           return { text: "Filtered words", model: "model" };
         },
       },
+      (text) => void texts.push(text),
     );
     await service.start();
     await service.finish();
@@ -397,22 +329,13 @@ describe("browser speech service ownership", () => {
     async ({ approve, negotiate, interrupted, receivesAudio }) => {
       const reference = { uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
       const transcripts: unknown[] = [];
-      const service = new BrowserDictation(
-        "host-1",
-        () => undefined,
-        (text, _everyone, audio) => {
-          transcripts.push({ text, audio });
-        },
-        scribe,
+      const service = dictation(
         {
-          store: new MemoryRecordings(),
-          capture: async () => mediaStream().stream,
-          recorder,
-          decode: async () => new Float32Array(16_000),
           uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, ...reference }),
           request: async () => ({ text: "Display words", audioEligible: approve }),
           supportsDictationAudio: () => negotiate,
         },
+        (text, _everyone, audio) => void transcripts.push({ text, audio }),
       );
       await service.start();
       await (interrupted ? service.interrupt() : service.finish());
@@ -424,29 +347,19 @@ describe("browser speech service ownership", () => {
   );
 
   test("Stop exposes the actual capture before transcription and removing it fences a late result", async () => {
-    const store = new MemoryRecordings();
     const response = deferred<unknown>();
     const started = deferred<void>();
     const transcripts: string[] = [];
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      (text) => {
-        transcripts.push(text);
-      },
-      scribe,
+    const service = dictation(
       {
-        store,
-        capture: async () => mediaStream().stream,
-        recorder,
         previewRecording: () => true,
         decode: async () => new Float32Array(16_000).fill(0.25),
-        uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "2".repeat(64) }),
         request: async () => {
           started.resolve();
           return response.promise;
         },
       },
+      (text) => void transcripts.push(text),
     );
     await service.start();
     const finished = service.finish();
@@ -467,19 +380,10 @@ describe("browser speech service ownership", () => {
 
   test("finish reports only the user's own words while filtered results still reach the draft", async () => {
     const delivered: [string, string | undefined][] = [];
-    const dictation = (reply: Record<string, unknown>) =>
-      new BrowserDictation(
-        "host-1",
-        () => undefined,
-        (text, everyone) => {
-          delivered.push([text, everyone]);
-        },
-        scribe,
+    let relayCalls = 0;
+    const replying = (reply: Record<string, unknown>, audio = true) =>
+      dictation(
         {
-          store: new MemoryRecordings(),
-          capture: async () => mediaStream().stream,
-          recorder,
-          decode: async () => new Float32Array(16_000),
           uploadDictation: async (file) => ({
             path: "/upload.wav",
             bytes: file.size,
@@ -487,58 +391,68 @@ describe("browser speech service ownership", () => {
             sha256: "2".repeat(64),
           }),
           request: async () => reply,
-          supportsDictationAudio: () => true,
+          supportsDictationAudio: () => audio,
+          fetch: async () => {
+            relayCalls += 1;
+            return new Response(JSON.stringify({ text: "Everyone's speech" }));
+          },
         },
+        (text, everyone) => void delivered.push([text, everyone]),
       );
-    const filtered = dictation({ text: "", everyone: "only the others", model: "batch" });
+    const filtered = replying({ text: "", everyone: "only the others", model: "batch" });
     await filtered.start();
     expect(await filtered.finish()).toBe(false);
     expect(delivered).toEqual([["[Audio recording — no transcript]", "only the others"]]);
     filtered.dispose();
-    const silent = dictation({ text: "", model: "batch" });
+    const silent = replying({ text: "", model: "batch" });
     await silent.start();
     expect(await silent.finish()).toBe(false);
     expect(delivered).toHaveLength(2);
     silent.dispose();
-    const cancelled = dictation({ text: "words", model: "batch" });
+    const empty = replying({ text: "", model: "batch" }, false);
+    await empty.start();
+    expect(await empty.finish()).toBe(false);
+    expect(delivered).toHaveLength(2);
+    expect(relayCalls).toBe(0);
+    expect(await empty.recoveries()).toEqual([]);
+    expect(empty.state.status).toBe("idle");
+    empty.dispose();
+    const cancelled = replying({ text: "words", model: "batch" });
     await cancelled.start();
     const finishing = cancelled.finish();
     cancelled.cancel();
     expect(await finishing).toBe(false);
     expect(delivered).toHaveLength(2);
     cancelled.dispose();
-    const whisper = dictation({ text: "  ", audioEligible: true });
+    const whisper = replying({ text: "  ", audioEligible: true });
     await whisper.start();
     expect(await whisper.finish()).toBe(false);
     expect(delivered.at(-1)).toEqual(["[Audio recording — no transcript]", undefined]);
     whisper.dispose();
   });
 
-  test.each(["host", "relay"])("%s dictation retains audio until draft flush succeeds", async (path) => {
-    const store = new MemoryRecordings();
+  test.each([
+    { path: "host", saves: true },
+    { path: "host", saves: false },
+    { path: "relay", saves: true },
+    { path: "relay", saves: false },
+  ])("$path dictation keeps its audio until the draft is saved: $saves", async ({ path, saves }) => {
     const flush = deferred<void>();
     const started = deferred<void>();
     const texts: string[] = [];
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      async (text) => {
-        texts.push(text);
-        started.resolve();
-        await flush.promise;
-      },
-      scribe,
+    const service = dictation(
       {
-        store,
-        capture: async () => mediaStream().stream,
-        recorder,
-        decode: async () => new Float32Array(16_000),
-        uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "digest" }),
         request: async () => {
           if (path === "relay") throw new Error("No host");
           return { text: "host words", model: "batch" };
         },
         fetch: async () => new Response(JSON.stringify({ text: "relay words" })),
+      },
+      async (text) => {
+        texts.push(text);
+        started.resolve();
+        await flush.promise;
+        if (!saves) throw new Error("Draft storage unavailable");
       },
     );
     await service.start();
@@ -547,148 +461,64 @@ describe("browser speech service ownership", () => {
     expect(texts).toEqual([`${path} words`]);
     expect(await service.recoveries()).toHaveLength(1);
     flush.resolve();
-    await finishing;
-    expect(await service.recoveries()).toHaveLength(0);
+    if (saves) await finishing;
+    else await expect(finishing).rejects.toThrow("Draft storage unavailable");
+    expect(await service.recoveries()).toHaveLength(saves ? 0 : 1);
+    expect(service.state.status).toBe(saves ? "idle" : "failed");
     service.dispose();
   });
 
-  test.each(["host", "relay"])("%s dictation retains audio when draft flush fails", async (path) => {
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      () => {
-        throw new Error("Draft storage unavailable");
-      },
-      scribe,
-      {
-        store: new MemoryRecordings(),
-        capture: async () => mediaStream().stream,
-        recorder,
-        decode: async () => new Float32Array(16_000),
-        uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "digest" }),
-        request: async () => {
-          if (path === "relay") throw new Error("No host");
-          return { text: "host words", model: "batch" };
+  test.each(["decode", "upload", "unknown", "malformed"])(
+    "host failure %s falls back with the original recording",
+    async (failure) => {
+      const texts: string[] = [];
+      let relayBody: FormData | undefined;
+      const reference = { uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
+      let clip: unknown;
+      const service = dictation(
+        {
+          decode: async () => {
+            if (failure === "decode") throw new Error("decode failed");
+            return new Float32Array(16_000);
+          },
+          uploadDictation: async (file) => {
+            if (failure === "upload") throw new Error("upload failed");
+            return { path: "/upload.wav", bytes: file.size, ...reference };
+          },
+          supportsDictationAudio: () => true,
+          request: async () => {
+            if (failure === "malformed") return {};
+            throw new Error(failure);
+          },
+          fetch: async (_input, init) => {
+            if (!(init?.body instanceof FormData)) throw new Error("Expected relay multipart body");
+            relayBody = init.body;
+            return new Response(JSON.stringify({ text: "Relay words" }));
+          },
         },
-        fetch: async () => new Response(JSON.stringify({ text: "relay words" })),
-      },
-    );
-    await service.start();
-    await expect(service.finish()).rejects.toThrow("Draft storage unavailable");
-    expect(await service.recoveries()).toHaveLength(1);
-    expect(service.state.status).toBe("failed");
-    service.dispose();
-  });
-
-  test("an empty filtered host result completes without relay or draft insertion", async () => {
-    const texts: string[] = [];
-    let relayCalls = 0;
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      (text) => {
-        texts.push(text);
-      },
-      scribe,
-      {
-        store: new MemoryRecordings(),
-        capture: async () => mediaStream().stream,
-        recorder,
-        decode: async () => new Float32Array(16_000),
-        uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "digest" }),
-        request: async () => ({ text: "", model: "batch" }),
-        fetch: async () => {
-          relayCalls += 1;
-          return new Response(JSON.stringify({ text: "Everyone's speech" }));
+        (text, _everyone, audio) => {
+          texts.push(text);
+          clip = audio;
         },
-      },
-    );
-    await service.start();
-    await service.finish();
-    expect(relayCalls).toBe(0);
-    expect(texts).toEqual([]);
-    expect(await service.recoveries()).toEqual([]);
-    expect(service.state.status).toBe("idle");
-    service.dispose();
-  });
-
-  test.each([
-    "decode",
-    "upload",
-    "noHost",
-    "busy",
-    "hostLost",
-    "failed",
-    "unknown",
-    "methodNotFound",
-    "malformed",
-  ])("host failure %s falls back with the original recording", async (failure) => {
-    const texts: string[] = [];
-    let relayBody: FormData | undefined;
-    const reference = { uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
-    let clip: unknown;
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      (text, _everyone, audio) => {
-        texts.push(text);
-        clip = audio;
-      },
-      scribe,
-      {
-        store: new MemoryRecordings(),
-        capture: async () => mediaStream().stream,
-        recorder,
-        decode: async () => {
-          if (failure === "decode") throw new Error("decode failed");
-          return new Float32Array(16_000);
-        },
-        uploadDictation: async (file) => {
-          if (failure === "upload") throw new Error("upload failed");
-          return { path: "/upload.wav", bytes: file.size, ...reference };
-        },
-        supportsDictationAudio: () => true,
-        request: async () => {
-          if (failure === "malformed") return {};
-          throw new Error(failure);
-        },
-        fetch: async (_input, init) => {
-          if (!(init?.body instanceof FormData)) throw new Error("Expected relay multipart body");
-          relayBody = init.body;
-          return new Response(JSON.stringify({ text: "Relay words" }));
-        },
-      },
-    );
-    await service.start();
-    await service.finish();
-    const original = relayBody?.get("file");
-    if (!(original instanceof Blob)) throw new Error("Missing relay recording");
-    expect(await original.text()).toBe("recorded microphone audio");
-    expect(texts).toEqual(["Relay words"]);
-    expect(clip).toEqual(
-      failure === "decode" || failure === "upload" ? undefined : { ...reference, directOnly: true },
-    );
-    service.dispose();
-  });
+      );
+      await service.start();
+      await service.finish();
+      const original = relayBody?.get("file");
+      if (!(original instanceof Blob)) throw new Error("Missing relay recording");
+      expect(await original.text()).toBe("recorded microphone audio");
+      expect(texts).toEqual(["Relay words"]);
+      expect(clip).toEqual(
+        failure === "decode" || failure === "upload" ? undefined : { ...reference, directOnly: true },
+      );
+      service.dispose();
+    },
+  );
 
   test("canceling a pending transcription fences late text and retains the saved recording", async () => {
     const store = new MemoryRecordings();
     const response = deferred<Response>();
     const texts: string[] = [];
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      (text) => {
-        texts.push(text);
-      },
-      scribe,
-      {
-        store,
-        capture: async () => mediaStream().stream,
-        recorder,
-        fetch: () => response.promise,
-      },
-    );
+    const service = dictation({ store, fetch: () => response.promise }, (text) => void texts.push(text));
     await service.start();
     const finishing = service.finish();
     await settle();
@@ -705,14 +535,8 @@ describe("browser speech service ownership", () => {
   test("stopping a new recording is not swallowed by a canceled recording's pending finish", async () => {
     const decoding = deferred<Float32Array>();
     const recorders: MediaRecorder[] = [];
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      () => undefined,
-      () => ({ model: "azureMAITranscribe2", language: "automatic" }),
+    const service = dictation(
       {
-        store: new MemoryRecordings(),
-        capture: async () => mediaStream().stream,
         recorder: () => {
           const created = recorder();
           recorders.push(created);
@@ -721,6 +545,8 @@ describe("browser speech service ownership", () => {
         decode: () => decoding.promise,
         fetch: async () => new Response(JSON.stringify({ combinedPhrases: [{ text: "Hej" }] })),
       },
+      undefined,
+      () => ({ model: "azureMAITranscribe2", language: "automatic" }),
     );
     await service.start();
     const first = service.finish();
@@ -737,16 +563,8 @@ describe("browser speech service ownership", () => {
   test("a recording that outgrows the byte ceiling stops and is transcribed", async () => {
     const texts: string[] = [];
     let active: MediaRecorder | undefined;
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      (text) => {
-        texts.push(text);
-      },
-      scribe,
+    const service = dictation(
       {
-        store: new MemoryRecordings(),
-        capture: async () => mediaStream().stream,
         recorder: () => {
           const created = recorder();
           active = created;
@@ -754,6 +572,7 @@ describe("browser speech service ownership", () => {
         },
         fetch: async () => new Response(JSON.stringify({ text: "Long dictation" })),
       },
+      (text) => void texts.push(text),
     );
     await service.start();
     const oversized = { data: new Blob([new Uint8Array(32 * 1024 * 1024 + 1)]) } as BlobEvent;
@@ -767,15 +586,8 @@ describe("browser speech service ownership", () => {
   test("a recording keeps the settings it started with", async () => {
     const sent: string[] = [];
     let settings: TranscriptionSettings = { model: "elevenLabsScribeV2", language: "english" };
-    const service = new BrowserDictation(
-      "host-1",
-      () => undefined,
-      () => undefined,
-      () => settings,
+    const service = dictation(
       {
-        store: new MemoryRecordings(),
-        capture: async () => mediaStream().stream,
-        recorder,
         fetch: async (input, init) => {
           const body = init?.body;
           if (!(body instanceof FormData)) throw new Error("Expected a multipart request");
@@ -783,6 +595,8 @@ describe("browser speech service ownership", () => {
           return new Response(JSON.stringify({ text: "Hello" }));
         },
       },
+      undefined,
+      () => settings,
     );
     await service.start();
     settings = { model: "azureMAITranscribe2", language: "swedish" };

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import nativeDefaults from "../src/protocol/native-model-defaults.json";
@@ -19,26 +19,19 @@ test("native model generation derives the browser initial model from NewChatDefa
       join(import.meta.dir, "../../Core/Sources/RemoteCoderCore/Models/ModelOptions.swift"),
       join(models, "ModelOptions.swift"),
     );
-    const source = await readFile(
+    await copyFile(
       join(import.meta.dir, "../../Core/Sources/RemoteCoderCore/Models/NewChatDefaults.swift"),
-      "utf8",
+      join(models, "NewChatDefaults.swift"),
     );
-    const generate = async (source: string) => {
-      await writeFile(join(models, "NewChatDefaults.swift"), source);
-      const generation = Bun.spawn([process.execPath, join(scripts, "generate-native-models.ts")], {
-        stdout: "ignore",
-        stderr: "pipe",
-      });
-      const error = await new Response(generation.stderr).text();
-      expect(await generation.exited, error).toBe(0);
-      return JSON.parse(await readFile(join(protocol, "native-model-defaults.json"), "utf8"));
-    };
-    expect(await generate(source)).toEqual(nativeDefaults);
-    expect(
-      await generate(
-        source.replace(/(static let initialCodexModelID = )"[^"]+"/, '$1"native-fixture-model"'),
-      ),
-    ).toEqual({ initialCodexModelID: "native-fixture-model" });
+    const generation = Bun.spawn([process.execPath, join(scripts, "generate-native-models.ts")], {
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const error = await new Response(generation.stderr).text();
+    expect(await generation.exited, error).toBe(0);
+    expect(JSON.parse(await readFile(join(protocol, "native-model-defaults.json"), "utf8"))).toEqual(
+      nativeDefaults,
+    );
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

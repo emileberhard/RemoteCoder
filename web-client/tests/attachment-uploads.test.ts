@@ -42,7 +42,7 @@ const stored = (name: string): BrowserUploadedFile => ({
   bytes: 7,
   sha256: "a".repeat(64),
 });
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test("uploads run four at a time with per-file progress, and send waits for all of them", async () => {
   const { workspace, calls } = await uploading();

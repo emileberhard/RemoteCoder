@@ -116,21 +116,15 @@ test("a missing preferred subscription cannot silently choose a ready default", 
   expect(unknownIdentity.choices[0]?.usable).toBe(false);
 });
 
-test("verified subscription resolution prefers this host's dedicated enrollment without moving existing owners", () => {
+test("verified subscription resolution prefers this host's dedicated enrollment", () => {
   const miniCatalog = accountCatalog(
     mini,
     directory([snapshot("default-codex", 0), snapshot(enrollment, 2)]),
   );
   const bookCatalog = accountCatalog(book, directory([snapshot(anotherEnrollment, 6)]));
-  const existing = conversationAddress(
-    executionTarget(book, { accountId: anotherEnrollment, generation: 6 }),
-    "saved-thread",
-  );
   const selected = resolveCodexChoice([bookCatalog, miniCatalog], "codex:workspace/verified", mini);
   expect(selected.target.enrollment?.accountId).toBe(enrollment);
   expect(selected.target.hostId).toBe(mini);
-  expect(existing.hostId).toBe(book);
-  expect(existing.enrollment?.accountId).toBe(anotherEnrollment);
 });
 
 test("unavailable and retired enrollment ownership fails closed", () => {

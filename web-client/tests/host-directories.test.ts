@@ -97,10 +97,18 @@ test("server-rejected batches are discarded before authoritative readback", asyn
 test("home resolution coalesces, listing validates remote child names, retirement fences late home", async () => {
   const { rpc, directories } = setup();
   rpc.handler = (method) =>
-    method === "host/info" ? { homeDirectory: "/Users/test" } : entries("folder10", ".hidden", "folder2");
+    method === "host/info"
+      ? { homeDirectory: "/Users/test" }
+      : {
+          entries: [
+            ...entries("folder10", ".hidden", "Folder2").entries,
+            { fileName: "notes.md", isDirectory: false },
+          ],
+        };
   const [one, two] = await Promise.all([directories.list("~"), directories.list("~/child")]);
-  expect(one).toEqual({ path: "/Users/test", childNames: ["folder2", "folder10"] });
+  expect(one).toEqual({ path: "/Users/test", childNames: ["Folder2", "folder10"] });
   expect(two.path).toBe("/Users/test/child");
+  expect(rpc.calls).toContainEqual({ method: "fs/readDirectory", params: { path: "/Users/test" } });
   expect(rpc.calls.filter((call) => call.method === "host/info")).toHaveLength(1);
   rpc.handler = () => entries("child/escape");
   await expect(directories.list("/safe")).rejects.toThrow("invalid directory name");

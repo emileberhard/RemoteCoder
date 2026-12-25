@@ -524,9 +524,11 @@ recovery policy, including when a foreground caller joins a warmer-started read.
 `GatewayRouteRace` connects over several routes at once, happy-eyeballs style.
 Each attempt opens the WebSocket and waits for the gateway's first frame
 (`daemon/ready`), which the receive loop then processes first. The first route
-starts at once; the next starts when the previous fails or after its head start
-(0.5 s after LAN, 1 s after the others), so a silent tailnet delays the relay by
-about a second. The route's handshake timeout bounds the upgrade, and an
+starts at once; the next starts when the previous fails or after its 0.5 s head
+start. A reconnect starts the fallback route that connected last together with every
+route preferred over it, so a silent LAN or tailnet costs its head start once
+instead of at every return to the app; if the fallback wins although a preferred
+route works, the idle move below corrects it. The route's handshake timeout bounds the upgrade, and an
 upgraded socket gets the request timeout more for its first frame. A gateway
 that closes the socket before that frame fails as not ready and leaves the
 route's backoff alone; silence and transport errors still count against the

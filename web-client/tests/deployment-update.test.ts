@@ -17,7 +17,15 @@ test("preparing to reload requires saved drafts and preserves memory after a sto
   expect(() => workspace.prepareForReload()).toThrow("Keep this tab open");
   expect(workspace.draft.text).toBe("Keep this unsent message");
   expect(storage.getItem("remotecoder.web.drafts.v1")).toBeNull();
+  workspace.flushDrafts();
+  expect(workspace.draftSaveError).toBe(
+    "The browser could not save your draft. Keep this tab open until it is sent.",
+  );
   storage.unavailable = false;
-  workspace.prepareForReload();
+  workspace.retryDraftSave();
+  expect(workspace.draftSaveError).toBeUndefined();
   expect(storage.getItem("remotecoder.web.drafts.v1")).toContain("Keep this unsent message");
+  workspace.updateDraft({ text: "Edited after the failure" });
+  workspace.prepareForReload();
+  expect(storage.getItem("remotecoder.web.drafts.v1")).toContain("Edited after the failure");
 });

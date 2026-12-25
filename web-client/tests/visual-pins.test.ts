@@ -56,36 +56,25 @@ test("pin contexts decode with numbered pins, errors and saved state", () => {
   ]);
 });
 
-test("a draft's pins travel with the message and clear when it is accepted", async () => {
-  const { workspace, harness } = await setup();
-  harness.handler = (method) => (method === "turn/start" ? { turn: { id: "new-turn" } } : undefined);
-  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
-  expect(await workspace.storesVisualState("mini")).toBe(true);
-  workspace.updateDraft({ text: "Why is this red?", visualPins: [pin("Plan", first, "#total", "Total")] });
-  await workspace.send();
-  const input = harness.calls.find((call) => call.method === "turn/start")?.params.input as {
-    text: string;
-  }[];
-  const message = userMessageText(input[0]?.text ?? "");
-  expect(message.body).toBe("Why is this red?");
-  expect(message.visualContexts).toMatchObject([
-    { title: "Plan", version: first, sent: false, pins: [{ n: 1, label: "Total", selector: "#total" }] },
-  ]);
-  expect(workspace.draft.visualPins).toBeUndefined();
-});
-
-test("pins alone make a sendable message", async () => {
-  const { workspace, harness } = await setup();
-  harness.handler = (method) => (method === "turn/start" ? { turn: { id: "new-turn" } } : undefined);
-  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
-  workspace.updateDraft({ visualPins: [pin("Plan", first, "#total", "Total")] });
-  expect(draftHasContent(workspace.draft)).toBe(true);
-  await workspace.send();
-  const input = harness.calls.find((call) => call.method === "turn/start")?.params.input as {
-    text: string;
-  }[];
-  expect(userMessageText(input[0]?.text ?? "").visualContexts[0]?.pins).toHaveLength(1);
-});
+for (const text of ["Why is this red?", ""])
+  test(`a draft's pins travel ${text ? "with its text" : "alone"} and clear when it is accepted`, async () => {
+    const { workspace, harness } = await setup();
+    harness.handler = (method) => (method === "turn/start" ? { turn: { id: "new-turn" } } : undefined);
+    await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+    expect(await workspace.storesVisualState("mini")).toBe(true);
+    workspace.updateDraft({ text, visualPins: [pin("Plan", first, "#total", "Total")] });
+    expect(draftHasContent(workspace.draft)).toBe(true);
+    await workspace.send();
+    const input = harness.calls.find((call) => call.method === "turn/start")?.params.input as {
+      text: string;
+    }[];
+    const message = userMessageText(input[0]?.text ?? "");
+    expect(message.body).toBe(text);
+    expect(message.visualContexts).toMatchObject([
+      { title: "Plan", version: first, sent: false, pins: [{ n: 1, label: "Total", selector: "#total" }] },
+    ]);
+    expect(workspace.draft.visualPins).toBeUndefined();
+  });
 
 test("pins and pasted-text chips travel together in one message", async () => {
   const { workspace, harness } = await setup();
