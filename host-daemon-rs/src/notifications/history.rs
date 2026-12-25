@@ -1,6 +1,9 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use serde_json::{Value, json};
+
+use super::audience::{Audience, audience};
+use crate::providers::claude::session_uuid_from_thread_id;
 
 // Reconnect replay: keep a bounded in-memory history of app-server notifications so clients can
 // recover ordered turn activity after backgrounding, force-quit, or brief network loss.
@@ -37,6 +40,7 @@ struct HistoryEntry {
     timestamp_unix_seconds: f64,
     thread_id: Option<String>,
     turn_started: Option<String>,
+    needs_subscription: bool,
     raw_json: String,
     origins: Vec<NotificationOrigin>,
 }
@@ -50,6 +54,12 @@ fn started_turn_id(raw: &str) -> Option<String> {
         return None;
     }
     message["params"]["turn"]["id"].as_str().map(str::to_owned)
+}
+
+fn needs_subscription(raw: &str, thread_id: Option<&str>) -> bool {
+    thread_id.is_some_and(|thread| session_uuid_from_thread_id(thread).is_some())
+        && serde_json::from_str::<Value>(raw)
+            .is_ok_and(|message| matches!(audience(&message), Audience::Thread(_)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +152,7 @@ impl NotificationHistory {
         self.entries.push_back(HistoryEntry {
             sequence,
             timestamp_unix_seconds: now,
+            needs_subscription: needs_subscription(raw, thread_id.as_deref()),
             thread_id,
             turn_started: started_turn_id(raw),
             raw_json: raw.to_string(),
@@ -212,6 +223,7 @@ impl NotificationHistory {
                         .thread_id
                         .as_deref()
                         .is_some_and(crate::providers::antigravity::is_antigravity_thread_id))
+                || request.leaves_out(entry)
             {
                 through_sequence = entry.sequence;
                 continue;
@@ -291,6 +303,7 @@ pub(crate) struct ReplayRequest {
     thread_id: Option<String>,
     limit: usize,
     antigravity: bool,
+    subscriptions: Option<HashSet<String>>,
 }
 
 impl ReplayRequest {
@@ -314,12 +327,29 @@ impl ReplayRequest {
                 .unwrap_or(NOTIFICATION_HISTORY_MAX_SIZE)
                 .min(NOTIFICATION_HISTORY_MAX_SIZE),
             antigravity: false,
+            subscriptions: None,
         }
     }
 
     pub(crate) fn including_antigravity(mut self, included: bool) -> Self {
         self.antigravity = included;
         self
+    }
+
+    pub(crate) fn subscribed_to(mut self, threads: Option<HashSet<String>>) -> Self {
+        self.subscriptions = threads;
+        self
+    }
+
+    fn leaves_out(&self, entry: &HistoryEntry) -> bool {
+        self.thread_id.is_none()
+            && entry.needs_subscription
+            && self.subscriptions.as_ref().is_some_and(|threads| {
+                entry
+                    .thread_id
+                    .as_ref()
+                    .is_some_and(|thread| !threads.contains(thread))
+            })
     }
 }
 
@@ -377,5 +407,55 @@ impl ReplayPage {
             "gapBefore": self.evicted_before,
             "notifications": notifications,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OPEN: &str = "claude_11111111-1111-4111-8111-111111111111";
+    const OTHER: &str = "claude_22222222-2222-4222-8222-222222222222";
+    const NATIVE: &str = "33333333-3333-7333-8333-333333333333";
+
+    fn replayed(history: &mut NotificationHistory, request: ReplayRequest) -> (Vec<u64>, Value) {
+        let page = history.replay(&request, 10.0).into_wire(10.0);
+        let sequences = page["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["sequence"].as_u64().unwrap())
+            .collect();
+        (sequences, page)
+    }
+
+    #[test]
+    fn a_reconnect_replays_claude_content_only_for_subscribed_conversations() {
+        let mut history = NotificationHistory::default();
+        for (method, thread) in [
+            ("item/completed", OPEN),
+            ("item/completed", OTHER),
+            ("turn/completed", OTHER),
+            ("item/completed", NATIVE),
+        ] {
+            let raw = json!({"method":method,"params":{"threadId":thread}}).to_string();
+            history.record(
+                &raw,
+                Some(thread.to_owned()),
+                NotificationOrigin::Provider,
+                10.0,
+            );
+        }
+        let open = || Some(HashSet::from([OPEN.to_owned()]));
+        let everything = ReplayRequest::from_params(None);
+        let (sequences, page) = replayed(&mut history, everything.subscribed_to(open()));
+        assert_eq!(sequences, [1, 3, 4]);
+        assert_eq!(page["throughSequence"], 4);
+        assert_eq!(page["skipped"], json!([]));
+
+        let legacy = ReplayRequest::from_params(None).subscribed_to(None);
+        assert_eq!(replayed(&mut history, legacy).0, [1, 2, 3, 4]);
+        let one = ReplayRequest::from_params(Some(&json!({"threadId":OTHER})));
+        assert_eq!(replayed(&mut history, one.subscribed_to(open())).0, [2, 3]);
     }
 }
