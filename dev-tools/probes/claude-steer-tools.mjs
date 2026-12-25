@@ -111,6 +111,7 @@ const model = Bun.serve({
         if (!body.stream || !name || !body.tools?.length) return Response.json({ type: "message", id: `msg_${crypto.randomUUID()}`, role: "assistant",
             model: body.model, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
         const logged = { step, at: Date.now(), body: JSON.stringify(body.messages), answeredAt: null };
+        if (logged.body.includes("This is a side question")) return reply(body, "side question", 0, () => {});
         requestsOf(name).push(logged);
         return reply(body, name, step, () => { logged.answeredAt = Date.now(); });
     },
