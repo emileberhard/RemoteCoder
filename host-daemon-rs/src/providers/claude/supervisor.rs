@@ -502,6 +502,13 @@ impl ClaudeRuntime {
             && self.cwd == request.cwd
     }
 
+    fn hosts(&self, policy: &jobs::LaunchPolicy) -> bool {
+        self.launch == *policy
+            || (self.launch.job().is_none()
+                && self.launch.scope() == policy.scope()
+                && self.activity() == InputActivity::Background)
+    }
+
     fn background_task_ids(&self) -> Vec<String> {
         self.background_tasks
             .iter()

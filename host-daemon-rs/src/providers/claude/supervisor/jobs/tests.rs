@@ -123,6 +123,10 @@ impl Fixture {
             .record_job_session(THREAD, &self.job_id)
             .await
             .unwrap();
+        self.try_start().await.unwrap().unwrap()
+    }
+
+    async fn try_start(&self) -> Result<Option<ExecutionBinding>> {
         self.agent
             .start_job(
                 JobHandle {
@@ -136,8 +140,6 @@ impl Fixture {
                 &self.socket,
             )
             .await
-            .unwrap()
-            .unwrap()
     }
 
     async fn inspect(&self) -> ClaudeJobInspection {
@@ -145,6 +147,68 @@ impl Fixture {
             .inspect_job(&self.job_id, &self.conversation, &self.evidence)
             .await
             .unwrap()
+    }
+
+    async fn start_conversation_turn(&self) {
+        self.agent
+            .start_turn(ClaudeTurnRequest {
+                claude_account: None,
+                thread_id: THREAD.to_owned(),
+                session_uuid: SESSION.to_owned(),
+                first_turn: false,
+                input: ClaudeUserInput::text("start a command and finish"),
+                selection: ClaudeSelection {
+                    model: "opus".into(),
+                    effort: Some("high".into()),
+                    fast: false,
+                },
+                cwd: self.stub.cwd.clone(),
+            })
+            .await
+            .unwrap();
+    }
+
+    fn background_command_stub(&self) {
+        let state = serde_json::to_string(&self.stub.state.to_string_lossy()).unwrap();
+        let script = format!(
+            r#"#!/usr/bin/python3
+import json, sys, time
+from pathlib import Path
+state = Path({state})
+def emit(value):
+    print(json.dumps(value), flush=True)
+def save(name, value):
+    with (state / name).open('a') as output:
+        output.write(json.dumps(value) + '\n')
+args = sys.argv[1:]
+session = args[args.index('--resume') + 1]
+applied = {{'model': args[args.index('--model') + 1], 'effort': args[args.index('--effort') + 1]}}
+save('launches.jsonl', {{'argv': args}})
+emit({{'type':'system','subtype':'init','session_id':session,'apiKeySource':'none','fast_mode_state':'off','permissionMode':'bypassPermissions'}})
+turns = 0
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame['type'] == 'control_request':
+        request = frame['request']
+        save('controls.jsonl', request)
+        applied['effort'] = request.get('settings', {{}}).get('effortLevel', applied['effort'])
+        emit({{'type':'control_response','response':{{'subtype':'success','request_id':frame['request_id'],'response':{{'applied':applied,'effective':{{'fastMode':False}}}}}}}})
+        continue
+    turns += 1
+    save('received.jsonl', frame)
+    emit(frame)
+    if turns == 1:
+        emit({{'type':'system','subtype':'background_tasks_changed','tasks':[{{'task_id':'command-1','task_type':'local_bash','description':'wait','ambient':False}}]}})
+    emit({{'type':'result','session_id':session,'subtype':'success','is_error':False,'num_turns':1,'result':'answer'}})
+    save('answered.jsonl', {{'turn':turns}})
+    if turns == 2:
+        while not (state / 'release').exists():
+            time.sleep(0.005)
+        emit({{'type':'system','subtype':'background_tasks_changed','tasks':[]}})
+        emit({{'type':'result','session_id':session,'subtype':'success','is_error':False,'num_turns':0,'origin':{{'kind':'task-notification'}},'result':'command finished'}})
+"#
+        );
+        fs::write(&self.stub.settings.claude_path, script).unwrap();
     }
 
     fn finish_stub(&self) {
@@ -388,6 +452,143 @@ async fn a_callback_for_a_closing_job_waits_for_its_end_instead_of_killing_it() 
     assert_eq!(conversation_work.len(), 1);
     assert!(conversation_work[0].job.is_none());
     assert!(fixture.stub.log("unexpected-input.jsonl").is_empty());
+}
+
+#[tokio::test]
+async fn a_resume_with_new_effort_reaches_a_conversation_waiting_on_a_background_command() {
+    let mut fixture = Fixture::new();
+    fixture.spec.tool_scope = ToolScope::Full;
+    fixture.background_command_stub();
+    fixture.start_conversation_turn().await;
+    fixture.stub.wait_for_log("answered.jsonl", 1).await;
+    fixture.wait_for_turn(false).await;
+
+    let binding = fixture.start().await;
+
+    let received = fixture.stub.wait_for_log("received.jsonl", 2).await;
+    assert_eq!(received[1]["uuid"], binding.input_id.as_str());
+    assert_eq!(fixture.stub.log("launches.jsonl").len(), 1);
+    assert!(
+        fixture
+            .stub
+            .log("controls.jsonl")
+            .iter()
+            .any(|request| request["settings"]["effortLevel"] == "max")
+    );
+    fixture.stub.wait_for_log("answered.jsonl", 2).await;
+    fixture.wait_for_turn(false).await;
+    assert!(matches!(
+        fixture.inspect().await,
+        ClaudeJobInspection::Running { binding: running } if running == binding
+    ));
+
+    fs::write(fixture.stub.state.join("release"), "ready").unwrap();
+    let candidate = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let ClaudeJobInspection::Finished {
+                outcome, candidate, ..
+            } = fixture.inspect().await
+            {
+                assert_eq!(outcome, JobOutcome::Completed);
+                break candidate.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(candidate.text.as_deref(), Some("command finished"));
+}
+
+#[tokio::test]
+async fn a_job_that_never_launched_does_not_block_or_stop_its_conversation() {
+    let mut fixture = Fixture::new();
+    fixture.spec.tool_scope = ToolScope::Full;
+    fixture.start_conversation_turn().await;
+    fixture.stub.wait_for_log("received.jsonl", 1).await;
+    let refused = fixture.try_start().await.unwrap_err();
+    assert!(refused.to_string().contains("already has turn"));
+    assert!(matches!(
+        fixture.inspect().await,
+        ClaudeJobInspection::Prepared
+    ));
+
+    assert!(fixture.agent.suspend(THREAD).await);
+    let receipt = fixture
+        .agent
+        .deliver_parent_message(
+            crate::providers::claude::supervisor::messages::ParentMessage {
+                thread_id: THREAD.to_owned(),
+                delivery_id: "child-completion".to_owned(),
+                text: "the child finished".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    fixture.stub.wait_for_log("received.jsonl", 2).await;
+
+    fixture
+        .agent
+        .stop_job(&fixture.job_id, &fixture.conversation, &fixture.evidence)
+        .await
+        .unwrap();
+    assert!(matches!(
+        fixture.inspect().await,
+        ClaudeJobInspection::Finished {
+            outcome: JobOutcome::Stopped {
+                effects: EffectEvidence::NotStarted
+            },
+            ..
+        }
+    ));
+    fixture
+        .agent
+        .steer(
+            THREAD,
+            receipt["turn_id"].as_str().unwrap(),
+            &ClaudeUserInput::text("one more thing"),
+        )
+        .await
+        .unwrap();
+    fixture.stub.wait_for_log("received.jsonl", 3).await;
+}
+
+#[tokio::test]
+async fn a_waiting_job_starts_once_unless_the_conversation_was_stopped() {
+    for stopped in [false, true] {
+        let mut fixture = Fixture::new();
+        fixture.spec.tool_scope = ToolScope::Full;
+        fixture.start_conversation_turn().await;
+        fixture.stub.wait_for_log("received.jsonl", 1).await;
+        fixture.try_start().await.unwrap_err();
+        assert!(fixture.agent.suspend(THREAD).await);
+        if stopped {
+            fixture.agent.stop_parent(THREAD).await.unwrap();
+        }
+        assert!(matches!(
+            fixture.inspect().await,
+            ClaudeJobInspection::Prepared
+        ));
+
+        let started = fixture.try_start().await.unwrap();
+
+        if stopped {
+            assert_eq!(started, None);
+            assert!(matches!(
+                fixture.inspect().await,
+                ClaudeJobInspection::Finished {
+                    outcome: JobOutcome::Failed { reason },
+                    ..
+                } if reason.contains("stopped before this job started")
+            ));
+        } else {
+            fixture.stub.wait_for_log("received.jsonl", 2).await;
+            assert_eq!(fixture.try_start().await.unwrap(), started);
+        }
+        let runs = if stopped { 1 } else { 2 };
+        assert_eq!(fixture.stub.log("launches.jsonl").len(), runs);
+        assert_eq!(fixture.stub.log("received.jsonl").len(), runs);
+    }
 }
 
 #[tokio::test]

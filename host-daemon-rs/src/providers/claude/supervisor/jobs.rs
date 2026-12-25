@@ -209,6 +209,15 @@ impl ClaudeSupervisor {
             );
             return Ok(Some(bound));
         }
+        if evidence.stop_generation != generation {
+            self.refuse_job(
+                &conversation.thread_id,
+                &handle,
+                "the conversation was stopped before this job started".into(),
+            )
+            .await?;
+            return Ok(None);
+        }
         let first_turn = self
             .session_history(&spec.cwd.to_string_lossy(), &session_uuid)
             .is_none();
@@ -282,19 +291,7 @@ impl ClaudeSupervisor {
             .await
         {
             ensure!(error.code == RpcCode::InvalidParams, error.message);
-            self.conversation_index
-                .update_job(&conversation.thread_id, &handle, move |saved| {
-                    ensure!(
-                        matches!(saved.phase, JobPhase::Prepared) && saved.owner.is_none(),
-                        error.message
-                    );
-                    saved.phase = JobPhase::Finished {
-                        outcome: JobOutcome::Failed {
-                            reason: error.message,
-                        },
-                    };
-                    Ok(())
-                })
+            self.refuse_job(&conversation.thread_id, &handle, error.message)
                 .await?;
             return Ok(None);
         }
@@ -306,6 +303,21 @@ impl ClaudeSupervisor {
         binding(&evidence)
             .context("Claude job has no exact turn binding after dispatch")
             .map(Some)
+    }
+
+    async fn refuse_job(&self, thread: &str, handle: &JobHandle, reason: String) -> Result<()> {
+        self.conversation_index
+            .update_job(thread, handle, move |saved| {
+                ensure!(
+                    matches!(saved.phase, JobPhase::Prepared) && saved.owner.is_none(),
+                    reason
+                );
+                saved.phase = JobPhase::Finished {
+                    outcome: JobOutcome::Failed { reason },
+                };
+                Ok(())
+            })
+            .await
     }
 
     pub(crate) async fn inspect_job(
@@ -627,7 +639,9 @@ impl ClaudeSupervisor {
         let Some(evidence) = stopping else {
             return Ok(());
         };
-        self.stop_parent(&conversation.thread_id).await?;
+        if evidence.launched() {
+            self.stop_parent(&conversation.thread_id).await?;
+        }
         if let Some(owner) = evidence.owner.clone() {
             let exact = owner.clone();
             if tokio::task::spawn_blocking(move || exact.alive()).await?? {
@@ -643,7 +657,7 @@ impl ClaudeSupervisor {
                 "Claude's exact execution or its process group has not stopped; Stop stays pending"
             );
         }
-        let effects = if evidence.owner.is_some() || evidence.recovery_input.is_some() {
+        let effects = if evidence.launched() {
             EffectEvidence::MayHaveRun
         } else {
             EffectEvidence::NotStarted
@@ -712,7 +726,7 @@ impl ClaudeSupervisor {
                 .ok_or_else(|| {
                     TurnStartError::internal("Claude's active job evidence is missing")
                 })?;
-            if !matches!(saved.phase, JobPhase::Finished { .. }) {
+            if saved.launched() && !matches!(saved.phase, JobPhase::Finished { .. }) {
                 return Ok(LaunchPolicy::Job {
                     handle,
                     scope: saved.tool_scope,
@@ -923,21 +937,37 @@ impl ClaudeSupervisor {
             .await
     }
 
+    pub(super) async fn record_job_start(
+        &self,
+        thread: &str,
+        launch: &LaunchPolicy,
+        adopted: Option<(Option<crate::platform::process::ProcessInstance>, String)>,
+        turn: &str,
+    ) -> Result<(), TurnStartError> {
+        if let Some((process, session_uuid)) = adopted {
+            self.record_job_process(launch, process, &session_uuid)
+                .await?;
+        }
+        self.record_job_turn(thread, launch, turn).await
+    }
+
     pub(super) async fn record_job_process(
         &self,
-        runtime: &super::ClaudeRuntime,
+        launch: &LaunchPolicy,
+        process: Option<crate::platform::process::ProcessInstance>,
+        session_uuid: &str,
     ) -> Result<(), TurnStartError> {
-        let Some(handle) = runtime.launch.job() else {
+        let Some(handle) = launch.job() else {
             return Ok(());
         };
-        let process = runtime.process_identity.ok_or_else(|| {
+        let process = process.ok_or_else(|| {
             TurnStartError::internal("Claude job has no exact kernel process identity")
         })?;
-        let owner = ProcessOwner::from_process(process, runtime.session_uuid.clone())
+        let owner = ProcessOwner::from_process(process, session_uuid.to_owned())
             .map_err(|error| TurnStartError::internal(error.to_string()))?;
         self.conversation_index
             .update_job(
-                &crate::providers::claude::claude_thread_id(&runtime.session_uuid),
+                &crate::providers::claude::claude_thread_id(session_uuid),
                 handle,
                 move |saved| {
                     ensure!(
