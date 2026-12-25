@@ -164,8 +164,7 @@ struct ChatWorkspaceModelTests {
         let unsent = model.newChatDraftID
         let drafts = model.target.drafts
         let dictated = try #require(await drafts.draft(for: model.newChatDestination))
-        model.micTapStart()
-        await model.micTapStartAsync()
+        await model.micTapStart()
         model.resumeConversation(try fixture.thread("other", updatedAt: 1))
         #expect(await model.prepareDraft())
         model.input = "Other draft"
@@ -272,8 +271,7 @@ struct ChatWorkspaceModelTests {
         #expect(await model.prepareDraft())
         model.input = "Dictating into this"
         let address = UnsentDraftAddress(target: model.executionTarget, draftID: model.newChatDraftID)
-        model.micTapStart()
-        await model.micTapStartAsync()
+        await model.micTapStart()
 
         #expect(fixture.workspace.discardUnsentDraft(address, undoWindow: .seconds(60)) == .refusedWhileDictating)
         #expect(!model.target.drafts.isDiscarding(address.draftID))
@@ -301,8 +299,7 @@ struct ChatWorkspaceModelTests {
             model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget,
                                                transcriber: StubTranscriber(text: spoken),
                                                recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
-            model.micTapStart()
-            await model.micTapStartAsync()
+            await model.micTapStart()
             model.micTapStopImmediate()
             #expect(await model.finishHeldDictation() == outcome)
         }
@@ -322,8 +319,7 @@ struct ChatWorkspaceModelTests {
         model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget,
                                            transcriber: StubTranscriber(text: "for the first chat"),
                                            recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
-        model.micTapStart()
-        await model.micTapStartAsync()
+        await model.micTapStart()
         model.micTapStopImmediate()
 
         model.startNewConversation()
@@ -352,8 +348,7 @@ struct ChatWorkspaceModelTests {
         model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget,
                                            transcriber: HeldTranscriber(text: "spoken later", transcription: transcription),
                                            recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
-        model.micTapStart()
-        await model.micTapStartAsync()
+        await model.micTapStart()
         model.micTapStopImmediate()
         let finishing = Task { await model.finishHeldDictation() }
         await transcription.waitUntilHeld()

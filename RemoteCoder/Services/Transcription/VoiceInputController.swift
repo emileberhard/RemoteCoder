@@ -119,12 +119,10 @@ final class VoiceInputController {
         self.recordings = recordings
     }
 
-    func markRecordingRequested() {
-        guard acceptsCapture else { return }
-        isRecording = true
-    }
+    func markRecordingRequested() { isRecording = true }
 
     func markStopRequested() {
+        starting?.cancel()
         captureRelease.begin(owner: captureOwner)
         isRecording = false
         isTranscribing = true
@@ -134,9 +132,10 @@ final class VoiceInputController {
         isTranscribing = false
     }
 
-    /// Start recording assuming `markRecordingRequested()` was already called by the caller.
-    func startAsync() async throws {
+    func startAsync(handOff: (@MainActor () -> Void)? = nil) async throws {
         guard acceptsCapture else { throw CancellationError() }
+        if let handOff { captureRelease.request(owner: captureOwner, handOff: handOff) }
+        markRecordingRequested()
         let start = Task { try await openCapture() }
         starting = start
         defer { starting = nil }
@@ -195,6 +194,7 @@ final class VoiceInputController {
             await abandonCapture()
             isRecording = false
             recordingStartTime = nil
+            if isTranscribing { throw CancellationError() }
             throw DictationError.noActiveRecording
         }
         self.active = nil

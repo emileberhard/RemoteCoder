@@ -274,8 +274,7 @@ struct ChatWorkspaceLifecycleTests {
         let voice = VoiceInputController(access: .fixture, owner: screen.executionTarget, transcriber: StubTranscriber(text: "unused"),
                                          recorder: recorder, recordings: recordings.store, captureRelease: release, voices: recordings.voiceProfiles)
         screen.target.voice = voice
-        screen.micTapStart()
-        await screen.micTapStartAsync()
+        await screen.micTapStart()
 
         screen.close()
 
@@ -295,8 +294,7 @@ struct ChatWorkspaceLifecycleTests {
         try #require(await screen.prepareDraft())
         screen.target.voice = VoiceInputController(access: .fixture, owner: screen.executionTarget,
             transcriber: StubTranscriber(text: "Do not silently discard audio"), recorder: recorder, recordings: recordings.store, voices: recordings.voiceProfiles)
-        screen.micTapStart()
-        await screen.micTapStartAsync()
+        await screen.micTapStart()
         fixture.workspace.beginTermination()
         #expect(await fixture.workspace.flushForTermination().isEmpty)
         #expect(recorder.didStop && recorder.didDeactivate)
@@ -588,33 +586,49 @@ struct ChatWorkspaceLifecycleTests {
         #expect(original.isRetired)
     }
 
-    @Test func hidingAHostFinishesItsDictationIntoItsOwnDraft() async throws {
+    enum DictationHandOff: CaseIterable { case switchHost, call }
+
+    @Test(.timeLimit(.minutes(1)), arguments: DictationHandOff.allCases)
+    func dictationFinishesInItsOwnDraft(_ handOff: DictationHandOff) async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
-        let mini = try #require(fixture.workspace.screen(for: fixture.mini.id))
-        let book = try #require(fixture.workspace.screen(for: fixture.book.id))
+        let workspace = fixture.workspace
+        let mini = try #require(workspace.attachMainWindow().selectedScreen)
+        let book = try #require(workspace.screen(for: fixture.book.id))
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
-        let recorder = StubVoiceRecorder()
-        mini.target.voice = VoiceInputController(
-            access: .fixture,
-            owner: mini.executionTarget,
-            transcriber: StubTranscriber(text: "hands free note"),
-            recorder: recorder,
-            recordings: recordings.store
-        , voices: recordings.voiceProfiles)
-        #expect(await mini.prepareDraft())
-        mini.micTapStart()
-        await mini.micTapStartAsync()
+        let recorder = GatedVoiceRecorder(gate: .sessionRelease)
+        defer { recorder.release() }
+        let release = CaptureRelease()
+        mini.target.voice = VoiceInputController(access: .fixture, owner: mini.executionTarget,
+            transcriber: StubTranscriber(text: "hands free note"), recorder: recorder,
+            recordings: recordings.store, captureRelease: release, voices: recordings.voiceProfiles)
+        try #require(await mini.prepareDraft())
+        await mini.micTapStart()
 
-        fixture.workspace.select(hostID: fixture.book.id)
+        let handOffFinished = Task.immediate {
+            switch handOff {
+            case .switchHost:
+                let panel = workspace.attachDraftWindow(slot: UUID())
+                workspace.setWindowKey(panel)
+                workspace.detachWindow(panel)
+                #expect(mini.target.voice.isRecording)
+                workspace.select(hostID: fixture.book.id)
+                await release.wait()
+            case .call:
+                await release.handOffToCall()
+            }
+            return recorder.didDeactivate
+        }
 
         // The microphone is released as the host leaves the screen, and the audio
         // it already captured lands in that host's own draft.
-        #expect(mini.target.voice.isRecording == false)
+        try #require(!mini.target.voice.isRecording)
+        try #require(await waitUntil { recorder.isHeld })
+        recorder.release()
+        #expect(await handOffFinished.value)
         #expect(await waitUntil { mini.input == "hands free note" })
         #expect(recorder.didStop)
-        #expect(recorder.didDeactivate)
         #expect(book.input.isEmpty)
         #expect(mini.target.voice.isTranscribing == false)
         #expect(try await waitUntil { try await recordings.listedIDs().isEmpty })

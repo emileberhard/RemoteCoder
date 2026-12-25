@@ -20,7 +20,6 @@ struct DictationVoiceTests {
         let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: UUID()),
             transcriber: StubTranscriber(text: text), recorder: recorder, recordings: recordings.store,
             voices: voices, configuration: { .init(model: .azureMAITranscribe2, language: .english, voiceChoice: .everyone) })
-        controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
         let result = try await controller.transcribe(prepareAudio: true)
@@ -108,7 +107,6 @@ struct DictationVoiceTests {
         let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: hostID),
             transcriber: transcriber, recorder: VoiceFixtureRecorder(pcm: fixture.mix), recordings: recordings.store,
             voices: voices, configuration: { .init(model: .elevenLabsScribeV2, language: .english, voiceChoice: .onlyMine) })
-        controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
         let result = try await controller.transcribe(prepareAudio: true)
@@ -151,7 +149,6 @@ struct DictationVoiceTests {
         let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: UUID()),
             transcriber: transcriber, recorder: VoiceFixtureRecorder(pcm: fixture.owner), recordings: recordings.store,
             voices: voices, configuration: { .init(model: .elevenLabsScribeV2, language: .english, voiceChoice: .onlyMine) })
-        controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
         let result = try await controller.transcribe()
