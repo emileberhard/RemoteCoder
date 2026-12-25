@@ -177,14 +177,19 @@ gateway-release-local:
 gateway-bundle-local:
     #!/usr/bin/env bash
     set -euo pipefail
+    target_dir="${CARGO_TARGET_DIR:-host-daemon-rs/target}"
     if [[ -n "${RC_BUILD_PROVENANCE:-}" ]]; then
         export RC_SOURCE_COMMIT="$(jq -r .sourceCommit "$RC_BUILD_PROVENANCE")"
         export RC_SOURCE_MODIFIED="$(jq -r .sourceModified "$RC_BUILD_PROVENANCE")"
+        mkdir -p "$target_dir"
+        worker_files="$(cd "$target_dir" && pwd)/call-worker-files.json"
+        jq '{callWorkerFiles}' "$RC_BUILD_PROVENANCE" > "$worker_files.new"
+        cmp -s "$worker_files.new" "$worker_files" || cp "$worker_files.new" "$worker_files"
+        export RC_BUILD_PROVENANCE="$worker_files"
     fi
     cargo build --manifest-path host-daemon-rs/Cargo.toml --release --locked
     repo_root="$PWD"
     source host-daemon-rs/scripts/gateway-bundle.sh
-    target_dir="${CARGO_TARGET_DIR:-host-daemon-rs/target}"
     output="${RC_GATEWAY_CANDIDATE_OUTPUT:-$PWD/host-daemon-rs/target/deploy/$gateway_bundle_name}"
     rm -rf "$output"
     mkdir -p "$output/Contents/MacOS"
