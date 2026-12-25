@@ -10,6 +10,9 @@ successful job records its input key immediately so later pushes can reuse
 a result without waiting for unrelated work. A marker from a fork, a failed
 or unfinished job, or an unavailable lookup cannot skip a check.
 
+A lane that does run continues from the build that the `Build state` workflow
+saved for main, so it compiles only what changed. Archives restore nothing.
+
 A release candidate gets a draft pull request when its review starts, so hosted
 CI runs beside the review. The tag follows green main CI, which reuses the lanes
 the pull request already passed on the same inputs.
