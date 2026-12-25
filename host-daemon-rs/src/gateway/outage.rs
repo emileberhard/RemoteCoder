@@ -441,10 +441,20 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
+    use crate::gateway::tests::claude_gateway;
     use crate::providers::claude::restart::test_support::{SESSION, StubClaude, THREAD};
-    use crate::providers::claude::{
-        ClaudeSelection, ClaudeSupervisor, ClaudeTurnRequest, ClaudeUserInput,
-    };
+    use crate::providers::claude::{ClaudeSelection, ClaudeTurnRequest, ClaudeUserInput};
+    use crate::test_support::{ClaudeCliMode, TestGateway};
+
+    impl StubClaude {
+        pub(in crate::gateway) async fn wait_for_outage_to_end(&self) {
+            let saved = self.state.join(FILE_NAME);
+            crate::test_support::wait_until("the retry settled", move || {
+                std::fs::read_to_string(&saved).is_ok_and(|value| value.trim() == "{}")
+            })
+            .await;
+        }
+    }
 
     fn turn(id: &str) -> TurnKey {
         TurnKey::new(THREAD, id)
@@ -507,24 +517,18 @@ mod tests {
 
     #[tokio::test]
     async fn settling_a_cut_off_chat_keeps_it_from_continuing() {
-        let stub = StubClaude::new();
-        let gateway = Gateway::with_turn_state(
-            Arc::new(
-                crate::providers::codex::daemon::CodexAppServer::new_for_test_socket(
-                    stub.state.join("codex"),
-                ),
-            ),
-            stub.settings.clone(),
-            crate::observability::journal::Journal::disabled(),
-            Some(stub.turn_state_path()),
-        );
+        let gateway = TestGateway::new();
         let resumes = &gateway.outage_resumes;
-        resumes.failed(&turn("failed"), 0, 0).await.unwrap();
-        for (op, waiting) in [("markRead", true), ("settle", false)] {
+        resumes.failed(&turn("failed"), 2_500, 0).await.unwrap();
+        for (op, through, waiting) in [
+            ("markRead", 2, true),
+            ("settle", 1, true),
+            ("settle", 2, false),
+        ] {
             gateway
                 .marks_rpc(
                     "conversation/marks/update",
-                    json!({"changes":[{"op":op,"threadId":THREAD,"through":1}]}),
+                    json!({"changes":[{"op":op,"threadId":THREAD,"through":through}]}),
                     false,
                 )
                 .await
@@ -534,62 +538,47 @@ mod tests {
         gateway.stop().await.unwrap();
     }
 
-    async fn inputs_after_an_outage(newer_record: Option<Value>) -> Vec<Value> {
-        let stub = StubClaude::new();
+    #[tokio::test]
+    async fn stop_during_outage_checks_cancels_the_notice() {
+        let stub = StubClaude::with_mode(ClaudeCliMode::Outage);
+        let (gateway, _, _ingress) = claude_gateway(&stub);
+        let failed = cut_off(&gateway, &stub).await;
+        let resumes = &gateway.outage_resumes;
+        let at = resumes.dispatch(&failed).await.unwrap().unwrap();
+        let stopped = gateway.stop_claude_turn(THREAD, failed.turn_id()).await;
+        let outcome = gateway.resume_chat(&failed, at).await;
+        gateway.stop().await.unwrap();
+        stopped.unwrap();
+        assert!(matches!(outcome, Resume::Ended(_)));
+        assert_eq!(stub.log("received.jsonl").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn settle_during_outage_checks_cancels_the_notice() {
+        let stub = StubClaude::with_mode(ClaudeCliMode::Outage);
+        let (gateway, _, _ingress) = claude_gateway(&stub);
+        let failed = cut_off(&gateway, &stub).await;
+        let resumes = &gateway.outage_resumes;
+        let at = resumes.dispatch(&failed).await.unwrap().unwrap();
+        gateway
+            .marks_rpc(
+                "conversation/marks/update",
+                json!({"changes":[{"op":"settle","threadId":THREAD,"through":at / 1000}]}),
+                false,
+            )
+            .await
+            .unwrap();
+        let outcome = gateway.resume_chat(&failed, at).await;
+        gateway.stop().await.unwrap();
+        assert!(matches!(outcome, Resume::Ended(_)));
+        assert_eq!(stub.log("received.jsonl").len(), 1);
+    }
+
+    async fn cut_off(gateway: &Arc<Gateway>, stub: &StubClaude) -> TurnKey {
         let asked = json!({"type":"user","uuid":ASKED,"sessionId":SESSION,
             "timestamp":"2026-09-28T10:00:00Z","message":{"role":"user","content":"Deploy the site"}});
         stub.write_history(SESSION, &format!("{asked}\n"));
-        let state = serde_json::to_string(&stub.state.to_string_lossy()).unwrap();
-        std::fs::write(
-            &stub.settings.claude_path,
-            format!(
-                r#"#!/usr/bin/python3
-import json, sys
-from pathlib import Path
-state = Path({state})
-def emit(value):
-    print(json.dumps(value), flush=True)
-args = sys.argv[1:]
-session = args[args.index('--resume') + 1]
-emit({{'type':'system','subtype':'init','session_id':session,'apiKeySource':'none','fast_mode_state':'off','permissionMode':'bypassPermissions'}})
-for line in sys.stdin:
-    frame = json.loads(line)
-    if frame.get('type') != 'user':
-        continue
-    with (state / 'received.jsonl').open('a') as output:
-        output.write(line)
-    emit(frame)
-    up = (state / 'cut-off').exists()
-    (state / 'cut-off').touch()
-    emit({{'type':'result','session_id':session,'is_error':not up,'subtype':'success','num_turns':1,
-        'api_error_status':None if up else 530,'terminal_reason':'completed' if up else 'api_error',
-        'result':'done' if up else 'API Error: 530'}})
-"#
-            ),
-        )
-        .unwrap();
-        let gateway = Gateway::with_turn_state(
-            Arc::new(
-                crate::providers::codex::daemon::CodexAppServer::new_for_test_socket(
-                    stub.state.join("codex"),
-                ),
-            ),
-            stub.settings.clone(),
-            crate::observability::journal::Journal::disabled(),
-            Some(stub.turn_state_path()),
-        );
-        let (sender, events) = tokio::sync::mpsc::channel(256);
-        let agent = ClaudeSupervisor::new(
-            stub.settings.clone(),
-            sender,
-            crate::observability::journal::Journal::disabled(),
-            crate::agents::mcp::McpTokens::default(),
-        );
-        gateway.set_claude_agent(Arc::clone(&agent));
-        gateway.claude_recovery_ready.store(true, Ordering::Release);
-        let owner = Arc::clone(&gateway);
-        let ingress = tokio::spawn(async move { owner.claude_notification_loop(events).await });
-        gateway.start_outage_driver().unwrap();
+        let agent = gateway.job_claude().unwrap();
         let mut input = ClaudeUserInput::text("Deploy the site");
         input.client_id = Some(ASKED.into());
         let turn_id = agent
@@ -608,29 +597,23 @@ for line in sys.stdin:
             })
             .await
             .unwrap();
-        stub.wait_for_log("received.jsonl", 1).await;
-        let saved = stub.turn_state_path().with_file_name(FILE_NAME);
-        crate::test_support::wait_until("the cut-off chat was saved", move || {
-            std::fs::read_to_string(&saved).is_ok_and(|saved| saved.contains("waiting"))
-        })
-        .await;
+        gateway.outage_resumes.changed.notified().await;
+        turn(&turn_id)
+    }
+
+    async fn inputs_after_an_outage(newer_record: Option<Value>) -> Vec<Value> {
+        let stub = StubClaude::with_mode(ClaudeCliMode::Outage);
+        let (gateway, _, ingress) = claude_gateway(&stub);
+        gateway.claude_recovery_ready.store(true, Ordering::Release);
+        let failed = cut_off(&gateway, &stub).await;
+        gateway.start_outage_driver().unwrap();
         if let Some(record) = newer_record {
-            stub.write_history(SESSION, &format!("{asked}\n{record}\n"));
+            let asked = std::fs::read_to_string(stub.history(SESSION)).unwrap();
+            stub.write_history(SESSION, &format!("{asked}{record}\n"));
         } else {
             stub.wait_for_log("received.jsonl", 2).await;
         }
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while gateway
-                .outage_resumes
-                .access(|chats| !chats.is_empty())
-                .await
-                .unwrap()
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the cut-off chat never settled");
+        stub.wait_for_outage_to_end().await;
         let (turns, _) = gateway
             .claude_history
             .read_projection(THREAD, None, |projection, file, _| {
@@ -638,13 +621,15 @@ for line in sys.stdin:
             })
             .await
             .unwrap();
-        let failed = turns.iter().find(|turn| turn["id"] == turn_id).unwrap();
+        let failed = turns
+            .iter()
+            .find(|turn| turn["id"] == failed.turn_id())
+            .unwrap();
         let error = failed["error"]["message"].as_str().unwrap();
         assert!(error.contains("API Error: 530"), "{error}");
         assert!(error.contains("continue this chat by itself"), "{error}");
         let received = stub.log("received.jsonl");
         gateway.stop().await.unwrap();
-        drop(agent);
         ingress.await.unwrap();
         received
     }

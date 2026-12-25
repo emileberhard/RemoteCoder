@@ -681,6 +681,28 @@ async fn only_a_missing_native_thread_releases_a_held_first_start() {
 }
 
 #[tokio::test]
+async fn a_directly_accepted_input_cannot_be_queued_again() {
+    let gateway = TestGateway::new();
+    let chosen = selection("gpt-a", "high");
+    save(&gateway, 0, chosen.clone()).await;
+    claim(&gateway, "sent", "turn-1", "full-access", chosen).await;
+    let error = gateway
+        .chat_queue_rpc(
+            CHAT,
+            "thread/queue/add",
+            &json!({"clientUserMessageId":"sent","input":[{"type":"text","text":"changed"}]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, RpcCode::Conflict);
+    let list = gateway
+        .chat_queue_rpc(CHAT, "thread/queue/list", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["data"], json!([]));
+}
+
+#[tokio::test]
 async fn start_now_retries_a_proven_refusal_after_a_model_change() {
     let directory = tempfile::tempdir().unwrap();
     let gateway = TestGateway::with_native_runtime(directory.path());
@@ -853,33 +875,13 @@ impl FollowUp {
     const CLAUDE: &str = crate::providers::claude::restart::test_support::THREAD;
 
     async fn after(first: &str) -> (Self, String) {
-        use crate::CodexAppServer;
-        use crate::observability::journal::Journal;
-        use crate::providers::claude::restart::test_support::StubClaude;
+        Self::start(first, crate::test_support::ClaudeCliMode::HoldsFollowUp).await
+    }
 
-        let stub = StubClaude::with_mode(crate::test_support::ClaudeCliMode::HoldsFollowUp);
-        let settings = crate::providers::claude::settings::ClaudeSettings {
-            enabled: true,
-            ..stub.settings.clone()
-        };
-        let gateway = Gateway::with_state_paths(
-            Arc::new(CodexAppServer::new("/bin/true".into(), Default::default())),
-            settings.clone(),
-            Journal::disabled(),
-            Some(stub.turn_state_path()),
-            None,
-            None,
-        );
-        let (sender, events) = tokio::sync::mpsc::channel(256);
-        let agent = crate::providers::claude::ClaudeSupervisor::new(
-            settings,
-            sender,
-            Journal::disabled(),
-            crate::agents::mcp::McpTokens::default(),
-        );
-        gateway.set_claude_agent(Arc::clone(&agent));
-        let owner = Arc::clone(&gateway);
-        let ingress = tokio::spawn(async move { owner.claude_notification_loop(events).await });
+    async fn start(first: &str, mode: crate::test_support::ClaudeCliMode) -> (Self, String) {
+        let mut stub = crate::providers::claude::restart::test_support::StubClaude::with_mode(mode);
+        stub.settings.enabled = true;
+        let (gateway, agent, ingress) = crate::gateway::tests::claude_gateway(&stub);
         let mut control = FakeControl::attach(&gateway, 64).await.requests;
         *gateway.control_init_result.lock().await = Some(json!({}));
         let (log, codex) = tokio::sync::mpsc::unbounded_channel();
@@ -911,7 +913,7 @@ impl FollowUp {
             gateway,
             agent,
             codex,
-            _tasks: [ingress, responder].map(tokio_util::task::AbortOnDropHandle::new),
+            _tasks: [ingress, tokio_util::task::AbortOnDropHandle::new(responder)],
         };
         chat.choose(0, Harness::Claude, "opus", "claude:claude")
             .await;
@@ -1018,6 +1020,18 @@ impl FollowUp {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_claude_effort_change_still_allows_outage_recovery() {
+    let (chat, _) = FollowUp::start("first", crate::test_support::ClaudeCliMode::Outage).await;
+    chat.gateway
+        .claude_recovery_ready
+        .store(true, std::sync::atomic::Ordering::Release);
+    chat.gateway.start_outage_driver().unwrap();
+    chat.stub.wait_for_outage_to_end().await;
+    chat.gateway.stop().await.unwrap();
+    assert_eq!(chat.stub.log("received.jsonl").len(), 2);
 }
 
 #[tokio::test]

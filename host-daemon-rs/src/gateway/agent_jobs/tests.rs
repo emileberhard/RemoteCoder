@@ -1,11 +1,9 @@
 use super::*;
 use crate::agents::jobs::model::JobId;
 use crate::agents::jobs::model::*;
-use crate::agents::jobs::routes::{legacy_socket, scoped_socket};
+use crate::gateway::tests::claude_gateway;
 use crate::test_support::{FakeControl, TestGateway};
-use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use std::sync::Arc;
 
 #[tokio::test]
 async fn ultrafast_admission_requires_the_model_and_effective_feature_policy() {
@@ -186,7 +184,11 @@ async fn register_job(gateway: &Gateway, sequence: u8, previous: Option<&JobReco
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 async fn request(path: &std::path::Path, request: ScopedRequest) -> Value {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixStream;
+
     let mut stream = UnixStream::connect(path).await.unwrap();
     let mut encoded = serde_json::to_vec(&request).unwrap();
     encoded.push(b'\n');
@@ -199,8 +201,12 @@ async fn request(path: &std::path::Path, request: ScopedRequest) -> Value {
     serde_json::from_str(&response).unwrap()
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn scoped_route_outlives_jobs_and_legacy_title_proves_current_process_and_namespace() {
+    use crate::agents::jobs::routes::{legacy_socket, scoped_socket};
+    use std::sync::Mutex;
+
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     let gateway = TestGateway::with_native_runtime(directory.path());
     gateway.jobs.initialize().await.unwrap();
@@ -338,65 +344,31 @@ async fn scoped_route_outlives_jobs_and_legacy_title_proves_current_process_and_
     responder.abort();
 }
 
-fn claude_job_gateway(
-    stub: &crate::providers::claude::restart::test_support::StubClaude,
-) -> (Arc<Gateway>, tokio::task::JoinHandle<()>) {
-    use crate::agents::mcp::McpTokens;
-    use crate::observability::journal::Journal;
-    use crate::providers::claude::ClaudeSupervisor;
-    use crate::providers::codex::daemon::CodexAppServer;
-    use tokio::sync::mpsc;
-
-    let gateway = Gateway::with_turn_state(
-        Arc::new(CodexAppServer::new_for_test_socket(
-            stub.state.join("codex"),
-        )),
-        stub.settings.clone(),
-        Journal::disabled(),
-        Some(stub.turn_state_path()),
-    );
-    let (sender, mut events) = mpsc::channel(256);
-    let notifications = tokio::spawn(async move { while events.recv().await.is_some() {} });
-    gateway.set_claude_agent(ClaudeSupervisor::new(
-        stub.settings.clone(),
-        sender,
-        Journal::disabled(),
-        McpTokens::default(),
-    ));
-    (gateway, notifications)
+async fn finished(gateway: &Gateway, id: &JobId) -> JobOutcome {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let job = gateway.jobs.read(id).await.unwrap().job;
+            if let ExecutionState::Terminal { terminal } = job.execution
+                && terminal.cleanup == CleanupState::Complete
+            {
+                break terminal.outcome;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the job never finished")
 }
 
-#[tokio::test]
-async fn a_resumed_claude_job_whose_folder_is_gone_fails_with_that_reason() {
-    use crate::providers::claude::restart::test_support::StubClaude;
-
-    async fn finished(gateway: &Gateway, id: &JobId) -> JobOutcome {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                let job = gateway.jobs.read(id).await.unwrap().job;
-                if let ExecutionState::Terminal { terminal } = job.execution
-                    && terminal.cleanup == CleanupState::Complete
-                {
-                    break terminal.outcome;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the job never finished")
-    }
-
-    let stub = StubClaude::new();
-    let (gateway, notifications) = claude_job_gateway(&stub);
-    let first = JobId::for_mutation(Provider::Claude, "before-removal").unwrap();
+async fn start_claude_job(gateway: &Gateway, id: &JobId, cwd: &str) -> JobRecord {
     let admitted = gateway
         .jobs
         .start(
             StartParams {
-                job_id: first.clone(),
+                job_id: id.clone(),
                 spec: JobSpec {
                     prompt: "Read this fixture".into(),
-                    cwd: stub.cwd.clone().into(),
+                    cwd: cwd.into(),
                     settings: ExecutionSettings::Claude {
                         model: "opus".into(),
                         effort: Some("max".into()),
@@ -412,6 +384,17 @@ async fn a_resumed_claude_job_whose_folder_is_gone_fails_with_that_reason() {
         .await
         .unwrap();
     gateway.jobs.start_driver().unwrap();
+    admitted.job
+}
+
+#[tokio::test]
+async fn a_resumed_claude_job_whose_folder_is_gone_fails_with_that_reason() {
+    use crate::providers::claude::restart::test_support::StubClaude;
+
+    let stub = StubClaude::new();
+    let (gateway, _, notifications) = claude_gateway(&stub);
+    let first = JobId::for_mutation(Provider::Claude, "before-removal").unwrap();
+    let admitted = start_claude_job(&gateway, &first, &stub.cwd).await;
     stub.wait_for_log("received.jsonl", 1).await;
     gateway
         .jobs
@@ -430,7 +413,7 @@ async fn a_resumed_claude_job_whose_folder_is_gone_fails_with_that_reason() {
         .continue_job(
             ContinueParams {
                 job_id: resumed.clone(),
-                agent_id: admitted.job.agent_id,
+                agent_id: admitted.agent_id,
                 prompt: "Follow up".into(),
                 settings: None,
                 expected_previous_job_id: Some(first),
@@ -462,30 +445,8 @@ async fn a_claude_job_failed_by_an_unreachable_router_waits_without_spending_ret
     use crate::providers::claude::restart::test_support::StubClaude;
     use crate::providers::router::{Router, RouterConfig};
 
-    let stub = StubClaude::new();
-    let state = serde_json::to_string(&stub.state.to_string_lossy()).unwrap();
-    std::fs::write(
-        &stub.settings.claude_path,
-        format!(
-            r#"#!/usr/bin/python3
-import json, sys
-from pathlib import Path
-def emit(value):
-    print(json.dumps(value), flush=True)
-args = sys.argv[1:]
-session = args[args.index('--resume' if '--resume' in args else '--session-id') + 1]
-with (Path({state}) / 'launches.jsonl').open('a') as output:
-    output.write(json.dumps({{'session':session}}) + '\n')
-emit({{'type':'system','subtype':'init','session_id':session,'apiKeySource':'none','fast_mode_state':'off','permissionMode':'bypassPermissions'}})
-emit(json.loads(sys.stdin.readline()))
-emit({{'type':'result','session_id':session,'is_error':True,'subtype':'success','api_error_status':530,
-    'terminal_reason':'api_error','num_turns':1,'result':'API Error: 530'}})
-sys.stdin.read()
-"#
-        ),
-    )
-    .unwrap();
-    let (gateway, notifications) = claude_job_gateway(&stub);
+    let stub = StubClaude::with_mode(crate::test_support::ClaudeCliMode::Outage);
+    let (gateway, _, notifications) = claude_gateway(&stub);
     let (probed, mut probes) = tokio::sync::mpsc::unbounded_channel();
     let (address, router) = crate::test_support::serve(axum::Router::new().route(
         "/health",
@@ -506,29 +467,7 @@ sys.stdin.read()
         .unwrap(),
     ));
     let id = JobId::for_mutation(Provider::Claude, "router-outage").unwrap();
-    gateway
-        .jobs
-        .start(
-            StartParams {
-                job_id: id.clone(),
-                spec: JobSpec {
-                    prompt: "Read this fixture".into(),
-                    cwd: stub.cwd.clone().into(),
-                    settings: ExecutionSettings::Claude {
-                        model: "opus".into(),
-                        effort: None,
-                        fast: false,
-                    },
-                    tool_scope: ToolScope::Full,
-                    title: None,
-                },
-                caller: Caller::Operator,
-            },
-            Origin::TopLevel,
-        )
-        .await
-        .unwrap();
-    gateway.jobs.start_driver().unwrap();
+    start_claude_job(&gateway, &id, &stub.cwd).await;
     tokio::time::timeout(std::time::Duration::from_secs(20), probes.recv())
         .await
         .expect("the due retry never checked the router")
@@ -539,6 +478,20 @@ sys.stdin.read()
         ExecutionState::RetryWaiting { .. }
     ));
     assert_eq!(held.provider_retries.len(), 1);
+    let thread = &held.execution.conversation().unwrap().thread_id;
+    gateway
+        .job_claude()
+        .unwrap()
+        .stop_parent(thread)
+        .await
+        .unwrap();
+    gateway.jobs.dirty();
+    assert_eq!(
+        finished(&gateway, &id).await,
+        JobOutcome::Stopped {
+            effects: EffectEvidence::MayHaveRun
+        }
+    );
     assert_eq!(stub.log("launches.jsonl").len(), 1);
     gateway.stop().await.unwrap();
     notifications.await.unwrap();
@@ -550,7 +503,7 @@ async fn provider_wait_is_visible_while_another_provider_proceeds() {
     use crate::providers::claude::restart::test_support::StubClaude;
 
     let stub = StubClaude::new();
-    let (gateway, notifications) = claude_job_gateway(&stub);
+    let (gateway, _, notifications) = claude_gateway(&stub);
     let mut ids = Vec::new();
     for settings in [
         ExecutionSettings::Codex {
@@ -621,6 +574,7 @@ async fn provider_wait_is_visible_while_another_provider_proceeds() {
     notifications.await.unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn captured_native_claude_context_outlives_its_child_but_not_its_owner_or_gateway() {
     let gateway = TestGateway::new();

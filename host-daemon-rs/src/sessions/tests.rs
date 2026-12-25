@@ -510,8 +510,8 @@ fn sessions_suffix_resolution_answers_while_a_commit_holds_the_writer() {
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
     write(
-        &f.codex.with_file_name("spawned-during-commit.jsonl"),
-        &[codex_meta("spawned-during-commit", None)],
+        &f.codex.with_file_name("spawned-codex-root.jsonl"),
+        &[codex_meta("spawned-codex-root", None)],
     );
     let resolve = |suffix: &str| {
         query::resolve_thread_suffix(&f.store, "fixture", suffix)
@@ -520,7 +520,8 @@ fn sessions_suffix_resolution_answers_while_a_commit_holds_the_writer() {
             .map(|header| header.thread_id)
             .collect::<Vec<_>>()
     };
-    assert_eq!(resolve("during-commit"), ["spawned-during-commit"]);
+    assert_eq!(resolve("ned-codex-root"), ["spawned-codex-root"]);
+    assert_eq!(resolve("dex-root").len(), 2);
     assert!(resolve("no-such-agent").is_empty());
     commit.rollback().unwrap();
     drop(writer);

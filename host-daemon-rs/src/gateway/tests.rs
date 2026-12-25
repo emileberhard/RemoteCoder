@@ -52,6 +52,37 @@ pub(super) fn test_client(id: u64, tx: mpsc::Sender<ClientCommand>) -> ClientTx 
     }
 }
 
+pub(super) fn claude_gateway(
+    stub: &crate::providers::claude::restart::test_support::StubClaude,
+) -> (
+    Arc<Gateway>,
+    Arc<ClaudeSupervisor>,
+    tokio_util::task::AbortOnDropHandle<()>,
+) {
+    let gateway = Gateway::with_turn_state(
+        Arc::new(CodexAppServer::new_for_test_socket(
+            stub.state.join("codex"),
+        )),
+        stub.settings.clone(),
+        Journal::disabled(),
+        Some(stub.turn_state_path()),
+    );
+    let (sender, events) = mpsc::channel(256);
+    let agent = ClaudeSupervisor::new(
+        stub.settings.clone(),
+        sender,
+        Journal::disabled(),
+        McpTokens::default(),
+    );
+    gateway.set_claude_agent(Arc::clone(&agent));
+    let ingress = tokio::spawn(Arc::clone(&gateway).claude_notification_loop(events));
+    (
+        gateway,
+        agent,
+        tokio_util::task::AbortOnDropHandle::new(ingress),
+    )
+}
+
 fn test_gateway() -> crate::test_support::TestGateway {
     crate::test_support::TestGateway::new()
 }

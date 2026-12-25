@@ -470,6 +470,22 @@ mod tests {
             "api_error_status":530,"terminal_reason":"api_error","result":"API Error: 530"});
         let command_ended = json!({"type":"result","subtype":"success","is_error":false,
             "origin":{"kind":"task-notification"},"result":"The command ended"});
+        let mut answered = evidence.clone();
+        let success = json!({"type":"result","is_error":false,"result":"working"});
+        let mut failed_task = cut_off.clone();
+        failed_task["origin"] = command_ended["origin"].clone();
+        answered
+            .observe(&success, &["prompt".into()], vec!["a".into(), "b".into()])
+            .unwrap();
+        answered
+            .observe(&failed_task, &[], vec!["b".into()])
+            .unwrap();
+        answered.observe(&command_ended, &[], vec![]).unwrap();
+        assert_eq!(
+            answered.candidate.unwrap().text.as_deref(),
+            Some("The command ended")
+        );
+
         evidence
             .observe(&cut_off, &["prompt".to_owned()], vec!["command".to_owned()])
             .unwrap();
