@@ -282,24 +282,24 @@ impl Gateway {
         now: i64,
     ) -> Result<Option<Marks>> {
         let mut guards = Vec::new();
-        let settled = changes
-            .iter()
-            .filter_map(|change| match change {
-                Change::Settle { thread_id, .. } => Some(thread_id),
-                _ => None,
-            })
-            .collect::<std::collections::BTreeSet<_>>();
-        for chat in settled {
+        let mut settled = std::collections::BTreeSet::new();
+        for change in &changes {
+            match change {
+                Change::Settle { thread_id, .. } => settled.insert(thread_id.clone()),
+                Change::Unsettle { thread_id, .. } => settled.remove(thread_id),
+                _ => continue,
+            };
+        }
+        for chat in &settled {
             guards.push(self.chats.lock(chat).await);
         }
         let delta = self.marks.update(changes, now).await?;
-        if !guards.is_empty()
-            && let Some(marks) = &delta
-        {
+        if !settled.is_empty() {
             self.outage_resumes
                 .access(|chats| {
                     chats.retain(|thread, cut_off| {
-                        !cut_off.settled(marks, &self.public_thread(thread))
+                        matches!(cut_off.phase, Phase::Resumed { .. })
+                            || !settled.contains(&self.public_thread(thread))
                     });
                 })
                 .await?;
@@ -549,11 +549,7 @@ mod tests {
         let gateway = TestGateway::new();
         let resumes = &gateway.outage_resumes;
         resumes.failed(&turn("failed"), 2_500, 0).await.unwrap();
-        for (op, through, waiting) in [
-            ("markRead", 2, true),
-            ("settle", 1, true),
-            ("settle", 2, false),
-        ] {
+        for (op, through, waiting) in [("markRead", 2, true), ("settle", 1, false)] {
             gateway
                 .marks_rpc(
                     "conversation/marks/update",
@@ -592,7 +588,7 @@ mod tests {
         gateway
             .marks_rpc(
                 "conversation/marks/update",
-                json!({"changes":[{"op":"settle","threadId":THREAD,"through":at / 1000}]}),
+                json!({"changes":[{"op":"settle","threadId":THREAD,"through":at / 1000 - 1}]}),
                 false,
             )
             .await
