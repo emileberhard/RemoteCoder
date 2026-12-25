@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Give every committed file and folder a modification time derived from its content, so a restored build sees only real changes."""
+
+import os
+import subprocess
+
+BASE = 1_000_000_000
+
+listing = subprocess.check_output(["git", "ls-tree", "-r", "-t", "-z", "--full-tree", "HEAD"], text=True)
+for entry in reversed(listing.split("\0")[:-1]):
+    metadata, path = entry.split("\t", 1)
+    moment = BASE + int(metadata.split()[2][:7], 16)
+    os.utime(path, (moment, moment), follow_symlinks=False)

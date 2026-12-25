@@ -1,0 +1,126 @@
+name: Build state
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-state
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      lanes: ${{ steps.lanes.outputs.lanes }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: lanes
+        name: Find the lanes whose current inputs have no saved build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=build-&ref=$GITHUB_REF&per_page=100" \
+            --jq '.actions_caches[].key' > "$RUNNER_TEMP/saved"
+          scripts/ci-lane-inputs | while read -r lane inputs; do
+            case $lane in
+              gateway*) inputs=$(git rev-parse HEAD:rust-toolchain.toml HEAD:host-daemon-rs/Cargo.toml HEAD:host-daemon-rs/Cargo.lock | git hash-object --stdin) ;;
+              swift) inputs=$(git rev-parse HEAD:.xcode-version HEAD:Core | git hash-object --stdin) ;;
+            esac
+            grep -q "^build-$lane-[0-9a-f]*-$inputs$" "$RUNNER_TEMP/saved" ||
+              jq -nc --arg lane "$lane" --arg inputs "$inputs" '{lane:$lane,inputs:$inputs}'
+          done | jq -sc . | sed 's/^/lanes=/' >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.lanes != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.lanes) }}
+    name: ${{ matrix.lane }}
+    runs-on: ${{ matrix.lane == 'gateway-linux' && 'ubuntu-24.04' || 'xcode-27' }}
+    timeout-minutes: 35
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTFLAGS: ${{ matrix.lane == 'gateway' && '-D warnings -A linker-messages' || '' }}
+    steps:
+      - *checkout
+      - if: runner.os == 'macOS'
+        run: scripts/select-xcode
+      - if: runner.os == 'macOS'
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: '1.59.0'
+      - if: startsWith(matrix.lane, 'gateway')
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: nextest@0.9.154
+      - id: state
+        uses: ./.github/actions/restore-build
+        with:
+          lane: ${{ matrix.lane }}
+          inputs: ${{ matrix.inputs }}
+      - name: Build
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          if [[ $LANE == apps-* ]]; then
+            export RC_COMPILATION_OWNER=1 RC_DERIVED_DATA="$PWD/.local/app-build" RC_BUILD_PROVENANCE="$PWD/.local/ci/source.json"
+            mkdir -p "$(dirname "$RC_BUILD_PROVENANCE")"
+            jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{sourceCommit:$commit,buildId:$run}' > "$RC_BUILD_PROVENANCE"
+          fi
+          manifest=(--manifest-path host-daemon-rs/Cargo.toml --locked)
+          if [[ $LANE == gateway* ]]; then
+            echo 'fn main() {}' > host-daemon-rs/src/main.rs
+            rm host-daemon-rs/tests/*.rs
+          fi
+          case $LANE in
+            gateway) cargo nextest run "${manifest[@]}" --no-run ;;
+            gateway-linux)
+              cargo nextest run "${manifest[@]}" --no-run
+              cargo clippy "${manifest[@]}" --all-targets --all-features ;;
+            swift)
+              rm -rf build/swift-core
+              xcrun swift build --build-tests --package-path Core --scratch-path build/swift-core ;;
+            apps-ios) just ios-build-local ;;
+            apps-mac) just mac-build-local build-for-testing ;;
+            apps-mac-harness) just mac-harness-build-local ;;
+          esac
+          [[ $LANE != gateway* ]] || cargo clean --manifest-path host-daemon-rs/Cargo.toml --package remote-coder-codex-gateway
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.state.outputs.path }}
+          key: ${{ steps.state.outputs.key }}
+
+  prune:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Keep only the newest saved build of each lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=build-&ref=$GITHUB_REF&sort=created_at&direction=desc&per_page=100" \
+            --jq '.actions_caches[] | "\(.id) \(.key)"' |
+            awk '{ sub(/(-[0-9a-f]+)+$/, "", $2) } seen[$2]++ { print $1 }' |
+            while read -r id; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"; done
