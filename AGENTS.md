@@ -197,8 +197,7 @@ UIKit or lower-level APIs wherever they measurably beat SwiftUI.
   `ChatWorkspaceModel.commitSwitch` commits
   chat, draft and drawer New Chat switches on their own main-actor turn after
   the slide starts. The latest switch wins. `supersedePendingNavigation`
-  cancels it. The host picker and model or account moves still commit inside
-  their actions.
+  cancels it. The host and model pickers still update selection in their actions.
 
 **Concurrency and state**
 
@@ -245,8 +244,6 @@ UIKit or lower-level APIs wherever they measurably beat SwiftUI.
 
 ## Tests
 
-A red check means RemoteCoder is broken. Keep it that way in every suite:
-
 - One contract has one test, at the strongest boundary that proves it cheaply.
   Look for that test first and add a row or an assertion to it. A second test
   needs a failure the first cannot catch.
@@ -263,26 +260,23 @@ A red check means RemoteCoder is broken. Keep it that way in every suite:
 
 ## System invariants
 
-These hold across the app and the gateway. Each is detailed in the area files.
-
-- **Automatic under the hood.** Whatever the app or SpeechKit can do
-  automatically (dictation sync, ownership, uploads, storage, retries) happens
-  without a control; keep a control only for a genuine user decision, such as
-  the Sync Dictations Between Apps toggle or retrying and deleting a recording.
-- **One representation per dictated passage.** The composer owns atomic audio
-  runs. Explicit conversion detaches a clip. Editing an older text-bound
-  passage also detaches it. Playback uses the exact accepted send identity. Keep verified references in ordered submission input through queueing,
-  steering and recovery. The gateway resolves uploads on the destination host.
+- Keep controls only for genuine user decisions. Automate what the app or
+  SpeechKit can do without one.
+- **[Dictated messages](docs/system-architecture.md#dictated-messages).** Keep
+  composer audio runs atomic. Conversion or editing an older text-bound
+  passage detaches the clip. Playback uses the exact accepted send identity.
+  Keep verified references in order through queueing, steering and recovery.
+  The gateway resolves uploads on the destination host.
   The executing provider chooses audio or text once per passage and preserves
-  the display transcript separately. See [Dictated messages](docs/system-architecture.md#dictated-messages).
-- **Unknown stays unknown.** An unavailable or unread value (usage, question
-  coverage, external activity, timestamps, settings readback, token usage) is
-  reported as unknown or absent, never as zero, empty, idle or a guess.
-- **Images the model sees reach the user.** Every image a tool returns to the
-  model, from any provider, MCP or built-in, appears in the transcript as
-  `imageView` or the tool item's `rcMedia` (`wire/tool_media.rs`, each
-  provider's translator).
-- **Agent inputs.** Only the gateway adds `rcInput` to canonical inputs. Verify agent identity against original native bytes before chat remapping. Keep provider text intact. Only proven agents lose human prompt actions. Automation and XML displays carry no sender authority. See [Transcript attribution](docs/delegated-jobs.md#transcript-attribution).
+  the display transcript separately.
+- **Unknown stays unknown.** Report an unavailable or unread value as unknown
+  or absent, never as zero, empty, idle or a guess.
+- Every tool image the model sees must reach the transcript as `imageView`
+  or the tool item's `rcMedia`, across providers, MCP and built-ins.
+- **[Agent inputs](docs/delegated-jobs.md#transcript-attribution).** Only the
+  gateway adds `rcInput`. Verify identity against original native bytes before
+  chat remapping. Keep provider text intact. Only proven agents lose human
+  prompt actions. Automation and XML displays carry no sender authority.
 - **A switched chat has one public address.** Follow the
   [model switching protocol](docs/model-switching.md). Resolve new work and
   self-wakes at the gateway before routing. Save the choice once for the next
@@ -324,16 +318,12 @@ These hold across the app and the gateway. Each is detailed in the area files.
   grants. Local Network has no per-app MDM grant; the gateway's LaunchAgent and
   cold-start launcher keep its bundle association and selected LaunchServices
   registration current. A new-version LAN read proves that consent persisted.
-- **One owner per concern.** One transcript owner (`ConversationSession`), one
-  external-event router (`ExternalEventRouter`), one agent-tool registry for both
-  providers, one Liquid Glass entry point (`AppGlass`, guarded by
-  `scripts/lint-glass`), one haptic catalog (`HapticService`, guarded by
-  `scripts/lint-haptics`), one voice call (`VoiceCallCenter`, whose
-  `CallSystemBridge` owns the `ConversationManager`) and one place for platform
-  imports (`Platform/`, `Services/`, guarded by `scripts/lint-platform-imports`).
-  Extend the owner; do not add a parallel path. `docs/glossary.md` names each
-  owner, and `docs/system-architecture.md` (*iOS ownership layers*) shows how
-  they nest.
+- **One owner per concern.** Extend the existing transcript owner
+  (`ConversationSession`), external-event router (`ExternalEventRouter`) and
+  voice call (`VoiceCallCenter`). `CallSystemBridge` owns the `ConversationManager`.
+  All providers share one agent-tool registry. Use `appGlass` for Liquid Glass
+  and `HapticService` for feedback. Keep app platform imports in `Platform/`
+  and `Services/`.
 
 ## Observability
 
