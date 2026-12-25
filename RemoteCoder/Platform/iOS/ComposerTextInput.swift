@@ -261,22 +261,31 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
     }
 
     func replaceComposerCharacters(in range: NSRange, with text: NSAttributedString, resetsUndo: Bool) {
-        if !resetsUndo { registerUndoToCurrentContent() }
+        if !resetsUndo { registerUndo(ofChangeIn: range) }
         replaceStorage(in: range, with: text, selecting: NSRange(location: range.location + text.length, length: 0))
         if resetsUndo { undoManager?.removeAllActions() }
     }
 
-    private func registerUndoToCurrentContent() {
+    private func registerUndo(ofChangeIn range: NSRange) {
         let content = NSAttributedString(attributedString: textStorage)
         let selection = selectedRange
+        let dictations = document?.dictationRestores ?? []
         undoManager?.beginUndoGrouping()
         undoManager?.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated {
-                target.registerUndoToCurrentContent()
-                target.replaceStorage(in: NSRange(location: 0, length: target.textStorage.length), with: content, selecting: selection)
-            }
+            MainActor.assumeIsolated { target.restore(content, dictations: dictations, changedIn: range, selecting: selection) }
         }
         undoManager?.endUndoGrouping()
+    }
+
+    private func restore(_ content: NSAttributedString, dictations: [ComposerDictationRestore], changedIn range: NSRange, selecting selection: NSRange) {
+        let prefix = textStorage.commonLength(with: content, limit: range.location, fromEnd: false)
+        let suffix = textStorage.commonLength(with: content, limit: min(content.length - NSMaxRange(range), textStorage.length - prefix), fromEnd: true)
+        let changed = NSRange(location: prefix, length: textStorage.length - prefix - suffix)
+        let available = document?.dictationRestores ?? []
+        registerUndo(ofChangeIn: changed)
+        replaceStorage(in: changed, with: content.attributedSubstring(from: NSRange(location: prefix, length: content.length - prefix - suffix)),
+                       selecting: selection)
+        document?.restoreDictations(dictations, available: available)
     }
 
     private func replaceStorage(in range: NSRange, with text: NSAttributedString, selecting selection: NSRange) {
@@ -366,5 +375,25 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
         guard isEditable, document?.isTextEditable(in: selectedRange) != false else { return }
         copy(sender)
         if let composer { composer.session.document.edit(.replace(selectedRange, .init(runs: []))) }
+    }
+}
+
+@MainActor private extension NSAttributedString {
+    func commonLength(with other: NSAttributedString, limit: Int, fromEnd: Bool) -> Int {
+        let (text, otherText) = (string as NSString, other.string as NSString)
+        let limit = min(limit, length, other.length)
+        let common = (0..<limit).first { offset in
+            let index = fromEnd ? length - 1 - offset : offset
+            let otherIndex = fromEnd ? other.length - 1 - offset : offset
+            return text.character(at: index) != otherText.character(at: otherIndex) || pastedText(at: index) != other.pastedText(at: otherIndex)
+        } ?? limit
+        guard common > 0 else { return 0 }
+        let boundary = text.character(at: fromEnd ? length - common : common - 1)
+        let splitsCharacter = fromEnd ? UTF16.isTrailSurrogate(boundary) : UTF16.isLeadSurrogate(boundary)
+        return splitsCharacter ? common - 1 : common
+    }
+
+    private func pastedText(at index: Int) -> PastedTextPromptBlock.Entry? {
+        (attribute(ComposerDocument.pastedTextKey, at: index, effectiveRange: nil) as? any PastedTextReferencing)?.pastedText
     }
 }
