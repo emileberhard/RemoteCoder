@@ -11,6 +11,7 @@ import {
   Split,
   Waypoints,
 } from "lucide-react";
+import { useMemo } from "react";
 import type { ConversationActivityState } from "../../workspace/conversation-activity";
 import type { ConversationSidebarRow } from "../../workspace/conversation-sidebar-projection";
 import { ProviderMark } from "../design-system/provider-mark";
@@ -39,6 +40,8 @@ export function ActivityIndicator({
   );
 }
 
+const settleIcon = <CircleCheck size={15} />;
+
 export function ConversationRow({
   row,
   chosen,
@@ -55,7 +58,8 @@ export function ConversationRow({
   menuTrigger: object;
 }) {
   const highlighted = chosen ?? row.isSelected;
-  const questions = row.questionCount ?? 0;
+  const relativeAge = row.timestamp === null ? null : age(row.timestamp);
+  const content = useMemo(() => rowContent(row, relativeAge), [row, relativeAge]);
   return (
     <div className={`history-row-wrap ${onSettle ? "settleable" : ""}`}>
       <button
@@ -76,61 +80,68 @@ export function ConversationRow({
             {chosen && <Check size={13} strokeWidth={3} />}
           </span>
         )}
-        <span className="history-row-content">
-          <span className="history-meta">
-            {row.showsHostLabel && (
-              <>
-                <strong className={`history-host ${row.availabilityLabel ? "unavailable" : ""}`}>
-                  {row.hostName}
-                </strong>
-                <span aria-hidden="true">·</span>
-              </>
-            )}
-            {row.availabilityLabel && (
-              <>
-                <span className="history-availability">{row.availabilityLabel}</span>
-                <span aria-hidden="true">·</span>
-              </>
-            )}
-            <span className="history-path">{row.workingDirectory}</span>
-            <span className="history-status">
-              {row.isAutomation && <History size={11} aria-label="Automation" />}
-              {row.forkSource && <Split size={11} aria-label="Forked conversation" />}
-              {row.isPinned && <Pin size={11} className="pin-mark" aria-label="Pinned" />}
-              {row.notifications === "muted" && <BellOff size={11} aria-label="Muted" />}
-              {row.inferenceProvider && (
-                <Waypoints size={11} aria-label={`${row.inferenceProvider} inference override`} />
-              )}
-              {questions > 0 && (
-                <span
-                  className="question-badge"
-                  role="img"
-                  aria-label={questions === 1 ? "Has a question" : `${questions} questions`}
-                >
-                  <MessageCircleQuestion size={12} strokeWidth={2.4} />
-                  {questions > 1 && questions}
-                </span>
-              )}
-              {row.activity !== "idle" && <ActivityIndicator state={row.activity} labeled={false} />}
-              {row.isUnread && <span className="unread-dot" role="img" aria-label="Unread" />}
-              {row.isProbablyDone && (
-                <CircleCheck size={12} className="probably-done" aria-label="Probably done" />
-              )}
-              <ProviderMark provider={row.provider} />
-            </span>
-          </span>
-          <span className="history-row-top">
-            <span className="history-title">{row.title}</span>
-            {row.isLoading && <span className="row-spinner" role="progressbar" aria-label="Loading" />}
-            {row.timestamp !== null && <small className="history-age">{age(row.timestamp)}</small>}
-          </span>
-        </span>
+        {content}
       </button>
       {onSettle && (
         <button type="button" className="row-settle" aria-label="Settle" title="Settle" onClick={onSettle}>
-          <CircleCheck size={15} />
+          {settleIcon}
         </button>
       )}
     </div>
+  );
+}
+
+function rowContent(row: ConversationSidebarRow, relativeAge: string | null) {
+  const questions = row.questionCount ?? 0;
+  return (
+    <span className="history-row-content">
+      <span className="history-meta">
+        {row.showsHostLabel && (
+          <>
+            <strong className={`history-host ${row.availabilityLabel ? "unavailable" : ""}`}>
+              {row.hostName}
+            </strong>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        {row.availabilityLabel && (
+          <>
+            <span className="history-availability">{row.availabilityLabel}</span>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        <span className="history-path">{row.workingDirectory}</span>
+        <span className="history-status">
+          {row.isAutomation && <History size={11} aria-label="Automation" />}
+          {row.forkSource && <Split size={11} aria-label="Forked conversation" />}
+          {row.isPinned && <Pin size={11} className="pin-mark" aria-label="Pinned" />}
+          {row.notifications === "muted" && <BellOff size={11} aria-label="Muted" />}
+          {row.inferenceProvider && (
+            <Waypoints size={11} aria-label={`${row.inferenceProvider} inference override`} />
+          )}
+          {questions > 0 && (
+            <span
+              className="question-badge"
+              role="img"
+              aria-label={questions === 1 ? "Has a question" : `${questions} questions`}
+            >
+              <MessageCircleQuestion size={12} strokeWidth={2.4} />
+              {questions > 1 && questions}
+            </span>
+          )}
+          {row.activity !== "idle" && <ActivityIndicator state={row.activity} labeled={false} />}
+          {row.isUnread && <span className="unread-dot" role="img" aria-label="Unread" />}
+          {row.isProbablyDone && (
+            <CircleCheck size={12} className="probably-done" aria-label="Probably done" />
+          )}
+          <ProviderMark provider={row.provider} />
+        </span>
+      </span>
+      <span className="history-row-top">
+        <span className="history-title">{row.title}</span>
+        {row.isLoading && <span className="row-spinner" role="progressbar" aria-label="Loading" />}
+        {relativeAge !== null && <small className="history-age">{relativeAge}</small>}
+      </span>
+    </span>
   );
 }
