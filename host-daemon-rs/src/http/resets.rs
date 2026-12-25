@@ -231,19 +231,19 @@ pub(super) async fn codex(
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let admission = state.gateway.spawn_account_reset(move |_| async move {
         let result = async {
-            let router_account = accounts
+            let router_account_id = accounts
                 .router_account_for_reset(&account_id, request.generation)
                 .await?;
             let result = redeem(
                 &state.router,
                 "codex",
-                &router_account.router_account_id,
+                &router_account_id,
                 request.reset_id,
                 request.idempotency_key,
             )
             .await;
             if refresh_required(&result) {
-                accounts.refresh_reset_account(router_account.key.clone());
+                accounts.refresh_reset_account(account_id);
             }
             result
         }
