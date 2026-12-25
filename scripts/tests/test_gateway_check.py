@@ -18,6 +18,9 @@ spec.loader.exec_module(module)
 
 
 class GatewayEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(module, "tool_identities", return_value={}))
+
     def keys(self, root, env, files=None):
         if files is None:
             files = sorted(

@@ -27,6 +27,9 @@ class ProcessIdentityTests(unittest.TestCase):
                 groups.boot_identity.__wrapped__(), groups.boot_identity.__wrapped__()
             )
 
+
+@unittest.skipUnless(sys.platform == "darwin", "Process identities come from libproc and audit tokens")
+class NativeProcessIdentityTests(unittest.TestCase):
     def test_parent_and_start_are_from_the_native_process_snapshot(self):
         identity = groups.own_identity()
         self.assertEqual(identity["pid"], os.getpid())
@@ -78,6 +81,7 @@ class GroupMembershipTests(unittest.TestCase):
     def test_member_appearing_between_the_listings_keeps_the_group_live(self):
         listings = iter(([101], [102]))
         with (
+            patch.object(groups.sys, "platform", "darwin"),
             patch.object(groups, "_group_pids", side_effect=lambda _: next(listings)),
             patch.object(groups, "_is_live_member", return_value=False),
         ):
@@ -86,6 +90,7 @@ class GroupMembershipTests(unittest.TestCase):
     def test_reused_pid_of_a_dead_member_keeps_the_group_live(self):
         inspections = iter((False, True))
         with (
+            patch.object(groups.sys, "platform", "darwin"),
             patch.object(groups, "_group_pids", return_value=[101]),
             patch.object(groups, "_is_live_member", side_effect=lambda *_: next(inspections)),
         ):
@@ -94,6 +99,7 @@ class GroupMembershipTests(unittest.TestCase):
     def test_confirmed_listing_without_other_live_members_is_drained(self):
         listings = iter(([100, 101, 102], [100, 101]))
         with (
+            patch.object(groups.sys, "platform", "darwin"),
             patch.object(groups, "_group_pids", side_effect=lambda _: next(listings)),
             patch.object(groups, "_is_live_member", side_effect=lambda pid, _: pid == 100),
         ):

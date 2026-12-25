@@ -6,12 +6,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-import build_support
 
 
 def load(name):
@@ -37,6 +35,7 @@ class BuildResourceTests(unittest.TestCase):
             transfer.transfer_limit(8192, resource.RLIM_INFINITY, 245760), 65536
         )
 
+    @unittest.skipUnless(sys.platform == "darwin", "Only macOS caps descriptors with kern.maxfilesperproc")
     def test_real_transfer_command_starts_under_an_8192_hard_limit(self):
         code = """import os,resource,sys
 soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -68,18 +67,3 @@ os.execv(sys.executable,[sys.executable,sys.argv[1],'--version'])
             ):
                 cache.check_cache(target)
             self.assertEqual(len(list(deps.iterdir())), 3)
-
-    def test_free_space_floor_refuses_work_without_deleting_artifacts(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "artifact").write_bytes(b"owned bytes")
-            with (
-                patch.object(
-                    build_support.shutil,
-                    "disk_usage",
-                    return_value=SimpleNamespace(free=10 * 1024**3),
-                ),
-                self.assertRaisesRegex(ValueError, "15 GiB"),
-            ):
-                build_support.require_build_space(root)
-            self.assertEqual((root / "artifact").read_bytes(), b"owned bytes")

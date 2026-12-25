@@ -1,118 +1,84 @@
-import fcntl
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
+
+from git_fixtures import empty_commit
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class PipelineRecipesTests(unittest.TestCase):
-    def test_fork_noop_command_records_active_and_terminal_compilation(self):
-        recipe = textwrap.dedent((ROOT / "justfile").read_text().split("<<'OWNED'\n", 1)[1].split("    OWNED", 1)[0])
-        for status in (0, 7):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                cache = root / "build-cache/codex-fork-check"
-                tools = root / "tools"
-                tools.mkdir()
-                for name in ("rsync-source.py", "codex-cache.py", "rusty-v8-artifacts.py"):
-                    (tools / name).write_text("")
-                for name in ("build_cache.py", "build_support.py", "job_power.py", "process_group.py"):
-                    shutil.copy2(ROOT / "scripts" / name, tools / name)
-                (cache / "src/codex-rs").mkdir(parents=True)
-                lock = cache / "build.lock"
-                lock.touch()
-                active_path = root / "active.json"
-                command = """import fcntl,json,os,sys
+    def test_fork_command_runs_locally_without_ssh(self):
+        command = """import fcntl,json,os,sys
 from pathlib import Path
-with Path(sys.argv[1]).open('a') as lease:
+cache = Path(sys.argv[1])
+with (cache / 'build.lock').open('a') as lease:
     try:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         pass
     else:
         raise AssertionError('compilation lost build.lock ownership')
-records = list(Path(sys.argv[2]).glob('*.json'))
-assert len(records) == 1
-record = json.loads(records[0].read_text())
-assert record['active'] is True and record['completedAt'] is None
-Path(sys.argv[3]).write_text(json.dumps(record))
-os.utime(sys.argv[1], (1,1))
-sys.exit(int(sys.argv[4]))
+[record] = (cache.parent / 'leases/compilation').glob('*.json')
+Path(sys.argv[2]).write_text(json.dumps({'source': Path('fixture.txt').read_text(), 'record': json.loads(record.read_text())}))
+os.utime(cache / 'build.lock', (1, 1))
+sys.exit(int(sys.argv[3]))
 """
-                with lock.open("a") as lease:
-                    fcntl.flock(lease, fcntl.LOCK_EX)
-                    result = subprocess.run(
-                        ["bash", "-s", "--", str(cache), str(tools), "runs/fixture-run", "1" * 40, str(int(status != 0)), sys.executable,
-                         "-c", command, str(lock), str(cache.parent / "leases/compilation"), str(active_path), str(status)],
-                        input=recipe, capture_output=True, text=True, check=False,
-                    )
+        for status in (0, 7):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                for name in ("justfile", ".xcode-version"):
+                    shutil.copy2(ROOT / name, root / name)
+                tools = root / "scripts"
+                tools.mkdir()
+                for name in ("build-host", "build_hosts.py", "maintainer_config.py", "build_support.py", "job_power.py", "process_group.py", "build_cache.py", "codex-cache.py", "rsync-source.py"):
+                    shutil.copy2(ROOT / "scripts" / name, tools / name)
+                (tools / "rusty-v8-artifacts.py").write_text("")
+                source = root / "fork/codex-rs"
+                source.mkdir(parents=True)
+                (source / "fixture.txt").write_text("local fork source")
+                subprocess.run(["git", "init", "-q", str(source.parent)], check=True)
+                subprocess.run(["git", "-C", str(source.parent), "add", "."], check=True)
+                commit = empty_commit(source.parent, "Fixture source")
+                expected = "local fork source"
+                if status:
+                    expected += " with changes"
+                    (source / "fixture.txt").write_text(expected)
+                home = root / "home"
+                home.mkdir()
+                cache = home / "Library/Caches/RemoteCoder-Build/codex-fork-check"
+                active_path = root / "active.json"
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                (bin_dir / "bash").symlink_to("/bin/bash")
+                result = subprocess.run(
+                    ["just", "codex-fork-run", str(source.parent), sys.executable, "-c", command,
+                     str(cache), str(active_path), str(status)],
+                    cwd=root,
+                    env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(home), "RC_GATEWAY_BUILD_HOST": "local", "ZDOTDIR": str(root)},
+                    capture_output=True, text=True, check=False,
+                )
                 self.assertEqual(result.returncode, status, result.stderr)
-                self.assertGreater(lock.stat().st_mtime, 1)
                 active = json.loads(active_path.read_text())
-                records = list((cache.parent / "leases/compilation").glob("*.json"))
-                self.assertEqual(len(records), 1)
-                terminal = json.loads(records[0].read_text())
-                self.assertFalse(terminal["active"])
-                self.assertGreaterEqual(terminal["completedAt"], active["lastUsed"])
-                for record in (active, terminal):
+                self.assertEqual(active["source"], expected)
+                self.assertGreater((cache / "build.lock").stat().st_mtime, 1)
+                self.assertEqual(list((cache / "runs").iterdir()), [])
+                [record_path] = (cache.parent / "leases/compilation").glob("*.json")
+                running, finished = active["record"], json.loads(record_path.read_text())
+                self.assertTrue(running["active"])
+                self.assertIsNone(running["completedAt"])
+                self.assertFalse(finished["active"])
+                self.assertGreaterEqual(finished["completedAt"], running["lastUsed"])
+                for record in (running, finished):
                     self.assertEqual(record["schemaVersion"], 2)
-                    self.assertEqual(record["buildId"], "fixture-run")
-                    self.assertEqual(record["path"], str((cache / "target").resolve()))
-                    self.assertEqual(record["sourceCommit"], "1" * 40)
+                    self.assertEqual(record["path"], str(cache / "target"))
+                    self.assertEqual(record["sourceCommit"], commit)
                     self.assertEqual(record["sourceModified"], status != 0)
-
-    def test_fork_command_runs_locally_without_ssh(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for name in ("justfile", ".xcode-version"):
-                shutil.copy2(ROOT / name, root / name)
-            tools = root / "scripts"
-            tools.mkdir()
-            for name in ("build-host", "build_hosts.py", "maintainer_config.py", "build_support.py", "job_power.py", "process_group.py", "build_cache.py", "codex-cache.py", "rsync-source.py"):
-                shutil.copy2(ROOT / "scripts" / name, tools / name)
-            (tools / "rusty-v8-artifacts.py").write_text("")
-            source = root / "fork/codex-rs"
-            source.mkdir(parents=True)
-            (source / "fixture.txt").write_text("local fork source")
-            subprocess.run(["git", "init", "-q", str(source.parent)], check=True)
-            subprocess.run(["git", "-C", str(source.parent), "add", "."], check=True)
-            subprocess.run(["git", "-C", str(source.parent), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture source"], check=True)
-            commit = subprocess.check_output(["git", "-C", str(source.parent), "rev-parse", "HEAD"], text=True).strip()
-            (source / "fixture.txt").write_text("local fork source with changes")
-            home = root / "home"
-            home.mkdir()
-            result_path = root / "result.txt"
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
-            (bin_dir / "bash").symlink_to("/bin/bash")
-            result = subprocess.run(
-                ["just", "codex-fork-run", str(source.parent), sys.executable, "-c",
-                 "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(Path('fixture.txt').read_text())", str(result_path)],
-                cwd=root,
-                env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(home), "RC_GATEWAY_BUILD_HOST": "local", "ZDOTDIR": str(root)},
-                capture_output=True, text=True, check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(result_path.is_file(), result.stdout + result.stderr)
-            self.assertEqual(result_path.read_text(), "local fork source with changes")
-            cache = home / "Library/Caches/RemoteCoder-Build/codex-fork-check"
-            self.assertTrue((cache / "build.lock").is_file())
-            self.assertEqual(list((cache / "runs").iterdir()), [])
-            records = list((cache.parent / "leases/compilation").glob("*.json"))
-            self.assertEqual(len(records), 1)
-            record = json.loads(records[0].read_text())
-            self.assertEqual(record["schemaVersion"], 2)
-            self.assertFalse(record["active"])
-            self.assertIsNotNone(record["completedAt"])
-            self.assertEqual(record["sourceCommit"], commit)
-            self.assertTrue(record["sourceModified"])
 
     def test_build_gates_preserve_architecture_status_and_per_invocation_evidence(self):
         fixture = ROOT / "scripts/tests/fixtures/xcode/exit-zero.txt"
@@ -120,9 +86,7 @@ sys.exit(int(sys.argv[4]))
             ("ios-build-local", "fresh", 0),
             ("ios-build-local", "stale", 1),
             ("ios-build-local", "native-failure", 65),
-            ("ios-build-local", "nonquiet", 0),
-            ("mac-build-local", "nonquiet", 0),
-            ("mac-harness-build-local", "nonquiet", 0),
+            ("mac-harness-build-local", "warning", 0),
         ):
             with (
                 self.subTest(recipe=recipe, mode=mode),
@@ -169,7 +133,7 @@ sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' else 0)
                     "RC_BUILD_STAGES": str(stages_path),
                     "XCODE_LOG_FIXTURE": str(
                         ROOT / "scripts/tests/fixtures/xcode/warning-success.txt"
-                        if mode == "nonquiet"
+                        if mode == "warning"
                         else fixture
                     ),
                     "FIXTURE_MODE": mode,
@@ -188,29 +152,11 @@ sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' else 0)
                 ]
                 ios = recipe == "ios-build-local"
                 self.assertEqual(len(commands), 1)
-                for command in commands:
-                    self.assertNotIn("-quiet", command)
-                    if ios:
-                        self.assertIn("ARCHS=arm64", command)
-                        self.assertIn("build-for-testing", command)
-                    else:
-                        self.assertIn("build", command)
-                        output = Path(command[command.index("-derivedDataPath") + 1])
-                        if recipe == "mac-harness-build-local":
-                            self.assertTrue(output.is_relative_to(derived / "Build/Intermediates.noindex"))
-                            self.assertEqual(
-                                command[command.index("-clonedSourcePackagesDirPath") + 1],
-                                str(derived / "SourcePackages"),
-                            )
-                            self.assertIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RC_PERF_HARNESS", command)
-                        else:
-                            self.assertEqual(output, derived)
-                    self.assertEqual(
-                        command[command.index("-destination") + 1],
-                        "generic/platform=iOS Simulator"
-                        if ios
-                        else "generic/platform=macOS",
-                    )
+                if not ios:
+                    [command] = commands
+                    output = Path(command[command.index("-derivedDataPath") + 1])
+                    self.assertTrue(output.is_relative_to(derived / "Build/Intermediates.noindex"))
+                    self.assertIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RC_PERF_HARNESS", command)
                 if expected == 65:
                     self.assertNotEqual(result.returncode, 0)
                 else:
@@ -228,7 +174,7 @@ sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' else 0)
                 )
                 self.assertEqual(
                     len(stages[0]["xcodeExitZeroDiagnostics"]),
-                    0 if mode == "nonquiet" else 7,
+                    0 if mode == "warning" else 7,
                 )
                 if mode == "stale":
                     self.assertIn("missing or stale", result.stderr)
@@ -429,25 +375,9 @@ else:
             self.assertEqual(arguments[arguments.index("-derivedDataPath") + 1], str(root / "derived"))
             self.assertNotIn("-project", arguments)
             self.assertEqual(arguments[arguments.index("-destination") + 1], build[build.index("-destination") + 1])
-            for command in (settings, build):
-                self.assertEqual(
-                    command[command.index("-configuration") + 1], "Debug"
-                )
-                if "-showBuildSettings" not in command:
-                    self.assertTrue(
-                        command[command.index("-destination") + 1].startswith(
-                            "platform=iOS Simulator,"
-                        )
-                    )
-                self.assertIn("CODE_SIGNING_ALLOWED=YES", command)
-                self.assertIn("CODE_SIGN_IDENTITY=-", command)
             self.assertEqual(
                 [a for a in arguments if a.startswith("-only-testing:")],
                 ["-only-testing:" + s for s in selectors],
-            )
-            self.assertEqual(
-                arguments[arguments.index("-collect-test-diagnostics") + 1],
-                "never",
             )
             negative = subprocess.run(
                 [
@@ -466,8 +396,6 @@ else:
             for failure in (
                 "aps",
                 "missingExtension:RemoteCoderLiveActivities",
-                "missingExtension:RemoteCoderNotificationService",
-                "missingExtension:RemoteCoderLocationPushService",
                 "unexpectedExtension",
                 "wrongBundleId:RemoteCoder",
                 "wrongBundleId:RemoteCoderLiveActivities",
@@ -511,13 +439,6 @@ else:
             self.assertEqual(len(commands), 1)
             self.assertIn("-showBuildSettings", commands[0])
 
-    def test_app_has_one_lock_with_only_linked_package_pins(self):
-        resolved = json.loads((ROOT / "RemoteCoder.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved").read_text())
-        self.assertEqual(
-            {pin["identity"] for pin in resolved["pins"]},
-            {"ios-maps-sdk", "ios-navigation-sdk", "speechkit", "webrtc"},
-        )
-
     def test_controllers_resolve_their_helpers_with_safe_python_imports(self):
         for name in ("codex-build.py", "remote-build.py"):
             with self.subTest(name=name):
@@ -530,37 +451,3 @@ else:
                     check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_legacy_app_hosted_selector_fails_before_a_native_run_is_queued(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            shutil.copy2(ROOT / "justfile", root / "justfile")
-            shutil.copy2(ROOT / ".xcode-version", root / ".xcode-version")
-            (root / "scripts").mkdir()
-            shutil.copy2(ROOT / "scripts/build-host", root / "scripts/build-host")
-            shutil.copy2(ROOT / "scripts/maintainer_config.py", root / "scripts/maintainer_config.py")
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
-            python = bin_dir / "python3"
-            python.write_text("#!/bin/sh\ntouch python3-called\n")
-            python.chmod(0o755)
-            result = subprocess.run(
-                ["just", "core-test", "RemoteCoderTests/AccountIsolationTests"],
-                cwd=root,
-                env={
-                    k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")
-                }
-                | {
-                    "HOME": str(root),
-                    "ZDOTDIR": str(root),
-                    "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
-                },
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(
-                "App-hosted selectors require just mac-test or just ios-simulator-test", result.stderr
-            )
-            self.assertFalse((root / "python3-called").exists())

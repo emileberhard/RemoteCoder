@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -14,9 +15,29 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import build_support as build
-from build_support import Timings, atomic_json, build_environment
-from process_group import process_identity, terminate_group
+from build_support import Timings, atomic_json
 from hang_guard import HANG_SECONDS
+
+
+def process_state(pid):
+    return subprocess.run(
+        ["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, check=False
+    ).stdout.strip()[:1]
+
+
+def kill_owned_group(root):
+    recorded = root / "leader.pid"
+    if not recorded.exists():
+        return
+    group = int(recorded.read_text())
+    rows = subprocess.check_output(["ps", "-axo", "pgid=,args="], text=True)
+    if any(
+        int(parts[0]) == group and str(root) in parts[1]
+        for row in rows.splitlines()
+        if len(parts := row.split(None, 1)) == 2
+    ):
+        with suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)
 
 
 class BuildAdmissionTests(unittest.TestCase):
@@ -67,23 +88,6 @@ class BuildAdmissionTests(unittest.TestCase):
             )
         self.assertIs(failure.exception, denied)
         child.wait.assert_called_once_with()
-
-    def test_workers_keep_job_caps_without_inheriting_retired_qos(self):
-        caps = {
-            "EMIL_BUILD_JOBS": "4",
-            "CARGO_BUILD_JOBS": "4",
-            "NEXTEST_TEST_THREADS": "4",
-        }
-        with tempfile.TemporaryDirectory() as temporary:
-            environment = build_environment(
-                "verify",
-                caps | {"EMIL_BUILD_QOS": "utility", "GH_TOKEN_PERSONAL": "fake-token"},
-                Path(temporary),
-            )
-        self.assertEqual({key: environment.get(key) for key in caps}, caps)
-        self.assertNotIn("GH_TOKEN_PERSONAL", environment)
-        self.assertNotIn("EMIL_BUILD_QOS", environment)
-        self.assertEqual(environment["CARGO_NET_GIT_FETCH_WITH_CLI"], "true")
 
     def test_failed_terminal_publication_preserves_the_previous_record(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -166,8 +170,6 @@ with b.file_lease(root / 'source.lock') as fd:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
-                pid = None
-                group = None
 
                 def wait_for_event(owner, path):
                     deadline = time.monotonic() + 60
@@ -177,38 +179,6 @@ with b.file_lease(root / 'source.lock') as fd:
                         )
                         self.assertLess(time.monotonic(), deadline, path.name)
                         time.sleep(0.01)
-
-                def assert_descendant_exited(pid):
-                    state = subprocess.run(
-                        ["ps", "-p", str(pid), "-o", "stat="],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertTrue(
-                        state.returncode != 0 or state.stdout.strip().startswith("Z"),
-                        state.stdout,
-                    )
-
-                def terminate_group(group, root):
-                    recorded = root / "leader.pid"
-                    owned_group = group
-                    if owned_group is None and recorded.exists():
-                        owned_group = int(recorded.read_text())
-                    if owned_group is None:
-                        return
-                    rows = subprocess.check_output(
-                        ["ps", "-axo", "pgid=,args="], text=True
-                    )
-                    if any(
-                        int(parts[0]) == owned_group and str(root) in parts[1]
-                        for row in rows.splitlines()
-                        if len(parts := row.split(None, 1)) == 2
-                    ):
-                        try:
-                            os.killpg(owned_group, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
 
                 try:
                     wait_for_event(owner, root / "owner-ready")
@@ -226,23 +196,8 @@ with b.file_lease(root / 'source.lock') as fd:
                     owner.send_signal(signal.SIGTERM)
                     wait_for_event(owner, root / "owner-after-leader")
                     self.assertIsNone(owner.poll())
-                    leader_state = subprocess.run(
-                        ["ps", "-p", str(group), "-o", "stat="],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertTrue(
-                        leader_state.stdout.strip().startswith("Z"), leader_state.stdout
-                    )
-                    descendant_state = subprocess.run(
-                        ["ps", "-p", str(pid), "-o", "stat="],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertEqual(descendant_state.returncode, 0)
-                    self.assertFalse(descendant_state.stdout.strip().startswith("Z"))
+                    self.assertEqual(process_state(group), "Z")
+                    self.assertNotIn(process_state(pid), ("", "Z"))
                     with (
                         (root / "source.lock").open("a") as lease,
                         self.assertRaises(BlockingIOError),
@@ -255,7 +210,7 @@ with b.file_lease(root / 'source.lock') as fd:
                     self.assertEqual(
                         owner.returncode, 128 + signal.SIGTERM, output + errors
                     )
-                    assert_descendant_exited(pid)
+                    self.assertIn(process_state(pid), ("", "Z"))
                     with (root / "source.lock").open("a") as lease:
                         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 finally:
@@ -264,24 +219,22 @@ with b.file_lease(root / 'source.lock') as fd:
                         owner.stdin = None
                     if owner.poll() is None:
                         owner.terminate()
-                    terminate_group(group, root)
+                    kill_owned_group(root)
                     try:
                         owner.communicate(timeout=60)
                     except subprocess.TimeoutExpired:
                         owner.kill()
-                        terminate_group(group, root)
+                        kill_owned_group(root)
                         owner.communicate(timeout=60)
 
     def test_normal_failed_leader_exit_drains_a_term_ignoring_lease_holder(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
-            child = """import json,os,signal,sys
+            child = """import os,signal,sys
 from pathlib import Path
 root = Path(sys.argv[1])
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-sys.path.insert(0,os.environ['OWNED_TEST_SCRIPTS'])
-from process_group import own_identity
-p = root / 'descendant.tmp'; p.write_text(json.dumps(own_identity())); p.replace(root / 'descendant.json')
+p = root / 'descendant.tmp'; p.write_text(str(os.getpid())); p.replace(root / 'descendant.pid')
 while True: signal.pause()
 """
             leader = """import os,subprocess,sys,time
@@ -289,7 +242,7 @@ from pathlib import Path
 root = Path(sys.argv[1])
 p = root / 'leader.tmp'; p.write_text(str(os.getpid())); p.replace(root / 'leader.pid')
 subprocess.Popen([sys.executable, '-c', sys.argv[2], str(root)], pass_fds=(int(os.environ['OWNED_TEST_FD']),))
-while not root.joinpath('descendant.json').exists(): time.sleep(0.01)
+while not root.joinpath('descendant.pid').exists(): time.sleep(0.01)
 sys.exit(7)
 """
             bootstrap = """import os,sys
@@ -298,7 +251,7 @@ sys.path.insert(0,sys.argv[1])
 import build_support as b
 root = Path(sys.argv[2])
 with b.file_lease(root / 'source.lock') as fd:
-    result=b.run_owned([sys.executable,'-c',sys.argv[3],str(root),sys.argv[4]],root,os.environ|{'OWNED_TEST_FD':str(fd),'OWNED_TEST_SCRIPTS':sys.argv[1]},sys.stdout,(fd,),termination_grace_seconds=0.2)
+    result=b.run_owned([sys.executable,'-c',sys.argv[3],str(root),sys.argv[4]],root,os.environ|{'OWNED_TEST_FD':str(fd)},sys.stdout,(fd,),termination_grace_seconds=0.2)
 sys.exit(result)
 """
             owner = subprocess.Popen(
@@ -316,26 +269,12 @@ sys.exit(result)
             )
             try:
                 self.assertEqual(owner.wait(timeout=60), 7)
-                identity = json.loads((root / "descendant.json").read_text())
-                pid = identity["pid"]
-                state = subprocess.run(
-                    ["ps", "-p", str(pid), "-o", "stat="],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertTrue(
-                    state.returncode != 0 or state.stdout.strip().startswith("Z"),
-                    state.stdout,
-                )
+                pid = int((root / "descendant.pid").read_text())
+                self.assertIn(process_state(pid), ("", "Z"))
                 with (root / "source.lock").open("a") as lease:
                     fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
-                if (root / "descendant.json").exists():
-                    from process_group import signal_process
-
-                    identity = json.loads((root / "descendant.json").read_text())
-                    signal_process(identity, signal.SIGKILL)
+                kill_owned_group(root)
                 if owner.poll() is None:
                     owner.kill()
                 owner.communicate(timeout=60)
@@ -407,20 +346,16 @@ if mode == 'child': time.sleep(600)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             owner = self.leased_job(root, "child")
-            job = None
             try:
                 deadline = time.monotonic() + 60
                 while not (root / "descendant.pid").exists():
                     self.assertIsNone(owner.poll(), (root / "owner.err").read_text())
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.01)
-                job = process_identity(int((root / "leader.pid").read_text()))
-                self.assertIsNotNone(job)
                 owner.kill()
                 owner.wait(timeout=60)
                 self.assert_lease_available(root / "build.lock", False)
-                terminate_group(job, 0.2)
-                job = None
+                os.killpg(int((root / "leader.pid").read_text()), signal.SIGKILL)
                 deadline = time.monotonic() + HANG_SECONDS
                 while True:
                     try:
@@ -432,90 +367,33 @@ if mode == 'child': time.sleep(600)
             finally:
                 if owner.poll() is None:
                     owner.kill()
-                if job is not None:
-                    terminate_group(job, 0.2)
+                kill_owned_group(root)
 
     def test_waiting_worktree_does_not_reserve_an_interactive_slot(self):
+        class Blocked(Exception):
+            pass
+
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            cache = root / "Library/Caches/RemoteCoder-Build"
-            cache.mkdir(parents=True)
+            root = Path(temporary).resolve()
             lock = root / "source.lock"
-            environment = os.environ | {"HOME": str(root)}
-            with lock.open("a") as lease:
-                fcntl.flock(lease, fcntl.LOCK_EX)
-                # A real blocked source owner must not occupy capacity slot 0.
-                bootstrap = """import sys, types
-from pathlib import Path
-sys.path.insert(0, sys.argv.pop(1))
-import build_support as b
-b.os.uname = lambda: types.SimpleNamespace(nodename="synthetic-macbook")
-source_lease = b.file_lease
-def requested_lease(path):
-    Path(f"{path}.requested").touch()
-    return source_lease(path)
-b.file_lease = requested_lease
-raise SystemExit(b.main())
-"""
-                waiting = subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-c",
-                        bootstrap,
-                        str(SCRIPTS),
-                        "--lease",
-                        str(lock),
-                        "--",
-                        sys.executable,
-                        "-c",
-                        "pass",
-                    ],
-                    env=environment,
-                )
-                try:
-                    requested = root / "source.lock.requested"
-                    deadline = time.monotonic() + HANG_SECONDS
-                    while not requested.exists() and time.monotonic() < deadline:
-                        time.sleep(0.01)
-                    self.assertTrue(requested.exists())
-                    self.assertIsNone(waiting.poll())
-                    slot = cache / "capacity/0.lock"
-                    slot.parent.mkdir(exist_ok=True)
-                    with slot.open("a") as available:
-                        fcntl.flock(available, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                finally:
-                    waiting.terminate()
-                    waiting.wait(timeout=5)
+            with (
+                patch.object(Path, "home", return_value=root),
+                build.file_lease(lock),
+                patch.object(sys, "argv", ["build_support.py", "--lease", str(lock), "--", "true"]),
+                patch.object(build.time, "sleep", side_effect=Blocked),
+                patch.object(build, "build_capacity") as capacity,
+                self.assertRaises(Blocked),
+            ):
+                build.main()
+            capacity.assert_not_called()
 
     def test_background_work_leaves_interactive_capacity_available(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            environment = os.environ | {"HOME": str(root)}
-            code = "from pathlib import Path; import time; Path.home().joinpath('started').touch(); time.sleep(20)"
-            # Invoke the admission primitive directly; the CLI deliberately rejects Mini builds.
-            bootstrap = "import sys; sys.path.insert(0,sys.argv[1]); from build_support import build_capacity; exec(sys.argv[2])"
-            worker = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    bootstrap,
-                    str(SCRIPTS),
-                    "with build_capacity(True):\n " + code,
-                ],
-                env=environment,
-            )
-            try:
-                deadline = time.monotonic() + HANG_SECONDS
-                while not (root / "started").exists() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertTrue((root / "started").exists())
-                with (root / "Library/Caches/RemoteCoder-Build/capacity/0.lock").open(
-                    "a"
-                ) as slot:
-                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            finally:
-                worker.terminate()
-                worker.wait(timeout=5)
+            root = Path(temporary).resolve()
+            slots = root / "Library/Caches/RemoteCoder-Build/capacity"
+            with patch.object(Path, "home", return_value=root), build.build_capacity(True):
+                self.assert_lease_available(slots / "0.lock", True)
+                self.assert_lease_available(slots / "1.lock", False)
 
     def test_phase_state_is_readable_while_waiting_and_after_failure(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -1,5 +1,4 @@
 import hashlib
-import json
 import os
 import subprocess
 import sys
@@ -12,6 +11,7 @@ sys.path.insert(0, str(SCRIPTS))
 from build_support import source_sync_command
 
 
+@unittest.skipUnless(sys.platform == "darwin", "Source transfers rely on the quick check of Apple's openrsync")
 class SourceFreshnessTests(unittest.TestCase):
     def test_current_bytes_build_forward_reverse_and_reuse_identical_sources(self):
         for timestamps in ("backdated", "same-mtime"):
@@ -63,22 +63,8 @@ class SourceFreshnessTests(unittest.TestCase):
                         str(stage) + "/",
                     ]
                     subprocess.run(snapshot_command, check=True, capture_output=True)
-                    fingerprints = {
-                        name: self.fingerprint(directory)
-                        for name, directory in (("source", source), ("stage", stage))
-                    }
-                    print(
-                        json.dumps(
-                            {
-                                "timestamps": timestamps,
-                                "step": index,
-                                "snapshotCommand": snapshot_command,
-                                "fingerprints": fingerprints,
-                            }
-                        ),
-                        flush=True,
-                    )
-                    self.assertEqual(fingerprints["stage"], fingerprints["source"])
+                    current = self.fingerprint(source)
+                    self.assertEqual(self.fingerprint(stage), current)
                     if index == 3:
                         self.assertEqual(
                             (stage / "src/main.rs").stat().st_ino,
@@ -97,52 +83,23 @@ class SourceFreshnessTests(unittest.TestCase):
                         ]
                     )
                     subprocess.run(promotion_command, check=True, capture_output=True)
-                    self.assertEqual(self.fingerprint(mirror), fingerprints["source"])
+                    self.assertEqual(self.fingerprint(mirror), current)
                     after = {
                         str(path.relative_to(mirror)): path.stat().st_mtime_ns
                         for path in mirror.rglob("*")
                         if path.is_file()
                     }
-                    cargo_command = [
-                        "cargo",
-                        "build",
-                        "--locked",
-                        "--offline",
-                        "--verbose",
-                    ]
-                    build = subprocess.run(
-                        cargo_command,
+                    subprocess.run(
+                        ["cargo", "build", "--locked", "--offline"],
                         cwd=mirror,
                         env=environment,
                         capture_output=True,
-                        text=True,
                         check=True,
                     )
                     output = subprocess.check_output(
                         [str(executable)], text=True
                     ).strip()
                     binary_mtime = executable.stat().st_mtime_ns
-                    print(
-                        json.dumps(
-                            {
-                                "timestamps": timestamps,
-                                "step": index,
-                                "promotionCommand": promotion_command,
-                                "mirrorFingerprint": self.fingerprint(mirror),
-                                "sourceMtimesBefore": before,
-                                "sourceMtimesAfter": after,
-                                "cargoCommand": cargo_command,
-                                "cargoLog": build.stderr,
-                                "expected": value,
-                                "actual": output,
-                                "executableSHA256": hashlib.sha256(
-                                    executable.read_bytes()
-                                ).hexdigest(),
-                                "executableMtime": binary_mtime,
-                            }
-                        ),
-                        flush=True,
-                    )
                     self.assertEqual(output, value)
                     if previous is not None:
                         for name in ("Cargo.toml", "Cargo.lock"):

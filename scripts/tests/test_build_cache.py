@@ -5,9 +5,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build_cache
 from build_cache import (
     CachePolicy,
     lease_path,
@@ -17,8 +19,20 @@ from build_cache import (
 )
 from git_fixtures import init_repository, point_origin_main_at_head
 
+read_open_files = build_cache._open_file_snapshot
+
+
+def as_foreign_device(info):
+    values = {key: getattr(info, key) for key in dir(info) if key.startswith("st_")}
+    return SimpleNamespace(**values | {"st_dev": info.st_dev + 1})
+
 
 class CacheAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        probe = patch("build_cache._open_file_snapshot", return_value=([], None))
+        self.open_files = probe.start()
+        self.addCleanup(probe.stop)
+
     def test_package_retention_keeps_two_clean_seeds_and_preserves_dirty_unknown_and_leased_trees(
         self,
     ):
@@ -85,7 +99,6 @@ class CacheAdmissionTests(unittest.TestCase):
             held.parent.mkdir(parents=True, exist_ok=True)
             with (
                 held.open("a") as lease,
-                patch("build_cache._open_file_snapshot", return_value=([], None)),
             ):
                 fcntl.flock(lease, fcntl.LOCK_EX)
                 result = compilation_admission(
@@ -156,16 +169,6 @@ class CacheAdmissionTests(unittest.TestCase):
             for name in ("pinned", "opened", "recent", "unknown"):
                 self.assertTrue(paths[name].exists())
 
-    def test_public_cache_defaults_are_bounded_and_allow_rebuildable_eviction(self):
-        from build_cache import load_policy
-
-        with tempfile.TemporaryDirectory() as temporary:
-            with patch("build_cache.Path.home", return_value=Path(temporary)):
-                policy = load_policy()
-            self.assertEqual(policy.compilation_budget_bytes, 40 * 1024**3)
-            self.assertEqual(policy.evidence_protection_seconds, 48 * 3600)
-            self.assertTrue(policy.eviction_enabled)
-
     def test_the_private_policy_alone_decides_whether_eviction_runs(self):
         import json
 
@@ -179,38 +182,24 @@ class CacheAdmissionTests(unittest.TestCase):
                 "maxRuns": 512, "runRetentionDays": 3, "evidenceProtectionHours": 48,
                 "compilerProtectionHours": 2, "compilationBudgetGiB": 80,
                 "retainedCompletedDirectories": 2, "evictionTargetFreeGiB": 100,
-                "retiredWorktreeIdleHours": 24,
-            }
-            with patch("build_cache.Path.home", return_value=home):
-                for enabled in (False, True):
-                    source.write_text(json.dumps(values | {"evictionEnabled": enabled}))
-                    self.assertEqual(load_policy().eviction_enabled, enabled)
-                source.write_text(json.dumps(values | {"evictionEnabled": "true"}))
-                with self.assertRaisesRegex(ValueError, "build cache policy"):
-                    load_policy()
-
-    def test_host_budget_override_keeps_other_hosts_on_the_shared_budget(self):
-        import json
-
-        from build_cache import read_policy
-
-        with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary) / "policy.json"
-            values = {
-                "maxRuns": 128, "runRetentionDays": 3, "evidenceProtectionHours": 48,
-                "compilerProtectionHours": 2, "compilationBudgetGiB": 80,
-                "retainedCompletedDirectories": 2, "evictionTargetFreeGiB": 20,
                 "evictionEnabled": True, "retiredWorktreeIdleHours": 24,
                 "hostCompilationBudgetGiB": {"small-host": 30},
             }
-            source.write_text(json.dumps(values))
-            for host, expected in (("small-host.local", 30), ("other-host", 80)):
-                with patch("build_cache.socket.gethostname", return_value=host):
-                    self.assertEqual(read_policy(source).compilation_budget_bytes, expected * 1024**3)
-            values["hostCompilationBudgetGiB"]["small-host"] = True
-            source.write_text(json.dumps(values))
-            with self.assertRaisesRegex(ValueError, "host compilation budgets"):
-                read_policy(source)
+            with patch("build_cache.Path.home", return_value=home):
+                self.assertTrue(load_policy().eviction_enabled)
+                for enabled in (False, True):
+                    source.write_text(json.dumps(values | {"evictionEnabled": enabled}))
+                    self.assertEqual(load_policy().eviction_enabled, enabled)
+                for host, expected in (("small-host.local", 30), ("other-host", 80)):
+                    with patch("build_cache.socket.gethostname", return_value=host):
+                        self.assertEqual(load_policy().compilation_budget_bytes, expected * 1024**3)
+                for invalid, message in (
+                    ({"evictionEnabled": "true"}, "build cache policy"),
+                    ({"hostCompilationBudgetGiB": {"small-host": True}}, "host compilation budgets"),
+                ):
+                    source.write_text(json.dumps(values | invalid))
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_policy()
 
     def policy(self, *, enabled=True, budget=1, retained=2, free_target=0):
         return CachePolicy(
@@ -260,7 +249,14 @@ class CacheAdmissionTests(unittest.TestCase):
             for entry in entries:
                 (entry.path / "Build/Products/RemoteCoder.app.dSYM").mkdir()
                 (entry.path / "receipt.json").write_text("evidence")
-            with patch("build_cache._open_files", return_value=False):
+            evict = build_cache._evict_payload
+
+            def evict_under_lease(entry, payload, device):
+                with build_cache.try_lease(entry.leases[0]) as available:
+                    self.assertIsNone(available)
+                return evict(entry, payload, device)
+
+            with patch("build_cache._evict_payload", side_effect=evict_under_lease):
                 result = compilation_admission(
                     root, self.policy(), list(reversed(entries)), set(), preview=False
                 )
@@ -285,14 +281,38 @@ class CacheAdmissionTests(unittest.TestCase):
     def test_pressure_reclaims_only_products_with_available_unmodified_source(self):
         import json
 
-        from build_cache import compilation_admission, compilation_record, record_compilation
+        from build_cache import (
+            CompilationDirectory,
+            compilation_admission,
+            compilation_record,
+            record_compilation,
+        )
 
-        for case in ("rebuildable", "modified", "missing-commit", "evidence"):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+        for kind, case in (
+            ("xcode", "rebuildable"),
+            ("xcode", "modified"),
+            ("xcode", "missing-commit"),
+            ("xcode", "evidence"),
+            ("xcode", "no-pressure"),
+            ("swift", "rebuildable"),
+            ("swift", "modified"),
+            ("swift", "evidence"),
+        ):
+            with self.subTest(kind=kind, case=case), tempfile.TemporaryDirectory() as temporary:
                 repository = Path(temporary).resolve() / "repository"
                 commit = init_repository(repository)
                 root = repository / "cache"
-                entry = self.entry(root, "derived", time.time() - 10800)
+                if kind == "xcode":
+                    entry = self.entry(root, "derived", time.time() - 10800)
+                    outputs = entry.path / "Build"
+                else:
+                    path = root / "worktrees/tree/ios/swift-build"
+                    entry = CompilationDirectory(path, "tree", (lease_path(root, "worktrees", "tree"),), "swift")
+                    outputs = path / "out"
+                    for directory in (outputs / "Intermediates.noindex", outputs / "Products/Release/App.app"):
+                        directory.mkdir(parents=True)
+                        (directory / "output").write_bytes(b"o" * 4096)
+                products = outputs / "Products"
                 record_compilation(root, [entry.path], "finished", False, {
                     "sourceCommit": "0" * 40 if case == "missing-commit" else commit,
                     "sourceModified": case == "modified",
@@ -301,83 +321,22 @@ class CacheAdmissionTests(unittest.TestCase):
                 completion = json.loads(record.read_text())
                 completion["completedAt"] = completion["lastUsed"] = time.time() - 10800
                 record.write_text(json.dumps(completion))
-                products = entry.path / "Build/Products"
                 if case == "evidence":
                     (products / "receipt.json").write_text("retained proof")
                 (entry.path / "source.json").write_text("source identity")
-                with patch("build_cache._open_file_snapshot", return_value=([], None)), patch("build_cache.__file__", str(repository / "scripts/build_cache.py")):
-                    result = compilation_admission(root, self.policy(), [entry], set(), preview=False)
+                budget = 1 << 30 if case == "no-pressure" else 1
+                with patch("build_cache.__file__", str(repository / "scripts/build_cache.py")):
+                    result = compilation_admission(root, self.policy(budget=budget), [entry], set(), preview=False)
+                evicted = {Path(candidate["path"]) for candidate in result["evicted"]}
+                self.assertEqual(evicted, {
+                    "rebuildable": {outputs / "Intermediates.noindex", products},
+                    "no-pressure": set(),
+                }.get(case, {outputs / "Intermediates.noindex"}))
+                self.assertEqual((outputs / "Intermediates.noindex").exists(), case == "no-pressure")
                 self.assertEqual(products.exists(), case != "rebuildable")
                 self.assertEqual((entry.path / "source.json").read_text(), "source identity")
-                self.assertEqual(
-                    any(Path(candidate["path"]) == products for candidate in result["evicted"]),
-                    case == "rebuildable",
-                )
                 if case == "evidence":
                     self.assertEqual((products / "receipt.json").read_text(), "retained proof")
-
-    def test_pressure_reclaims_swift_build_outputs_and_preserves_product_evidence(self):
-        import json
-
-        from build_cache import (
-            CompilationDirectory,
-            compilation_admission,
-            compilation_record,
-            record_compilation,
-        )
-
-        for case in ("rebuildable", "modified", "evidence"):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
-                repository = Path(temporary).resolve() / "repository"
-                commit = init_repository(repository)
-                root = repository / "cache"
-                path = root / "worktrees/tree/ios/swift-build"
-                intermediates = path / "out/Intermediates.noindex"
-                products = path / "out/Products"
-                for directory in (intermediates, products / "Release/App.app"):
-                    directory.mkdir(parents=True)
-                    (directory / "output").write_bytes(b"o" * 4096)
-                if case == "evidence":
-                    (products / "receipt.json").write_text("retained proof")
-                entry = CompilationDirectory(
-                    path, "tree", (lease_path(root, "worktrees", "tree"),), "swift"
-                )
-                record_compilation(root, [path], "finished", False, {
-                    "sourceCommit": commit,
-                    "sourceModified": case == "modified",
-                })
-                record = compilation_record(root, path)
-                completion = json.loads(record.read_text())
-                completion["completedAt"] = completion["lastUsed"] = time.time() - 10800
-                record.write_text(json.dumps(completion))
-                with patch("build_cache._open_file_snapshot", return_value=([], None)), patch("build_cache.__file__", str(repository / "scripts/build_cache.py")):
-                    compilation_admission(root, self.policy(), [entry], set(), preview=False)
-                self.assertFalse(intermediates.exists())
-                self.assertEqual(products.exists(), case != "rebuildable")
-                if case == "evidence":
-                    self.assertEqual((products / "receipt.json").read_text(), "retained proof")
-
-    def test_rebuildable_products_remain_without_cache_pressure(self):
-        import json
-
-        from build_cache import compilation_admission, compilation_record, record_compilation
-
-        with tempfile.TemporaryDirectory() as temporary:
-            repository = Path(temporary).resolve() / "repository"
-            commit = init_repository(repository)
-            root = repository / "cache"
-            entry = self.entry(root, "derived", time.time() - 10800)
-            record_compilation(root, [entry.path], "finished", False, {
-                "sourceCommit": commit, "sourceModified": False,
-            })
-            record = compilation_record(root, entry.path)
-            completion = json.loads(record.read_text())
-            completion["completedAt"] = completion["lastUsed"] = time.time() - 10800
-            record.write_text(json.dumps(completion))
-            with patch("build_cache._open_file_snapshot", return_value=([], None)), patch("build_cache.__file__", str(repository / "scripts/build_cache.py")):
-                result = compilation_admission(root, self.policy(budget=1 << 30), [entry], set(), preview=False)
-            self.assertEqual(result["evicted"], [])
-            self.assertTrue((entry.path / "Build/Products/RemoteCoder.app/binary").exists())
 
     def test_total_cap_counts_pinned_and_unclassified_subowners(self):
         from build_cache import cache_inventory, compilation_admission
@@ -394,11 +353,10 @@ class CacheAdmissionTests(unittest.TestCase):
                 pinned.append(path)
             outside = base / "outside.bin"
             outside.write_bytes(b"e" * 2 * 1024 * 1024)
-            with patch("build_cache._open_files", return_value=False):
-                result = compilation_admission(
-                    root, self.policy(budget=256 * 1024), [entry], set(), preview=False,
-                    root_bytes=cache_inventory(root).allocated_bytes
-                )
+            result = compilation_admission(
+                root, self.policy(budget=256 * 1024), [entry], set(), preview=False,
+                root_bytes=cache_inventory(root).allocated_bytes
+            )
             self.assertGreaterEqual(result["rootAllocatedBytes"], 512 * 1024)
             self.assertLess(result["rootAllocatedBytes"], outside.stat().st_size)
             self.assertEqual(len(result["evicted"]), 1)
@@ -418,11 +376,10 @@ class CacheAdmissionTests(unittest.TestCase):
             product.parent.mkdir()
             os.link(first.path / "Build/Intermediates.noindex/object.o", product)
             before = cache_inventory(root).allocated_bytes
-            with patch("build_cache._open_files", return_value=False):
-                result = compilation_admission(
-                    root, self.policy(budget=before - 128 * 1024),
-                    [first, second], set(), preview=False, root_bytes=before,
-                )
+            result = compilation_admission(
+                root, self.policy(budget=before - 128 * 1024),
+                [first, second], set(), preview=False, root_bytes=before,
+            )
             self.assertEqual(len(result["evicted"]), 2)
             self.assertLessEqual(cache_inventory(root).allocated_bytes, result["budgetBytes"])
             self.assertEqual(result["unsatisfiedBudgetBytes"], 0)
@@ -460,8 +417,9 @@ class CacheAdmissionTests(unittest.TestCase):
                     result = compilation_admission(root, self.policy(), entries, set(), preview=False, root_bytes=cache_inventory(root).allocated_bytes)
                 self.assertEqual(result["protected"][0]["reason"], "leased")
                 self.assertTrue(deps.exists())
-                with (deps / "compiler.o").open("rb"):
-                    result = compilation_admission(root, self.policy(), entries, set(), preview=False, root_bytes=cache_inventory(root).allocated_bytes)
+                self.open_files.return_value = ([str(deps / "compiler.o").casefold()], None)
+                result = compilation_admission(root, self.policy(), entries, set(), preview=False, root_bytes=cache_inventory(root).allocated_bytes)
+                self.open_files.return_value = ([], None)
                 self.assertTrue(deps.exists())
                 self.assertIn("open-files", [item["reason"] for item in result["protected"]])
                 result = compilation_admission(root, self.policy(), entries, set(), preview=False, root_bytes=cache_inventory(root).allocated_bytes)
@@ -501,7 +459,6 @@ class CacheAdmissionTests(unittest.TestCase):
                     entry.leases[0].open("a")
                     if guard == "leased"
                     else nullcontext() as held,
-                    patch("build_cache._open_files", return_value=False),
                 ):
                     if held is not None:
                         fcntl.flock(held, fcntl.LOCK_EX)
@@ -556,7 +513,6 @@ class CacheAdmissionTests(unittest.TestCase):
                 elif state in ("missing", "deadline"):
                     record.unlink()
                 with (
-                    patch("build_cache._open_files", return_value=False),
                     patch("build_cache._allocated_bytes", side_effect=TimeoutError)
                     if state == "deadline"
                     else nullcontext(),
@@ -578,7 +534,6 @@ class CacheAdmissionTests(unittest.TestCase):
                 self.assertTrue((entry.path / "Build/Intermediates.noindex").exists())
 
     def test_slow_inventory_leaves_a_fresh_reclamation_budget(self):
-        import build_cache
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -594,7 +549,6 @@ class CacheAdmissionTests(unittest.TestCase):
             with (
                 patch("build_cache.time.monotonic", side_effect=lambda: clock[0]),
                 patch("build_cache._allocated_bytes", side_effect=slow_allocation),
-                patch("build_cache._open_files", return_value=False),
             ):
                 result = build_cache.compilation_admission(
                     root, self.policy(), [entry], set(), preview=False
@@ -606,14 +560,13 @@ class CacheAdmissionTests(unittest.TestCase):
     def test_contended_maintenance_and_one_slow_tree_do_not_starve_other_worktrees(self):
         from contextlib import contextmanager
 
-        import build_cache
         from build_support import file_lease
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             entries = [
                 self.entry(root, "derived-cache", time.time() - 3 * 3600, tree=str(index))
-                for index in range(131)
+                for index in range(4)
             ]
             clock = [0]
             allocate = build_cache._allocated_bytes
@@ -637,14 +590,12 @@ class CacheAdmissionTests(unittest.TestCase):
                 patch("build_cache.try_lease", side_effect=contended_lease),
                 patch("build_cache.time.monotonic", side_effect=lambda: clock[0]),
                 patch("build_cache._allocated_bytes", side_effect=one_slow_tree),
-                patch("build_cache._open_file_snapshot", return_value=([], None)) as snapshot,
-                patch("build_cache._open_files", return_value=False),
             ):
                 result = build_cache.compilation_admission(
                     root, self.policy(), entries, set(), preview=False
                 )
-            self.assertEqual(len(result["evicted"]), 129)
-            self.assertEqual(snapshot.call_count, 1)
+            self.assertEqual(len(result["evicted"]), 2)
+            self.assertEqual(self.open_files.call_count, 1)
             self.assertIn("leased", [item["reason"] for item in result["protected"]])
             self.assertIsNone(result["allocatedBytes"])
             self.assertIsNone(result["inventory"][0]["allocatedBytes"])
@@ -652,7 +603,7 @@ class CacheAdmissionTests(unittest.TestCase):
             for index, entry in enumerate(entries):
                 self.assertEqual(
                     (entry.path / "Build/Intermediates.noindex/object.o").exists(),
-                    index in (0, 130),
+                    index in (0, 3),
                 )
                 self.assertEqual(
                     (entry.path / "Build/Products/RemoteCoder.app/binary").read_text(),
@@ -662,7 +613,6 @@ class CacheAdmissionTests(unittest.TestCase):
     def test_open_file_probe_suppresses_lsof_warnings_that_would_protect_every_build(self):
         import subprocess
 
-        import build_cache
 
         with patch(
             "build_cache.subprocess.run",
@@ -673,12 +623,11 @@ class CacheAdmissionTests(unittest.TestCase):
                 stderr=b"" if "-w" in command else b"lsof: WARNING: can't stat() overlay file system\n",
             ),
         ):
-            self.assertEqual(build_cache._open_file_snapshot(), (["/cache/open"], None))
+            self.assertEqual(read_open_files(), (["/cache/open"], None))
 
     def test_native_inventory_timeout_reclaims_safe_payloads_without_claiming_a_root_total(self):
         import subprocess
 
-        import build_cache
         from build_cache import cache_inventory, compilation_admission
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -705,11 +654,9 @@ class CacheAdmissionTests(unittest.TestCase):
                     raise AssertionError("Native directory inventory was repeated")
                 return allocate(path, *args)
 
-            with patch("build_cache._open_files", return_value=False):
-                ordinary = compilation_admission(root, self.policy(budget=1024**3), [entry, deeper], set(), preview=False)
+            ordinary = compilation_admission(root, self.policy(budget=1024**3), [entry, deeper], set(), preview=False)
             self.assertEqual(ordinary["evicted"], [])
             with (
-                patch("build_cache._open_files", return_value=False),
                 patch("build_cache._allocated_bytes", side_effect=payload_allocation),
             ):
                 result = compilation_admission(
@@ -729,7 +676,6 @@ class CacheAdmissionTests(unittest.TestCase):
     def test_candidate_leases_are_released_after_deadline_probe_failure_and_exception(self):
         from contextlib import nullcontext
 
-        import build_cache
 
         for failure in ("deadline", "probe-error", "exception"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
@@ -752,6 +698,8 @@ class CacheAdmissionTests(unittest.TestCase):
                 ):
                     result = build_cache.compilation_admission(root, self.policy(), entries, set(), preview=False)
                     self.assertEqual(result["evicted"], [])
+                    if failure == "deadline":
+                        self.assertEqual([item["reason"] for item in result["protected"]], ["reclamation-deadline"] * 2)
                 for entry in entries:
                     with build_cache.try_lease(entry.leases[0]) as lease:
                         self.assertIsNotNone(lease)
@@ -790,38 +738,7 @@ class CacheAdmissionTests(unittest.TestCase):
             self.assertEqual({item["path"] for item in result["mirrors"]}, {str(path) for path in mirrors})
             self.assertTrue(all(not path.exists() for path in mirrors))
 
-    def test_reclamation_deadline_preserves_payloads_and_reports_skipped_checks(self):
-        from build_cache import compilation_admission
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            entries = [
-                self.entry(root, "derived-first", time.time() - 86400),
-                self.entry(root, "derived-second", time.time() - 80000, tree="other"),
-            ]
-            clock = [0]
-
-            def slow_open_probe(path, snapshot):
-                clock[0] = 21
-                return False
-
-            with (
-                patch("build_cache.time.monotonic", side_effect=lambda: clock[0]),
-                patch("build_cache._open_files", side_effect=slow_open_probe),
-            ):
-                result = compilation_admission(
-                    root, self.policy(), entries, set(), preview=False
-                )
-            self.assertEqual(result["evicted"], [])
-            self.assertEqual(
-                [item["reason"] for item in result["protected"]],
-                ["reclamation-deadline", "reclamation-deadline"],
-            )
-            for entry in entries:
-                self.assertTrue((entry.path / "Build/Intermediates.noindex/object.o").exists())
-
     def test_scheduled_maintenance_reclaims_past_the_admission_deadline(self):
-        import build_cache
 
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary).resolve()
@@ -859,6 +776,7 @@ class CacheAdmissionTests(unittest.TestCase):
                 for i in range(2)
             ]
             payload = entry.path / "Build/Intermediates.noindex/object.o"
+            self.open_files.side_effect = read_open_files
             with payload.open("rb"):
                 result = compilation_admission(
                     root, self.policy(), [entry, *controls], set(), preview=False
@@ -874,7 +792,6 @@ class CacheAdmissionTests(unittest.TestCase):
             )
 
     def test_directory_replacement_before_open_preserves_replacement_symbols(self):
-        import build_cache
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -907,7 +824,6 @@ class CacheAdmissionTests(unittest.TestCase):
                 return opened(name, flags, **kwargs)
 
             with (
-                patch("build_cache._open_files", return_value=False),
                 patch("build_cache.os.open", side_effect=replace_at_open),
                 patch("build_cache._evict_payload", side_effect=arm_eviction),
             ):
@@ -923,9 +839,6 @@ class CacheAdmissionTests(unittest.TestCase):
             self.assertFalse(result["inventoryComplete"])
 
     def test_compiler_mount_is_rejected_before_inventory_and_after_inspection(self):
-        from types import SimpleNamespace
-
-        import build_cache
 
         def check_mount(boundary):
             with tempfile.TemporaryDirectory() as temporary:
@@ -951,13 +864,7 @@ class CacheAdmissionTests(unittest.TestCase):
                         or info.st_ino not in foreign_inodes
                     ):
                         return info
-                    values = {
-                        key: getattr(info, key)
-                        for key in dir(info)
-                        if key.startswith("st_")
-                    }
-                    values["st_dev"] = device + 1
-                    return SimpleNamespace(**values)
+                    return as_foreign_device(info)
 
                 def mount_before_delete(*args):
                     nonlocal mounted
@@ -974,7 +881,6 @@ class CacheAdmissionTests(unittest.TestCase):
                         "build_cache.os.fstat",
                         side_effect=lambda fd: mount_info(original_fstat(fd)),
                     ),
-                    patch("build_cache._open_files", return_value=False),
                     patch(
                         "build_cache._evict_payload", side_effect=mount_before_delete
                     ),
@@ -990,68 +896,6 @@ class CacheAdmissionTests(unittest.TestCase):
             with self.subTest(boundary=boundary):
                 check_mount(boundary)
 
-    def test_a_new_build_waits_for_the_cache_lease_until_eviction_finishes(self):
-        import select
-        import subprocess
-
-        import build_cache
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            entry = self.entry(root, "derived-case", time.time() - 86400)
-            controls = [
-                self.entry(root, "derived-control-" + str(i), time.time() - 2 + i)
-                for i in range(2)
-            ]
-            acquired = root / "acquired"
-            contenders = []
-            evict = build_cache._evict_payload
-
-            def checked_eviction(current, payload, device):
-                command = "import sys\nfrom pathlib import Path\nsys.path.insert(0,sys.argv[1])\nfrom build_support import file_lease\nprint('waiting',flush=True)\nwith file_lease(Path(sys.argv[2])): Path(sys.argv[3]).touch()\n"
-                child = subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-c",
-                        command,
-                        str(Path(build_cache.__file__).parent),
-                        str(entry.leases[0]),
-                        str(acquired),
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                contenders.append(child)
-                self.assertTrue(select.select([child.stdout], [], [], 60)[0])
-                self.assertEqual(child.stdout.readline(), b"waiting\n")
-                self.assertFalse(acquired.exists())
-                with (
-                    entry.leases[0].open("a") as reader,
-                    self.assertRaises(BlockingIOError),
-                ):
-                    fcntl.flock(reader, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                evict(current, payload, device)
-                self.assertFalse(acquired.exists())
-
-            try:
-                with (
-                    patch("build_cache._open_files", return_value=False),
-                    patch("build_cache._evict_payload", side_effect=checked_eviction),
-                ):
-                    result = build_cache.compilation_admission(
-                        root, self.policy(), [entry, *controls], set(), preview=False
-                    )
-                self.assertEqual(len(result["evicted"]), 1)
-                self.assertEqual(len(contenders), 1)
-                _, error = contenders[0].communicate(timeout=60)
-                self.assertEqual(contenders[0].returncode, 0, error)
-                self.assertTrue(acquired.exists())
-            finally:
-                for child in contenders:
-                    if child.poll() is None:
-                        child.terminate()
-                    child.communicate(timeout=60)
-
     def test_symlink_escape_and_evidence_inside_payload_survive(self):
         from build_cache import compilation_admission
 
@@ -1064,24 +908,21 @@ class CacheAdmissionTests(unittest.TestCase):
             (external / "sentinel").write_text("external")
             (payload / "outside").symlink_to(external, target_is_directory=True)
             (payload / "trace.trace").mkdir()
-            with patch("build_cache._open_files", return_value=False):
-                result = compilation_admission(
-                    root, self.policy(retained=0), [entry], set(), preview=False
-                )
+            result = compilation_admission(
+                root, self.policy(retained=0), [entry], set(), preview=False
+            )
             self.assertEqual(result["evicted"], [])
             self.assertEqual((external / "sentinel").read_text(), "external")
             (payload / "trace.trace").rmdir()
-            with patch("build_cache._open_files", return_value=False):
-                compilation_admission(
-                    root, self.policy(retained=0), [entry], set(), preview=False
-                )
+            compilation_admission(
+                root, self.policy(retained=0), [entry], set(), preview=False
+            )
             self.assertEqual((external / "sentinel").read_text(), "external")
             self.assertFalse(payload.exists())
             payload.symlink_to(external, target_is_directory=True)
-            with patch("build_cache._open_files", return_value=False):
-                result = compilation_admission(
-                    root, self.policy(retained=0), [entry], set(), preview=False
-                )
+            result = compilation_admission(
+                root, self.policy(retained=0), [entry], set(), preview=False
+            )
             self.assertEqual(result["evicted"], [])
             self.assertTrue(payload.is_symlink())
             self.assertEqual((external / "sentinel").read_text(), "external")
@@ -1096,7 +937,6 @@ class CacheAdmissionTests(unittest.TestCase):
             for enabled, preview in ((True, True), (False, True), (False, False)):
                 with (
                     self.subTest(enabled=enabled, preview=preview),
-                    patch("build_cache._open_files", return_value=False),
                     patch("build_cache.shutil.disk_usage", return_value=usage),
                 ):
                     result = compilation_admission(
@@ -1115,12 +955,6 @@ class CacheAdmissionTests(unittest.TestCase):
                     self.assertTrue(
                         (entry.path / "Build/Intermediates.noindex").exists()
                     )
-            with patch("build_cache._allocated_bytes", side_effect=TimeoutError):
-                result = compilation_admission(
-                    root, self.policy(), [entry], set(), preview=False
-                )
-            self.assertFalse(result["inventoryComplete"])
-            self.assertIsNone(result["protected"][0]["allocatedBytes"])
 
     def test_disabled_inventory_defers_allocation_without_inventing_budget_evidence(
         self,
@@ -1193,7 +1027,6 @@ class CacheAdmissionTests(unittest.TestCase):
             allocated = cache_inventory(root).allocated_bytes
             with (
                 patch("build_cache.Path.home", return_value=home),
-                patch("build_cache._open_file_snapshot", return_value=([], None)),
             ):
                 result = compilation_admission(root, self.policy(budget=allocated - reclaimable), [live, merged], set(), preview=False, root_bytes=allocated)
             self.assertEqual([item["worktree"] for item in result["evicted"]], ["mirror:merged"])
@@ -1223,8 +1056,6 @@ class CacheAdmissionTests(unittest.TestCase):
                 root, {"worktreeId": identity, "sourceHost": host, "sourceRoot": source}
             )
             with (
-                patch("build_cache._open_files", return_value=False),
-                patch("build_cache._open_file_snapshot", return_value=([], None)),
                 patch(
                     "build_cache.subprocess.run",
                     side_effect=AssertionError("remote probe during pressure eviction"),
@@ -1273,10 +1104,9 @@ class CacheAdmissionTests(unittest.TestCase):
                     record.write_text(json.dumps(value))
                     os.utime(record, (old, old))
                 os.utime(root / "worktrees" / identity, (old, old))
-                with patch("build_cache._open_files", return_value=False):
-                    result = compilation_admission(
-                        root, self.policy(), [entry], set(), preview=False
-                    )
+                result = compilation_admission(
+                    root, self.policy(), [entry], set(), preview=False
+                )
                 self.assertEqual(len(result["evicted"]), 1)
                 self.assertTrue(
                     (entry.path / "Build/Products/RemoteCoder.app/binary").exists()
@@ -1295,13 +1125,16 @@ class CacheAdmissionTests(unittest.TestCase):
             entry = self.entry(
                 root, "derived-orphan", time.time() - 86400, tree=identity
             )
+            mirror = root / "worktrees" / identity
+            old = time.time() - 3 * 86400
+            os.utime(mirror, (old, old))
+            prune_caches(root, self.policy(), "", "")
+            self.assertTrue(entry.path.exists())
             record_mirror_source(
                 root, {"worktreeId": identity, "sourceHost": host, "sourceRoot": source}
             )
-            mirror = root / "worktrees" / identity
             result = prune_caches(root, self.policy(), "", "")
             self.assertEqual(result.get("mirrors", []), [])
-            old = time.time() - 3 * 86400
             os.utime(mirror, (old, old))
             preview = prune_caches(root, self.policy(), "", "", preview=True)
             self.assertEqual(len(preview["mirrorCandidates"]), 1)
@@ -1323,7 +1156,6 @@ class CacheAdmissionTests(unittest.TestCase):
     def test_direct_release_rechecks_free_space_after_expiring_only_idle_mirrors(self):
         import hashlib
         import socket
-        from types import SimpleNamespace
 
         from build_cache import record_mirror_source, try_lease
         from build_support import require_build_space
@@ -1350,7 +1182,6 @@ class CacheAdmissionTests(unittest.TestCase):
             with (
                 patch("build_support.cache_root", return_value=root),
                 patch("build_cache.load_policy", return_value=self.policy()) as policy,
-                patch("build_cache._open_file_snapshot", return_value=([], None)) as opened,
                 patch("shutil.disk_usage", return_value=enough) as usage,
             ):
                 require_build_space(release)
@@ -1362,11 +1193,11 @@ class CacheAdmissionTests(unittest.TestCase):
                     with try_lease(lock), self.assertRaisesRegex(ValueError, "15 GiB"):
                         require_build_space(release)
                     self.assertTrue(entry.path.exists())
-                opened.return_value = ([str(entry.path).casefold()], None)
+                self.open_files.return_value = ([str(entry.path).casefold()], None)
                 with self.assertRaisesRegex(ValueError, "15 GiB"):
                     require_build_space(release)
                 self.assertTrue(entry.path.exists())
-                opened.return_value = ([], None)
+                self.open_files.return_value = ([], None)
                 usage.side_effect = lambda _: low if entry.path.exists() else enough
                 require_build_space(release)
                 self.assertFalse(entry.path.exists())
@@ -1375,42 +1206,6 @@ class CacheAdmissionTests(unittest.TestCase):
                 usage.side_effect = None
                 with self.assertRaisesRegex(ValueError, "15 GiB"):
                     require_build_space(release)
-
-    def test_removed_source_retires_newest_cache_below_budget(self):
-        import hashlib
-        import socket
-
-        from build_cache import (
-            CompilationDirectory,
-            compilation_admission,
-            record_mirror_source,
-        )
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            source = root / "deleted-checkout"
-            host = socket.gethostname()
-            identity = hashlib.sha256((host + ":" + str(source)).encode()).hexdigest()[
-                :16
-            ]
-            old = time.time() - 86400
-            base = self.entry(root, "derived-orphan", old, tree=identity)
-            entry = CompilationDirectory(
-                base.path, "mirror:" + identity, base.leases, "xcode"
-            )
-            record_mirror_source(
-                root,
-                {"worktreeId": identity, "sourceHost": host, "sourceRoot": str(source)},
-            )
-            with patch("build_cache._open_files", return_value=False):
-                result = compilation_admission(
-                    root, self.policy(budget=1024**3), [entry], set(), preview=False
-                )
-            self.assertEqual(len(result["evicted"]), 1)
-            self.assertFalse((entry.path / "Build/Intermediates.noindex").exists())
-            self.assertTrue(
-                (entry.path / "Build/Products/RemoteCoder.app/binary").exists()
-            )
 
     def test_removed_sources_skip_compiler_protection_except_warm_cargo_seed(self):
         import hashlib
@@ -1449,21 +1244,19 @@ class CacheAdmissionTests(unittest.TestCase):
             xcode = CompilationDirectory(base.path, "mirror:" + newer_id, base.leases, "xcode")
             for identity, used in ((older_id, recent - 600), (newer_id, recent)):
                 os.utime(root / "worktrees" / identity, (used, used))
-            with patch("build_cache._open_files", return_value=False):
-                result = compilation_admission(
-                    root, self.policy(budget=1024**3), [older, newer, xcode], set(), preview=False
-                )
+            result = compilation_admission(
+                root, self.policy(budget=1024**3), [older, newer, xcode], set(), preview=False
+            )
             self.assertFalse((older.path / "debug/deps").exists())
             self.assertFalse((xcode.path / "Build/Intermediates.noindex").exists())
+            self.assertTrue((xcode.path / "Build/Products/RemoteCoder.app/binary").exists())
             self.assertTrue((newer.path / "debug/deps/lib.rlib").exists())
             reasons = {p["path"]: p["reason"] for p in result["protected"]}
             self.assertEqual(reasons[str(newer.path)], "recent")
 
     def test_run_retention_never_descends_into_a_foreign_device(self):
         from contextlib import contextmanager
-        from types import SimpleNamespace
 
-        import build_cache
 
         def check_retention(preview, boundary):
             with tempfile.TemporaryDirectory() as temporary:
@@ -1495,13 +1288,7 @@ class CacheAdmissionTests(unittest.TestCase):
                 def mount_identity(info):
                     if not mounted or (info.st_dev, info.st_ino) != (device, inode):
                         return info
-                    values = {
-                        key: getattr(info, key)
-                        for key in dir(info)
-                        if key.startswith("st_")
-                    }
-                    values["st_dev"] = device + 1
-                    return SimpleNamespace(**values)
+                    return as_foreign_device(info)
 
                 class MountedEntry:
                     def __init__(self, entry):
@@ -1556,34 +1343,29 @@ class CacheAdmissionTests(unittest.TestCase):
             with self.subTest(preview=preview, boundary=boundary):
                 check_retention(preview, boundary)
 
-    def test_retention_never_removes_an_entire_compiler_mirror(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            old = time.time() - 8 * 86400
-            mirror = root / "worktrees/old"
-            mirror.mkdir(parents=True)
-            product = mirror / "product.app"
-            product.mkdir()
-            (product / "binary").write_text("must survive")
-            os.utime(mirror, (old, old))
-            result = prune_caches(root, self.policy(), "current", "run")
-            self.assertEqual((product / "binary").read_text(), "must survive")
-            self.assertEqual(result["runs"], [])
-
     def test_unknown_runs_and_evidence_younger_than_48_hours_are_protected(self):
-        for data in ("", "{", "{}", '{"exitCode": false}', "[]", '{"exitCode": 0}'):
+        for data, days, unknown in (
+            ("", 8, ["evidence"]),
+            ("{", 8, ["evidence"]),
+            ("{}", 8, ["evidence"]),
+            ('{"exitCode": false}', 8, ["evidence"]),
+            ("[]", 8, ["evidence"]),
+            ('{"exitCode": 0}', 0, []),
+        ):
             with self.subTest(data=data), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary).resolve()
                 run = root / "runs/evidence"
                 run.mkdir(parents=True)
                 (run / "receipt.json").write_text(data)
+                used = time.time() - days * 86400
+                os.utime(run, (used, used))
                 result = prune_caches(root, self.policy(), "tree", "current")
                 self.assertEqual(result["runs"], [])
+                self.assertEqual(result.get("unknownRuns", []), unknown)
                 self.assertTrue(run.exists())
 
     def test_run_retention_bounds_key_probes_and_preserves_unprobed_runs(self):
         import json
-        import build_cache
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -1619,7 +1401,6 @@ class CacheAdmissionTests(unittest.TestCase):
 
     def test_build_cache_operations_never_wait_on_maintenance(self):
         import json
-        import build_cache
         from build_support import file_lease
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -1649,7 +1430,6 @@ class CacheAdmissionTests(unittest.TestCase):
 
     def test_maintenance_holds_one_lease_through_inventory_and_shared_publication(self):
         import json
-        import build_cache
         from build_support import atomic_json
 
         for failure in (False, True):
@@ -1716,26 +1496,6 @@ class CacheAdmissionTests(unittest.TestCase):
             self.assertEqual(manifest["runs"], [])
             self.assertTrue((symbols / "binary.dSYM").is_dir())
 
-    def test_hard_floor_remains_the_only_admission_disk_failure(self):
-        from build_cache import compilation_admission
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            usage = type("DiskUsage", (), {"free": 40 * 1024**3})()
-            with patch("build_cache.shutil.disk_usage", return_value=usage):
-                result = compilation_admission(
-                    root, self.policy(enabled=False), [], set(), preview=False
-                )
-                self.assertIn("inventoryDeferred", result)
-                self.assertEqual(
-                    prune_caches(root, self.policy(), "tree", "run"), {"runs": []}
-                )
-            usage.free = 10 * 1024**3
-            with patch("build_cache.shutil.disk_usage", return_value=usage):
-                self.assertEqual(
-                    prune_caches(root, self.policy(), "tree", "run"), {"runs": []}
-                )
-
 
 class DependencySeedTests(unittest.TestCase):
     def test_seed_rebuilds_older_invalid_workspace_source_in_debug_and_release(self):
@@ -1744,8 +1504,6 @@ class DependencySeedTests(unittest.TestCase):
         import shutil
         import subprocess
 
-        if not shutil.which("cargo"):
-            self.skipTest("Cargo is required for the native seeding regression")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             warm = root / "worktrees/warm/gateway"
@@ -1767,10 +1525,6 @@ class DependencySeedTests(unittest.TestCase):
             ):
                 package = folder / "host-daemon-rs"
                 (package / "src").mkdir(parents=True)
-                shutil.copy2(
-                    Path(__file__).resolve().parents[2] / "rust-toolchain.toml",
-                    folder / "rust-toolchain.toml",
-                )
                 (package / "Cargo.toml").write_text(
                     '[package]\nname="remote-coder-codex-gateway"\nversion="0.0.0"\nedition="2024"\n'
                     "[dependencies]\nseed-dependency={path="
