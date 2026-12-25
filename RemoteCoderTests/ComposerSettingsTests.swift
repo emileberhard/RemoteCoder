@@ -85,6 +85,6 @@ struct ComposerSettingsTests {
         model.startNewConversation()
         #expect(model.selectedModel == defaultModel)
         #expect(model.reasoningSelection == defaultReasoning)
-        #expect(model.fastModeEnabled == (defaultFastMode && defaultModel?.supportsFastMode == true))
+        #expect(model.fastModeEnabled == (defaultFastMode.isAccelerated && defaultModel?.supportsFastMode == true))
     }
 }
