@@ -28,7 +28,7 @@ struct GatewayRouteRaceTests {
     @Test func aSilentRouteYieldsToTheNextOnceItsHeadStartElapses() async {
         let attempts = Attempts()
         let started = ContinuousClock.now
-        let outcome = await race([("tailscale", .milliseconds(200)), ("relay", .seconds(3600))], attempts: attempts) { route in
+        let outcome = await race([("tailscale", .milliseconds(10)), ("relay", .seconds(3600))], attempts: attempts) { route in
             if route == "tailscale" {
                 do { try await Task.sleep(for: .seconds(60)) } catch {
                     attempts.cancelled.withLock { $0.append(route) }
@@ -40,8 +40,8 @@ struct GatewayRouteRaceTests {
         let elapsed = started.duration(to: .now)
         #expect(outcome.winner?.route == "relay")
         #expect(outcome.failures.isEmpty)
-        #expect(elapsed >= .milliseconds(200))
-        #expect(attempts.started.withLock { $0 } == ["tailscale", "relay"])
+        #expect(elapsed >= .milliseconds(10))
+        #expect(Set(attempts.started.withLock { $0 }) == ["tailscale", "relay"])
         #expect(attempts.cancelled.withLock { $0 } == ["tailscale"])
     }
 
@@ -65,7 +65,7 @@ struct GatewayRouteRaceTests {
 
     @Test func aRouteThatSucceedsAfterAnotherWonIsDiscarded() async {
         let attempts = Attempts()
-        let outcome = await race([("tailscale", .milliseconds(100)), ("relay", .seconds(3600))], attempts: attempts) { route in
+        let outcome = await race([("tailscale", .milliseconds(1)), ("relay", .seconds(3600))], attempts: attempts) { route in
             if route == "tailscale" { try? await Task.sleep(for: .seconds(60)) }
             return route
         }

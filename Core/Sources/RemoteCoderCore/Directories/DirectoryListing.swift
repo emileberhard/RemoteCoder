@@ -6,11 +6,6 @@ struct DirectoryListing: Equatable, Sendable {
     let path: String
     let childNames: [String]
 
-    init(path: String, childNames: [String]) {
-        self.path = path
-        self.childNames = childNames
-    }
-
     init(path: String, response: CodexAppServerV2.FsReadDirectoryResponse) {
         self.path = path
         childNames = response.entries

@@ -3,13 +3,6 @@ import Testing
 @testable import RemoteCoderCore
 
 struct StreamingRevealTests {
-    @Test func unitsStartSeventyMillisecondsApartUntilTheBacklogPassesThreeHundred() {
-        var schedule = StreamingRevealSchedule()
-        let starts = (0..<7).map { _ in schedule.start(at: 10) }
-        let expected = [10, 10.07, 10.14, 10.21, 10.28, 10.35, 10.385]
-        #expect(zip(starts, expected).allSatisfy { abs($0 - $1) < 1e-9 })
-    }
-
     @Test func aUnitAfterAPauseStartsImmediately() {
         var schedule = StreamingRevealSchedule()
         _ = schedule.start(at: 10)

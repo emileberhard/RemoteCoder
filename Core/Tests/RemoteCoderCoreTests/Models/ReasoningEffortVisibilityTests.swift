@@ -41,10 +41,8 @@ struct ReasoningEffortVisibilityTests {
     }
 
     @Test func antigravityOffersTheProvidersEffortsWhateverCodexSettingsHide() throws {
-        let suite = "ReasoningEffortVisibilityTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set("low", forKey: ReasoningEffortVisibility.codexKey)
+        let defaults = InMemoryDefaults()
+        defaults.set("low", forKey: "reasoning.visibleLevels.codex")
         let preferences = ModelPickerPreferences(defaults: defaults)
         let neon = ModelOption(id: "antigravity/gemini-4-neon", displayName: "Gemini 4 Neon", reasoningEfforts: [.low, .medium, .high],
                                supportsFastMode: false, supportsDaybreakBlue: false, acceptsImages: false,
@@ -55,15 +53,13 @@ struct ReasoningEffortVisibilityTests {
     }
 
     @Test func preferencesRoundTripIndependentlyAndAnEmptySelectionIsNotTheDefault() throws {
-        let suite = "ReasoningEffortVisibilityTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         #expect(ReasoningEffortVisibility.load(for: .codex, defaults: defaults) == .defaultValue)
         var codex = ReasoningEffortVisibility.defaultValue
         codex.setVisible(.max, true)
         codex.setVisible(.low, false)
-        defaults.set(codex.rawValue, forKey: ReasoningEffortVisibility.codexKey)
-        defaults.set("", forKey: ReasoningEffortVisibility.claudeKey)
+        defaults.set(codex.rawValue, forKey: "reasoning.visibleLevels.codex")
+        defaults.set("", forKey: "reasoning.visibleLevels.claude")
         #expect(ReasoningEffortVisibility.load(for: .codex, defaults: defaults) == codex)
         #expect(ReasoningEffortVisibility.load(for: .claude, defaults: defaults).efforts(for: ClaudeModelCatalog.defaultModel).isEmpty)
     }

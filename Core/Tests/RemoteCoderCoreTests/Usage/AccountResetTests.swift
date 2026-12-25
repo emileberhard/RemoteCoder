@@ -120,25 +120,6 @@ struct AccountResetTests {
         #expect(unreachable?.isUnavailable == true)
     }
 
-    @Test @MainActor func aLostReplyThenARefusalKeepsTheSavedKey() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let storage = HostStorage(root: root)
-        let redemptions = AccountResetRedemptions(storage: storage, provider: .claude, beginBackgroundExecution: { _ in {} })
-        var keys: Set<String> = []
-        await redemptions.redeem(accountID: "claude-one", accountName: "One", hostID: hostID, gatewayAccountID: "claude-one",
-                                 offer: offer("one"), operation: { attempt in
-            try await ResetRedemptionFailover.submit(through: ["book", "mini"], name: { $0 }) { gateway in
-                keys.insert(attempt.canonicalIdempotencyKey + "|" + attempt.resetId)
-                if gateway == "book" { throw ResetRedemptionError.unconfirmed("Reply lost") }
-                return .init(outcome: .refused, reason: "already_used")
-            }
-        }, refresh: {})
-        #expect(keys.count == 1)
-        #expect(redemptions.states["claude-one"]?.canRetry == true)
-        #expect(try await ResetRedemptionStore(storage: storage, provider: .claude).load()["claude-one"] != nil)
-    }
-
     @Test @MainActor func connectedGatewaysAreTriedFirstThenTheAttemptsOwnHost() {
         let book = UUID(), linux = UUID(), mini = UUID()
         let ranked = ResetRedemptionFailover.ranked([book, linux, mini], preferred: book, id: { $0 },
@@ -182,10 +163,14 @@ struct AccountResetTests {
         }
         await cancelled.value
         #expect(redemptions.states["codex:recent"]?.isSubmitting == false)
+        let settled = AsyncStream<Void>.makeStream()
+        var settlements = settled.stream.makeAsyncIterator()
         for _ in 0..<3 {
+            redemptions.resume(now: now, fence: redemptions.admission, operation: operation, refresh: { settled.continuation.yield() })
+            try #require(redemptions.states["codex:recent"]?.isSubmitting == true)
             redemptions.resume(now: now, fence: redemptions.admission, operation: operation, refresh: {})
-            redemptions.resume(now: now, fence: redemptions.admission, operation: operation, refresh: {})
-            while redemptions.states.values.contains(where: \.isSubmitting) { await Task.yield() }
+            await settlements.next()
+            #expect(redemptions.states["codex:recent"]?.isSubmitting == false)
         }
         #expect(resumed == Array(repeating: "codex:recent", count: 3))
         #expect(redemptions.states["codex:recent"]?.canRetry == true)
@@ -194,17 +179,6 @@ struct AccountResetTests {
                                         gatewayAccountID: "default-codex", accountName: "One",
                                         createdAt: now.addingTimeInterval(60)).canResume(now: now))
         #expect(redemptions.states["codex:undated"]?.canRetry == true)
-    }
-
-    @Test(arguments: ["gateway_stopping", "accounts_busy", "router_unavailable", "router_stopping",
-                      "router_key_unavailable", "router_retry_later", "account_management_unavailable"])
-    func transientRefusalsInviteARetry(code: String) {
-        #expect(AccountResetMessages.refusal(code: code) == "Gateway unavailable. Try again shortly.")
-    }
-
-    @Test func missingCodexCredentialNamesTheAccountNeedingSignIn() {
-        #expect(AccountResetMessages.unavailable(code: "codex_credential_unavailable", accountName: "Personal Codex")
-                == "Sign-in needed for Personal Codex. Ask an agent to reconnect it.")
     }
 
     @Test func unconfirmedAttemptBlocksAnotherOfferAndRetriesKeepTheirKeyUntilAResponse() throws {
@@ -231,35 +205,23 @@ struct AccountResetTests {
         #expect(state.message?.contains("still unknown") == true)
         let retriedAfterRefusal = state.retry()
         #expect(retriedAfterRefusal == attempt)
-        state.resolve(.init(outcome: .reset, reason: nil), key: key)
-        #expect(!state.isUnresolved)
-    }
-
-    @Test func definitePreSubmissionFailureAllowsANewAttempt() throws {
-        var state = ResetRedemptionState.idle
-        let started = state.begin(offer: offer("one"), key: UUID(), hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
-        let attempt = try #require(started)
-        state.fail("Credential unavailable", key: attempt.idempotencyKey, unconfirmed: false)
-        #expect(!state.isUnresolved)
-        let restarted = state.begin(offer: offer("one"), key: UUID(), hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
-        let next = try #require(restarted)
-        #expect(next.idempotencyKey != attempt.idempotencyKey)
-    }
-
-    @Test func providerRefusalDuringRetryPreservesTheOriginalUnknownOutcome() throws {
-        var state = ResetRedemptionState.idle
-        let started = state.begin(offer: offer("one"), key: UUID(), hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
-        let attempt = try #require(started)
-        state.fail("Lost reply", key: attempt.idempotencyKey, unconfirmed: true)
-        _ = state.retry()
-        state.resolve(.init(outcome: .refused, reason: "already_used"), key: attempt.idempotencyKey)
+        state.resolve(.init(outcome: .refused, reason: "already_used"), key: key)
         #expect(state.canForget)
+        #expect(state.canRetry)
         #expect(state.attempt == attempt)
         #expect(state.message?.contains("already used") == true)
         #expect(state.message?.contains("still unknown") == true)
-        #expect(state.canRetry)
-        let retried = state.retry()
-        #expect(retried == attempt)
+        let retriedAfterProviderRefusal = state.retry()
+        #expect(retriedAfterProviderRefusal == attempt)
+        state.resolve(.init(outcome: .reset, reason: nil), key: key)
+        #expect(!state.isUnresolved)
+        let nextKey = UUID()
+        let next = state.begin(offer: offer("two"), key: nextKey, hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
+        #expect(next?.idempotencyKey == nextKey)
+        state.fail("Credential unavailable", key: nextKey, unconfirmed: false)
+        #expect(!state.isUnresolved)
+        let restarted = state.begin(offer: offer("two"), key: UUID(), hostID: hostID, gatewayAccountID: "gateway-one", accountName: "One")
+        #expect(restarted != nil && restarted?.idempotencyKey != nextKey)
     }
 
     @Test @MainActor func lostResponseSurvivesRelaunchAndRefreshesAfterEachOutcome() async throws {

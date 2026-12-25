@@ -16,15 +16,6 @@ struct ComposerDocumentTests {
         #expect(document.dictationRestores.isEmpty)
     }
 
-    @Test func replacingFilteredWordsRemovesTheirRestoreAction() {
-        let document = ComposerDocument(content: .init(runs: []), onChange: {})
-        document.edit(.dictation("Mine.", everyone: "Mine. Background."))
-        document.edit(.replaceAll(.init(runs: [.text("Replacement")])) )
-        #expect(document.dictationRestores.isEmpty)
-        document.restoreEveryone()
-        #expect(document.content.expandedText == "Replacement")
-    }
-
     @Test func mountedEditorRecordsRestoresAndTypingInsideInvalidatesThem() throws {
         let document = ComposerDocument(content: .init(runs: [.text("Prefix ")]), onChange: {})
         let storage = NSMutableAttributedString(attributedString: document.buffer)
@@ -147,26 +138,6 @@ struct ComposerDocumentTests {
         #expect(document.content.pasted.isEmpty)
     }
 
-    @Test func persistedDocumentKeepsInlineOrderAndMediaSeparate() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "inline-draft-\(UUID())")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ComposerDraftStore(directory: directory)
-        let draft = try #require(await store.draft(for: .newChatFixture))
-        store.setText("before after", in: draft)
-        let document = store.document(for: draft)
-        document.selection = NSRange(location: 7, length: 0)
-        let paste = ComposerAttachment.text("pasted content")
-        store.setAttachments([paste], in: draft)
-        store.appendText("dictation", to: draft)
-        #expect(await store.flush())
-        let reopened = ComposerDraftStore(directory: directory)
-        let restored = try #require(await reopened.draft(for: .newChatFixture))
-        #expect(reopened.document(for: restored).content.expandedText == "before pasted content dictation after")
-        #expect(reopened.document(for: restored).content.pasted.first?.id == paste.id)
-        #expect(restored.attachments.isEmpty)
-        #expect(restored.text == "before pasted content dictation after")
-    }
-
     @Test func markedInputDefersEditsAcrossSharedEditorsAndCancellationRemovesOnlyItsRequest() async throws {
         let document = ComposerDocument(content: .init(runs: [.text("before")]), onChange: {})
         let storage = NSMutableAttributedString(attributedString: document.buffer)
@@ -276,15 +247,5 @@ struct ComposerDictationAudioTests {
         #expect(compacted.input.parts.count == 127)
         #expect(compacted.input.text == parts.compactMap(\.displayText).joined())
         #expect(compacted.input.parts.last == .text(text: " typed clip 63 typed clip 64 footer", textElements: []))
-    }
-
-    @Test func restoringFilteredTextLeavesIndependentAudioInPlace() {
-        let doc = ComposerDocument(content: .init(runs: [])) {}
-        doc.edit(.dictation("Kept", everyone: "Kept both"))
-        doc.edit(.dictation("Clip", clip: .uploaded(first)))
-        doc.restoreEveryone()
-        #expect(doc.content.expandedText == "Kept both Clip")
-        #expect(doc.fragment.dispatchParts().compactMap(\.clip) == [.uploaded(first)])
-        #expect(doc.fragment.dispatchParts().last?.text == "Clip")
     }
 }

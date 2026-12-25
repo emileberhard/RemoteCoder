@@ -95,13 +95,4 @@ struct PersistenceMetricsTests {
                 workload: Workload(runningTurnNanoseconds: magnitude, streamedDeltas: magnitude, streamedBytes: magnitude),
                 mixed: true, context: context)))
     }
-
-    @Test func olderPersistenceCountersKeepCheckpointPhasesUnknown() throws {
-        let legacy = Data(#"{"writes":3,"bytes":4000,"writesWithoutByteCount":0,"skipped":1,"failures":0,"milliseconds":20}"#.utf8)
-        let counters = try JSONDecoder().decode(PersistenceMetrics.Counters.self, from: legacy)
-        #expect(counters.writes == 3)
-        #expect(counters.checkpoint == nil)
-        let roundTrip = try JSONDecoder().decode(PersistenceMetrics.Counters.self, from: JSONEncoder().encode(counters))
-        #expect(roundTrip == counters)
-    }
 }

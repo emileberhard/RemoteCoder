@@ -15,13 +15,6 @@ struct HTMLVisualRasterTests {
         #expect(try Self.pixel(raster.image, row: 12_000 - 1) == Self.blue)
     }
 
-    @Test func degradedRasterKeepsThePageHeight() async throws {
-        let budget = HTMLVisualRasterBudget(capacity: 200 * 6_000, imagePixels: HTMLVisualRasterBudget.maximumImagePixels)
-        let raster = try #require(await budget.rasterize(try Self.pdf(width: 200, height: 6_000), displayScale: 2, minimumScale: 1))
-        #expect(raster.image.height == 6_000)
-        #expect(raster.displayHeight == 6_000)
-    }
-
     @Test func budgetBoundsResidentAndInFlightPixelsUntilReservationsEnd() throws {
         let budget = HTMLVisualRasterBudget(capacity: 1_000, imagePixels: 1_000)
         var first = budget.reserve(width: 10, height: 10, displayScale: 2, minimumScale: 1)

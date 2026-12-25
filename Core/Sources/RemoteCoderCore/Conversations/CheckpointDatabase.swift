@@ -107,13 +107,6 @@ final class CheckpointDatabase {
         try readRecords("SELECT key, chunk, payload FROM records WHERE key=? ORDER BY chunk", key: key).first?.data
     }
 
-    func payloadBytes() throws -> Int {
-        guard let value = try scalar("SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM records"),
-              let bytes = Int(value) else { throw CocoaError(.fileReadCorruptFile) }
-        try confirmSnapshotUnchanged()
-        return bytes
-    }
-
     func readHeader() throws -> Data? {
         try read(key: "header")
     }

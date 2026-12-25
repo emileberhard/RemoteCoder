@@ -28,7 +28,7 @@ struct ReplayProgress: Sendable {
 
     private(set) var cursor: NotificationCursor
     private(set) var nextAfterSequence: UInt64
-    private(set) var pageCount = 0
+    private var pageCount = 0
 
     init(cursor: NotificationCursor, afterSequence: UInt64) {
         self.cursor = cursor

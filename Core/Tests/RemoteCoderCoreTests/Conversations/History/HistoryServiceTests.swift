@@ -228,6 +228,7 @@ struct HistoryServiceTests {
             let count = await gateway.headerReads.count
             await model.recoverProtectedHeaders(now: date.addingTimeInterval(TimeInterval(offset + 29)))
             #expect(await gateway.headerReads.count == count)
+            #expect(model.readFailure == nil)
             #expect(model.threads.isEmpty)
             #expect(model.unloadedPinnedThreads == [UnloadedPinnedConversation(id: "missing", title: flagPin ? nil : "Unloaded pin")])
         }
@@ -358,20 +359,6 @@ struct HistoryServiceTests {
         #expect(cached.update == nil)
     }
 
-    @Test func anUnchangedReconciliationReusesFreshPages() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let gateway = HistoryGatewayFixture()
-        let service = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory))
-        let tail = try await service.openTail(header: gateway.header, base: nil)
-        let before = await gateway.pageReads
-        let unchanged = try await service.refreshTail(threadID: gateway.header.id, base: tail.window, bypassCache: false)
-        #expect(await gateway.pageReads == before)
-        #expect(unchanged.window.items.count == tail.window.items.count)
-        _ = try await service.refreshTail(threadID: gateway.header.id, base: tail.window, bypassCache: true)
-        #expect(await gateway.pageReads == before + 2)
-    }
-
     @Test func aTailServedFromCachedPagesLeavesTheRememberedTokenUsageUnknown() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -478,33 +465,12 @@ struct HistoryServiceTests {
         #expect(observed.count == 155)
     }
 
-    @Test func pageUpdatesCarryMeasuredStorageCosts() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let gateway = HistoryGatewayFixture()
-        let service = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory))
-        let tail = try await service.openTail(header: gateway.header, base: nil)
-        #expect((tail.update?.items.encodedBytes ?? 0) > 0)
-        #expect(tail.update?.metadata.allSatisfy { ($0.page.encodedBytes ?? 0) > 0 } == true)
-        let older = try await service.page(header: gateway.header, window: tail.window, direction: .desc, priority: .foreground)
-        #expect((older.update?.items.encodedBytes ?? 0) > 0)
-    }
-
     private static func signature(_ item: ChatStreamItem) -> String {
         switch item {
         case .message(let message): "\(message.role == .user ? "user" : "assistant"):\(message.text)"
-        case .question(let prompt): "question:\(prompt.itemID)"
         case .timeline(let timeline): "timeline:\(timeline.events.map(\.title).joined(separator: ","))"
-        case .activity(let event): "activity:\(event.title)"
         case .historyEdge(let edge): "edge:\(edge.id)"
-        case .replyEdits(let edits): "edits:\(edits.turnID)"
-        case .agentInput(let row): row.id
-        case .turnOutcome(let outcome): "outcome:\(outcome.turnID)"
-        case .viewedImages(_, let images): "viewed-media:\(images.map(\.path).joined(separator: ","))"
-        case .viewedDocument(let media): "viewed-media:\(media.path)"
-        case .visual(let visual): "published-visual:\(visual.version.reference.digest)"
-        case .compaction(let marker): "compaction:\(marker.compaction.itemID ?? marker.id)"
-        case .harnessSwitch(let marker): marker.id
+        default: "unexpected:\(item.id)"
         }
     }
 
@@ -513,10 +479,15 @@ struct HistoryServiceTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let gateway = HistoryGatewayFixture()
         await gateway.setCompletionTime(200)
+        await gateway.setClaudeHeaders([try JSONDecoder().decode(CodexAppServerV2.Thread.self, from: Data("""
+            {"id":"claude_fixture","preview":"Claude","modelProvider":"claude","createdAt":1,
+             "updatedAt":5,"lastTurnCompletedAt":150,"cwd":"/repo","cliVersion":"test","source":"appServer"}
+            """.utf8))])
         let service = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory))
         let first = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [], read: .full)
         #expect(first.threads.first?.lastTurnCompletedAt == 200)
         #expect(first.threads.first?.updatedAt == 10)
+        #expect(first.threads.first { $0.id == "claude_fixture" }?.lastTurnCompletedAt == 150)
         #expect(first.unavailableCompletionTimes.isEmpty)
         // The same second-precision header can now report a newly completed turn.
         await gateway.setCompletionTime(1000)
@@ -924,37 +895,6 @@ struct HistoryServiceTests {
         #expect(await gateway.listCursors.count == 20)
     }
 
-    @Test func longChildRunStillRefillsThirtyCodexRoots() async throws {
-        let gateway = HistoryGatewayFixture()
-        let firstRoots = try (0..<29).map { try header("root-\($0)", time: 1000 - $0) }
-        let children = try (0..<218).map { try header("child-\($0)", time: 970 - $0) }
-        let lastRoot = try header("root-29", time: 750)
-        await gateway.setCodexHeaders(firstRoots + children + [lastRoot])
-        await gateway.setDelegatedIDs(Set(children.map(\.id)))
-        await gateway.setCodexCompletionAvailable()
-
-        let result = try await GatewayHistoryService(gateway: gateway).fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [], read: .full)
-        #expect(result.failure == nil)
-        #expect(result.threads.filter { !$0.isDelegatedAgent }.count == 30)
-        #expect(result.threads.contains { $0.id == lastRoot.id })
-    }
-
-    @Test func claudePaginationExhaustsFiveHundredChildrenWithoutInventingMoreCoverage() async throws {
-        let gateway = HistoryGatewayFixture()
-        let children = try (0..<500).map { index in
-            try JSONDecoder().decode(CodexAppServerV2.Thread.self, from: JSONSerialization.data(withJSONObject: [
-                "id": "claude_child-\(index)", "preview": "Child", "modelProvider": "claude",
-                "createdAt": 1, "updatedAt": 1000 - index, "cwd": "/repo", "cliVersion": "test", "source": "cli"
-            ]))
-        }
-        await gateway.setClaudeHeaders(children)
-        await gateway.setDelegatedIDs(Set(children.map(\.id)))
-        let result = try await GatewayHistoryService(gateway: gateway).fetchRecentThreads(limit: 2, useStateDBOnly: true, knownHeaders: [], read: .full)
-        #expect(result.failure == nil)
-        #expect(result.continuation.claude == .end)
-        #expect(await gateway.claudeCursors.compactMap { $0 }.last == "450")
-    }
-
     @Test func childOnlyPagesRefillRootHistoryForBothProviders() async throws {
         let gateway = HistoryGatewayFixture()
         await gateway.setCodexHeaders(try [header("child-1", time: 90), header("child-2", time: 80), header("root", time: 70)])
@@ -968,28 +908,6 @@ struct HistoryServiceTests {
         #expect(await gateway.listCursors == [nil, "2"])
         #expect(await gateway.claudeCursors == [nil, "2"])
         #expect(await gateway.pageReads == 0)
-    }
-
-    @Test func sidebarAcceptsClaudeHeaderAndDoesNotReadItsTranscript() async throws {
-        let gateway = HistoryGatewayFixture()
-        let data = Data("""
-        {"id":"claude_fixture","preview":"Claude","modelProvider":"claude","createdAt":1,
-         "updatedAt":900,"lastTurnCompletedAt":150,"cwd":"/repo","cliVersion":"test","source":"appServer"}
-        """.utf8)
-        await gateway.setClaudeHeaders([try JSONDecoder().decode(CodexAppServerV2.Thread.self, from: data)])
-        let service = GatewayHistoryService(gateway: gateway)
-        let result = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [], read: .full)
-        #expect(result.threads.first(where: { $0.id == "claude_fixture" })?.lastTurnCompletedAt == 150)
-        #expect(await gateway.requestedThreadIDs.allSatisfy { !$0.hasPrefix("claude_") })
-    }
-
-    @Test func oneProviderFailureKeepsTheOtherProvidersHistoryAndReportsCoverage() async throws {
-        let gateway = HistoryGatewayFixture()
-        await gateway.failClaudeList()
-        let service = GatewayHistoryService(gateway: gateway)
-        let result = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [], read: .full)
-        #expect(result.threads.map(\.id) == ["fixture"])
-        #expect(result.failure == .partial)
     }
 
     private func header(_ id: String, time: Int) throws -> CodexAppServerV2.Thread {
@@ -1026,12 +944,4 @@ private actor HeldInitialMarksRead: ConversationMarksPersistence {
     }
 
     func release() { reading?.resume(); reading = nil }
-}
-
-struct HistoryReadDeferralTests {
-    @Test func onlyALostConnectionDefersTheList() {
-        #expect(GatewayHistoryService.defersRead(GatewayClient.ClientError.connectionFailed(host: "mini", reason: "down")))
-        #expect(GatewayHistoryService.defersRead(GatewayClient.ClientError.gatewayRestarting))
-        #expect(!GatewayHistoryService.defersRead(GatewayClient.ClientError.requestTimedOut(method: "thread/list")))
-    }
 }

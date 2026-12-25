@@ -243,8 +243,6 @@ struct ConversationMarks: Codable, Equatable, Sendable {
         offersChangesViews ? threads[threadID]?.changesView ?? defaultChangesView : nil
     }
 
-    func marks(for threadID: String) -> ThreadMarks? { threads[threadID].flatMap { $0.isEmpty ? nil : $0 } }
-
     func pinName(for threadID: String) -> String? { usesPinFlag ? nil : threads[threadID]?.pinName }
 
     func isPinned(_ threadID: String) -> Bool { threads[threadID]?.isPinned == true }

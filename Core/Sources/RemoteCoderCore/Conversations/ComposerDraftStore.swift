@@ -367,14 +367,6 @@ final class ComposerDraftStore {
         document(for: draft).edit(.updatePaste(attachmentID, text))
     }
 
-    func appendText(_ text: String, to draft: ComposerDraft) {
-        guard acceptsInput, acceptsChanges() else { return }
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let document = document(for: draft)
-        document.edit(.dictation(text))
-    }
-
     func stageDictation(_ data: Data, fileName: String, directOnly: Bool) async throws -> ComposerDictationClip {
         _ = try await open()
         guard let dictationStaging else { throw ComposerDraftPersistence.Failure.retired }

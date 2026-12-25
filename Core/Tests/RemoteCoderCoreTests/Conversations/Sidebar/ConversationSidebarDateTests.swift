@@ -18,19 +18,13 @@ struct ConversationSidebarDateTests {
         ConversationSidebarDate.label(for: date, now: self.date(2026, 10, 1, 23, 30), calendar: calendar, locale: locale)
     }
 
-    @Test func recentDatesUseTheShortestUnambiguousLabel() {
+    @Test func datesUseTheShortestUnambiguousLabel() {
         #expect(label(date(2026, 10, 1, 0, 5)) == "12:05\u{202F}AM")
         #expect(label(date(2026, 9, 30, 23, 59)) == "Yesterday")
         #expect(label(date(2026, 9, 29)) == "Tuesday")
         #expect(label(date(2026, 9, 25)) == "Friday")
-    }
-
-    @Test func olderDatesNameTheDayAndOnlyAddAYearWhenItDiffers() {
         #expect(label(date(2026, 9, 24)) == "Sep 24")
         #expect(label(date(2025, 12, 31)) == "Dec 31, 2025")
-    }
-
-    @Test func aFutureTimestampFromClockSkewIsNotCalledToday() {
         #expect(label(date(2026, 10, 2, 0, 10)) == "Oct 2")
     }
 

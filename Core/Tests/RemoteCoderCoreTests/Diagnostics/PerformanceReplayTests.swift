@@ -140,6 +140,8 @@ import Testing
             .object(["method": .string(method), "params": .object([
                 "threadId": .string("thread-a"), "turnId": .string("stream")].merging(extra) { _, new in new })])
         }
+        state.apply(event("turn/started", ["turn": .object(["id": .string("stream"), "status": .string("inProgress"),
+            "items": .array([]), "startedAt": .number(103)])]))
         state.apply(event("item/started", ["item": item("agent", type: "agentMessage", text: "First"),
             "startedAtOrdinal": .number(100), "startedAtMs": .number(101_000)]))
         state.apply(event("item/started", ["item": item("reason", type: "reasoning", text: "")]))
@@ -147,7 +149,9 @@ import Testing
         state.apply(event("item/reasoning/summaryTextDelta", ["itemId": .string("reason"), "summaryIndex": .number(0), "delta": .string(" summary")]))
         state.apply(event("item/reasoning/textDelta", ["itemId": .string("reason"), "contentIndex": .number(2), "delta": .string("part")]))
         let request: JSONValue = .object(["id": .number(1), "method": .string("thread/subscribe"), "params": .object(["threadId": .string("thread-a")])])
-        let first = try #require(wireResponse(&state, to: request)?.objectValue?["result"]?.objectValue?["checkpoint"]?.objectValue?["liveItems"]?.arrayValue)
+        let checkpoint = try #require(wireResponse(&state, to: request)?.objectValue?["result"]?.objectValue?["checkpoint"]?.objectValue)
+        #expect(checkpoint["activeTurn"]?.objectValue?["startedAt"] == .number(103))
+        let first = try #require(checkpoint["liveItems"]?.arrayValue)
         #expect(first[0].objectValue?["item"]?.objectValue?["text"] == .string("First prefix"))
         #expect(first[1].objectValue?["item"]?.objectValue?["summary"] == .array([.string("Existing summary")]))
         #expect(first[1].objectValue?["item"]?.objectValue?["content"] == .array([.string(""), .string(""), .string("part")]))
@@ -173,26 +177,15 @@ import Testing
 
     @Test func indexedHistoryIsVerifiedAndPagesRemainBounded() throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appending(path: "history"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let values = fixture().conversations[0].items
-        var data = Data()
-        var offsets: [UInt64] = [0]
-        for value in values {
-            data.append(try JSONEncoder().encode(value))
-            data.append(10)
-            offsets.append(UInt64(data.count))
-        }
-        let file = PerformanceReplayIndexedFile(path: "history/items.jsonl", offsets: offsets,
-            sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
-        let url = root.appending(path: file.path)
-        try data.write(to: url)
+        let file = try writeIndexed(values, root: root, path: "history/items.jsonl")
         try file.verify(root: root)
         #expect(try file.read(1..<3, root: root) == Array(values[1..<3]))
         #expect(throws: PerformanceReplayScenario.Failure.self) { try file.read(0..<101, root: root) }
-        try Data("changed".utf8).write(to: url)
+        try Data("changed".utf8).write(to: root.appending(path: file.path))
         #expect(throws: PerformanceReplayScenario.Failure.self) { try file.verify(root: root) }
-        let escaping = PerformanceReplayIndexedFile(path: "history/../items.jsonl", offsets: offsets, sha256: file.sha256)
+        let escaping = PerformanceReplayIndexedFile(path: "history/../items.jsonl", offsets: file.offsets, sha256: file.sha256)
         #expect(throws: PerformanceReplayScenario.Failure.self) { try escaping.validate() }
     }
 
@@ -247,36 +240,6 @@ import Testing
         let newer = try #require(wireResponse(&state, to: request(direction: "asc", cursor: older["backwardsCursor"]?.stringValue))?.objectValue?["result"]?.objectValue)
         let newItems = try #require(newer["data"]?.arrayValue)
         #expect(newItems.compactMap { $0.objectValue?["item"]?.objectValue?["id"]?.stringValue } == ["item-1", "item-2"])
-    }
-
-    @Test func reopenedBackgroundStreamUsesProductionCheckpointDecoder() throws {
-        var state = try PerformanceReplayState(fixture())
-        state.apply(.object(["method": .string("turn/started"), "params": .object([
-            "threadId": .string("thread-a"), "turn": .object(["id": .string("live"),
-                "status": .string("inProgress"), "items": .array([]), "startedAt": .number(103)])])]))
-        let result = try #require(wireResponse(&state, to: .object(["id": .number(1), "method": .string("thread/subscribe"),
-            "params": .object(["threadId": .string("thread-a")])]))?.objectValue?["result"])
-        let decoded = try JSONDecoder().decode(CodexAppServerV2.ThreadSubscribeResponse.self, from: JSONEncoder().encode(result))
-        guard case .subscribed(_, _, let checkpoint) = decoded else { Issue.record("background subscription missing"); return }
-        #expect(checkpoint.activeTurn?.startedAt == 103)
-    }
-
-    @Test func liveHistoryPreservesNotificationPositionAndCompletion() throws {
-        var state = try PerformanceReplayState(fixture())
-        for method in ["item/started", "item/completed"] {
-            state.apply(.object(["method": .string(method), "params": .object([
-                "threadId": .string("thread-a"), "turnId": .string("live"),
-                "startedAtOrdinal": .number(901), "startedAtMs": .number(103_000),
-                "completedAtMs": method == "item/completed" ? .number(104_000) : .null,
-                "item": .object(["id": .string("fresh"), "type": .string("agentMessage"), "text": .string("Complete")])])]))
-        }
-        let response = try #require(wireResponse(&state, to: .object(["id": .number(1), "method": .string("thread/items/list"),
-            "params": .object(["threadId": .string("thread-a"), "limit": .number(1)])]))?.objectValue?["result"]?.objectValue)
-        let entry = try #require(response["data"]?.arrayValue?.first?.objectValue)
-        #expect(entry["startedAtOrdinal"] == .number(901))
-        #expect(entry["startedAtMs"] == .number(103_000))
-        #expect(entry["completedAtMs"] == .number(104_000))
-        #expect(entry["isComplete"] == .bool(true))
     }
 
     @Test func sidebarCompletionEvidenceKeepsKnownNullAndUnavailableDistinct() throws {

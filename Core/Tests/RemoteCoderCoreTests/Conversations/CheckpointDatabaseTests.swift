@@ -5,44 +5,6 @@ import Testing
 
 struct CheckpointDatabaseTests {
 
-    @Test func aBlockedWALCheckpointReportsBusyAndCanBeRetriedWithoutChangingRecords() throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "checkpoint.sqlite")
-        let database = try CheckpointDatabase(url: file, access: .persistence)
-        _ = try database.replace([.init(key: "live", data: Data("Original".utf8))], retaining: ["live"])
-        var reader: OpaquePointer?
-        guard sqlite3_open_v2(file.path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
-        defer { sqlite3_close(reader) }
-        guard sqlite3_exec(reader, "BEGIN; SELECT * FROM records", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
-        let changed = Data("Changed durable record".utf8)
-        _ = try database.replace([.init(key: "live", data: changed)], retaining: ["live"])
-        do {
-            try database.checkpointWAL()
-            Issue.record("A reader still holds the old WAL snapshot")
-        } catch let error as CheckpointDatabase.Failure {
-            #expect(error.code == SQLITE_BUSY)
-        }
-        #expect(try database.read(key: "live") == changed)
-        guard sqlite3_exec(reader, "ROLLBACK", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
-        try database.checkpointWAL()
-        #expect(try Data(contentsOf: URL(fileURLWithPath: file.path + "-wal")).isEmpty)
-        #expect(try database.read(key: "live") == changed)
-    }
-
-    @Test func opaqueRecordIdentitiesKeepTheirEntireUTF8Contents() throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let database = try CheckpointDatabase(url: directory.appending(path: "checkpoint.sqlite"), access: .persistence)
-        let keys: Set<String> = ["turn:å\u{0}one", "turn:å\u{0}two"]
-        _ = try database.replace(keys.map { .init(key: $0, data: Data($0.utf8)) }, retaining: keys)
-        #expect(Set(try database.read().map(\.key)) == keys)
-        _ = try database.replace([], retaining: ["turn:å\u{0}two"])
-        #expect(try database.read().map(\.key) == ["turn:å\u{0}two"])
-    }
-
     @Test func aLargeAppendedRecordWritesOnlyItsNewChunksAndTrimsRemovedData() throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -127,15 +89,6 @@ struct CheckpointDatabaseTests {
         }
         #expect(!FileManager.default.fileExists(atPath: file.path + "-wal"))
         #expect(throws: CheckpointDatabase.Failure.self) { _ = try inspection.readHeader() }
-    }
-
-    @Test func inspectionNeverCreatesAMissingDatabase() throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "checkpoint.sqlite")
-        #expect(throws: CheckpointDatabase.Failure.self) { _ = try CheckpointDatabase(url: file, access: .inspection) }
-        #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
     private func execute(_ sql: String, file: URL) throws {

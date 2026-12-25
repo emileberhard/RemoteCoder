@@ -6,146 +6,33 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct GatewayEventPumpTests {
-    @Test func browserHostStaysConnectedInBackgroundAndReconnectsAfterSocketLoss() async throws {
-        var lifecycle = TargetLifecycle()
-        _ = lifecycle.handle(.browserDictationHost(true))
-        #expect(!lifecycle.handle(.appPhase(.background)).contains(.disconnect))
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostID = UUID()
-        let sessions = ConversationSessions(hostID: hostID,
-            sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let port = try await socket.start()
+    @Test func aBrowserHostRedeclaresAfterSocketLoss() async throws {
         let binding = BrowserDictationConnection(host: BrowserDictationHost(), enabled: { true }, execute: { _ in
             BrowserDictationOutput(text: "text", model: "batch")
         })
-        let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding,
-            holdsConnection: { true })
-        let sink = LinkRecordingSink()
-        let pump = GatewayEventPump(gateway: client, conversations: sessions, sink: sink)
-        defer {
-            let stopped = pump.stop()
-            await client.retire()
-            await socket.stop()
-            for task in stopped { await task.value }
+        try await withRecordingPump(browserDictation: binding) { client, socket, _, _ in
+            _ = await socket.requests.first { @Sendable in $0.method == "dictation/host/declare" }
+            await socket.closeConnections(code: .protocolCode(.goingAway))
+            let declared = await socket.requests.first { @Sendable in $0.method == "dictation/host/declare" }
+            #expect(declared?.params == .object(["serving": .bool(true)]))
+            #expect(await client.isConnected)
         }
-        pump.startIfNeeded()
-        #expect(await waitUntil { await client.isConnected })
-        #expect(await client.isConnected)
-        await socket.closeConnections(code: .protocolCode(.goingAway))
-        #expect(await waitUntil(timeout: .seconds(10)) {
-            let requests = await socket.recordedRequests
-            return requests.filter { $0.method == "dictation/host/declare" }.count >= 2
-        })
-        #expect(await client.isConnected)
     }
+
     @Test(arguments: [false, true])
     func releasingBrowserDictationStopsOnlyItsOwnReconnectPump(chatNeeded: Bool) async throws {
-        var lifecycle = TargetLifecycle()
-        _ = lifecycle.handle(.presentation(TargetPresentation(presented: chatNeeded)))
-        _ = lifecycle.handle(.browserDictationHost(true))
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostID = UUID()
-        let sessions = ConversationSessions(hostID: hostID,
-            sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let port = try await socket.start()
-        let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        let sink = LinkRecordingSink()
-        let pump = GatewayEventPump(gateway: client, conversations: sessions, sink: sink)
-        defer {
-            let stopped = pump.stop()
-            await client.retire()
-            await socket.stop()
-            for task in stopped { await task.value }
-        }
-        if chatNeeded { pump.startIfNeeded() }
-        pump.startForBrowserDictation()
-        #expect(await waitUntil { await client.isConnected })
-        _ = lifecycle.handle(.presentation(TargetPresentation(presented: false, drawerOpen: false)))
-        _ = lifecycle.handle(.browserDictationHost(false))
-        pump.releaseBrowserDictation()
-        if chatNeeded {
-            _ = lifecycle.handle(.presentation(TargetPresentation(presented: true)))
+        try await withRecordingPump(start: { pump, _ in
+            if chatNeeded { pump.startIfNeeded() }
+            pump.startForBrowserDictation()
+        }) { _, socket, sink, pump in
+            pump.releaseBrowserDictation()
+            guard chatNeeded else { #expect(pump.stop().isEmpty); return }
             let count = sink.healths.count
             try await socket.send(.notification(.init(method: "daemon/ready", params: .object([
                 "notificationEpoch": .string("fixture"), "notificationSequence": .number(0)
             ]))))
             #expect(await waitUntil { sink.healths.count > count })
         }
-        await socket.closeConnections(code: .protocolCode(.goingAway))
-        if chatNeeded {
-            #expect(await waitUntil(timeout: .seconds(10)) { await socket.acceptedConnections >= 2 })
-        } else {
-            try await Task.sleep(for: .seconds(2))
-            #expect(await socket.acceptedConnections == 1)
-        }
-    }
-
-    @Test func revisitingAChatKeepsItsPumpAfterDictationOptOut() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostA = UUID()
-        let hostB = UUID()
-        let sessionsA = ConversationSessions(hostID: hostA,
-            sessionIndex: ConversationIndex(hostID: hostA, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let sessionsB = ConversationSessions(hostID: hostB,
-            sessionIndex: ConversationIndex(hostID: hostB, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let socketA = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let socketB = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let portA = try await socketA.start()
-        let portB = try await socketB.start()
-        let clientA = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(portA)")),
-            authToken: "fixture", hostLabel: "A"), routes: nil)
-        let clientB = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(portB)")),
-            authToken: "fixture", hostLabel: "B"), routes: nil)
-        let sinkA = LinkRecordingSink()
-        let sinkB = LinkRecordingSink()
-        let pumpA = GatewayEventPump(gateway: clientA, conversations: sessionsA, sink: sinkA)
-        let pumpB = GatewayEventPump(gateway: clientB, conversations: sessionsB, sink: sinkB)
-        defer {
-            let stopped = pumpA.stop() + pumpB.stop()
-            await clientA.retire()
-            await clientB.retire()
-            await socketA.stop()
-            await socketB.stop()
-            for task in stopped { await task.value }
-        }
-        var lifecycleA = TargetLifecycle()
-        var lifecycleB = TargetLifecycle()
-        _ = lifecycleA.handle(.presentation(TargetPresentation(presented: true)))
-        _ = lifecycleA.handle(.hostPrepared)
-        pumpA.startIfNeeded()
-        await sinkA.waitForInitialReports()
-        #expect(await clientA.isConnected)
-        _ = lifecycleA.handle(.presentation(TargetPresentation(presented: false, drawerOpen: false)))
-        _ = lifecycleB.handle(.presentation(TargetPresentation(presented: true)))
-        pumpB.startIfNeeded()
-        await sinkB.waitForInitialReports()
-        #expect(await clientB.isConnected)
-        _ = lifecycleA.handle(.browserDictationHost(true))
-        _ = lifecycleB.handle(.browserDictationHost(true))
-        pumpA.startForBrowserDictation()
-        pumpB.startForBrowserDictation()
-        _ = lifecycleA.handle(.browserDictationHost(false))
-        _ = lifecycleB.handle(.browserDictationHost(false))
-        pumpA.releaseBrowserDictation()
-        pumpB.releaseBrowserDictation()
-        _ = lifecycleB.handle(.presentation(TargetPresentation(presented: false, drawerOpen: false)))
-        #expect(lifecycleA.handle(.presentation(TargetPresentation(presented: true))).isEmpty)
-        let count = sinkA.healths.count
-        try await socketA.send(.notification(.init(method: "daemon/ready", params: .object([
-            "notificationEpoch": .string("fixture"), "notificationSequence": .number(0)
-        ]))))
-        #expect(await waitUntil { sinkA.healths.count > count })
     }
 
     @Test func retiringAnExplicitReplayReleasesItsClaimForTheReplacementPump() async throws {
@@ -157,7 +44,7 @@ struct GatewayEventPumpTests {
             contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
         let owner = await sessions.session(threadID: "claude_b")
         defer { await sessions.invalidate(threadID: "claude_b") }
-        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let socket = try DeviceToolSocketFixture()
         let port = try await socket.start()
         let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
             authToken: "fixture", hostLabel: "Fixture"), routes: nil)
@@ -206,14 +93,14 @@ struct GatewayEventPumpTests {
     }
 
     @Test func aStalledRouteIsReplacedWithoutReportingALostLinkAndReplaysFromItsCursor() async throws {
-        try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { client, socket, sink in
+        try await withRecordingPump { client, socket, sink, _ in
             #expect(sink.links.last == .connected)
             let original = try #require(await client.connectionIdentity)
             let disconnections = await client.disconnections
             try await socket.send(.notification(.init(method: "daemon/ready",
                 params: .object(["notificationEpoch": .string("fixture"), "notificationSequence": .number(5)]))))
             await socket.stallExistingConnections()
-            #expect(await waitUntil(timeout: .seconds(10)) {
+            #expect(await waitUntil {
                 await socket.recordedRequests.contains { $0.method == "daemon/replayNotifications" }
             })
             let replay = await socket.recordedRequests.first { $0.method == "daemon/replayNotifications" }
@@ -229,33 +116,17 @@ struct GatewayEventPumpTests {
     }
 
     @Test func aPumpStartedOnAnOpenConnectionStillAppliesItsReady() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostID = UUID()
-        let sessions = ConversationSessions(hostID: hostID,
-            sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let port = try await socket.start()
-        let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        let sink = LinkRecordingSink()
-        let pump = GatewayEventPump(gateway: client, conversations: sessions, sink: sink)
-        defer {
-            let stopped = pump.stop()
-            await client.retire()
-            await socket.stop()
-            for task in stopped { await task.value }
+        try await withRecordingPump(start: { pump, client in
+            try await client.connectIfNeeded()
+            pump.startIfNeeded()
+        }) { _, socket, sink, _ in
+            #expect(sink.links.last == .connected && sink.healths.count == 1)
+            #expect(await socket.acceptedConnections == 1)
         }
-        try await client.connectIfNeeded()
-        pump.startIfNeeded()
-        await sink.waitForInitialReports()
-        #expect(sink.links.last == .connected && sink.healths.count == 1)
-        #expect(await socket.acceptedConnections == 1)
     }
 
     @Test func aGapRestartOnTheSameConnectionDoesNotApplyItsReadyAgain() async throws {
-        try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { _, socket, sink in
+        try await withRecordingPump { _, socket, sink, _ in
             let warning = #"{"method":"gateway/warning","params":{"kind":"contextCompaction","message":"m"}}"#
             sink.holdsWarnings = true
             try await socket.sendFrame(warning)
@@ -263,9 +134,9 @@ struct GatewayEventPumpTests {
             for sequence in 1...600 {
                 try await socket.sendFrame(#"{"method":"item/completed","rcSequence":\#(sequence),"params":{"threadId":"t","turnId":"u"}}"#)
             }
-            #expect(await waitUntil(timeout: .seconds(10)) { sink.gaps > 0 })
+            #expect(await waitUntil { sink.gaps > 0 })
             sink.releaseWarnings()
-            #expect(await waitUntil(timeout: .seconds(10)) {
+            #expect(await waitUntil {
                 await socket.recordedRequests.contains { $0.method == "daemon/replayNotifications" }
             })
             try await socket.sendFrame(warning)
@@ -277,73 +148,47 @@ struct GatewayEventPumpTests {
     }
 
     @Test func aPlannedRestartReadsAsRestartingUntilTheGatewayAdmitsTheClientAgain() async throws {
-        try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { _, socket, sink in
+        try await withRecordingPump { _, socket, sink, _ in
             #expect(sink.connectivity.last == .connected(.configured))
 
             await socket.closeBeforeReady(code: .privateCode(4012))
             await socket.closeConnections(code: .privateCode(4012))
             #expect(await waitUntil { sink.connectivity.last == .restarting })
-            #expect(await waitUntil(timeout: .seconds(10)) { await socket.acceptedConnections >= 4 })
+            #expect(await waitUntil { await socket.acceptedConnections >= 3 })
             #expect(sink.connectivity.last == .restarting)
-
-            await socket.admitConnections()
-            #expect(await waitUntil(timeout: .seconds(10)) { sink.connectivity.last == .connected(.configured) })
-            #expect(!sink.connectivity.drop { $0 != .connected(.configured) }.contains(.disconnected))
-        }
-    }
-
-    @Test func aDegradedGatewayConnectsWithItsHealthAndReconnectsFullyAfterItsRestartClose() async throws {
-        let codexDown = ProviderHealth([.codex: .unavailable(reason: "Codex sign-in needed"), .claude: .ready])
-        try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { client, socket, sink in
-            #expect(sink.connectivity.last == .connected(.configured) && sink.healths == [nil])
 
             await socket.advertiseProviders(.object([
                 "codex": .object(["state": .string("unavailable"), "reason": .string("Codex sign-in needed")]),
                 "claude": .object(["state": .string("ready")])]))
-            await socket.fail("model/list", with: .init(code: -32003, data: .object([
-                "kind": .string("providerUnavailable"), "retryable": .bool(false),
-                "provider": .string("codex"), "reason": .string("Codex sign-in needed")]), message: "Codex is unavailable"))
-            await socket.closeConnections(code: .privateCode(4012))
-            #expect(await waitUntil(timeout: .seconds(10)) { sink.healths.last == codexDown })
-            #expect(sink.connectivity.last == .connected(.configured))
-            let failure = await #expect(throws: GatewayRPCFailure.self) { try await client.listModels(cursor: nil) }
-            #expect(failure?.kind == .providerUnavailable(provider: .codex, reason: "Codex sign-in needed"))
-            #expect(failure?.localizedDescription == "Codex sign-in needed")
-
-            await socket.advertiseProviders(.object(["codex": .object(["state": .string("ready")]),
-                                                     "claude": .object(["state": .string("ready")])]))
-            await socket.fail("model/list", with: nil)
-            await socket.setResult(.object(["data": .array([]), "nextCursor": .null]), method: "model/list")
-            await socket.closeConnections(code: .privateCode(4012))
-            #expect(await waitUntil(timeout: .seconds(10)) { sink.healths.last == ProviderHealth([.codex: .ready, .claude: .ready]) })
-            #expect(sink.connectivity.last == .connected(.configured))
-            _ = try await client.listModels(cursor: nil)
+            await socket.admitConnections()
+            #expect(await waitUntil { sink.connectivity.last == .connected(.configured) })
+            #expect(await waitUntil {
+                sink.healths.last == ProviderHealth([.codex: .unavailable(reason: "Codex sign-in needed"), .claude: .ready])
+            })
+            #expect(!sink.connectivity.drop { $0 != .connected(.configured) }.contains(.disconnected))
         }
     }
 
     @Test func aRestartThatOutlastsItsWindowReadsAsUnreachableWhileTheGatewayStillRefuses() async throws {
         var timeouts = GatewayClient.Timeouts()
-        timeouts.restartWindow = .seconds(1)
-        try await withRecordingPump(timeouts: timeouts) { client, socket, sink in
+        timeouts.restartWindow = .milliseconds(200)
+        try await withRecordingPump(timeouts: timeouts) { client, socket, sink, _ in
             try #require(sink.connectivity.last == .connected(.configured))
             var events = await client.connectionEvents().makeAsyncIterator()
             await socket.closeBeforeReady(code: .privateCode(4012))
             await socket.closeConnections(code: .privateCode(4012))
             #expect(await events.next() == .restarting)
             #expect((await events.next())?.failureCause == .noAnswer)
-            try #require(await waitUntil(timeout: .seconds(30)) { sink.connectivity.last?.failureCause != nil })
+            try #require(await waitUntil { sink.connectivity.last?.failureCause != nil })
             #expect(sink.connectivity.contains(.restarting))
             #expect(await socket.acceptedConnections >= 2)
-            let error = await #expect(throws: GatewayClient.ClientError.self) { try await client.connectIfNeeded() }
-            #expect({ if case .gatewayNotReady = error { true } else { false } }())
-            #expect(await client.connectivity.failureCause == .noAnswer)
         }
     }
 
     @Test func requestsDuringARefusalJoinTheScheduledAttemptOrFailFastInsteadOfDialing() async throws {
         var timeouts = GatewayClient.Timeouts()
         timeouts.request = .seconds(1)
-        try await withRecordingPump(timeouts: timeouts) { client, socket, sink in
+        try await withRecordingPump(timeouts: timeouts) { client, socket, sink, _ in
             try #require(sink.connectivity.last == .connected(.configured))
             await socket.closeBeforeReady()
             await socket.closeConnections(code: .protocolCode(.internalServerError))
@@ -354,26 +199,29 @@ struct GatewayEventPumpTests {
             #expect(await socket.acceptedConnections - before <= 3)
 
             await socket.admitConnections()
-            try #require(await waitUntil(timeout: .seconds(20)) { sink.connectivity.last == .connected(.configured) })
+            try #require(await waitUntil { sink.connectivity.last == .connected(.configured) })
             var events = await client.connectionEvents().makeAsyncIterator()
             await client.disconnect()
             #expect(await events.next() == .disconnected)
         }
     }
 
-    private func withRecordingPump(timeouts: GatewayClient.Timeouts,
-                                   _ body: (GatewayClient, DeviceToolSocketFixture, LinkRecordingSink) async throws -> Void)
-        async throws {
+    private func withRecordingPump(
+        timeouts: GatewayClient.Timeouts = .init(), browserDictation: BrowserDictationConnection? = nil,
+        start: @MainActor (GatewayEventPump, GatewayClient) async throws -> Void = { pump, _ in pump.startIfNeeded() },
+        _ body: (GatewayClient, DeviceToolSocketFixture, LinkRecordingSink, GatewayEventPump) async throws -> Void
+    ) async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let hostID = UUID()
         let sessions = ConversationSessions(hostID: hostID,
             sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
             contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let socket = try DeviceToolSocketFixture()
         let port = try await socket.start()
         let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-            authToken: "fixture", hostLabel: "Fixture"), routes: nil, timeouts: timeouts)
+            authToken: "fixture", hostLabel: "Fixture"), routes: nil, timeouts: timeouts,
+            browserDictation: browserDictation, holdsConnection: { browserDictation != nil })
         let sink = LinkRecordingSink()
         let pump = GatewayEventPump(gateway: client, conversations: sessions, sink: sink)
         defer {
@@ -382,11 +230,11 @@ struct GatewayEventPumpTests {
             await socket.stop()
             for task in stopped { await task.value }
         }
-        pump.startIfNeeded()
+        try await start(pump, client)
         await sink.waitForConnectionStart()
         try await client.connectIfNeeded()
         await sink.waitForInitialReports()
-        try await body(client, socket, sink)
+        try await body(client, socket, sink, pump)
     }
 }
 

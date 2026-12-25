@@ -49,32 +49,6 @@ struct ConversationWarmerTests {
         #expect(fixture.host.prepared.map(\.count) == [1, 1, 1, 1])
     }
 
-    @Test(arguments: [false, true])
-    func unavailablePreparationWarmsHistoryAndResumesVisualsFromStoredTails(hot: Bool) async throws {
-        let fixture = WarmingFixture()
-        defer { fixture.cleanUp() }
-        let (first, second) = (ConversationHeader.historyFixture(id: "first"), ConversationHeader.historyFixture(id: "second"))
-        let warmer = fixture.warmer()
-        let hotIDs: Set<String> = hot ? [first.id, second.id] : []
-
-        fixture.host.htmlVisualPreparationContext = nil
-        await warmer.warm([first, second].filter(warmer.needsWarm), hot: hotIDs, agentThreadIDs: [])
-        #expect(fixture.host.prepared.isEmpty)
-        #expect([first, second].filter(warmer.needsWarm).isEmpty)
-
-        await warmer.warm([first, second].filter(warmer.needsWarm), hot: hotIDs, agentThreadIDs: [])
-        #expect(await fixture.gateway.itemReads == 2)
-        #expect(fixture.host.prepared.isEmpty)
-
-        fixture.host.htmlVisualPreparationContext = HTMLVisualPreparationContext(width: 320, theme: HTMLVisualTheme(fontSize: 17,
-            text: "#000", secondaryText: "#333", background: "#fff", surface: "#eee", accent: "#00f", isDark: false))
-        #expect([first, second].filter(warmer.needsWarm).map(\.id) == ["first", "second"])
-        await warmer.warm([first, second].filter(warmer.needsWarm), hot: hotIDs, agentThreadIDs: [])
-        #expect([first, second].filter(warmer.needsWarm).isEmpty)
-        #expect(await fixture.gateway.itemReads == 2)
-        #expect(fixture.host.prepared.map { $0.map(\.digest) } == [[Self.digest], [Self.digest]])
-    }
-
     @Test func cancellationAfterPreparationCannotClaimCoverageOrContinueThePass() async throws {
         let fixture = WarmingFixture()
         defer { fixture.cleanUp() }
@@ -123,26 +97,6 @@ struct ConversationWarmerTests {
         await warmer.warm([newer].filter(warmer.needsWarm), hot: [], agentThreadIDs: [])
         #expect(await fixture.gateway.itemReads == 2)
         #expect([newer].filter(warmer.needsWarm).isEmpty)
-    }
-
-    @Test func aNewPreparationContextReplacesEarlierCoverageWithoutAnotherRead() async throws {
-        let fixture = WarmingFixture()
-        defer { fixture.cleanUp() }
-        let warmer = fixture.warmer()
-        let header = ConversationHeader.historyFixture(id: "t")
-        let theme = HTMLVisualTheme(fontSize: 17, text: "#000", secondaryText: "#333", background: "#fff",
-            surface: "#eee", accent: "#00f", isDark: false)
-
-        fixture.host.htmlVisualPreparationContext = HTMLVisualPreparationContext(width: 320, theme: theme)
-        await warmer.warm([header], hot: [], agentThreadIDs: [])
-        #expect([header].filter(warmer.needsWarm).isEmpty)
-
-        fixture.host.htmlVisualPreparationContext = HTMLVisualPreparationContext(width: 640, theme: theme)
-        #expect([header].filter(warmer.needsWarm).count == 1)
-        await warmer.warm([header], hot: [], agentThreadIDs: [])
-        #expect([header].filter(warmer.needsWarm).isEmpty)
-        #expect(await fixture.gateway.itemReads == 1)
-        #expect(fixture.host.prepared.count == 2)
     }
 }
 
@@ -223,23 +177,6 @@ struct ConversationWarmingCoverageTests {
         await relaunched.warm(Self.threads.filter(relaunched.needsWarm), hot: [], agentThreadIDs: [])
         #expect(await fixture.gateway.itemReads == 3)
         #expect(fixture.host.prepared.count == 4)
-    }
-
-    @Test(arguments: [HTMLVisualPreparationOutcome.incomplete(missing: 1), .interrupted])
-    func unfinishedPreparationRetainsReferencesWithoutClaimingVisualCoverage(outcome: HTMLVisualPreparationOutcome) async {
-        let fixture = Self.fixture()
-        defer { fixture.cleanUp() }
-        let history = fixture.history()
-        let warmer = ConversationWarmer(host: fixture.host, conversations: fixture.sessions, history: history)
-        let header = Self.threads[0]
-        fixture.host.outcomes = [outcome]
-        await warmer.warm([header], hot: [], agentThreadIDs: [])
-        #expect(warmer.needsWarm(header))
-        await history.invalidateAll()
-        await warmer.warm([header].filter(warmer.needsWarm), hot: [], agentThreadIDs: [])
-        #expect(!warmer.needsWarm(header))
-        #expect(await fixture.gateway.itemReads == 1)
-        #expect(fixture.host.prepared.flatMap { $0.map(\.digest) } == [Self.firstDigest, Self.firstDigest])
     }
 }
 

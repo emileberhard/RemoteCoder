@@ -5,9 +5,7 @@ import Testing
 @MainActor
 struct HostDirectoriesFavoritesTests {
     @Test func everyDevicesFormerFavoritesReachTheHostAndTheHostListWins() async throws {
-        let suite = "HostDirectoriesFavoritesTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let hostID = UUID()
         defaults.set(["/work/newest", "/work/oldest"], forKey: "directoryPicker.favoritePaths.\(hostID.uuidString)")
         let remote = FavoritesRemote(DirectoryFavorites(revision: 4, paths: ["/work/other-device"]))
@@ -26,9 +24,7 @@ struct HostDirectoriesFavoritesTests {
     }
 
     @Test func onlyAnInvalidBatchIsDroppedWhileOtherFailuresKeepTheChange() async throws {
-        let suite = "HostDirectoriesFavoritesTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let remote = FavoritesRemote(DirectoryFavorites(revision: 1, paths: ["/a"]))
         let directories = HostDirectories(gateway: remote, hostID: UUID(), hostLabel: "Test", defaults: defaults)
 

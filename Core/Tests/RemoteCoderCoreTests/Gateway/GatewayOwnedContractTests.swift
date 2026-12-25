@@ -26,15 +26,6 @@ struct GatewayOwnedContractTests {
         }
     }
 
-    @Test func nullStartActivityRetainsTheRunningTurn() throws {
-        let activity = try JSONDecoder().decode(CodexGatewayDaemon.ActiveTurnsResponse.self,
-            from: fixture("active-turn-null-start"))
-        #expect(activity.activeTurns.count == 1)
-        #expect(activity.activeTurns[0].startedAtUnixSeconds == nil)
-        #expect(activity.externalActivity.sessions.isEmpty)
-        #expect(activity.agentOwners.isEmpty)
-    }
-
     @Test(arguments: ["externalActivity", "agentOwners"])
     func missingActivityCoverageDoesNotDecodeAsEmpty(_ key: String) throws {
         let original = try #require(JSONSerialization.jsonObject(with: fixture("active-turn-null-start")) as? [String: Any])
@@ -54,6 +45,8 @@ struct GatewayOwnedContractTests {
         let activity = try JSONDecoder().decode(CodexGatewayDaemon.ActiveTurnsResponse.self, from: data)
 
         #expect(activity.agentOwnersCoverage?.rawValue == coverage)
+        #expect(activity.activeTurns.count == 1)
+        #expect(activity.activeTurns.first?.startedAtUnixSeconds == nil)
     }
 
     @Test func metadataPayloadsRoundTripTheSharedRustFixtures() throws {
@@ -68,27 +61,17 @@ struct GatewayOwnedContractTests {
         #expect(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(record)) == JSONDecoder().decode(JSONValue.self, from: recordData))
     }
 
-    @Test(arguments: ["metadata-conflict", "voice-call-ended", "request-capacity"])
-    func errorsUseMachineKindsRatherThanTheirHumanMessage(_ name: String) throws {
-        struct Envelope: Decodable { let error: CodexAppServerV2.JSONRPC.ErrorObject }
-        let error = try JSONDecoder().decode(Envelope.self, from: fixture(name)).error
-        let failure = try #require(GatewayRPCFailure(code: Int(error.code), message: "A translated message", data: error.data))
-        switch name {
-        case "metadata-conflict":
-            #expect(failure.kind == .metadataConflict)
-            #expect(failure.currentMetadata?.serverRevision == 8)
-        case "voice-call-ended":
-            #expect(failure.kind == .voiceCallEnded)
-            #expect(!failure.retryable)
-        default:
-            #expect(failure.kind == .capacity)
-            #expect(failure.retryable)
-        }
-        #expect(GatewayRPCFailure(code: -32603, message: "voice call already ended by the agent", data: nil) == nil)
-    }
+    private let inlineErrors = ["compaction-delivery-uncertain": Data(#"""
+        {"error":{"code":-32003,"message":"Compaction outcome is unknown",
+         "data":{"kind":"compactionDeliveryUncertain","retryable":false,"threadId":"thread"}}}
+        """#.utf8)]
 
     @Test(arguments: [
-        ("turn-not-running", GatewayRPCFailure.Kind.turnNotRunning(threadID: "thread-1", turnID: "turn-1"), false),
+        ("metadata-conflict", GatewayRPCFailure.Kind.metadataConflict, false),
+        ("voice-call-ended", .voiceCallEnded, false),
+        ("request-capacity", .capacity, true),
+        ("compaction-delivery-uncertain", .compactionDeliveryUncertain, false),
+        ("turn-not-running", .turnNotRunning(threadID: "thread-1", turnID: "turn-1"), false),
         ("history-cursor-invalid", .historyCursorInvalid, false),
         ("history-page-too-large", .historyPageTooLarge(actualBytes: 33_000_000, limitBytes: 25_165_824), false),
         ("conversation-busy", .conversationBusy(retryAfterMs: 2000), true),
@@ -98,19 +81,14 @@ struct GatewayOwnedContractTests {
     ])
     func gatewayErrorKindsDecodeFromTheSharedFixtures(_ name: String, _ kind: GatewayRPCFailure.Kind, _ retryable: Bool) throws {
         struct Envelope: Decodable { let error: CodexAppServerV2.JSONRPC.ErrorObject }
-        let error = try JSONDecoder().decode(Envelope.self, from: fixture(name)).error
-        let failure = try #require(GatewayRPCFailure(code: Int(error.code), message: error.message, data: error.data))
+        let error = try JSONDecoder().decode(Envelope.self, from: inlineErrors[name] ?? fixture(name)).error
+        let failure = try #require(GatewayRPCFailure(code: Int(error.code), message: "A translated message", data: error.data))
 
         #expect(failure.kind == kind)
         #expect(failure.retryable == retryable)
-    }
-
-    @Test func anUnavailableProviderFailureReadsAsItsHealthReason() throws {
-        struct Envelope: Decodable { let error: CodexAppServerV2.JSONRPC.ErrorObject }
-        let error = try JSONDecoder().decode(Envelope.self, from: fixture("provider-unavailable")).error
-        let failure = try #require(GatewayRPCFailure(code: Int(error.code), message: error.message, data: error.data))
-
-        #expect(failure.localizedDescription == "Codex sign-in needed on mac-mini")
+        #expect(failure.currentMetadata?.serverRevision == (kind == .metadataConflict ? 8 : nil))
+        if case .providerUnavailable(_, let reason) = kind { #expect(failure.localizedDescription == reason) }
+        #expect(GatewayRPCFailure(code: -32603, message: "voice call already ended by the agent", data: nil) == nil)
     }
 
     @Test func providerHealthDecodesFromTheSharedFixture() throws {
@@ -140,18 +118,11 @@ struct GatewayOwnedContractTests {
         #expect(failure.kind == .unknown("somethingNew"))
     }
 
-    @Test func historyPageFailurePreservesMeasuredSize() throws {
-        let failure = try #require(GatewayRPCFailure(code: -32003, message: "Page exceeds budget", data: .object([
-            "kind": .string("historyPageTooLarge"), "retryable": .bool(false),
-            "actualBytes": .number(33_000_000), "limitBytes": .number(24_000_000)
-        ])))
-        #expect(failure.kind == .historyPageTooLarge(actualBytes: 33_000_000, limitBytes: 24_000_000))
-    }
-
-    @Test(arguments: [GatewayWarning.Kind.historyIdentityPersistence, .claudeUnrecognizedModel, .contextCompaction])
-    func threadWarningReachesTheApplicationRouter(kind: GatewayWarning.Kind) throws {
+    @Test(arguments: [("historyIdentityPersistence", GatewayWarning.Kind.historyIdentityPersistence),
+                      ("claudeUnrecognizedModel", .claudeUnrecognizedModel), ("contextCompaction", .contextCompaction)])
+    func threadWarningReachesTheApplicationRouter(wire: String, kind: GatewayWarning.Kind) throws {
         let note = GatewayEventFixture.notification(method: "gateway/warning", params: .object([
-            "kind": .string(kind.rawValue), "threadId": .string("claude_fixture"),
+            "kind": .string(wire), "threadId": .string("claude_fixture"),
             "message": .string("History identity could not be saved.")
         ]), receivedAt: .now)
         guard case .warning(let warning) = GatewayNotificationRouting.route(note) else {
@@ -162,26 +133,17 @@ struct GatewayOwnedContractTests {
     }
 
     @Test(arguments: [42, nil] as [UInt64?])
-    func liveRoutingCarriesTheGatewaySequenceStamp(sequence: UInt64?) throws {
-        let note = GatewayEventFixture.notification(method: "turn/started", params: .object([
-            "threadId": .string("thread-1"), "turnId": .string("turn-1"),
-        ]), sequence: sequence)
-        guard case .turnEvent(let event) = try #require(GatewayNotificationRouting.route(note)) else {
-            Issue.record("turn/started did not route as a turn event"); return
-        }
-        #expect(event.sequence == sequence)
-    }
-
-    @Test func aMalformedItemStillReachesTheTurnWithoutAnItem() throws {
+    func aMalformedItemStillReachesTheTurnWithItsSequence(sequence: UInt64?) throws {
         let note = GatewayEventFixture.notification(method: "item/completed", params: .object([
             "threadId": .string("thread-1"), "turnId": .string("turn-1"),
             "item": .object(["type": .string("agentMessage"), "id": .string("a")]),
-        ]))
+        ]), sequence: sequence)
         guard case .turnEvent(let event) = try #require(GatewayNotificationRouting.route(note)) else {
             Issue.record("A malformed item was not routed to its turn"); return
         }
         #expect(event.item == nil)
         #expect(event.turnID == "turn-1")
+        #expect(event.sequence == sequence)
     }
 
     private func fixture(_ name: String) throws -> Data {

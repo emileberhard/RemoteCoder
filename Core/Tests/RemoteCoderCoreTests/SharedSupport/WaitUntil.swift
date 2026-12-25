@@ -1,9 +1,9 @@
 import Foundation
 
-/// Polls a main-actor condition instead of sleeping a fixed amount.
+/// Polls a main-actor condition instead of sleeping a fixed amount. The limit only stops a hang.
 @MainActor
 func waitUntil(
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(30),
     _ condition: @MainActor () async throws -> Bool
 ) async rethrows -> Bool {
     let interval = Duration.milliseconds(10)

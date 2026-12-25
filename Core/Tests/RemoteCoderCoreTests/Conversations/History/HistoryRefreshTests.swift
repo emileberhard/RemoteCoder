@@ -13,35 +13,25 @@ struct HistoryRefreshTests {
         #expect(HistoryRefreshTiming.needsFullRead(after: full, now: full.addingTimeInterval(300)))
     }
 
-    @Test func lifecycleNotificationsCoalesceAndUnrelatedNotificationsDoNotRefresh() async throws {
-        try await withList { list, gateway, _ in
-            await list.refresh()
-            await gateway.resetRequests()
-            for method in ["thread/started", "thread/status/changed"] {
-                let params: JSONValue = method == "thread/started"
-                    ? .object(["thread": .object(["id": .string("new")])])
-                    : .object(["threadId": .string("new"), "status": .object(["type": .string("idle")])])
-                let note = CodexGatewayNotification(method: method, params: params,
-                    server: ServerNotification.decode(method: method, params: params))
-                let event = try #require(GatewayNotificationRouting.route(note))
-                for _ in 0..<20 { list.refresh(after: event) }
-            }
-            try #require(await waitUntil { await gateway.requests == 2 })
-            #expect(list.readFailure == nil)
-            for method in ["account/updated", "item/agentMessage/delta", "thread/tokenUsage/updated"] {
-                let note = CodexGatewayNotification(method: method, params: .object([:]),
-                    server: ServerNotification.decode(method: method, params: .object([:])))
-                if let event = GatewayNotificationRouting.route(note) {
-                    #expect(!event.requiresHistoryRefresh)
-                    list.refresh(after: event)
-                }
-            }
-            try await Task.sleep(for: .milliseconds(350))
-            #expect(await gateway.requests == 2)
+    @Test func onlyLifecycleNotificationsRefreshHistory() {
+        let tokens = JSONValue.object(["totalTokens": .number(1)])
+        let notifications: [(String, JSONValue, Bool)] = [
+            ("thread/started", .object(["thread": .object(["id": .string("new")])]), true),
+            ("thread/status/changed", .object(["threadId": .string("new"), "status": .object(["type": .string("idle")])]), true),
+            ("account/updated", .object([:]), false),
+            ("item/agentMessage/delta", .object(["threadId": .string("new"), "turnId": .string("turn"),
+                "itemId": .string("item"), "delta": .string("text")]), false),
+            ("thread/tokenUsage/updated", .object(["threadId": .string("new"), "turnId": .string("turn"),
+                "tokenUsage": .object(["total": tokens, "last": tokens])]), false),
+        ]
+        for (method, params, refreshes) in notifications {
+            let note = CodexGatewayNotification(method: method, params: params,
+                server: ServerNotification.decode(method: method, params: params))
+            #expect((GatewayNotificationRouting.route(note)?.requiresHistoryRefresh ?? false) == refreshes, "\(method)")
         }
     }
 
-    @Test func anEventDuringAReadGetsOneTrailingRefreshAndClosingCancelsPendingWork() async throws {
+    @Test func anEventDuringAReadGetsOneTrailingRefresh() async throws {
         try await withList { list, gateway, _ in
             await list.refresh()
             await gateway.resetRequests()
@@ -50,11 +40,11 @@ struct HistoryRefreshTests {
             try #require(await waitUntil { await gateway.isHeld })
             for _ in 0..<20 { list.refresh(after: .threadChanged(threadID: "new", sequence: nil)) }
             await gateway.releaseRead()
-            try #require(await waitUntil { await gateway.requests == 4 })
+            try #require(await waitUntil { list.eventRefreshTask == nil })
+            #expect(await gateway.requests == 4)
             list.refresh(after: .threadChanged(threadID: "cancelled", sequence: nil))
             list.cancelEventRefresh()
-            try await Task.sleep(for: .milliseconds(350))
-            #expect(await gateway.requests == 4)
+            #expect(list.eventRefreshTask == nil)
         }
     }
 
@@ -252,9 +242,8 @@ struct HistoryRefreshTests {
 
     private func withList(_ body: (ConversationList, RefreshGateway, URL) async throws -> Void) async throws {
         let temporary = TemporaryHostStorage()
-        let suiteName = "HistoryRefreshTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { temporary.cleanUp(); defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
+        defer { temporary.cleanUp() }
         let directory = temporary.storage.root.appending(path: "headers")
         let gateway = RefreshGateway()
         let list = ConversationList(service: GatewayHistoryService(gateway: gateway, now: { gateway.now }), marksRemote: gateway,

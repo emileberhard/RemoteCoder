@@ -13,7 +13,7 @@ struct ConversationSwitchingTests {
 
     @Test(arguments: [false, true])
     func coldOpenNegotiatesSwitchingBeforeTheEventPumpStarts(supported: Bool) async throws {
-        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let socket = try DeviceToolSocketFixture()
         if supported { await socket.advertiseSwitching() }
         await socket.setResult(try JSONDecoder().decode(JSONValue.self, from: Data(Self.header().utf8)),
                                method: "conversation/resolve")
@@ -79,6 +79,7 @@ struct ConversationSwitchingTests {
         #expect(header.allowsSwitching)
         #expect(header.allows(.queue) == false)
         #expect(header.distinctActiveExecution == .init(turnId: "turn-1", provider: .codex, model: "rcjob-mock", effort: nil))
+        #expect(header.coverageHarnesses == [.claude, .codex])
     }
 
     @Test func anUnswitchedHeaderLeavesListedActionsToItsHarnessAndAThreadlessOneIsRejected() throws {
@@ -87,10 +88,6 @@ struct ConversationSwitchingTests {
         #expect(ordinary.allows(.fork) == false)
         #expect(ordinary.allows(.voice) == false)
         #expect(throws: DecodingError.self) { try decodeHeader(Self.header(threadID: "")) }
-    }
-
-    @Test func coverageNamesTheSelectedAndStillRunningHarnesses() throws {
-        #expect(try decodeHeader(Self.header()).coverageHarnesses == [.claude, .codex])
     }
 
     @Test func aSaveSendsTheCompleteChoiceAndLeavesTheInferenceRouteToTheGateway() throws {
@@ -106,7 +103,7 @@ struct ConversationSwitchingTests {
     }
 
     @MainActor @Test func aSavedCopilotChoiceIsReadBackFromTheModelListWithItsProvider() async throws {
-        let defaults = try #require(UserDefaults(suiteName: "ConversationSwitchingTests.\(UUID())"))
+        let defaults = InMemoryDefaults()
         var relay = CodexModelFixtures.wireModel("copilot/gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ["low", "medium", "high"])
         relay["modelProvider"] = "copilot"
         relay["modelProviderName"] = "Copilot"
@@ -196,68 +193,41 @@ struct ConversationSwitchingTests {
     }
 
     @Test(arguments: [
-        ("accepted", "turn-2" as String?, ConversationInputReceipt.Outcome.startedTurn("turn-2")),
-        ("recovering", "turn-2", .startedTurn("turn-2")),
-        ("delivered", "turn-2", .steered("turn-2")),
-        ("claimed", nil, .pending),
-        ("sending", nil, .pending),
-        ("unknown", nil, .pending),
-    ])
-    func aReceiptNamesTheTurnOrKeepsReadingTheSameInput(disposition: String, turnID: String?,
-                                                         expected: ConversationInputReceipt.Outcome) throws {
-        #expect(try receipt(disposition, turnID: turnID).outcome == expected)
-    }
-
-    @Test(arguments: ["wait", "skipped", "blocked", "conflict", "notStarted"])
-    func aRefusalIsReportedUnsent(disposition: String) throws {
-        guard case .notSent = try receipt(disposition, turnID: nil).outcome else {
-            Issue.record("\(disposition) must leave the message unsent"); return
-        }
-    }
-
-    @Test(arguments: ["missing", "brand-new", "accepted"])
-    func aLostOrUnnamedSendHoldsTheMessageAsUncertain(disposition: String) throws {
-        guard case .uncertain = try receipt(disposition, turnID: nil).outcome else {
-            Issue.record("\(disposition) must never be resent blindly"); return
-        }
-    }
-
-    @Test func aSteerClaimedWithATurnIsStillPendingAndAnInactiveUnknownIsNeverResent() throws {
-        #expect(try receipt("claimed", turnID: "turn-2").outcome == .pending)
-        guard case .uncertain = try receipt("unknown", turnID: nil, reason: "inactiveUnknown").outcome else {
-            Issue.record("An inactive chat's unresolved input must not be resent"); return
-        }
-    }
-
-    @Test(arguments: [
-        ("wait", "busy", ConversationInputReceipt.Outcome.notSent("The chat was busy, so this message wasn't sent.")),
-        ("conflict", "revisionChanged", .notSent("The chat's model changed, so this message wasn't sent.")),
-        ("blocked", "cwdMismatch: the conversation runs in another folder",
+        ("accepted", "turn-2", nil, nil, .startedTurn("turn-2")),
+        ("recovering", "turn-2", nil, nil, .startedTurn("turn-2")),
+        ("delivered", "turn-2", nil, nil, .steered("turn-2")),
+        ("claimed", nil, nil, nil, .pending),
+        ("claimed", "turn-2", nil, nil, .pending),
+        ("sending", nil, nil, nil, .pending),
+        ("unknown", nil, nil, nil, .pending),
+        ("accepted", nil, nil, nil, .uncertain("The gateway accepted the message without naming its turn.")),
+        ("unknown", nil, "inactiveUnknown", nil, .uncertain("The chat stopped before confirming this message.")),
+        ("unknown", nil, "evidenceUnavailable", nil,
+         .uncertain("The gateway can't confirm this message yet, so it's holding later messages.")),
+        ("unknown", nil, "evidenceUnavailable", "The gateway can't check your earlier message.",
+         .uncertain("The gateway can't check your earlier message.")),
+        ("wait", nil, "evidenceUnavailable", nil, .notSent("An earlier message is still unconfirmed, so this one wasn't sent.")),
+        ("wait", nil, nil, nil, .notSent("The chat was busy, so this message wasn't sent.")),
+        ("wait", nil, "busy", " ", .notSent("The chat was busy, so this message wasn't sent.")),
+        ("skipped", nil, nil, nil, .notSent("The gateway didn't send this message.")),
+        ("blocked", nil, "cwdMismatch: the conversation runs in another folder", nil,
          .notSent("The gateway didn't send this message.")),
-        ("notStarted", "{\"code\":-32603}", .notSent("The gateway didn't send this message.")),
-        ("missing", "noEvidence", .uncertain("The gateway has no record of this message yet.")),
-        ("exploded", "anything", .uncertain("The gateway couldn't confirm whether this message was sent.")),
-    ])
-    func anOlderGatewaysReasonCodeNeverReachesTheUser(disposition: String, reason: String,
-                                                       expected: ConversationInputReceipt.Outcome) throws {
-        #expect(try receipt(disposition, turnID: nil, reason: reason).outcome == expected)
-    }
-
-    @Test func theGatewaysOwnExplanationReplacesTheLocalOne() throws {
-        let message = "Another device changed this chat's model. Send again to use the new one."
-        #expect(try receipt("conflict", turnID: nil, reason: "revisionChanged", message: message).outcome == .notSent(message))
-        #expect(try receipt("missing", turnID: nil, message: "Still checking.").outcome == .uncertain("Still checking."))
-        #expect(try receipt("wait", turnID: nil, reason: "busy", message: " ").outcome
-            == .notSent("The chat was busy, so this message wasn't sent."))
-    }
-
-    @Test func unavailableEvidenceHoldsTheMessageUncertainAndRefusesLaterOnes() throws {
-        let held = "The gateway can't check whether your earlier message started."
-        #expect(try receipt("unknown", turnID: nil, reason: "evidenceUnavailable", message: held).outcome == .uncertain(held))
-        #expect(try receipt("unknown", turnID: nil, reason: "evidenceUnavailable").outcome
-            == .uncertain("The gateway can't confirm this message yet, so it's holding later messages."))
-        #expect(try receipt("wait", turnID: nil, reason: "evidenceUnavailable").outcome
-            == .notSent("An earlier message is still unconfirmed, so this one wasn't sent."))
+        ("conflict", nil, "revisionChanged", nil, .notSent("The chat's model changed, so this message wasn't sent.")),
+        ("conflict", nil, "revisionChanged", "Another device changed this chat's model.",
+         .notSent("Another device changed this chat's model.")),
+        ("notStarted", nil, "{\"code\":-32603}", nil, .notSent("The gateway didn't send this message.")),
+        ("missing", nil, "noEvidence", nil, .uncertain("The gateway has no record of this message yet.")),
+        ("missing", nil, nil, "Still checking.", .uncertain("Still checking.")),
+        ("exploded", nil, "anything", nil, .uncertain("The gateway couldn't confirm whether this message was sent.")),
+    ] as [(String, String?, String?, String?, ConversationInputReceipt.Outcome)])
+    func aReceiptDecidesWhetherAMessageWasSentWithoutShowingItsReasonCode(disposition: String, turnID: String?, reason: String?,
+        message: String?, expected: ConversationInputReceipt.Outcome) throws {
+        var fields: [String: String] = ["threadId": "chat-1", "inputId": "input-1", "disposition": disposition]
+        fields["turnId"] = turnID
+        fields["reason"] = reason
+        fields["message"] = message
+        let receipt = try JSONDecoder().decode(ConversationInputReceipt.self, from: JSONEncoder().encode(fields))
+        #expect(receipt.outcome == expected)
     }
 
     @Test func aHeaderCarriesTheGatewaysHoldExplanationAndToleratesAMalformedOne() throws {
@@ -270,14 +240,5 @@ struct ConversationSwitchingTests {
         let malformed = try decodeHeader(String(Self.header().dropLast()) + #","inputHold":{"inputId":"input-1"}}"#)
         #expect(malformed.inputHold == nil)
         #expect(malformed.selection.provider == .claude)
-    }
-
-    private func receipt(_ disposition: String, turnID: String?, reason: String? = nil,
-                         message: String? = nil) throws -> ConversationInputReceipt {
-        var fields: [String: String] = ["threadId": "chat-1", "inputId": "input-1", "disposition": disposition]
-        fields["turnId"] = turnID
-        fields["reason"] = reason
-        fields["message"] = message
-        return try JSONDecoder().decode(ConversationInputReceipt.self, from: JSONEncoder().encode(fields))
     }
 }

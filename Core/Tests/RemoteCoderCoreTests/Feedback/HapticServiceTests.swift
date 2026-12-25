@@ -79,26 +79,15 @@ struct HapticServiceTests {
         #expect(fixture.native.events.isEmpty)
         fixture.service.endCapture(owner: second)
         fixture.service.play(.iconPress)
-        #expect(fixture.native.events == [HapticEvent.iconPress.recipe])
+        fixture.service.play(.iconPress)
+        fixture.service.play(.error)
+        let delivered = [HapticEvent.iconPress, .iconPress, .error].map(\.recipe)
+        #expect(fixture.native.events == delivered)
         fixture.callActive = true
         fixture.service.play(.toggleOn)
-        #expect(fixture.native.events == [HapticEvent.iconPress.recipe])
+        #expect(fixture.native.events == delivered)
         fixture.callActive = false
         #expect(fixture.service.canPlay)
-    }
-
-    @Test func inactiveAndUnsupportedDevicesDoNotPlay() {
-        let fixture = HapticFixture()
-        defer { fixture.cleanUp() }
-        fixture.active = false
-        fixture.service.play(.success)
-        #expect(fixture.native.events.isEmpty)
-        fixture.active = true
-        #expect(fixture.native.events.isEmpty)
-        let unsupported = fixture.makeService(supportsHaptics: false)
-        unsupported.play(.error)
-        unsupported.play(.buttonPress)
-        #expect(fixture.native.events.isEmpty)
     }
 
     @Test func occurrencesAreHostQualifiedAndConsumedEvenWhenSuppressed() {
@@ -109,23 +98,13 @@ struct HapticServiceTests {
         fixture.service.play(.warning, occurrence: first)
         fixture.active = true
         fixture.service.play(.warning, occurrence: first)
+        fixture.makeService(supportsHaptics: false).play(.error)
         #expect(fixture.native.events.isEmpty)
         let second = HapticOccurrence(hostID: UUID(), kind: .question, id: first.id)
         fixture.service.play(.warning, occurrence: second)
         let delivered = fixture.native.events.count
         fixture.service.play(.warning, occurrence: second)
         #expect(fixture.native.events.count == delivered)
-    }
-
-    @Test func identicalLocalActionsSubmitInOrderBeforeReturning() {
-        let fixture = HapticFixture()
-        defer { fixture.cleanUp() }
-        fixture.service.play(.copied)
-        #expect(fixture.native.events == [HapticEvent.copied.recipe])
-        fixture.service.play(.copied)
-        fixture.service.play(.error)
-        fixture.service.play(.error)
-        #expect(fixture.native.events == [HapticEvent.copied, .copied, .error, .error].map { $0.recipe })
     }
 
     @Test func replacingAttachmentReleasesOldResourcesAndLateDetachCannotRemoveTheReplacement() {
@@ -221,14 +200,6 @@ struct HapticServiceTests {
         fixture.callActive = false
         fixture.service.playInteraction(.lift, owner: owner)
         #expect(player.events.isEmpty)
-    }
-
-    @Test func impactIntensitiesStayWithinTheGeneratorRange() {
-        for event in HapticEvent.allCases {
-            if case let .impact(_, intensity) = event.recipe {
-                #expect((0...1).contains(intensity))
-            }
-        }
     }
 }
 

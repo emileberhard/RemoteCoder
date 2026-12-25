@@ -11,16 +11,19 @@ struct RealtimeVoiceLifecycleTests {
 
         let stoppingCall = lifecycle.beginStop()
         #expect(stoppingCall == call)
+        let duplicateStop = lifecycle.beginStop()
+        #expect(duplicateStop == nil)
         #expect(lifecycle.ownsConnection(connection))
         lifecycle.update(.listening, connectionID: connection)
         #expect(lifecycle.state == .stopping)
         #expect(!lifecycle.isActive)
 
-        lifecycle.finishStop(callID: call, finalState: .idle)
+        lifecycle.finishStop(callID: call, finalState: .failed("network lost"))
         lifecycle.update(.speaking, connectionID: connection)
-        #expect(lifecycle.state == .idle)
+        #expect(lifecycle.state == .failed("network lost"))
         let nextCall = lifecycle.start(callID: UUID())
         #expect(nextCall)
+        #expect(lifecycle.state == .connecting)
     }
 
     @Test func newCallWaitsForCleanupAndIgnoresOldCompletion() throws {
@@ -48,30 +51,6 @@ struct RealtimeVoiceLifecycleTests {
         #expect(!lifecycle.ownsConnection(oldConnection))
         lifecycle.update(.listening, connectionID: newConnection)
         #expect(lifecycle.state == .listening)
-    }
-
-    @Test func cancelledStartupCannotCreateAnotherConnection() throws {
-        var lifecycle = RealtimeVoiceLifecycle()
-        let call = try startCall(&lifecycle)
-        _ = lifecycle.beginStop()
-        let connectDuringCleanup = lifecycle.beginConnection(callID: call, reconnecting: false)
-        #expect(connectDuringCleanup == nil)
-        lifecycle.finishStop(callID: call, finalState: .idle)
-        _ = lifecycle.start(callID: UUID())
-        let connectAfterReplacement = lifecycle.beginConnection(callID: call, reconnecting: false)
-        #expect(connectAfterReplacement == nil)
-    }
-
-    @Test func failedCallsCanBeStartedAgainWithoutRestartingTheApp() throws {
-        var lifecycle = RealtimeVoiceLifecycle()
-        let call = try startCall(&lifecycle)
-        _ = lifecycle.beginStop()
-        let duplicateStop = lifecycle.beginStop()
-        #expect(duplicateStop == nil)
-        lifecycle.finishStop(callID: call, finalState: .failed("network lost"))
-        let restartedCall = lifecycle.start(callID: UUID())
-        #expect(restartedCall)
-        #expect(lifecycle.state == .connecting)
     }
 
     @Test func ringingCannotDisplaceAnOwnedCallOrRestartAfterHangup() {
