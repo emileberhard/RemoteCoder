@@ -3,9 +3,8 @@
 Before editing an area, read its `AGENTS.md` yourself.
 [RemoteCoder/AGENTS.md](RemoteCoder/AGENTS.md) applies to both native apps,
 `Shared/`, extensions, test targets, test support and [Core](Core/AGENTS.md).
-Every `CLAUDE.md` is a symlink to the `AGENTS.md` beside it. Edit the latter
-and give new scopes the same symlink.
-Keep these files to RemoteCoder-specific ownership, contracts and workflows.
+Edit instructions in `AGENTS.md`. Each scope needs a sibling `CLAUDE.md`
+symlink. Keep these files to RemoteCoder-specific ownership, contracts and workflows.
 
 Before changing a feature, read its contract in [docs](docs/) or its area README.
 Use the [glossary](docs/glossary.md) for ownership and vocabulary. Rename code,
@@ -14,17 +13,16 @@ Apple API contracts and `swift-development` for Swift and SwiftUI technique.
 
 ## Client parity
 
-The browser client (`web-client/`) is a first-class RemoteCoder client, equal
-to the iOS and Mac apps, never a reduced companion. A user-visible feature or
-behavior change in the native app ships in the web client in the same piece
-of work: the same capability, vocabulary and contract, adapted to the browser.
-Only surfaces the browser cannot have (Live Activities, widgets, system calls,
-haptics, the share extension, Live Navigation, the iPhone's recent-dictation
-App Group, Mac menu bar and Dock) are exempt. A gateway capability that native
-clients opt into, such as a provider, must reach the browser bridge too. When a
-web counterpart genuinely cannot land with the change, add it to [`docs/web-parity.html`](docs/web-parity.html)
-and say so in the result; never leave it silent. That file ranks the known
-gaps: work from its top open item and update its status in the same change.
+Ship user-visible native changes and their [web counterparts](web-client/AGENTS.md)
+together. Keep the same capability, vocabulary and contract, adapted to the
+browser. Gateway capabilities native clients opt into must reach the browser
+bridge too. Only surfaces the browser cannot have (Live Activities, widgets,
+system calls, haptics, the share extension, Live Navigation, the iPhone's
+recent-dictation App Group, Mac menu bar and Dock) are exempt.
+
+If the web counterpart genuinely cannot land with the change, add it to
+[web parity](docs/web-parity.html) and report the gap. When closing gaps,
+take the first unclaimed open item and update its status in the same change.
 
 ## Repository ownership
 
@@ -38,38 +36,34 @@ source and artifacts. Never substitute an unreviewed executable for the matched
 package. Chrome extension bumps use the same matched-stack upgrade and bridge
 acceptance as the app and runtime.
 
-**Protocol drift**
-
-Compare exact fork revisions in `codex-rs/app-server-protocol/`
-and inspect the candidate wire schema with `CODEX_BIN=<candidate>/bin/codex just codex-schema`.
+**Protocol drift** — Compare exact fork revisions and inspect the candidate
+schema as described in [the gateway instructions](host-daemon-rs/AGENTS.md).
 
 ## Delivering a request
 
-Keep each change on its own branch and isolated worktree; preserve other agents'
-and users' changes. A gateway or runtime change needs an isolated end-to-end
-smoke test before deployment. Use `dev-tools/probes/isolated-gateway.mjs`
-with a separate port, token and state. Use copies of transcripts, history and
-config, never live files.
-Relevant `just gateway-e2e-*` probes then verify an explicitly configured deployment.
+Keep each change on its own branch and isolated worktree. Preserve others' work.
+Before deploying gateway or runtime changes, smoke-test the candidate end to
+end with `dev-tools/probes/isolated-gateway.mjs` on a separate port with its
+own token and state. Use copies of transcripts, history and config, never live
+files. Verify the configured deployment with the relevant
+[`just gateway-e2e-*` probes](dev-tools/AGENTS.md).
 
 Public contributions do not carry production deployment or device-install
 permission. Maintainer agents follow the private
 [operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md)
-for coordination, delivery authority, configured host roles, test-device identity,
-release batching and both-host acceptance. Experiments and automation use the
-configured test device, never the maintainer's daily phone. Always pass its
-exact device ID explicitly; do not let an installer choose a phone implicitly.
+for coordination, authority, host and device selection, release batching and
+acceptance. Experiments and automation use the configured test device, never
+the maintainer's daily phone. Always pass the exact device ID.
 
 ## Build, install and verify
 
-Run the smallest checks that exercise the change. Use a draft pull request for
-hosted CI and keep the build host's slots for narrow checks.
+Run the smallest checks that exercise the change. Reserve the build host's
+slots for narrow checks.
 
 - **Small app/UI changes** — Compile with `just ios-build` or `just mac-build`.
-  Run the relevant Mac-native tests for changes to logic they cover. The user
-  checks the release. For build-only iOS verification or when no phone is
-  connected, `just ios-build` compiles the app and hosted tests without booting
-  a simulator.
+  For build-only iOS checks or without a connected phone, use `just ios-build`.
+  Run the relevant Mac-native tests for logic they cover. The user checks
+  the release.
 - **Logic, history, recovery, voice or gateway** — Run the affected Mac-native
   or gateway tests and relevant live probes. `just gateway-test <filter>` runs
   focused gateway tests. `just gateway-e2e-reads` is the read-only baseline.
@@ -112,9 +106,6 @@ TestFlight fallback. Shared ad hoc packaging and managed onboarding belong
 to `apple-devops`. Preserve the original development artifact.
 `just install-mac` replaces and launches the app on the configured GUI test host.
 
-The [browser bridge](web-client/README.md) deploys independently of native releases.
-[Self-hosting](docs/self-hosting.md) covers local setup.
-
 Treat Swift warnings as errors in Debug and Core. Fix the cause, using a
 narrowly scoped `@diagnose(..., as: ignored, reason: "...")` only when a
 justified exception cannot be removed.
@@ -136,8 +127,8 @@ publishes it verbatim. TestFlight and App Store updates use the trimmed text.
 `Delivery` hands off the admitted tag independently of `Release`. Starting
 another `Release` cancels the running one. Green main CI is required before
 using store credentials and before maintainer delivery. Keep app and gateway
-protocols compatible in either order.
-Direct builds never upload to App Store Connect.
+protocols compatible in either order. Direct builds never upload to App Store
+Connect. The [browser bridge](web-client/README.md) deploys independently.
 
 Recheck tag admission before each resumable mutation. Both platforms share one
 App Store Connect build number. Keep the reservation on retries. Check
@@ -194,10 +185,10 @@ UIKit or lower-level APIs wherever they measurably beat SwiftUI.
 - A control action never switches what a window presents inside the action.
   On iOS 27, Observation flushed a queued SwiftUI transaction during
   `willSet`. A drawer tap left the previous conversation on screen.
-  `ChatWorkspaceModel.commitSwitch` commits
-  chat, draft and drawer New Chat switches on their own main-actor turn after
-  the slide starts. The latest switch wins. `supersedePendingNavigation`
-  cancels it. The host and model pickers still update selection in their actions.
+  `ChatWorkspaceModel.commitSwitch` commits chat, draft and drawer New Chat
+  switches on their own main-actor turn after the slide starts. The latest
+  switch wins. `supersedePendingNavigation` cancels it. The host and model
+  pickers still update selection in their actions.
 
 **Concurrency and state**
 
