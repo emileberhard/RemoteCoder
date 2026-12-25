@@ -697,6 +697,7 @@ pub(crate) fn claude_event(
             serde_json::Value::Null
         }
         crate::providers::claude::ClaudeNotification::IngressBarrier(_)
+        | crate::providers::claude::ClaudeNotification::CutOff(_)
         | crate::providers::claude::ClaudeNotification::CompactionRequested(_) => {
             panic!("Provider fixture expected a Claude event")
         }

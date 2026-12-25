@@ -408,7 +408,7 @@ for line in sys.stdin:
                 thread_id: THREAD.into(),
                 session_uuid: SESSION.into(),
                 first_turn: false,
-                input: ClaudeUserInput::text("Deploy the site".into()),
+                input: ClaudeUserInput::text("Deploy the site"),
                 selection: ClaudeSelection {
                     model: "opus".into(),
                     effort: None,
