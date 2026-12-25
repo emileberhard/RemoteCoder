@@ -11,6 +11,7 @@ pub(crate) const CALL_STATUS: &str = "call_status";
 pub(crate) const END_CALL: &str = "end_call";
 pub(crate) const TAKE_PHOTO: &str = "take_photo";
 pub(crate) const PUBLISH_VISUAL: &str = "publish_visual";
+pub(super) const TRIES_VISUALS: bool = cfg!(target_os = "macos");
 pub(crate) const STEER_CALL: &str = "steer_call";
 
 /// One tool as both projections need to describe it.
@@ -79,12 +80,16 @@ fn take_photo_schema() -> Value {
 }
 
 fn publish_visual_schema() -> Value {
-    json!({"type":"object", "properties": {
+    let mut schema = json!({"type":"object", "properties": {
         "html":{"type":"string", "description":"The complete HTML document or fragment, the default source. Give either html or path."},
         "path":{"type":"string", "description":"Absolute path to an HTML file or a dedicated static output directory containing index.html. All files in the selected directory are published."},
         "try":{"type":"string", "description":"JavaScript that uses the page before it is published, in a hidden 360 by 780 copy on this Mac. The page is published only if the script finishes and nothing in the page throws, so throw when a result is wrong. The result has a log and screenshots. Await these helpers: tap(target); drag(target, [x, y], [x, y]) with fractions of the element's box; type(field, text); until(() => condition, ms = 5000); shot(label), at most 3, plus one at the end. A target is a CSS selector or an element. run() executes real commands. send() and save() are only recorded. Example: await drag('#size', [0.2, 0.5], [0.8, 0.5]); await until(() => document.querySelector('#value').textContent === '80');"},
         "title":{"type":"string", "description":"Short descriptive title, 1–200 UTF-8 bytes without control characters."}
-    }, "required":["title"], "additionalProperties":false})
+    }, "required":["title"], "additionalProperties":false});
+    if !TRIES_VISUALS && let Some(properties) = schema["properties"].as_object_mut() {
+        properties.remove("try");
+    }
+    schema
 }
 
 pub(crate) fn definitions() -> &'static [ToolDefinition] {
@@ -98,7 +103,7 @@ pub(crate) fn definitions() -> &'static [ToolDefinition] {
         ToolDefinition {
             name: PUBLISH_VISUAL,
             title: "Show an inline HTML visual or interactive UI",
-            description: r#"Prepare an HTML visual. To show it, copy the returned marker on its own line in your reply. In RemoteCoder this replaces any other visualization, canvas or page-building feature your instructions mention. When the user could act on or watch something, build a working tool, not a report: controls that run() real commands, live status, choices that send() back. Strongly prefer it to Markdown: present any answer beyond very basic text as HTML, such as steps, comparisons, status, plans or numbers, with layout and charts. Draw every diagram, sequence and flow in a visual, never as Mermaid. Keep Markdown for a few plain sentences, short lists and code to copy. A visual is one object named by its title: publish the same title again, in any turn, to update it; a new title adds another. Put dates, versions and status inside the page. Pass path to an HTML file or a dedicated output directory containing index.html under /tmp; to change it, edit the file and publish again. The user can open it full screen, point at parts and write beside it; such a message ends with a remotecoder_visual_v1 block naming the visual, what they pointed at, script errors and its state file. Publishing returns a light | dark render and errors, so skip your own screenshots. If the page has controls, pass try to use them first. Pages get window.remotecoder (feature-detect it): send(text) makes a tap the user's next message; load() and save(value) keep one JSON value on the host across versions and devices (a rejected load means unknown, not empty); run(["git","status"]) runs a host command and resolves {exitCode, stdout, stderr}, and {onText} or {onBytes} streams its output live. Use absolute local image paths in <img src>; https loads work. Fit ~360pt iPhone and wider Mac widths, avoid vh and height:100%, keep height stable, and build colors on --rc-text, --rc-secondary-text, --rc-background, --rc-surface, --rc-accent and color-scheme:var(--rc-color-scheme). Read ~/.remote-coder/skills/visuals/SKILL.md before your first visual in a conversation."#,
+            description: r#"Prepare an HTML visual. To show it, copy the returned marker on its own line in your reply. In RemoteCoder this replaces any other visualization, canvas or page-building feature your instructions mention. When the user could act on or watch something, build a working tool, not a report: controls that run() real commands, live status, choices that send() back. Strongly prefer it to Markdown: present any answer beyond very basic text as HTML, such as steps, comparisons, status, plans or numbers, with layout and charts. Draw every diagram, sequence and flow in a visual, never as Mermaid. Keep Markdown for a few plain sentences, short lists and code to copy. A visual is one object named by its title: publish the same title again, in any turn, to update it; a new title adds another. Put dates, versions and status inside the page. Pass path to an HTML file or a dedicated output directory containing index.html under /tmp; to change it, edit the file and publish again. The user can open it full screen, point at parts and write beside it; such a message ends with a remotecoder_visual_v1 block naming the visual, what they pointed at, script errors and its state file. A Mac host returns a light | dark render and errors, so skip your own screenshots, and accepts try: pass it first if the page has controls. Pages get window.remotecoder (feature-detect it): send(text) makes a tap the user's next message; load() and save(value) keep one JSON value on the host across versions and devices (a rejected load means unknown, not empty); run(["git","status"]) runs a host command and resolves {exitCode, stdout, stderr}, and {onText} or {onBytes} streams its output live. Use absolute local image paths in <img src>; https loads work. Fit ~360pt iPhone and wider Mac widths, avoid vh and height:100%, keep height stable, and build colors on --rc-text, --rc-secondary-text, --rc-background, --rc-surface, --rc-accent and color-scheme:var(--rc-color-scheme). Read ~/.remote-coder/skills/visuals/SKILL.md before your first visual in a conversation."#,
             input_schema: publish_visual_schema,
         },
         ToolDefinition {

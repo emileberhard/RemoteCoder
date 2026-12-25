@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::registry::{
     CALL_STATUS, COMPACT_CONTEXT, END_CALL, END_VOICE_CALL, NOTIFY_USER, PUBLISH_VISUAL,
-    REQUEST_CALL, STEER_CALL, TAKE_PHOTO, definitions,
+    REQUEST_CALL, STEER_CALL, TAKE_PHOTO, TRIES_VISUALS, definitions,
 };
 use crate::gateway::Gateway;
 use crate::gateway::calls::RequestCall;
@@ -329,6 +329,11 @@ impl ToolCall {
         caller: &Caller,
     ) -> ToolOutcome {
         let script = visual.script().map(str::to_owned);
+        if script.is_some() && !TRIES_VISUALS {
+            return ToolOutcome::error(
+                "Not published: only a Mac host can run a try. Publish again without try.",
+            );
+        }
         let turn_end = gateway.turn_end(caller);
         let published = match visual.publish().await {
             Ok(published) => published,

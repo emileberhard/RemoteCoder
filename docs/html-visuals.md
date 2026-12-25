@@ -86,7 +86,8 @@ the page through the app's own `HTMLVisualWebContent` in an invisible 360 by 780
 light window and posts real mouse events to it, so the page sees trusted input.
 Two tries run at once per host, a script has 60 seconds, and it can add three
 screenshots to the final one. `send` is recorded, and `save` changes only the
-try's copy of the state. Linux hosts have no helper and refuse a try.
+try's copy of the state. Linux hosts have no helper: their
+tool schema omits `try`, and a call that still passes it is told to publish without it.
 
 Commands in a try really run, through the same path as a live page. The gateway
 refuses them, naming the reason in the log, unless the calling conversation and
