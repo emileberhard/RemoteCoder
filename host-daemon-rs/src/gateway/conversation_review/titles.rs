@@ -32,43 +32,18 @@ impl Gateway {
             .latest_user_goal
             .as_ref()
             .context("title goal unavailable")?;
-        let question = title_question(&snapshot.title, latest_user_goal);
-        let mut title = self
-            .ask_title(
+        let title = self
+            .propose_title(
                 thread,
                 TitleTurn::Completed(turn),
-                &question,
+                &title_question(&snapshot.title, latest_user_goal),
+                &title_repair_question(&snapshot.title, latest_user_goal),
                 &snapshot.title,
                 trace,
             )
             .await?;
-        trace.event(
-            "candidate",
-            json!({"oldTitle":snapshot.title,"proposedTitle":title,"attempt":1}),
-        );
         if title == snapshot.title {
-            trace.event(
-                "writerRepair",
-                json!({"reason":"writerEchoedRejectedTitle"}),
-            );
-            let question = title_repair_question(&snapshot.title, latest_user_goal);
-            let repaired = self
-                .ask_title(
-                    thread,
-                    TitleTurn::Completed(turn),
-                    &question,
-                    &snapshot.title,
-                    trace,
-                )
-                .await?;
-            trace.event(
-                "candidate",
-                json!({"oldTitle":snapshot.title,"proposedTitle":repaired,"attempt":2}),
-            );
-            if repaired == snapshot.title {
-                return Ok(Outcome::kept("writerEchoedRejectedTitleAfterRepair"));
-            }
-            title = repaired;
+            return Ok(Outcome::kept("writerEchoedRejectedTitleAfterRepair"));
         }
         let _admission = self.admission.admit(thread)?;
         if let Some(reason) = self.title_exclusion(thread).await? {
@@ -102,42 +77,20 @@ impl Gateway {
         trace: &Trace,
     ) -> Result<String> {
         let (candidate, previous) = self.prepare_regenerate(thread).await?;
-        let mut title = self
-            .ask_title(
+        let title = self
+            .propose_title(
                 thread,
                 TitleTurn::Latest,
                 &requested_title_question(&previous),
+                &requested_title_repair_question(&previous),
                 &previous,
                 trace,
             )
             .await?;
-        trace.event(
-            "candidate",
-            json!({"oldTitle":previous,"proposedTitle":title,"attempt":1}),
+        ensure!(
+            title != previous,
+            "the conversation suggested its current name again"
         );
-        if title == previous {
-            trace.event(
-                "writerRepair",
-                json!({"reason":"writerEchoedRejectedTitle"}),
-            );
-            title = self
-                .ask_title(
-                    thread,
-                    TitleTurn::Latest,
-                    &requested_title_repair_question(&previous),
-                    &previous,
-                    trace,
-                )
-                .await?;
-            trace.event(
-                "candidate",
-                json!({"oldTitle":previous,"proposedTitle":title,"attempt":2}),
-            );
-            ensure!(
-                title != previous,
-                "the conversation suggested its current name again"
-            );
-        }
         let outcome = self
             .commit_title(thread, None, &title, &previous, candidate, trace)
             .await?;
@@ -146,6 +99,39 @@ impl Gateway {
             "the name changed while a new one was being written"
         );
         Ok(title)
+    }
+
+    async fn propose_title(
+        self: &Arc<Self>,
+        thread: &str,
+        turn: TitleTurn<'_>,
+        question: &str,
+        repair_question: &str,
+        previous: &str,
+        trace: &Trace,
+    ) -> Result<String> {
+        let title = self
+            .ask_title(thread, turn, question, previous, trace)
+            .await?;
+        trace.event(
+            "candidate",
+            json!({"oldTitle":previous,"proposedTitle":title,"attempt":1}),
+        );
+        if title != previous {
+            return Ok(title);
+        }
+        trace.event(
+            "writerRepair",
+            json!({"reason":"writerEchoedRejectedTitle"}),
+        );
+        let repaired = self
+            .ask_title(thread, turn, repair_question, previous, trace)
+            .await?;
+        trace.event(
+            "candidate",
+            json!({"oldTitle":previous,"proposedTitle":repaired,"attempt":2}),
+        );
+        Ok(repaired)
     }
 
     pub(super) async fn commit_title(
