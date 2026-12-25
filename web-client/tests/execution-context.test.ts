@@ -7,11 +7,8 @@ import {
   decodeTarget,
   executionTarget,
   gatewayPath,
-  initialCodexPreference,
   requireCurrentEnrollment,
-  resolveCodexChoice,
   sameBinding,
-  targetForProvider,
   targetKey,
 } from "../src/execution-context";
 
@@ -90,9 +87,7 @@ test("the native UUID and generation pair is required before websocket routing",
 
 test("Claude contexts and legacy Claude addresses always use their physical host default", () => {
   const enrolled = executionTarget(book, { accountId: enrollment, generation: 4 });
-  const claude = targetForProvider(enrolled, "claude");
-  expect(claude.hostId).toBe(book);
-  expect(claude.enrollment).toBeUndefined();
+  const claude = executionTarget(book);
   expect(conversationAddress(enrolled, "claude_known").enrollment).toBeUndefined();
   expect(conversationKey(conversationAddress(enrolled, "claude_known"))).toBe(
     conversationKey(conversationAddress(claude, "claude_known")),
@@ -100,31 +95,9 @@ test("Claude contexts and legacy Claude addresses always use their physical host
   expect(enrolled.enrollment?.generation).toBe(4);
 });
 
-test("a missing preferred subscription cannot silently choose a ready default", () => {
-  const catalog = accountCatalog(mini, directory([snapshot("default-codex", 0, "workspace/other")]));
-  expect(() => resolveCodexChoice([catalog], "codex:workspace/missing", mini)).toThrow(
-    "preferred Codex account is missing",
-  );
-  expect(() => resolveCodexChoice([catalog], undefined, mini)).toThrow("Choose a verified");
-  expect(() => resolveCodexChoice([accountCatalog(mini)], "codex:workspace/missing", mini)).toThrow(
-    "membership is not available",
-  );
+test("an enrollment without a verified identity is not usable", () => {
   const unknownIdentity = accountCatalog(mini, directory([snapshot(enrollment, 2, null)]));
-  expect(
-    initialCodexPreference(unknownIdentity, executionTarget(mini, { accountId: enrollment, generation: 2 })),
-  ).toBeUndefined();
   expect(unknownIdentity.choices[0]?.usable).toBe(false);
-});
-
-test("verified subscription resolution prefers this host's dedicated enrollment", () => {
-  const miniCatalog = accountCatalog(
-    mini,
-    directory([snapshot("default-codex", 0), snapshot(enrollment, 2)]),
-  );
-  const bookCatalog = accountCatalog(book, directory([snapshot(anotherEnrollment, 6)]));
-  const selected = resolveCodexChoice([bookCatalog, miniCatalog], "codex:workspace/verified", mini);
-  expect(selected.target.enrollment?.accountId).toBe(enrollment);
-  expect(selected.target.hostId).toBe(mini);
 });
 
 test("unavailable and retired enrollment ownership fails closed", () => {
