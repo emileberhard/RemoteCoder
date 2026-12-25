@@ -131,10 +131,8 @@ struct TargetLifecycle: Equatable, Sendable {
         var effects: [Effect] = [.flush, .stopLoops]
         if voiceCallActive || browserDictationHostActive {
             effects += releaseHold()
-        } else if activeWorkCount > 0 {
-            effects += beginGraceIfNeeded()
         } else {
-            effects += disconnectIfNeeded()
+            effects += settleInBackground()
         }
         return effects
     }
@@ -154,22 +152,25 @@ struct TargetLifecycle: Equatable, Sendable {
         let previous = activeWorkCount
         activeWorkCount = count
         guard count != previous, allowsDisconnect else { return [] }
-        return count == 0 ? disconnectIfNeeded() : beginGraceIfNeeded()
+        return settleInBackground()
     }
 
     private mutating func changeVoiceCall(to active: Bool) -> [Effect] {
         guard voiceCallActive != active else { return [] }
         voiceCallActive = active
         if active { return releaseHold() }
-        return allowsDisconnect ? disconnectIfNeeded() : []
+        return allowsDisconnect ? settleInBackground() : []
     }
 
     private mutating func changeBrowserDictationHost(to active: Bool) -> [Effect] {
         guard browserDictationHostActive != active else { return [] }
         browserDictationHostActive = active
         if active { return releaseHold() }
-        guard allowsDisconnect else { return [] }
-        return activeWorkCount > 0 ? beginGraceIfNeeded() : disconnectIfNeeded()
+        return allowsDisconnect ? settleInBackground() : []
+    }
+
+    private mutating func settleInBackground() -> [Effect] {
+        activeWorkCount > 0 ? beginGraceIfNeeded() : disconnectIfNeeded()
     }
 
     private mutating func expireGrace() -> [Effect] {
