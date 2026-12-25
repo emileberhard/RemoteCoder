@@ -389,10 +389,7 @@ receipt shape, and note what each leaves behind:
   holds exact thread and item ids and the final snapshot, never credentials.
   `question_model_fixture.py` is a deterministic loopback Responses provider for an
   isolated Codex app-server and gateway on the GUI test host: it accepts `RCQ_ASK_*`
-  markers, has no account credentials and is not production inference. The
-  `QuestionLifecycleUITests` opt-in scenario needs `RCQ_ASK_UI_ANSWER` and
-  `RCQ_ASK_UI_DISMISS` seed conversations plus the isolated local app
-  configuration. Keep all lab state under a temporary `HOME`/`CODEX_HOME`, disable
+  markers, has no account credentials and is not production inference. Keep all lab state under a temporary `HOME`/`CODEX_HOME`, disable
   pushes and Claude, and stop only the recorded lab processes afterwards.
 - `e2e-queue-live` creates one hidden Codex probe conversation and runs four short
   turns in it: a busy shell sleep with two queued messages behind it, then a
@@ -565,7 +562,7 @@ fixtures. Never change the bench host display mode.
 `build --lab-config /absolute/book/lab/config.json` opts into a private loopback
 gateway configuration already on the bench host. The file and its parent directory
 must be owned by the invoking user and inaccessible to other users; it must name
-127.0.0.1, an explicit port and a gateway token, with no primary host host or provider
+127.0.0.1, an explicit port and a gateway token, with no primary host or provider
 credentials. The isolated-gateway probe owner must already be running and have
 written its private metadata; port, token fingerprint and retained process
 identity must match. The lab must be outside all Git worktrees, source snapshots
@@ -591,7 +588,7 @@ host. `build` bundles the bench host's development configuration, the ignored
 which must hold that seed's `macBookHostname`, `codexGatewayPort` and
 `codexGatewayAuthToken`. Runs also require the isolated bench HostStore factory before workspace
 bootstrap. A missing bundled seed must fail closed; never fall back to a
-persisted primary host host.
+persisted primary host.
 `run --thread ID --label NAME` saves the plan, report, capture and `summary.json`
 under `~/Library/Caches/RemoteCoder-Build/runs/mac-bench-<run-id>/`, outside the
 mutable build mirror. Its receipt and summary record that path. Runs hold the

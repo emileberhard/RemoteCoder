@@ -99,14 +99,14 @@
           ]
         },
         {
-          "path": "<PRODUCTS>/RemoteCoderTests.xctest",
-          "id": "TEMP_4F91EE6A-D869-40E5-98B6-A66EEE7A3347",
+          "path": "<PRODUCTS>/RemoteCoderMacTests.xctest",
+          "id": "TEMP_0D6A4F0B-93B5-4F0A-8A0B-6D6B0D1C7E52",
           "type": "wrapper.cfbundle",
           "index": false
         },
         {
-          "path": "<PRODUCTS>/RemoteCoderUITests.xctest",
-          "id": "TEMP_E4920633-1F98-4E65-B54C-7AFBCF4B25C0",
+          "path": "<PRODUCTS>/RemoteCoderTests.xctest",
+          "id": "TEMP_4F91EE6A-D869-40E5-98B6-A66EEE7A3347",
           "type": "wrapper.cfbundle",
           "index": false
         }
@@ -165,6 +165,7 @@
                       "kind": "folder",
                       "path": "SharedSupport",
                       "target-membership": [
+                        "RemoteCoderMacTests",
                         "RemoteCoderTests"
                       ]
                     }
@@ -185,12 +186,14 @@
                 {
                   "path": "active-turn-null-start.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "coverage.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 }
@@ -203,12 +206,14 @@
                 {
                   "path": "pasted-text-v1-cases.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "pasted-text-v2-cases.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 }
@@ -221,18 +226,21 @@
                 {
                   "path": "inline-pasted-text-v2.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "main-9db89687.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "sent-attachments-v1.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 }
@@ -245,6 +253,7 @@
                 {
                   "path": "register.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 }
@@ -257,42 +266,49 @@
                 {
                   "path": "conversation-busy.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "history-cursor-invalid.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "history-page-too-large.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "input-delivery-uncertain.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "provider-unavailable.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "queue-change-uncertain.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "turn-not-running.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 }
@@ -305,6 +321,7 @@
                 {
                   "path": "provider-health.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 }
@@ -317,12 +334,14 @@
                 {
                   "path": "answered-outside-viewport.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "answered-snapshot.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 }
@@ -335,18 +354,21 @@
                 {
                   "path": "epoch-reset.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "page-has-more.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 },
                 {
                   "path": "skipped.json",
                   "target-membership": [
+                    "RemoteCoderMacTests/resources",
                     "RemoteCoderTests/resources"
                   ]
                 }
@@ -355,42 +377,49 @@
             {
               "path": "attached-files-block.json",
               "target-membership": [
+                "RemoteCoderMacTests/resources",
                 "RemoteCoderTests/resources"
               ]
             },
             {
               "path": "fixture-manifest.json",
               "target-membership": [
+                "RemoteCoderMacTests/resources",
                 "RemoteCoderTests/resources"
               ]
             },
             {
               "path": "metadata-conflict.json",
               "target-membership": [
+                "RemoteCoderMacTests/resources",
                 "RemoteCoderTests/resources"
               ]
             },
             {
               "path": "metadata-record.json",
               "target-membership": [
+                "RemoteCoderMacTests/resources",
                 "RemoteCoderTests/resources"
               ]
             },
             {
               "path": "metadata-update.json",
               "target-membership": [
+                "RemoteCoderMacTests/resources",
                 "RemoteCoderTests/resources"
               ]
             },
             {
               "path": "request-capacity.json",
               "target-membership": [
+                "RemoteCoderMacTests/resources",
                 "RemoteCoderTests/resources"
               ]
             },
             {
               "path": "voice-call-ended.json",
               "target-membership": [
+                "RemoteCoderMacTests/resources",
                 "RemoteCoderTests/resources"
               ]
             }
@@ -591,16 +620,24 @@
         },
         {
           "kind": "folder",
-          "path": "RemoteCoderTests",
+          "path": "RemoteCoderMacTests",
           "target-membership": [
+            "RemoteCoderMacTests"
+          ]
+        },
+        {
+          "kind": "folder",
+          "path": "RemoteCoderTestSupport",
+          "target-membership": [
+            "RemoteCoderMacTests",
             "RemoteCoderTests"
           ]
         },
         {
           "kind": "folder",
-          "path": "RemoteCoderUITests",
+          "path": "RemoteCoderTests",
           "target-membership": [
-            "RemoteCoderUITests"
+            "RemoteCoderTests"
           ]
         },
         {
@@ -1340,6 +1377,88 @@
       }
     },
     {
+      "name": "RemoteCoderMacTests",
+      "id": "TEMP_5B1F0C2E-7D43-4E0B-9A57-2C8E64D1F3A9",
+      "product": "Products/RemoteCoderMacTests.xctest",
+      "product-type": "bundle.unit-test",
+      "test-host-target": "RemoteCoderMac",
+      "specialized-configurations": [
+        {
+          "name": "Debug",
+          "file": "Project/Config/RemoteCoder.xcconfig"
+        },
+        {
+          "name": "Release",
+          "file": "Project/Config/RemoteCoder.xcconfig"
+        }
+      ],
+      "dependencies": [
+        "RemoteCoderMac"
+      ],
+      "build-phases": [
+        "compile-sources",
+        "resources",
+        "frameworks",
+        {
+          "kind": "copy",
+          "name": "Embed Frameworks",
+          "bundle-base-path": "frameworks-directory"
+        }
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "CURRENT_PROJECT_VERSION": "1",
+        "EXCLUDED_SOURCE_FILE_NAMES": [
+          "$(inherited)",
+          ".gitkeep",
+          ".DS_Store",
+          "AGENTS.md",
+          "CLAUDE.md"
+        ],
+        "INFOPLIST_FILE": "Config/InfoPlists/RemoteCoderTests-Info.plist",
+        "INFOPLIST_KEY_CFBundleShortVersionString": "$(MARKETING_VERSION)",
+        "INFOPLIST_KEY_CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+          "@loader_path/../Frameworks"
+        ],
+        "MARKETING_VERSION": "0.0.0",
+        "OTHER_LDFLAGS": [
+          "$(inherited)",
+          "-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)"
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "$(RC_BUNDLE_ID)MacTests",
+        "PRODUCT_NAME": "RemoteCoderMacTests",
+        "RC_BUILD_ID": "unrecorded",
+        "RC_SOURCE_COMMIT": "unrecorded",
+        "RC_SOURCE_FINGERPRINT": "unrecorded",
+        "RC_SOURCE_MODIFIED": "unrecorded",
+        "SDKROOT": "macosx",
+        "SKIP_INSTALL": "YES",
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": [
+          "$(inherited)",
+          "DEBUG"
+        ],
+        "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
+        "SWIFT_COMPILATION_MODE[config=Debug]": "singlefile",
+        "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
+        "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
+        "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+        "SWIFT_OPTIMIZATION_LEVEL[config=Release]": "-O",
+        "SWIFT_STRICT_CONCURRENCY": "complete",
+        "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
+        "SWIFT_VERSION": "6.0",
+        "SWIFT_WARN_CONCURRENCY": "YES",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/RemoteCoder.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RemoteCoder",
+        "TEST_TARGET_NAME": "RemoteCoderMac",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CODE_SIGN_IDENTITY[config=Debug]": "Apple Development",
+        "CODE_SIGN_IDENTITY[config=Release]": "Apple Distribution",
+        "MACOSX_DEPLOYMENT_TARGET": "27.0"
+      }
+    },
+    {
       "name": "RemoteCoderTests",
       "id": "TEMP_E6F5E277-4AF9-44C6-977B-E909CA8AE6CA",
       "product": "Products/RemoteCoderTests.xctest",
@@ -1419,91 +1538,6 @@
         "SWIFT_WARN_CONCURRENCY": "YES",
         "TARGETED_DEVICE_FAMILY": "1,2",
         "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/RemoteCoder.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RemoteCoder",
-        "TEST_TARGET_NAME": "RemoteCoder",
-        "CODE_SIGN_STYLE": "Automatic",
-        "CODE_SIGN_IDENTITY[config=Debug]": "Apple Development",
-        "CODE_SIGN_IDENTITY[config=Release]": "Apple Distribution"
-      }
-    },
-    {
-      "name": "RemoteCoderUITests",
-      "id": "TEMP_9DEB3D2B-6D0F-4DC6-BE78-4D7FF94EA0D4",
-      "product": "Products/RemoteCoderUITests.xctest",
-      "product-type": "bundle.ui-testing",
-      "test-host-target": "RemoteCoder",
-      "specialized-configurations": [
-        {
-          "name": "Debug",
-          "file": "Project/Config/RemoteCoder.xcconfig"
-        },
-        {
-          "name": "Release",
-          "file": "Project/Config/RemoteCoder.xcconfig"
-        }
-      ],
-      "dependencies": [
-        "RemoteCoder"
-      ],
-      "build-phases": [
-        "compile-sources",
-        "resources",
-        "frameworks",
-        {
-          "kind": "copy",
-          "name": "Embed Frameworks",
-          "bundle-base-path": "frameworks-directory"
-        }
-      ],
-      "build-settings": {
-        "LM_SKIP_METADATA_EXTRACTION": "YES",
-        "CURRENT_PROJECT_VERSION": "1",
-        "EXCLUDED_SOURCE_FILE_NAMES": [
-          "$(inherited)",
-          ".gitkeep",
-          ".DS_Store",
-          "AGENTS.md",
-          "CLAUDE.md"
-        ],
-        "INFOPLIST_FILE": "Config/InfoPlists/RemoteCoderUITests-Info.plist",
-        "INFOPLIST_KEY_CFBundleShortVersionString": "$(MARKETING_VERSION)",
-        "INFOPLIST_KEY_CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
-        "IPHONEOS_DEPLOYMENT_TARGET": "27.0",
-        "LD_RUNPATH_SEARCH_PATHS": [
-          "$(inherited)",
-          "@executable_path/Frameworks",
-          "@loader_path/Frameworks"
-        ],
-        "MARKETING_VERSION": "0.0.0",
-        "OTHER_LDFLAGS": [
-          "$(inherited)",
-          "-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)"
-        ],
-        "PRODUCT_BUNDLE_IDENTIFIER": "$(RC_BUNDLE_ID)UITests",
-        "PRODUCT_NAME": "RemoteCoderUITests",
-        "RC_BUILD_ID": "unrecorded",
-        "RC_SOURCE_COMMIT": "unrecorded",
-        "RC_SOURCE_FINGERPRINT": "unrecorded",
-        "RC_SOURCE_MODIFIED": "unrecorded",
-        "SDKROOT": "iphoneos",
-        "SKIP_INSTALL": "YES",
-        "SUPPORTS_MACCATALYST": "NO",
-        "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "YES",
-        "SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD": "NO",
-        "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": [
-          "$(inherited)",
-          "DEBUG"
-        ],
-        "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
-        "SWIFT_COMPILATION_MODE[config=Debug]": "singlefile",
-        "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
-        "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
-        "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
-        "SWIFT_OPTIMIZATION_LEVEL[config=Release]": "-O",
-        "SWIFT_STRICT_CONCURRENCY": "complete",
-        "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
-        "SWIFT_VERSION": "6.0",
-        "SWIFT_WARN_CONCURRENCY": "YES",
-        "TARGETED_DEVICE_FAMILY": "1,2",
         "TEST_TARGET_NAME": "RemoteCoder",
         "CODE_SIGN_STYLE": "Automatic",
         "CODE_SIGN_IDENTITY[config=Debug]": "Apple Development",

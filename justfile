@@ -3,7 +3,6 @@
 pinned_developer_dir := "/Applications/Xcode-" + trim(read(".xcode-version")) + ".app/Contents/Developer"
 export DEVELOPER_DIR := env_var_or_default("RC_XCODE_DEVELOPER_DIR", env_var_or_default("DEVELOPER_DIR", if path_exists(pinned_developer_dir) == "true" { pinned_developer_dir } else { "" }))
 
-scheme := "RemoteCoder"
 simulator_compile_settings := "ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO"
 device := ""
 # Physical installs are optimized; use optimized=false for breakpoint-heavy debugging.
@@ -230,8 +229,8 @@ core-test $test_id="":
     #!/usr/bin/env bash
     set -euo pipefail
     case "$test_id" in
-        RemoteCoderTests/*|RemoteCoderUITests/*)
-            echo "App-hosted selectors require just ios-simulator-test or just ios-ui-test; use core-test <suite> for migrated native tests." >&2
+        RemoteCoderTests/*|RemoteCoderMacTests/*)
+            echo "App-hosted selectors require just mac-test or just ios-simulator-test; use core-test <suite> for Core tests." >&2
             exit 2
             ;;
     esac
@@ -262,10 +261,6 @@ ios-build-local:
         -derivedDataPath "${RC_DERIVED_DATA:-$PWD/build/ios-build-derived}" \
         -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO {{ simulator_compile_settings }} \
         -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile build-for-testing
-    python3 scripts/xcode_build.py ios-build xcodebuild -project RemoteCoder.xcodeproj -scheme RemoteCoderUITests -configuration Debug \
-        -derivedDataPath "${RC_DERIVED_DATA:-$PWD/build/ios-build-derived}" \
-        -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO {{ simulator_compile_settings }} \
-        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile build-for-testing
 
 # Build-only check of the macOS app; nothing is launched, signed or tested.
 mac-build:
@@ -283,11 +278,12 @@ mac-build-local *build_settings:
     if [[ "${RC_COMPILATION_OWNER:-}" != 1 ]]; then
         exec python3 scripts/remote-build.py local-build mac-build "$@"
     fi
+    [[ $# -gt 0 ]] || set -- build
     just setup
     python3 scripts/xcode_build.py mac-build xcodebuild -project RemoteCoder.xcodeproj -scheme RemoteCoderMac -configuration Debug \
         -derivedDataPath "${RC_DERIVED_DATA:-$PWD/build/mac-build-derived}" \
         -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO \
-        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile COMPILER_INDEX_STORE_ENABLE=NO "$@" build
+        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile COMPILER_INDEX_STORE_ENABLE=NO "$@"
 
 mac-harness-build:
     python3 scripts/remote-build.py mac-harness-build
@@ -302,7 +298,34 @@ mac-harness-build-local:
     derived="${RC_DERIVED_DATA:?}"
     RC_DERIVED_DATA="$derived/Build/Intermediates.noindex/MacHarness" just mac-build-local \
         -clonedSourcePackagesDirPath "$derived/SourcePackages" \
-        'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RC_PERF_HARNESS'
+        'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RC_PERF_HARNESS' build
+
+# Tests that need the app but not iOS, inside the Mac app without its windows, in a home folder of their own.
+[positional-arguments]
+mac-test *test_ids:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 scripts/remote-build.py mac-test "$@"
+
+[positional-arguments]
+[private]
+mac-test-local *test_ids:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just mac-build-local build-for-testing
+    derived_data="${RC_DERIVED_DATA:?}"
+    rm -rf "$derived_data/Build/Products/Debug/RemoteCoderMacTestHome"
+    runs=("$derived_data"/Build/Products/RemoteCoderMac_macosx*-arm64.xctestrun)
+    if [[ ${#runs[@]} != 1 || ! -f "${runs[0]}" ]]; then
+        echo "Expected one RemoteCoderMac test manifest in $derived_data/Build/Products" >&2
+        exit 1
+    fi
+    command=(./scripts/run-logged mac-tests python3 scripts/hosted-tests.py xcodebuild
+        -xctestrun "${runs[0]}" -derivedDataPath "$derived_data" -destination 'platform=macOS,arch=arm64' -collect-test-diagnostics never test-without-building)
+    for test_id in "$@"; do
+        [[ -z "$test_id" ]] || command+=("-only-testing:$test_id")
+    done
+    "${command[@]}"
 
 # Explicit opt-in: run only when changed iOS integration or complex UI behavior needs it.
 [positional-arguments]
@@ -316,12 +339,11 @@ ios-simulator-test *test_ids:
 ios-simulator-test-local *test_ids:
     #!/usr/bin/env bash
     set -euo pipefail
-    just ios-simulator-build-local {{ scheme }}
+    just ios-simulator-build-local
     just ios-simulator-run-local "$@"
 
-[positional-arguments]
 [private]
-ios-simulator-build-local +schemes: setup
+ios-simulator-build-local: setup
     #!/usr/bin/env bash
     set -euo pipefail
     derived_data="${RC_DERIVED_DATA:-$PWD/build/ios-test-derived}"
@@ -336,13 +358,11 @@ ios-simulator-build-local +schemes: setup
         -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
         -sdk iphonesimulator CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
         -showBuildSettings -json >"$derived_data/simulator-build-settings.json"
-    for target_scheme in "$@"; do
-        ./scripts/run-logged ios-simulator-build python3 scripts/xcode_build.py ios-build xcodebuild \
-            -project RemoteCoder.xcodeproj -scheme "$target_scheme" -configuration Debug \
-            "RC_LIVE_GATEWAY=${RC_LIVE_GATEWAY:-0}" -derivedDataPath "$derived_data" -destination "$destination" \
-            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -collect-test-diagnostics never \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- {{ simulator_compile_settings }} build-for-testing
-    done
+    ./scripts/run-logged ios-simulator-build python3 scripts/xcode_build.py ios-build xcodebuild \
+        -project RemoteCoder.xcodeproj -scheme RemoteCoder -configuration Debug \
+        -derivedDataPath "$derived_data" -destination "$destination" \
+        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -collect-test-diagnostics never \
+        CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- {{ simulator_compile_settings }} build-for-testing
     python3 scripts/verify-simulator-app.py "$derived_data/Build/Products/Debug-iphonesimulator/RemoteCoder.app" --settings "$derived_data/simulator-build-settings.json"
 
 [positional-arguments]
@@ -355,35 +375,13 @@ ios-simulator-run-local *test_ids:
     if [[ "$RC_IOS_SIMULATOR" =~ ^[0-9a-fA-F-]{36}$ ]]; then
         destination="platform=iOS Simulator,id=$RC_IOS_SIMULATOR"
     fi
-    runs=("$derived_data"/Build/Products/{{ scheme }}_iphonesimulator*-arm64.xctestrun)
+    runs=("$derived_data"/Build/Products/RemoteCoder_iphonesimulator*-arm64.xctestrun)
     if [[ ${#runs[@]} != 1 || ! -f "${runs[0]}" ]]; then
-        echo "Expected one {{ scheme }} simulator test manifest in $derived_data/Build/Products" >&2
+        echo "Expected one RemoteCoder simulator test manifest in $derived_data/Build/Products" >&2
         exit 1
     fi
     command=(./scripts/run-logged ios-simulator-tests python3 scripts/hosted-tests.py xcodebuild
         -xctestrun "${runs[0]}" -derivedDataPath "$derived_data" -destination "$destination" -destination-timeout 120 -collect-test-diagnostics never test-without-building)
-    for test_id in "$@"; do
-        [[ -z "$test_id" ]] || command+=("-only-testing:$test_id")
-    done
-    "${command[@]}"
-
-# UI automation remains separate from both the default suite and iOS integration tests.
-[positional-arguments]
-ios-ui-test *test_ids:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    python3 scripts/remote-build.py ios-ui-test "$@"
-
-[positional-arguments]
-[private]
-ios-ui-test-local *test_ids: setup
-    #!/usr/bin/env bash
-    set -euo pipefail
-    command=(./scripts/run-logged ios-ui-tests python3 scripts/hosted-tests.py xcodebuild
-        -project RemoteCoder.xcodeproj -scheme "RemoteCoderUITests"
-        -derivedDataPath "${RC_DERIVED_DATA:-$PWD/build/ios-test-derived}"
-        -destination "platform=iOS Simulator,name=${RC_IOS_SIMULATOR:?},OS=latest"
-        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -collect-test-diagnostics never test CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- {{ simulator_compile_settings }})
     for test_id in "$@"; do
         [[ -z "$test_id" ]] || command+=("-only-testing:$test_id")
     done
@@ -639,7 +637,7 @@ verify:
 
 # The app-hosted suites a release runs before its tag.
 simulator-suites:
-    just ios-simulator-test RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptPagerTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatSettingsTests RemoteCoderTests/ChatWorkspaceLifecycleTests RemoteCoderTests/ShimmerTests
+    just ios-simulator-test
 
 [private]
 verify-local:
@@ -656,7 +654,7 @@ verify-apps-local:
     ./scripts/lint-interface-scale
     ./scripts/lint-platform-imports
     just ios-build-local
-    just mac-build-local
+    just mac-test-local
     just core-test-local
     just mac-harness-build-local
 

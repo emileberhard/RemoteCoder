@@ -54,13 +54,6 @@
          <CommandLineArgument argument = "-skip-notification-authorization" isEnabled = "YES">
          </CommandLineArgument>
       </CommandLineArguments>
-      <EnvironmentVariables>
-         <EnvironmentVariable
-            key = "RUN_REMOTE_CODER_TRANSCRIPTION_INTEGRATION_TESTS"
-            value = "$(RC_LIVE_GATEWAY)"
-            isEnabled = "YES">
-         </EnvironmentVariable>
-      </EnvironmentVariables>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"

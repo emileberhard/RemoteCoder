@@ -79,10 +79,10 @@ KINDS = (
     "ios-build",
     "mac-build",
     "mac-harness-build",
+    "mac-test",
     "mac-install",
     "mac-bench",
     "ios-simulator-test",
-    "ios-ui-test",
     "core-test",
     "gateway",
     "gateway-release",
@@ -102,7 +102,6 @@ SSH = [
     "-o",
     "ServerAliveCountMax=3",
 ]
-SIMULATOR_KINDS = frozenset(("ios-simulator-test", "ios-ui-test"))
 GATEWAY_ARTIFACT_KINDS = frozenset(("gateway", "gateway-release"))
 CARGO_KINDS = GATEWAY_ARTIFACT_KINDS | {"gateway-check", "gateway-test", "verify"}
 IOS_KINDS = frozenset(
@@ -111,10 +110,10 @@ IOS_KINDS = frozenset(
         "ios-build",
         "mac-build",
         "mac-harness-build",
+        "mac-test",
         "mac-install",
         "mac-bench",
         "ios-simulator-test",
-        "ios-ui-test",
         "core-test",
         "verify",
     )
@@ -179,10 +178,7 @@ def source_manifest(root: Path, kind: str, arguments: list[str]) -> dict:
     if kind in IOS_KINDS and (root / identity_config).is_file():
         files.add(identity_config)
     private_config = "RemoteCoder/Resources/RemoteCoderLocalConfig.json"
-    includes_private_config = kind == "ios-install" or (
-        kind == "ios-simulator-test" and os.environ.get("RC_LIVE_GATEWAY") == "1"
-    )
-    if includes_private_config and (root / private_config).exists():
+    if kind == "ios-install" and (root / private_config).exists():
         files.add(private_config)
     else:
         files.discard(private_config)
@@ -239,8 +235,6 @@ def source_manifest(root: Path, kind: str, arguments: list[str]) -> dict:
 def build_command(kind: str, arguments: list[str]) -> list[str]:
     if kind == "ios-install":
         return ["./scripts/install-device", *arguments]
-    if kind in ("ios-simulator-test", "ios-ui-test"):
-        return ["just", kind + "-local", *arguments]
     if kind == "ios-build":
         return ["just", "ios-build-local"]
     if kind == "mac-build":
@@ -255,7 +249,7 @@ def build_command(kind: str, arguments: list[str]) -> list[str]:
         return ["just", "gateway-candidate-local"]
     if kind == "gateway-release":
         return ["just", "gateway-release-local"]
-    if kind in ("core-test", "gateway-check", "gateway-test", "tools-test"):
+    if kind in ("core-test", "mac-test", "ios-simulator-test", "gateway-check", "gateway-test", "tools-test"):
         return ["just", kind + "-local", *arguments]
     if kind == "verify":
         return ["just", "verify-local"]
@@ -567,7 +561,7 @@ def worker(run: Path) -> dict:
         with timings.phase("capacityWait"):
             capacity_fd = ownership.enter_context(
                 build_capacity(
-                    manifest["kind"] in SIMULATOR_KINDS
+                    manifest["kind"] == "ios-simulator-test"
                     or manifest.get("background", False)
                 )
             )
@@ -629,7 +623,7 @@ def worker(run: Path) -> dict:
         shutil.rmtree(source)
         simulator = None
         try:
-            if manifest["kind"] in SIMULATOR_KINDS and not environment.get(
+            if manifest["kind"] == "ios-simulator-test" and not environment.get(
                 "RC_IOS_SIMULATOR"
             ):
                 with timings.phase("simulatorSetup"):
@@ -646,9 +640,7 @@ def worker(run: Path) -> dict:
                         env=environment,
                         text=True,
                     ).strip()
-                    environment["RC_IOS_SIMULATOR"] = (
-                        name if manifest["kind"] == "ios-ui-test" else simulator
-                    )
+                    environment["RC_IOS_SIMULATOR"] = simulator
                     subprocess.run(
                         ["xcrun", "simctl", "bootstatus", simulator, "-b"],
                         env=environment,

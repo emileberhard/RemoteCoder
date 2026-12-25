@@ -92,7 +92,6 @@ final class PCM16CaptureSink: @unchecked Sendable {
     private let lock = NSLock()
     private var processor: PCM16AudioProcessor?
     private var receiveOriginal: (@Sendable (AVAudioPCMBuffer) -> Void)?
-    private var recognitionProcessor: PCM16AudioProcessor?
 
     @concurrent func begin(inputFormat: AVAudioFormat, output: PCM16CaptureOutput) async throws {
         try lock.withLock {
@@ -106,7 +105,7 @@ final class PCM16CaptureSink: @unchecked Sendable {
                 targetFormat: targetFormat,
                 output: { chunk in
                     output.receive(chunk)
-                    if output.sampleRate == 16_000 { output.receiveRecognition?(chunk) }
+                    output.receiveRecognition?(chunk)
                 }, failed: output.recognitionFailed
             ) else {
                 throw PCM16CaptureSinkError.formatUnavailable
@@ -114,16 +113,6 @@ final class PCM16CaptureSink: @unchecked Sendable {
             try output.configureOriginal?(inputFormat)
             self.processor = processor
             receiveOriginal = output.receiveOriginal
-            if let receive = output.receiveRecognition {
-                if output.sampleRate != 16_000 {
-                    if let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
-                       let recognition = PCM16AudioProcessor(inputFormat: inputFormat, targetFormat: format, output: receive, failed: output.recognitionFailed) {
-                        recognitionProcessor = recognition
-                    } else {
-                        output.recognitionFailed?(PCM16CaptureSinkError.formatUnavailable)
-                    }
-                }
-            }
         }
     }
 
@@ -132,15 +121,12 @@ final class PCM16CaptureSink: @unchecked Sendable {
         defer { lock.unlock() }
         receiveOriginal?(buffer)
         processor?.ingest(buffer)
-        recognitionProcessor?.ingest(buffer)
     }
 
     func finish() {
         lock.lock()
         processor?.finish()
-        recognitionProcessor?.finish()
         processor = nil
-        recognitionProcessor = nil
         receiveOriginal = nil
         lock.unlock()
     }

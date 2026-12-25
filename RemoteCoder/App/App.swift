@@ -175,10 +175,6 @@ private struct WindowRoot: View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-html-visual-fixture") {
                 HTMLVisualFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("-mermaid-preview-fixture") {
-                MermaidPreviewFixture()
-            } else if let state = PreviewVisualRows.Mode.launchState {
-                ChatScreenPreview(pills: .none) { PreviewVisualRows(state) }
             } else {
                 ChatRootView(workspace: app.workspace)
             }

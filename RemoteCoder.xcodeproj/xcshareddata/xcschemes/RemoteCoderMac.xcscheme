@@ -26,10 +26,43 @@
       buildConfiguration = "Debug"
       selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
-      shouldUseLaunchSchemeArgsEnv = "YES"
+      shouldUseLaunchSchemeArgsEnv = "NO"
       disableMainThreadChecker = "YES">
+      <MacroExpansion>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "TEMP_9503A30C-E88A-4F7D-92AB-9495B8861674"
+            BuildableName = "RemoteCoder.app"
+            BlueprintName = "RemoteCoderMac"
+            ReferencedContainer = "container:RemoteCoder.xcodeproj">
+         </BuildableReference>
+      </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "TEMP_5B1F0C2E-7D43-4E0B-9A57-2C8E64D1F3A9"
+               BuildableName = "RemoteCoderMacTests.xctest"
+               BlueprintName = "RemoteCoderMacTests"
+               ReferencedContainer = "container:RemoteCoder.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
+      <CommandLineArguments>
+         <CommandLineArgument
+            argument = "-hosting-tests"
+            isEnabled = "YES">
+         </CommandLineArgument>
+      </CommandLineArguments>
+      <EnvironmentVariables>
+         <EnvironmentVariable
+            key = "CFFIXED_USER_HOME"
+            value = "$(BUILT_PRODUCTS_DIR)/RemoteCoderMacTestHome"
+            isEnabled = "YES">
+         </EnvironmentVariable>
+      </EnvironmentVariables>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"

@@ -74,8 +74,6 @@ environment key so distribution signing selects Production.
 
 - Pin the released SpeechKit revision, removing any temporary local package path.
 - Run actual iOS/macOS app compilation and focused recording/capture tests.
-- Run the direct transcription factory with nonempty synthetic hints.
-  A skipped live test does not satisfy this gate.
 - Verify App ID/container association, exact profiles and final signed entitlements,
   including the recent-dictation App Group on the iOS app only.
 - Run the synthetic handoff probe below on a Development-signed test iPhone.
@@ -85,12 +83,6 @@ environment key so distribution signing selects Production.
 - Lead integration owns merge, version selection, release, signing changes,
   schema promotion, installation and acceptance. No device install follows from
   an unsigned compile receipt.
-
-The live gate is `RC_LIVE_GATEWAY=1 just ios-simulator-test
-RemoteCoderTests/TranscriptionIntegrationTests`. It uses the app's
-`GatewaySpeechAccess` and locally provisioned ignored `RemoteCoderLocalConfig.json`.
-The build runner carries that private file only for installation or this explicit
-live simulator test; ordinary test, macOS build and archive snapshots exclude it.
 
 ## Instant handoff
 

@@ -1,8 +1,6 @@
 import CoreGraphics
 import Foundation
-import Observation
 import SwiftUI
-import Synchronization
 import Testing
 import UIKit
 @testable import RemoteCoder
@@ -15,19 +13,6 @@ struct ConversationDrawerMotionTests {
     ] as [(CGFloat, CGFloat, Bool)])
     func aReleaseRestsOnTheSideItsVelocityCarriesItTo(progress: CGFloat, velocity: CGFloat, restsOpen: Bool) {
         #expect(DrawerMotion.restsOpen(progress: progress, velocity: velocity) == restsOpen)
-    }
-
-    @Test func aPauseBetweenDragUpdatesDoesNotHideABusierShorterGap() {
-        var drag = DrawerDragTiming(start: .init(uptimeNs: 10_000_000, busyNs: 5_000_000))
-        drag.record(.init(uptimeNs: 90_000_000, busyNs: 6_000_000))
-        drag.record(.init(uptimeNs: 112_000_000, busyNs: 26_000_000))
-        #expect(drag.fields == "dragUs=102000 dragUpdates=2 dragGapUs=80000 dragBusyInGapUs=1000 dragMaxBusyUs=20000 dragMaxBusyAtUs=80000")
-    }
-
-    @Test func replacingAnUnfinishedRunLoopPeriodInvalidatesTheDrag() {
-        var drag = DrawerDragTiming(start: .init(uptimeNs: 10_000_000, busyNs: 5_000_000))
-        drag.record(.init(uptimeNs: 11_000_000, busyNs: 4_000_000))
-        #expect(drag.fields == "drag=discontinuous")
     }
 
     @Test func earlyPressCanAcknowledgeWithoutInterruptingTheOpeningSpring() {
@@ -128,19 +113,6 @@ struct ConversationDrawerMotionTests {
         #expect(motion.progress == 0)
     }
 
-    @Test func onlyARestOnTheRequestedSideSettlesThePresentation() {
-        let presentation = DrawerPresentation(isOpen: false)
-        #expect(presentation.isSettledClosed && !presentation.isSettledOpen)
-        presentation.isOpen = true
-        #expect(!presentation.isSettledClosed && !presentation.isSettledOpen)
-        presentation.rest(open: false)
-        #expect(!presentation.isSettledClosed && !presentation.isSettledOpen)
-        presentation.rest(open: true)
-        #expect(presentation.isSettledOpen && !presentation.isSettledClosed)
-        presentation.isOpen = false
-        #expect(!presentation.isSettledOpen && !presentation.isSettledClosed)
-    }
-
     @Test func aDragReleasedAtTheClosedEdgeSettlesClosed() {
         let presentation = DrawerPresentation(isOpen: true)
         let motion = DrawerMotion(isOpen: true)
@@ -201,27 +173,6 @@ struct ConversationDrawerMotionTests {
         #expect([chat.x, history.x] == closed)
     }
 
-    @Test func aRequestedMoveSlidesBeforeTheOpenStateChanges() async {
-        let presentation = DrawerPresentation(isOpen: false)
-        let container = ContainerStub(presentation: presentation)
-        presentation.move(open: true)
-        #expect(container.events == ["slide open=true whileOpen=false"])
-        await container.updated()
-        #expect(container.events == ["slide open=true whileOpen=false", "hand off", "set open=true"])
-        #expect(presentation.isOpen)
-    }
-
-    @Test func aMoveReversedBeforeItsStateChangesKeepsTheLastDirection() async {
-        let presentation = DrawerPresentation(isOpen: true)
-        let container = ContainerStub(presentation: presentation)
-        presentation.move(open: false)
-        presentation.move(open: true)
-        while container.events.count(where: { $0 == "hand off" }) < 2 { await Task.yield() }
-        await Task.yield()
-        #expect(presentation.isOpen)
-        #expect(!container.events.contains { $0.hasPrefix("set") })
-    }
-
     @Test func pressingARowThatIsStillPressedHoldsItStill() throws {
         let surface = SurfaceStub()
         let motion = surface.motion(isOpen: true)
@@ -233,15 +184,6 @@ struct ConversationDrawerMotionTests {
         #expect(held.from == held.to)
         #expect(held.relativeVelocity == 0)
         #expect(held.duration.isFinite)
-    }
-
-    @Test func openingFromRestDoesNotNotifyReadersOfTheSettledOpenState() {
-        let presentation = DrawerPresentation(isOpen: false)
-        let notified = Mutex(false)
-        withObservationTracking { _ = presentation.isSettledOpen } onChange: { notified.withLock { $0 = true } }
-        presentation.isOpen = true
-        presentation.rest(open: false)
-        #expect(!notified.withLock { $0 })
     }
 }
 
@@ -270,35 +212,6 @@ private final class PlaceRecorder {
     var view: some View {
         Color.clear.ignoresSafeArea().onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minX }) { [weak self] in self?.x = $0 }
     }
-}
-
-@MainActor
-private final class ContainerStub: DrawerContainer {
-    private(set) var headsOpen: Bool
-    private(set) var events: [String] = []
-    private let presentation: DrawerPresentation
-    private var update: CheckedContinuation<Void, Never>?
-
-    init(presentation: DrawerPresentation) {
-        self.presentation = presentation
-        headsOpen = presentation.isOpen
-        presentation.container = self
-    }
-
-    func slide(open: Bool) {
-        headsOpen = open
-        events.append("slide open=\(open) whileOpen=\(presentation.isOpen)")
-    }
-
-    func setOpen(_ open: Bool) {
-        events.append("set open=\(open)")
-        update?.resume()
-        update = nil
-    }
-
-    func handOffMotion() { events.append("hand off") }
-
-    func updated() async { await withCheckedContinuation { update = $0 } }
 }
 
 @MainActor

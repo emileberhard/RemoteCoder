@@ -25,13 +25,11 @@ struct DirectoryContextMenuTests {
         try #require(!scrolled.isEmpty)
         #expect(scrolled.contains { !initialIDs.contains($0.content.id) })
         for anchor in scrolled { try fixture.checkPress(on: anchor) }
-    }
 
-    @Test func aPickerWithoutAHostSwitcherKeepsFavoritesVisible() async throws {
-        let fixture = try PickerFixture(hostSwitcher: EmptyView())
-        defer { fixture.close() }
-        try await fixture.waitForAnchors()
-        try fixture.checkPress(on: #require(fixture.visibleFavorites.first))
+        let withoutSwitcher = try PickerFixture(hostSwitcher: EmptyView())
+        defer { withoutSwitcher.close() }
+        try await withoutSwitcher.waitForAnchors()
+        try withoutSwitcher.checkPress(on: #require(withoutSwitcher.visibleFavorites.first))
     }
 
     @Test func reusedOrDetachedCellCannotReceiveDismissalPreview() async throws {
@@ -62,14 +60,11 @@ struct DirectoryContextMenuTests {
         let secondHost = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2))
         let window: HostedWindow
         let controller: UIViewController
-        let defaults: UserDefaults
-        let suite = "DirectoryContextMenuTests.\(UUID().uuidString)"
 
         init(hostSwitcher: some View) throws {
-            defaults = try #require(UserDefaults(suiteName: suite))
             let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:1/ws")),
                                                       authToken: "test", hostLabel: "Test"), routes: nil)
-            let directories = HostDirectories(gateway: gateway, hostID: firstHost, hostLabel: "Mini", defaults: defaults)
+            let directories = HostDirectories(gateway: gateway, hostID: firstHost, hostLabel: "Mini", defaults: InMemoryDefaults())
             let favorites = FavoriteFolder.list([
                 .init(id: firstHost, name: "Mini", paths: ["/work/family-recipes", "/work/RemoteCoder"], remoteHomePath: "/work"),
                 .init(id: secondHost, name: "MacBook", paths: ["/work/RemoteCoder"] + (0..<20).map { "/work/folder-\($0)" }, remoteHomePath: "/work")
@@ -97,16 +92,16 @@ struct DirectoryContextMenuTests {
             }
         }
 
+        private var hasRendered: Bool {
+            controller.view.window?.resizableSnapshotView(from: controller.view.bounds, afterScreenUpdates: false,
+                                                          withCapInsets: .zero) != nil
+        }
+
         func waitForAnchors() async throws {
-            for _ in 0..<100 {
+            try #require(await waitUntil {
                 controller.view.layoutIfNeeded()
-                if visibleFavorites.count >= 4 {
-                    try await Task.sleep(for: .milliseconds(100))
-                    return
-                }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            Issue.record("The directory picker did not expose visible favorite cells")
+                return visibleFavorites.count >= 4 && hasRendered
+            })
         }
 
         func openMenu(on anchor: Anchor) throws -> (ScrollItemContextMenu<DirectoryMenuID>, UIContextMenuInteraction, UIContextMenuConfiguration) {
@@ -129,10 +124,7 @@ struct DirectoryContextMenuTests {
             #expect(menu.liftedID == nil)
         }
 
-        func close() {
-            window.close()
-            defaults.removePersistentDomain(forName: suite)
-        }
+        func close() { window.close() }
     }
 }
 

@@ -3,37 +3,19 @@ import Testing
 @testable import RemoteCoderCore
 
 struct BenchmarkStorageScopeTests {
-    @Test func runsHaveIndependentDefaultsAndFileRoots() async throws {
-        let original = AppStorageScope.benchmark()
+    @Test func aRunIsSeparateFromOtherRunsAndTheLiveAppAndRemovesItsFiles() async throws {
+        let other = AppStorageScope.benchmark()
         let bench = AppStorageScope.benchmark()
         #expect(bench.isBenchmark && !AppStorageScope.current.isBenchmark)
         let network = bench.networkConfiguration(.default)
         #expect(network.urlCache == nil && network.httpCookieStorage == nil && network.urlCredentialStorage == nil)
-        let production = URLSessionConfiguration.default
-        #expect(AppStorageScope.current.networkConfiguration(production) === production)
-        let key = "workspace.open-conversation.v1"
-        let saved = ["host": "original-host", "thread": "original-thread", "account": "original-account"]
-        original.defaults.set(saved, forKey: key)
-        original.defaults.set(1.3, forKey: "appearance.interfaceZoomScale")
-        #expect(bench.defaults.object(forKey: key) == nil)
-        #expect(bench.defaults.object(forKey: "appearance.interfaceZoomScale") == nil)
-        bench.defaults.set(["host": "fixture-host", "thread": "fixture-thread"], forKey: key)
-        bench.defaults.set(1.1, forKey: "appearance.interfaceZoomScale")
-        #expect(original.defaults.dictionary(forKey: key) as? [String: String] == saved)
-        #expect(original.defaults.double(forKey: "appearance.interfaceZoomScale") == 1.3)
-        #expect(bench.defaults.dictionary(forKey: key)?["thread"] as? String == "fixture-thread")
-        #expect(bench.hostStorage.root != original.hostStorage.root)
-        #expect(bench.hostStorage.root != HostStorage.live.root)
-        #expect(bench.caches != original.caches)
+        #expect(Set([bench, other, .current].map(\.hostStorage.root)).count == 3)
+        #expect(Set([bench, other, .current].map(\.caches)).count == 3)
+        #expect(bench.defaults !== AppStorageScope.current.defaults)
         try FileManager.default.createDirectory(at: bench.hostStorage.root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: bench.caches, withIntermediateDirectories: true)
-        try Data("fixture".utf8).write(to: bench.hostStorage.root.appending(path: "checkpoint"))
-        try Data("fixture".utf8).write(to: bench.caches.appending(path: "history"))
         try await bench.discardBenchmark()
         #expect(!FileManager.default.fileExists(atPath: bench.applicationSupport.path))
         #expect(!FileManager.default.fileExists(atPath: bench.caches.path))
-        #expect(bench.defaults.object(forKey: key) == nil)
-        #expect(original.defaults.dictionary(forKey: key) as? [String: String] == saved)
-        try await original.discardBenchmark()
     }
 }

@@ -217,13 +217,7 @@ header, or grouped into project sections (see *Conversation drawer order*), with
 the composite address as tie-breaker, and a host that fails
 to refresh keeps its cached rows and owns its own error message. The drawer is
 opened by an accessible control (`open-conversations`), not only by a horizontal
-drag, and `RemoteCoderUITests` (`just ios-ui-test`) drives that path in the
-simulator: it opens the drawer, requires rows from more than one gateway
-(`conversation-row-<host uuid>|<thread id>`), selects one on each host, and
-asserts the chat's `active-host` header follows the row's owner. It needs a
-simulator with several gateways already configured, so it has its own scheme
-and remains separate from the default Mac-native tests. Run it only for changes
-that affect the drawer behavior it exercises.
+drag.
 
 `ConversationDrawer` (`Platform/iOS/`) is a UIKit container that holds the
 history and the chat in separate hosting controllers. The chat moves aside as a
@@ -2755,9 +2749,6 @@ picker uses a native Slider accessibility representation.
 Conversation/model/remote-setting changes, viewport changes,
 and leaving the foreground discard the transient session. No intermediate
 preview reaches the settings binding or the gateway.
-`just ios-ui-test RemoteCoderUITests/ReasoningPickerUITests` covers physical tap,
-second-touch selection, close/outside dismissal, reopening, hold/release,
-vertical cancellation, and keyboard preservation in the actual app.
 Applying and failed settings are scoped to the conversation they
 belong to, including when another chat or voice call is visible. Both pickers
 restore the same remembered reasoning choice when changing models. Opening a

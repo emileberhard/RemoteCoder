@@ -131,22 +131,11 @@ struct FleetLiveActivityTests {
         }
     }
 
-    @Test func certifiedEmptyContentRequestsNothing() async throws {
+    @Test(arguments: [[], [UUID()]])
+    func certifiedEmptyContentRequestsNothing(unavailableHostIDs: [UUID]) async throws {
         try await withoutActivities {
             let host = FakeHost()
-            host.content = Content(activeTaskCount: 0, running: [], attention: [], attentionCount: 0, unavailableHostIDs: [])
-            let service = self.service([host])
-            defer { service.retire() }
-            await service.settle()
-            #expect(liveActivities().isEmpty)
-        }
-    }
-
-    @Test func aZeroViewWithAnUnavailableHostRequestsNothing() async throws {
-        try await withoutActivities {
-            let host = FakeHost()
-            let missing = UUID()
-            host.content = Content(activeTaskCount: 0, running: [], attention: [], attentionCount: 0, unavailableHostIDs: [missing])
+            host.content = Content(activeTaskCount: 0, running: [], attention: [], attentionCount: 0, unavailableHostIDs: unavailableHostIDs)
             let service = self.service([host])
             defer { service.retire() }
             await service.settle()
@@ -176,8 +165,8 @@ struct FleetLiveActivityTests {
                 activeTaskCount: 1, running: nil, attention: nil, attentionCount: nil,
                 unavailableHostIDs: nil, updatedAtUnixSeconds: 0
             )
-            let legacy = try Activity<Attributes>.request(
-                attributes: Attributes(startedAt: .now, coordinatorID: nil),
+            let leftover = try Activity<Attributes>.request(
+                attributes: Attributes(startedAt: .now, coordinatorID: UUID()),
                 content: ActivityContent(state: state, staleDate: nil)
             )
             let live = try Activity<Attributes>.request(
@@ -188,12 +177,12 @@ struct FleetLiveActivityTests {
             defer { service.retire() }
 
             await service.settle()
-            #expect(Set(liveActivities().map(\.id)) == [legacy.id, live.id])
+            #expect(Set(liveActivities().map(\.id)) == [leftover.id, live.id])
             #expect(FleetLiveActivityService.isShowing)
 
             service.sceneChanged(.inactive)
             await service.settle()
-            #expect(Set(liveActivities().map(\.id)) == [legacy.id, live.id])
+            #expect(Set(liveActivities().map(\.id)) == [leftover.id, live.id])
 
             service.sceneChanged(.active)
             await service.settle()
@@ -230,5 +219,47 @@ struct FleetLiveActivityTests {
             await service.settle()
             #expect(liveActivities().map(\.attributes.coordinatorID) == [reachable.id])
         }
+    }
+
+    @Test func attentionRowsLinkToTheirOwnHostConversation() {
+        typealias Attention = Attributes.ContentState.Attention
+        let hostID = UUID()
+        let otherHostID = UUID()
+        let attributes = Attributes(startedAt: .distantPast, coordinatorID: nil)
+        let rows = [hostID, otherHostID].map { host in
+            Attention(hostID: host, threadID: "same-thread", title: "Result", reason: .finishedUnread,
+                      completedAtUnixSeconds: 20)
+        }
+        #expect(Set(rows.map(\.id)).count == 2)
+        #expect(rows.map { attributes.url(for: $0).flatMap(RemoteCoderDeepLinks.conversation(from:)) } == [
+            RemoteCoderConversationLink(hostID: hostID, destination: .thread("same-thread")),
+            RemoteCoderConversationLink(hostID: otherHostID, destination: .thread("same-thread")),
+        ])
+    }
+
+    @Test func aTapOpensTheLeadRowElseTheApp() {
+        typealias State = Attributes.ContentState
+        let hostID = UUID()
+        func state(_ attention: [State.Attention]?, running: [State.Running]? = nil) -> State {
+            State(activeTaskCount: 1, running: running, attention: attention, attentionCount: attention?.count,
+                  unavailableHostIDs: nil, updatedAtUnixSeconds: 0)
+        }
+        let attributes = Attributes(startedAt: .distantPast, coordinatorID: nil)
+        let lead = State.Attention(hostID: hostID, threadID: "lead", title: nil, reason: .question,
+                                   completedAtUnixSeconds: nil)
+        let next = State.Attention(hostID: hostID, threadID: "next", title: nil, reason: .finishedUnread,
+                                   completedAtUnixSeconds: 10)
+        let hostless = State.Attention(hostID: nil, threadID: "lead", title: nil, reason: .question,
+                                       completedAtUnixSeconds: nil)
+
+        #expect(RemoteCoderDeepLinks.conversation(from: attributes.tapURL(for: state([lead, next])))
+            == RemoteCoderConversationLink(hostID: hostID, destination: .thread("lead")))
+        let running = State.Running(hostID: hostID, threadID: "busy", title: nil, startedAtUnixSeconds: 5)
+        #expect(attributes.tapURL(for: state([lead], running: [running])) == attributes.url(for: lead))
+        #expect(RemoteCoderDeepLinks.conversation(from: attributes.tapURL(for: state([], running: [running])))
+            == RemoteCoderConversationLink(hostID: hostID, destination: .thread("busy")))
+        #expect(attributes.tapURL(for: state(nil)) == RemoteCoderDeepLinks.openApp)
+        #expect(attributes.tapURL(for: state([])) == RemoteCoderDeepLinks.openApp)
+        #expect(attributes.tapURL(for: state([hostless])) == RemoteCoderDeepLinks.openApp)
     }
 }

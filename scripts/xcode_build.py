@@ -46,10 +46,10 @@ def verify_xcode_products(
                 products
                 / "Debug-iphonesimulator/RemoteCoder.app/PlugIns/RemoteCoderTests.xctest/RemoteCoderTests"
             )
-        elif target == "RemoteCoderUITests":
+        elif target == "RemoteCoderMacTests":
             paths.append(
                 products
-                / "Debug-iphonesimulator/RemoteCoderUITests-Runner.app/PlugIns/RemoteCoderUITests.xctest/RemoteCoderUITests"
+                / "Debug/RemoteCoder.app/Contents/PlugIns/RemoteCoderMacTests.xctest/Contents/MacOS/RemoteCoderMacTests"
             )
         elif target in {
             "RemoteCoderNotificationService",

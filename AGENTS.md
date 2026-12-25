@@ -37,7 +37,7 @@ there. So open it yourself, especially for the iOS targets outside
 
 | Editing | Read first |
 |---|---|
-| iOS app and extensions: `RemoteCoder/`, `Shared/`, `RemoteCoderLiveActivities/`, `RemoteCoderNotificationService/`, `RemoteCoderLocationPushService/`, `RemoteCoderShareExtension/`, `RemoteCoderTests/`, `RemoteCoderUITests/`, `Core/` | [`RemoteCoder/AGENTS.md`](RemoteCoder/AGENTS.md) |
+| iOS app and extensions: `RemoteCoder/`, `Shared/`, `RemoteCoderLiveActivities/`, `RemoteCoderNotificationService/`, `RemoteCoderLocationPushService/`, `RemoteCoderShareExtension/`, `RemoteCoderTests/`, `RemoteCoderMacTests/`, `RemoteCoderTestSupport/`, `Core/` | [`RemoteCoder/AGENTS.md`](RemoteCoder/AGENTS.md) |
 | Gateway, Codex runtime, Claude provider, agent tools, gateway voice: `host-daemon-rs/` | [`host-daemon-rs/AGENTS.md`](host-daemon-rs/AGENTS.md) |
 | Gateway debug CLIs, live probes, wire protocol notes: `dev-tools/` | [`dev-tools/AGENTS.md`](dev-tools/AGENTS.md) |
 
@@ -143,10 +143,11 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   owns the default SDK; a per-command override does not change the shared
   toolchain. [`docs/owned-operations.md`](docs/owned-operations.md) covers build
   receipts, request ownership, and credential and transport boundaries.
-- **The gates have distinct scopes.** `just test` runs the Mac-native Swift logic
-  suite. `just verify` adds the source lints, gateway checks, tooling tests and
-  generic iOS app, hosted-test and Mac app compilation, including the Mac
-  `RC_PERF_HARNESS` code; it remains simulator-free. `just mac-harness-build`
+- **The gates have distinct scopes.** `just test` runs Core's Swift logic suite.
+  `just mac-test` runs the tests that need the app but not iOS inside the Mac
+  app, without its windows and with a separate home folder. `just verify` runs both
+  and adds the source lints, gateway checks, tooling tests and generic iOS app,
+  hosted-test and Mac `RC_PERF_HARNESS` compilation; it remains simulator-free. `just mac-harness-build`
   provides that build-only Mac harness check on its own.
   Hosted CI covers the same ground, so use a draft pull request for the full
   check and keep the build host's slots for narrow ones.
@@ -167,16 +168,14 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   - **Logic, history, recovery, voice or gateway changes:** run the affected
     Mac-native/gateway tests and relevant live gateway probes. Their risk alone
     does not require the entire iOS simulator suite. `just gateway-e2e-reads` is
-    the read-only gateway baseline. If the affected tests still live in
-    `RemoteCoderTests`, run those exact ids with `just ios-simulator-test <id>`
-    (for example `RemoteCoderTests/StreamingRenderingTests` for splitter changes).
-    Being app-hosted does not exempt relevant logic coverage; migrate portable
-    cases to Core when practical.
+    the read-only gateway baseline. A new test goes to the first of these that can
+    prove it: Core, `RemoteCoderMacTests` (`just mac-test <id>`, for example
+    `RemoteCoderMacTests/StreamingRenderingTests` for splitter changes), then
+    `RemoteCoderTests` for UIKit and iOS services.
   - **Changed iOS integration or relatively complex UI:** run
     `just ios-simulator-test <test id>` only when the change affects behavior
     that those tests actually exercise (for example hosted control lifecycle,
-    keyboard/layout, or iOS service integration). Use `just ios-ui-test <test id>`
-    for affected app navigation/accessibility flows. Run the full simulator suite
+    keyboard/layout, or iOS service integration). Run the full simulator suite
     only for a change spanning that coverage or an explicit user request. State
     the reason and select the smallest relevant suite; it is never a routine
     prerequisite for a gateway change, cleanup, merge, or release.
@@ -201,7 +200,7 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   `just ios-build`. It uses the build host's lease and generic iOS Simulator SDK to
   compile the app and its hosted test targets with `build-for-testing`, but does
   not create, boot, or run tests in a simulator. `just mac-build` compiles the
-  `RemoteCoderMac` target for `generic/platform=macOS` the same way.
+  `RemoteCoderMac` app for `generic/platform=macOS`.
 
 - Local setup needs no bundled runtime seed. Add a gateway in the app's host
   settings, or optionally copy `RemoteCoder/Resources/RemoteCoderLocalConfig.example.json`
@@ -232,15 +231,15 @@ locally and in CI; Release archives retain their existing warning behavior. Fix
 the cause, using a narrowly scoped `@diagnose(..., as: ignored, reason: "...")`
 only when a justified exception cannot be removed.
 
-Public hosted CI compiles both apps, their extensions, hosted tests and the Mac
-performance harness and runs the existing logic/tooling/gateway checks. It never
+Public hosted CI compiles both apps, their extensions, the simulator tests and the Mac
+performance harness and runs the Core, Mac-hosted, tooling and gateway checks. It never
 boots a simulator, which hung or lost hosted runners. A lane can skip when a main push or
 same-repository pull request already passed its exact inputs. The `reuse` job
 uses the shared Rust selector for `gateway` and `gateway-linux`; Clippy runs on
 Linux only, so `just gateway-check` owns lints in macOS-only gateway code.
 Swift tooling reads the whole tree. App keys omit standalone Core tests.
-The iOS key includes SharedSupport and both Xcode test targets. Update
-`app_inputs` when target membership changes. Each lane publishes its own
+Both app keys include SharedSupport, `RemoteCoderTestSupport` and their own test
+target; the harness key includes no tests. Update `app_inputs` when target membership changes. Each lane publishes its own
 marker. Reuse requires a successful producing job. The `passed` job remains
 the single verdict for the exact main commit, required by the store track and
 maintainer delivery.

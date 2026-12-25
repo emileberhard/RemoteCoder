@@ -25,6 +25,17 @@ struct ConversationSettingsSelectionTests {
         [Self.codex, Self.otherCodex].first { $0.id == modelID } ?? ClaudeModelCatalog.model(for: modelID)
     }
 
+    private func thread(on model: ModelOption, extra: String) throws -> ConversationHeader {
+        try ThreadFixture.basic("thread-1", updatedAt: 1000, fields: [
+            "model": model.id, "extra": try JSONSerialization.jsonObject(with: Data(extra.utf8)),
+        ])
+    }
+
+    private func saved(_ speed: ConversationSpeed, on model: ModelOption) -> ConversationMetadata {
+        ConversationMetadata(sessionID: "thread-1", modelID: model.id, reasoningSelectionID: "effort-high",
+                             fastModeEnabled: speed == .fast, source: .selection, updatedAt: Date(timeIntervalSince1970: 2000))
+    }
+
     @Test func choosingBumpsTheRevisionAndChoosingForAConversationMakesItReady() {
         var selection = fresh()
         selection.beginLoading()
@@ -71,6 +82,85 @@ struct ConversationSettingsSelectionTests {
         #expect(accepted)
         #expect(selection.fastMode.selection == extra.speedSelection)
         #expect(selection.fastMode.remembered == .fast)
+    }
+
+    @Test(arguments: [
+        (#"{"serviceTier":"priority"}"#, .standard, true, .set(.fast)),
+        (#"{"serviceTier":"default"}"#, .fast, false, .clear),
+        (#"{"serviceTier":null}"#, .fast, false, .clear),
+        (#"{"serviceTier":"flex"}"#, .fast, nil, nil),
+        (#"{"serviceTier":"future"}"#, .fast, nil, nil),
+    ] as [(String, ConversationSpeed, Bool?, CodexAppServerV2.ServiceTierOverride?)])
+    func aReportedTierWinsOverTheSavedAndTheChosenSpeed(
+        extra: String, other: ConversationSpeed, fast: Bool?, override: CodexAppServerV2.ServiceTierOverride?
+    ) throws {
+        let thread = try thread(on: Self.codex, extra: extra)
+        var restored = fresh()
+        restored.restore(from: thread, saved: saved(other, on: Self.codex), resolveOption: resolve)
+        #expect(restored.fastModeSelection == fast)
+        #expect(restored.serviceTierOverride == override)
+
+        var resumed = fresh()
+        resumed.choose(model: Self.codex, reasoning: .automatic, fastMode: .selection(other))
+        let accepted = resumed.acceptTierReadback(thread.extra, expectedRevision: resumed.revision)
+        #expect(accepted)
+        #expect(resumed.fastModeSelection == fast)
+        #expect(resumed.serviceTierOverride == override)
+    }
+
+    @Test func aMissingTierStaysUnknownUntilASpeedIsChosen() throws {
+        var selection = fresh()
+        selection.restore(from: try thread(on: Self.codex, extra: "{}"), saved: nil, resolveOption: resolve)
+        #expect(selection.fastModeSelection == nil)
+        #expect(selection.serviceTierOverride == nil)
+        let chosen = selection.fastMode.choosing(.standard)
+        #expect(chosen.selection == .standard)
+        #expect(chosen.tierOverride(for: Self.codex) == .clear)
+    }
+
+    @Test(arguments: ["{}", #"{"serviceTier":"flex"}"#, #"{"serviceTier":"future"}"#, #"{"serviceTier":null}"#],
+          [ConversationSpeed.standard, .fast])
+    func aModelWithoutFastKeepsTheSavedSpeedForTheNextCapableModel(extra: String, saved speed: ConversationSpeed) throws {
+        var selection = fresh()
+        let thread = try thread(on: Self.otherCodex, extra: extra)
+        selection.restore(from: thread, saved: saved(speed, on: Self.otherCodex), resolveOption: resolve)
+        let reportsStandard = thread.extra?.hasServiceTier == true && thread.extra?.serviceTier == nil
+        #expect(selection.fastModeSelection == (reportsStandard ? false : nil))
+        #expect(selection.serviceTierOverride == (reportsStandard ? .clear : nil))
+        #expect(selection.fastMode.remembered == speed)
+        let capable = selection.fastMode.changingModel(from: Self.otherCodex, to: Self.codex)
+        #expect(capable.selection == speed)
+        #expect(capable.tierOverride(for: Self.codex) == (speed == .fast ? .set(.fast) : .clear))
+    }
+
+    @Test(arguments: [
+        (ConversationSpeedState.readback(.fast, remembered: nil), ConversationSpeed.fast),
+        (.readback(.standard, remembered: .fast), .standard),
+    ])
+    func fastReturnsAfterAModelThatCannotRunIt(state: ConversationSpeedState, shown: ConversationSpeed) {
+        let unsupported = state.changingModel(from: Self.codex, to: Self.otherCodex)
+        #expect(unsupported.selection == shown)
+        #expect(unsupported.tierOverride(for: Self.otherCodex) == .clear)
+        #expect(unsupported.remembered == .fast)
+        let back = unsupported.changingModel(from: Self.otherCodex, to: Self.codex)
+        #expect(back.selection == .fast)
+        #expect(back.tierOverride(for: Self.codex) == .set(.fast))
+    }
+
+    @Test(arguments: [ConversationSpeed.standard, .fast])
+    func anUnrepresentableLiveTierIsOneNewUnknownChoice(previous: ConversationSpeed) throws {
+        let flex = CodexAppServerV2.ThreadExtra(serviceTier: "flex").speedSelection
+        let future = CodexAppServerV2.ThreadExtra(serviceTier: "future").speedSelection
+        var selection = fresh()
+        selection.choose(model: Self.otherCodex, reasoning: .automatic, fastMode: .selection(previous))
+        let chosen = selection.revision
+        selection.observe(model: Self.otherCodex, reasoning: .automatic, speedState: selection.fastMode.observing(flex))
+        #expect(selection.revision == chosen + 1)
+        #expect(selection.fastMode == .readback(nil, remembered: previous))
+        #expect(selection.serviceTierOverride == nil)
+        selection.observe(model: Self.otherCodex, reasoning: .automatic, speedState: selection.fastMode.observing(future))
+        #expect(selection.revision == chosen + 1)
+        #expect(!selection.fastMode.hasSameChoice(as: .selection(.standard)))
     }
 
     @Test func ultrafastReadbackSurvivesReasoningChangesAndRestoresAcrossModels() throws {

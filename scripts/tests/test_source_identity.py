@@ -60,18 +60,15 @@ class SourceIdentityTests(unittest.TestCase):
             check=True,
         )
 
-    def test_private_config_is_carried_only_for_install_or_explicit_live_tests(self):
+    def test_private_config_is_carried_only_for_install(self):
         relative = "RemoteCoder/Resources/RemoteCoderLocalConfig.json"
         config = self.source / relative
         config.parent.mkdir(parents=True)
         config.write_text('{"codexGatewayAuthToken":"synthetic-fixture"}')
         (self.source / ".gitignore").write_text(relative + "\n")
-        for enabled in ("0", "1"):
-            with patch.dict(os.environ, {"RC_LIVE_GATEWAY": enabled}):
-                for kind in ("ios-install", "ios-simulator-test", "mac-build", "ios-archive"):
-                    manifest = runner.source_manifest(self.source, kind, [])
-                    allowed = kind == "ios-install" or (kind == "ios-simulator-test" and enabled == "1")
-                    self.assertEqual(relative in manifest["files"], allowed, (kind, enabled))
+        for kind in ("ios-install", "ios-simulator-test", "mac-test", "mac-build", "ios-archive"):
+            manifest = runner.source_manifest(self.source, kind, [])
+            self.assertEqual(relative in manifest["files"], kind == "ios-install", kind)
 
     def test_a_case_alias_cannot_acquire_a_second_source_lease(self):
         with support.file_lease(support.source_lease_path(self.source)):

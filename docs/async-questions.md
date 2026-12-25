@@ -79,8 +79,8 @@ Progress dots carry immutable draft-status values keyed by original slot indices
 Deferred SwiftUI children never index the editor's changing pending list; a delayed
 selection of a removed slot is ignored. Editors reconcile the initial host record
 before their first render, so resolved history never begins as an interactive form.
-`QuestionCardRenderingTests` mounts actual cards through two/one/zero pending slots,
-admission and historical resolution, and exercises a retained dot snapshot.
+`QuestionCardRenderingTests` mounts actual cards through two/one/zero pending slots
+and admission, and exercises a retained dot snapshot.
 
 An unavailable replica displays its reason and offers Refresh. Old gateways without
 these RPCs do not trigger the removed viewport fallback. Ordinary chat still works.
@@ -121,13 +121,8 @@ recovery, epoch replacement, and observer cleanup. Swift tests own replica mergi
 receipt recovery, editor lifetime, original indices, stale reads, and presentation.
 
 `rc-gateway e2e-questions-live --cwd <test-directory> --receipt <json>` exercises
-actual Codex item handling and both host RPCs. For deterministic UI verification,
-run the pinned app-server and candidate gateway under a temporary HOME/CODEX_HOME
-on the GUI test host, with `question_model_fixture.py` as a loopback Responses provider.
-No account credentials or production conversations are needed. The app's ignored
-local configuration points only at that lab. `QuestionLifecycleUITests` proves
-Close versus Dismiss, answer admission, and persistence through app relaunch.
-The fixture run is distinct from a subscription-provider probe and deployment.
+actual Codex item handling and both host RPCs. It is distinct from a
+subscription-provider probe and deployment.
 
 Quiescent unloaded watches may serve a verified snapshot for at most ten seconds;
 source invalidation and connection-generation changes bypass that freshness bound.

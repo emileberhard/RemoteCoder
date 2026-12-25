@@ -1,0 +1,1 @@
+`speaker-owner.wav`, `speaker-other.wav` and `speaker-reference.json` are synthetic speaker-recognition fixtures from [SpeechKit](https://github.com/emileberhard/SpeechKit). They verify the real bundled model and the app capture/filter boundary without microphone input or playback.

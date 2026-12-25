@@ -57,4 +57,25 @@ struct TranscriptFollowStateTests {
         #expect(!refollowed)
         #expect(!state.isFollowingLatest)
     }
+
+    @Test func completingATopScrollCannotSilentlyReenableFollowing() {
+        var state = TranscriptFollowState()
+        state.revealRow()
+        let followsAfterAnimation = state.endUserScroll(at: .latest, endsAtNewerEdge: false)
+        #expect(!followsAfterAnimation)
+        #expect(!state.isFollowingLatest)
+        state.followLatest()
+        #expect(state.isFollowingLatest)
+    }
+
+    @Test func anAutomaticHistoryReadDoesNotEndTheUsersDrag() {
+        var state = TranscriptFollowState()
+        state.beginUserScroll()
+        state.readHistory()
+        #expect(state.isUserScrolling)
+        #expect(!state.isFollowingLatest)
+        let follows = state.endUserScroll(at: .latest, endsAtNewerEdge: false)
+        #expect(follows)
+        #expect(!state.isUserScrolling)
+    }
 }
