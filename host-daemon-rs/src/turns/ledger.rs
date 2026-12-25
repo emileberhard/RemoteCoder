@@ -66,6 +66,24 @@ pub(crate) struct TurnContext {
     pub(crate) created_at_unix_seconds: f64,
 }
 
+impl TurnContext {
+    fn from_prompt(prompt: Option<PromptContext>, thread_id: &str, now: f64) -> Self {
+        let compaction = prompt.as_ref().is_some_and(|prompt| prompt.compaction);
+        let (prompt_preview, cwd) = match prompt {
+            Some(prompt) => (prompt.preview, prompt.cwd),
+            None => (default_prompt_preview(thread_id), None),
+        };
+        Self {
+            compaction,
+            awaiting_attribution: false,
+            prompt_preview,
+            cwd,
+            last_message_preview: None,
+            created_at_unix_seconds: now,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ActiveTurn {
@@ -455,14 +473,7 @@ impl TurnLedger {
         self.mark_active(&key, now, started_at, Some(pending.context.owner_client_id));
         self.contexts.insert(
             key,
-            TurnContext {
-                compaction: pending.context.compaction,
-                awaiting_attribution: false,
-                prompt_preview: pending.context.preview,
-                cwd: pending.context.cwd,
-                last_message_preview: None,
-                created_at_unix_seconds: now,
-            },
+            TurnContext::from_prompt(Some(pending.context), &pending.thread_id, now),
         );
     }
 
@@ -484,26 +495,14 @@ impl TurnLedger {
         let prompt = self
             .take_oldest_pending_for_thread(key.thread_id())
             .map(|pending| pending.context);
-        let compaction = prompt.as_ref().is_some_and(|prompt| prompt.compaction);
         let owner_client_id = prompt
             .as_ref()
             .map(|prompt| prompt.owner_client_id)
             .unwrap_or_default();
-        let (prompt_preview, cwd) = match prompt {
-            Some(prompt) => (prompt.preview, prompt.cwd),
-            None => (default_prompt_preview(key.thread_id()), None),
-        };
         self.mark_active(key, now, Some(now), Some(owner_client_id));
         self.contexts.insert(
             key.clone(),
-            TurnContext {
-                compaction,
-                awaiting_attribution: false,
-                prompt_preview,
-                cwd,
-                last_message_preview: None,
-                created_at_unix_seconds: now,
-            },
+            TurnContext::from_prompt(prompt, key.thread_id(), now),
         );
         true
     }
@@ -847,19 +846,7 @@ impl TurnLedger {
                 None
             }
             .map(|pending| pending.context);
-            let compaction = prompt.as_ref().is_some_and(|prompt| prompt.compaction);
-            let (prompt_preview, cwd) = match prompt {
-                Some(prompt) => (prompt.preview, prompt.cwd),
-                None => (default_prompt_preview(key.thread_id()), None),
-            };
-            TurnContext {
-                compaction,
-                awaiting_attribution: false,
-                prompt_preview,
-                cwd,
-                last_message_preview: None,
-                created_at_unix_seconds: now,
-            }
+            TurnContext::from_prompt(prompt, key.thread_id(), now)
         });
         Completion::Recorded(context)
     }
