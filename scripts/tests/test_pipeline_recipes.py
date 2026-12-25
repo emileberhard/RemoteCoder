@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from git_fixtures import empty_commit
+from git_fixtures import commit_index
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,7 +44,7 @@ sys.exit(int(sys.argv[3]))
                 (source / "fixture.txt").write_text("local fork source")
                 subprocess.run(["git", "init", "-q", str(source.parent)], check=True)
                 subprocess.run(["git", "-C", str(source.parent), "add", "."], check=True)
-                commit = empty_commit(source.parent, "Fixture source")
+                commit = commit_index(source.parent, "Fixture source")
                 expected = "local fork source"
                 if status:
                     expected += " with changes"

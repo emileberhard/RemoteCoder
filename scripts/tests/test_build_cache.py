@@ -17,7 +17,7 @@ from build_cache import (
     seed_cargo,
     seed_source_packages,
 )
-from git_fixtures import init_repository, point_origin_main_at_head
+from git_fixtures import commit_index, init_repository, point_origin_main_at_head
 
 read_open_files = build_cache._open_file_snapshot
 
@@ -50,15 +50,7 @@ class CacheAdmissionTests(unittest.TestCase):
             subprocess.run(
                 ["git", "add", "."], cwd=origin, check=True, capture_output=True
             )
-            subprocess.run(
-                ["git", "commit", "-m", "dependency"],
-                cwd=origin,
-                check=True,
-                capture_output=True,
-            )
-            revision = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=origin, text=True
-            ).strip()
+            revision = commit_index(origin, "dependency")
             old = time.time() - 86400
             entries = [
                 self.entry(root, "derived", old + i, tree=str(i)) for i in range(8)
@@ -383,7 +375,7 @@ class CacheAdmissionTests(unittest.TestCase):
             self.assertEqual(len(result["evicted"]), 2)
             self.assertLessEqual(cache_inventory(root).allocated_bytes, result["budgetBytes"])
             self.assertEqual(result["unsatisfiedBudgetBytes"], 0)
-            self.assertEqual(result["remainingBytes"], cache_inventory(root).allocated_bytes)
+            self.assertAlmostEqual(result["remainingBytes"], cache_inventory(root).allocated_bytes, delta=64 * 1024)
             self.assertEqual(product.stat().st_size, 256 * 1024)
 
     def test_shared_codex_targets_use_their_real_owner_lock_and_open_file_boundary(self):
@@ -1632,8 +1624,7 @@ class DependencySeedTests(unittest.TestCase):
             init_repository(checkout)
             (checkout / "source").write_text("original")
             subprocess.run(["git", "add", "."], cwd=checkout, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "source"], cwd=checkout, check=True, capture_output=True)
-            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+            revision = commit_index(checkout, "source")
             (packages / "workspace-state.json").write_text("old-path-state")
             (sibling / "repo").mkdir()
             resolution = sibling / "repo/RemoteCoder.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"

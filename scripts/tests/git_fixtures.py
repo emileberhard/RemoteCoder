@@ -1,7 +1,7 @@
 import subprocess
 
 
-def empty_commit(repository, message):
+def commit_index(repository, message):
     subprocess.run(
         [
             "git", "-C", str(repository),
@@ -18,7 +18,7 @@ def empty_commit(repository, message):
 
 def init_repository(repository):
     subprocess.run(["git", "init", "-q", str(repository)], check=True)
-    return empty_commit(repository, "fixture")
+    return commit_index(repository, "fixture")
 
 
 def point_origin_main_at_head(repository):
