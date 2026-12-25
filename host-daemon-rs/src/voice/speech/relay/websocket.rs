@@ -18,18 +18,8 @@ use crate::providers::codex::daemon::websocket_config;
 
 use super::{Admitted, CONNECT_TIMEOUT, Ledger, Rejection, Stop};
 
-const CLIENT_PING_INTERVAL: Duration = if cfg!(test) {
-    Duration::from_millis(200)
-} else {
-    Duration::from_secs(15)
-};
-
-const CLIENT_PONG_DEADLINE: Duration = if cfg!(test) {
-    Duration::from_secs(2)
-} else {
-    Duration::from_secs(30)
-};
-
+const CLIENT_PING_INTERVAL: Duration = Duration::from_secs(15);
+const CLIENT_PONG_DEADLINE: Duration = Duration::from_secs(30);
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 pub(super) type UpstreamSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -243,8 +233,6 @@ async fn client_liveness(pong: &Notify) {
 
 #[cfg(test)]
 mod tests {
-    use std::pin::pin;
-
     use super::*;
     use axum::http::StatusCode;
     use serde_json::Value;
@@ -330,32 +318,23 @@ mod tests {
         let realtime = "/speech/openai/v1/realtime";
         let mut responsive = harness.socket(realtime, OPERATOR).await.unwrap();
         next_message(&mut responsive).await;
-        let _unresponsive = harness.socket(realtime, OPERATOR).await.unwrap();
+        let mut unresponsive = harness.socket(realtime, OPERATOR).await.unwrap();
+        next_message(&mut unresponsive).await;
 
-        let mut unresponsive_ended = pin!(harness.wait_for_free_slots(MAX_CONCURRENT_RELAYS - 1));
-        let mut pings = 0;
-        loop {
-            tokio::select! {
-                () = &mut unresponsive_ended => break,
-                frame = next_frame(&mut responsive) => {
-                    assert!(
-                        matches!(frame, tungstenite::Message::Ping(_)),
-                        "unexpected frame {frame:?}"
-                    );
-                    pings += 1;
-                }
-            }
+        for _ in 0..2 {
+            tokio::time::pause();
+            tokio::time::advance(CLIENT_PING_INTERVAL).await;
+            tokio::time::resume();
+            assert!(matches!(
+                next_frame(&mut responsive).await,
+                tungstenite::Message::Ping(_)
+            ));
+            responsive.flush().await.unwrap();
+            let echo = tungstenite::Message::Text("still here".into());
+            responsive.send(echo.clone()).await.unwrap();
+            assert_eq!(next_message(&mut responsive).await, echo);
         }
-        assert!(pings >= 2, "the relay sent only {pings} pings");
-
-        responsive
-            .send(tungstenite::Message::Text("still here".into()))
-            .await
-            .unwrap();
-        assert_eq!(
-            next_message(&mut responsive).await,
-            tungstenite::Message::Text("still here".into())
-        );
+        harness.wait_for_free_slots(MAX_CONCURRENT_RELAYS - 1).await;
     }
 
     #[tokio::test]
