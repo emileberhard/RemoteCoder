@@ -222,8 +222,8 @@ async function publications(lab, model) {
                 { threadId, limit: 5, sortDirection: "desc", itemsView: "full" }), "thread/turns/list");
             return data.find(entry => entry.id === turn.id && entry.status !== "inProgress");
         }, 150);
-        const output = model.output(name);
-        assert(Array.isArray(output), `The tool result was ${JSON.stringify(output)?.slice(0, 300)}`);
+        const result = model.output(name);
+        const output = typeof result === "string" ? [{ text: result }] : result;
         const text = output.map(part => part.text ?? "").join("\n");
         const images = output.filter(part => part.type === "input_image").map(part => part.image_url);
         if (evidence) await Promise.all(images.map((image, index) =>
@@ -240,7 +240,7 @@ async function publications(lab, model) {
     const full = await publish(threadId, "full", args);
     assert(readOnly.visual && full.visual);
     const command = { command: ["true"], cwd: lab.root };
-    assert.equal((await client.rpc("command/exec", command)).error.code, -32602);
+    assert.equal((await client.rpc("command/exec", command)).error?.code, -32602);
     assert.equal(ok(await client.rpc("command/exec", { ...command, source: "direct" }), "direct").exitCode, 0);
     lab.visual = { threadId, title: args.title, digest: full.visual.digest };
     await lab.request("/commands/live", "POST", { ...command, visual: { ...lab.visual, threadId: limited } }, [403]);

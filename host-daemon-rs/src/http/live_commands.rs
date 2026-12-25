@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{StreamExt, stream};
@@ -18,10 +19,10 @@ use crate::gateway::live_commands::{CommandEvent, CommandRequest, OutputStream, 
 pub(super) async fn start(
     State(state): State<HttpState>,
     Authorized(grant): Authorized,
-    body: Bytes,
+    body: Result<Json<CommandRequest>, JsonRejection>,
 ) -> Response {
-    let mut request = match serde_json::from_slice::<CommandRequest>(&body) {
-        Ok(request) => request,
+    let mut request = match body {
+        Ok(Json(request)) => request,
         Err(error) => return refused(StatusCode::BAD_REQUEST, error.to_string()),
     };
     let denied = || refused(StatusCode::FORBIDDEN, "This version cannot run commands.");
