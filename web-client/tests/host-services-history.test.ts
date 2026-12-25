@@ -81,10 +81,25 @@ test("selected and live addresses outrank pins while history remains capped and 
     expect(mini.threads.some((thread) => thread.id === "foreign")).toBe(false);
     expect(mini.pinnedRecoveryError).toContain("500-header history limit");
     expect(rpc.calls.some((call) => call.method === "thread/read")).toBe(false);
+    await services.protectPinnedThreads(mini, ["pin-2"]);
+    let page = 0;
+    rpc.handler = (method) => {
+      if (method !== "thread/list") return undefined;
+      const offset = page++ * 100;
+      return {
+        data: Array.from({ length: 100 }, (_, index) => ({
+          ...header(`recent-${offset + index}`),
+          updatedAt: 1800000000 + offset + index,
+        })),
+        nextCursor: `page-${page}`,
+      };
+    };
     await services.refresh("mini");
+    for (let index = 0; index < 5; index++) await services.refresh("mini", true);
     expect(mini.threads).toHaveLength(500);
-    expect(mini.threads.some((thread) => thread.id === "selected")).toBe(true);
-    expect(mini.threads.some((thread) => thread.id === "live")).toBe(true);
+    expect(mini.threads.map((thread) => thread.id)).toEqual(
+      expect.arrayContaining(["selected", "live", "pin-2", "recent-599"]),
+    );
   } finally {
     services.dispose();
   }

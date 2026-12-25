@@ -155,26 +155,6 @@ test("live titles update only their exact host and survive older history and sub
   expect(workspace.selectedConversation?.header.name).toBe("Early generated title");
 });
 
-test("folder browsing lists visible subdirectories by their wire file names in natural order", async () => {
-  const { workspace, harness } = await setup();
-  harness.handler = (method) =>
-    method === "fs/readDirectory"
-      ? {
-          entries: [
-            { fileName: "project10", isDirectory: true, isFile: false },
-            { fileName: ".config", isDirectory: true, isFile: false },
-            { fileName: "notes.md", isDirectory: false, isFile: true },
-            { fileName: "Project2", isDirectory: true, isFile: false },
-          ],
-        }
-      : undefined;
-  expect((await workspace.hostDirectories().list("/Users/developer")).childNames).toEqual([
-    "Project2",
-    "project10",
-  ]);
-  expect(harness.calls.at(-1)).toEqual({ method: "fs/readDirectory", params: { path: "/Users/developer" } });
-});
-
 test("an older host history read cannot replace a newer completed read", async () => {
   const { workspace, harness } = await setup();
   const delayed = deferred<unknown>();

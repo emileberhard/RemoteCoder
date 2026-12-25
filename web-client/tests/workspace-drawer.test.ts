@@ -103,23 +103,6 @@ test("drawer reopening resets temporary reveals while focus recapture preserves 
   expect(workspace.drawerArrangement.isPinnedFolded).toBe(false);
 });
 
-test("selected row actions read marks even when drawer filters hide the conversation", async () => {
-  const { workspace } = await setup();
-  const address = { hostId: "mini", threadId: "shared" };
-  await workspace.selectConversation(address);
-  workspace.pinConversation(address, "Selected pin");
-  workspace.markConversationUnread(address);
-  workspace.setDrawerQuery("nothing matches this query");
-  expect(rows(workspace)).toHaveLength(0);
-  expect(workspace.selectedConversationRowState).toMatchObject({
-    title: "Selected pin",
-    isPinned: true,
-    isUnread: true,
-    settlement: "unsettled",
-    canSettle: true,
-  });
-});
-
 test("an exact older conversation retains one header for filtered titles and settlement across refresh", async () => {
   const { workspace, harness } = await setup();
   const now = Math.floor(Date.now() / 1000);
@@ -143,11 +126,17 @@ test("an exact older conversation retains one header for filtered titles and set
       };
     return undefined;
   };
+  harness.marks = { ...harness.marks, schemaVersion: 5 };
+  await workspace.refreshHost("mini");
   await workspace.selectConversation(address);
+  workspace.pinConversation(address, "Ignored name");
+  workspace.markConversationUnread(address);
   workspace.setDrawerQuery("not present in this conversation");
   expect(rows(workspace)).toHaveLength(0);
   expect(workspace.selectedConversationRowState).toMatchObject({
     title: "First submitted message",
+    isPinned: true,
+    isUnread: true,
     canSettle: true,
   });
   workspace.settleConversation(address);
@@ -210,9 +199,16 @@ test("Workspace caches sidebar projection across unrelated and streamed usage pu
 test("marks actions use the exact owning host, remain optimistic, and regenerate header and history titles", async () => {
   const { workspace, harnesses } = await setup(["mini", "book"], new MemoryStorage());
   const address = { hostId: "book", threadId: "shared" };
+  for (const [id, rpc] of harnesses) {
+    rpc.marks = { ...rpc.marks, schemaVersion: 5 };
+    await workspace.refreshHost(id);
+  }
   workspace.setSettledFolded(false);
-  workspace.pinConversation(address, "  Named pin  ");
-  expect(rows(workspace).find((row) => row.address.hostId === "book")?.title).toBe("Named pin");
+  workspace.pinConversation(address, "Ignored name");
+  expect(rows(workspace).find((row) => row.address.hostId === "book")).toMatchObject({
+    title: "Conversation",
+    isPinned: true,
+  });
   expect(rows(workspace).find((row) => row.address.hostId === "mini")?.isPinned).toBe(false);
   workspace.markConversationUnread(address);
   expect(rows(workspace).find((row) => row.address.hostId === "book")?.isUnread).toBe(true);

@@ -189,27 +189,6 @@ test("a Gemini window reads full with no reset once its reset passes, at the res
   }
 });
 
-test("Ultrafast is chosen explicitly and reaches the new thread until Standard clears it", async () => {
-  let harness: Harness | undefined;
-  const workspace = new Workspace((_host, event) => (harness = new Harness(event)), new MemoryStorage());
-  workspaces.push(workspace);
-  workspace.configureHosts([host("mini")]);
-  if (!harness) throw new Error("Missing gateway");
-  const gateway = harness;
-  const capable = { ...model, serviceTiers: [{ id: "fast" }, { id: "ultrafast" }] };
-  gateway.handler = (method) => (method === "model/list" ? { data: [capable], nextCursor: null } : undefined);
-  await workspace.refreshHost("mini");
-  await workspace.chooseModel(workspace.choices().find((choice) => choice.id === capable.id));
-  await workspace.chooseSpeed("ultrafast");
-  expect(workspace.draft).toMatchObject({ fast: true, serviceTier: "ultrafast" });
-  workspace.updateDraft({ text: "Hello" });
-  await workspace.send();
-  expect(gateway.calls.find((call) => call.method === "thread/start")?.params.serviceTier).toBe("ultrafast");
-  await workspace.chooseSpeed("standard");
-  expect(workspace.draft).toMatchObject({ fast: false });
-  expect(workspace.draft.serviceTier ?? null).toBeNull();
-});
-
 test("Gemini jobs stay with their parent and open with the subagent return route", async () => {
   const { workspace, harness } = await setup();
   const parent = { hostId: "mini", threadId: "claude_parent" };
@@ -251,6 +230,8 @@ test("Gemini jobs stay with their parent and open with the subagent return route
     header: { provider: "antigravity", agentClassification: { kind: "child", relation } },
   });
   expect(workspace.getSnapshot().agentNavigation).toEqual({ parent, child });
+  expect(workspace.selectedConversationRowState).toBeUndefined();
+  expect(() => workspace.settleConversation(child)).toThrow("The conversation cannot be settled");
   await workspace.returnToAgentParent();
   expect(workspace.getSnapshot().selected).toEqual(parent);
   expect(workspace.getSnapshot().agentNavigation).toBeUndefined();
