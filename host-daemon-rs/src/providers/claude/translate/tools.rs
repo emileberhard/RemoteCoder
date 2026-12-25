@@ -11,6 +11,14 @@ pub(super) struct PendingTool {
     pub(super) input: Value,
     pub(super) started_at_ms: i64,
     pub(super) bytes: usize,
+    pub(super) background: BackgroundMove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BackgroundMove {
+    Unavailable,
+    Available,
+    Requested,
 }
 
 impl TurnTranslator {
@@ -91,6 +99,7 @@ impl TurnTranslator {
                 input: input.clone(),
                 started_at_ms,
                 bytes,
+                background: BackgroundMove::Unavailable,
             },
         );
 
@@ -102,6 +111,37 @@ impl TurnTranslator {
             ToolOutcome::InProgress,
         );
         out.notifications.push(self.item_started(item));
+    }
+
+    pub(super) fn mark_tool_movable(&mut self, task: &Value) {
+        if matches!(
+            task["task_type"].as_str(),
+            Some("local_bash" | "local_agent")
+        ) && let Some(tool) = task["tool_use_id"]
+            .as_str()
+            .and_then(|id| self.pending_tools.get_mut(id))
+        {
+            tool.background = BackgroundMove::Available;
+        }
+    }
+
+    pub(crate) fn claim_movable_tools(&mut self) -> Vec<String> {
+        if self.generating
+            || self
+                .pending_tools
+                .values()
+                .any(|tool| tool.background == BackgroundMove::Unavailable)
+        {
+            return Vec::new();
+        }
+        self.pending_tools
+            .iter_mut()
+            .filter(|(_, tool)| tool.background == BackgroundMove::Available)
+            .map(|(id, tool)| {
+                tool.background = BackgroundMove::Requested;
+                id.clone()
+            })
+            .collect()
     }
 
     pub(super) fn complete_tool_item(

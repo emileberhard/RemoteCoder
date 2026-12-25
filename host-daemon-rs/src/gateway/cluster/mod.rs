@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Gateway;
+use crate::providers::claude::RunningTools;
 use crate::agents::jobs::model::{
     ConversationBinding, ConversationIdentity, ExecutionState, JobId, Origin, Recipient, ToolScope,
 };
@@ -286,6 +287,14 @@ impl Gateway {
             "agent/jobs/admit" => self.admit_remote(host, membership, params).await,
             "agent/jobs/deliver" => {
                 let request: DeliverParams = decode(params)?;
+                let running_tools = match &request.source {
+                    Some(source)
+                        if source.form == crate::agents::jobs::store::inputs::Form::Message =>
+                    {
+                        RunningTools::MoveToBackground
+                    }
+                    _ => RunningTools::Finish,
+                };
                 if request.incarnation != identity.incarnation {
                     return Err(cluster_error(
                         ErrorClass::Uncertain,
@@ -319,6 +328,7 @@ impl Gateway {
                         &request.delivery_id,
                         &request.text,
                         None,
+                        running_tools,
                     )
                     .await
                     .map_err(Into::into)

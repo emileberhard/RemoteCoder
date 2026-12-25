@@ -1,7 +1,7 @@
 use super::input_writer::InputSlot;
 use super::{
     ClaudeRuntime, ClaudeSupervisor, IdleEligibility, IdlePolicy, InputWriter, ProcessAdmission,
-    RuntimeTurn, TurnControlError, TurnErrorData, TurnOrigin, TurnPhase, TurnStartError,
+    RunningTools, RuntimeTurn, TurnControlError, TurnErrorData, TurnOrigin, TurnPhase, TurnStartError,
     WakeEvidence, annotate_agent_initiated, lifecycle,
 };
 use crate::ids::new_session_uuid;
@@ -799,10 +799,11 @@ impl ClaudeSupervisor {
     /// stream-json input channel. Intermediate result frames stay inside the
     /// same RemoteCoder turn until every queued input has been processed.
     pub(crate) async fn steer(
-        &self,
+        self: &Arc<Self>,
         thread_id: &str,
         expected_turn_id: &str,
         input: &ClaudeUserInput,
+        running_tools: RunningTools,
     ) -> Result<(), TurnControlError> {
         let lifecycle = self.lifecycles.lock(thread_id).await;
         let (admitted, writer, process_group_id, policy, steering_open) = {
@@ -831,6 +832,7 @@ impl ClaudeSupervisor {
         };
 
         let prepared = InputWriter::prepare_input(input).map_err(TurnStartError::from)?;
+        let input_id = prepared.input_id().map(str::to_owned);
         let delivered = match writer.reserve().await {
             Ok(slot) => {
                 let pending = self
@@ -873,6 +875,12 @@ impl ClaudeSupervisor {
         }
         self.ensure_runtime_current(thread_id, process_group_id)
             .await?;
+        if running_tools == RunningTools::MoveToBackground
+            && let Some(input_id) = input_id
+        {
+            self.move_tools_for(thread_id, process_group_id, input_id)
+                .await;
+        }
         Ok(())
     }
 

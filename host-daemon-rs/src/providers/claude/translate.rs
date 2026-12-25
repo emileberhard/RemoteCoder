@@ -117,6 +117,7 @@ pub(crate) struct TurnTranslator {
     compaction_completed: bool,
     compaction_sequence: u32,
     refusal: Option<CodexErrorInfo>,
+    generating: bool,
 }
 
 impl TurnTranslator {
@@ -157,6 +158,7 @@ impl TurnTranslator {
             compaction_completed: false,
             compaction_sequence: 0,
             refusal: None,
+            generating: false,
         }
     }
 
@@ -279,6 +281,7 @@ impl TurnTranslator {
                     self.compaction_completed = true;
                 }
             }
+            Some("task_started") => self.mark_tool_movable(value),
             // api_retry/plugin_install carry no timeline meaning.
             _ => {}
         }
@@ -294,6 +297,7 @@ impl TurnTranslator {
 
         match kind {
             "message_start" => {
+                self.generating = true;
                 if event
                     .pointer("/message/id")
                     .and_then(Value::as_str)
@@ -314,6 +318,7 @@ impl TurnTranslator {
                 self.blocks.clear();
                 self.reasoning_item_id = None;
             }
+            "message_stop" => self.generating = false,
             "content_block_start" => self.handle_content_block_start(event, out),
             "content_block_delta" => self.handle_content_block_delta(event, out),
             "content_block_stop" => self.handle_content_block_stop(event),

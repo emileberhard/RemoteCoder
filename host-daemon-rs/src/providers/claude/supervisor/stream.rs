@@ -430,7 +430,7 @@ impl ClaudeSupervisor {
             };
             self.wait_for_finishing_turn(&thread_id).await;
             let mut opened: Option<Value> = None;
-            let translated = {
+            let (translated, tools) = {
                 let mut runtimes = self.runtimes.lock().await;
                 let Some(runtime) = runtimes.get_mut(&thread_id) else {
                     return;
@@ -484,8 +484,10 @@ impl ClaudeSupervisor {
                     );
                     continue;
                 }
-                active.translate_frame(&value)
+                let translated = active.translate_frame(&value);
+                (translated, runtime.claim_tool_moves())
             };
+            self.move_tools(&thread_id, process_group_id, tools);
 
             for (item_id, capacity) in translated.live_prefix_failures {
                 self.journal.runtime(

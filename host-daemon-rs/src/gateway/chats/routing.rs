@@ -4,13 +4,14 @@ use serde_json::{Map, Value, json};
 
 use super::submit::SubmitRequest;
 use super::{invalid, single};
+use crate::providers::claude::RunningTools;
 use crate::agents::jobs::model::DeliveryState;
 use crate::chats::{Disposition, Harness, IfActive, Member};
 use crate::gateway::Gateway;
 use crate::rpc::dispatch::{ChatScope, OwnedRequest, OwnedRoute, OwnedTarget, chat_scope};
 use crate::rpc::{RpcError, RpcResult};
 
-const DELIVERY_PRODUCER: &str = "agent-delivery";
+pub(super) const DELIVERY_PRODUCER: &str = "agent-delivery";
 
 pub(in crate::gateway) enum ChatRoute {
     Unchanged,
@@ -221,7 +222,10 @@ impl Gateway {
                 .call_control("turn/steer", params.clone())
                 .await
                 .map_err(RpcError::from),
-            Harness::Claude => self.claude_turn_steer(params).await,
+            Harness::Claude => {
+                self.claude_turn_steer(params, RunningTools::MoveToBackground)
+                    .await
+            }
             Harness::Antigravity => {
                 let provider = self.antigravity().ok_or_else(|| {
                     RpcError::new(

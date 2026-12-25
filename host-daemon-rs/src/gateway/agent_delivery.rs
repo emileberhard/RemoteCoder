@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::Gateway;
 use crate::agents::jobs::model::{ConversationIdentity, DeliveryState, Provider};
+use crate::providers::claude::RunningTools;
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
@@ -14,6 +15,7 @@ impl Gateway {
         delivery_id: &str,
         text: &str,
         expected_turn: Option<&str>,
+        running_tools: RunningTools,
     ) -> RpcResult {
         if self.agent_conversation(&conversation.thread_id)? != *conversation {
             return Err(RpcError::new(
@@ -46,6 +48,7 @@ impl Gateway {
             thread_id: conversation.thread_id.clone(),
             delivery_id: delivery_id.to_owned(),
             text: text.to_owned(),
+            running_tools,
         };
         let mut gateway_owned = provider
             .job_parent_gateway_owned(&conversation.thread_id)
@@ -148,7 +151,7 @@ impl Gateway {
         match recipient {
             Recipient::Conversation { conversation } => {
                 let result = self
-                    .deliver_job_input(conversation, id, text, None)
+                    .deliver_job_input(conversation, id, text, None, RunningTools::Finish)
                     .await
                     .map_err(|error| anyhow::anyhow!(error.message))?;
                 Ok(serde_json::from_value(result["deliveryState"].clone())?)

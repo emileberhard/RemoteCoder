@@ -1,4 +1,4 @@
-use super::{ClaudeSupervisor, TurnOrigin, TurnStartError};
+use super::{ClaudeSupervisor, RunningTools, TurnOrigin, TurnStartError};
 use crate::agents::jobs::routes::{NativeDeliveryState, NativeMessage, NativeRoutes};
 use crate::providers::claude::conversation_index::{
     Delivery, DeliveryState, ParentDeliveryRoute, ParentSelection, delivery_uuid,
@@ -23,6 +23,8 @@ pub(crate) struct ParentMessage {
     pub thread_id: String,
     pub delivery_id: String,
     pub text: String,
+    #[serde(skip)]
+    pub running_tools: RunningTools,
 }
 
 enum DispatchFailure {
@@ -413,8 +415,15 @@ impl ClaudeSupervisor {
         let dispatched = if let Some((turn_id, input, group)) = active {
             let prepared = super::input_writer::InputWriter::prepare_input(&request.input)
                 .map_err(TurnStartError::from)?;
-            self.write_parent_message(&request.thread_id, group, input, prepared, stop_generation)
-                .await
+            self.write_parent_message(
+                &request.thread_id,
+                group,
+                input,
+                prepared,
+                stop_generation,
+                message.running_tools,
+            )
+            .await
                 .map(|()| (turn_id, "gateway-steered"))
         } else {
             self.start_turn_locked(request, TurnOrigin::Callback { stop_generation })
@@ -604,13 +613,15 @@ impl ClaudeSupervisor {
     }
 
     async fn write_parent_message(
-        &self,
+        self: &Arc<Self>,
         thread: &str,
         group: i32,
         input: super::InputWriter,
         prepared: Arc<super::input_writer::PreparedInput>,
         generation: u64,
+        running_tools: RunningTools,
     ) -> Result<(), DispatchFailure> {
+        let input_id = prepared.input_id().map(str::to_owned);
         let slot = input
             .reserve()
             .await
@@ -674,7 +685,14 @@ impl ClaudeSupervisor {
         }
         self.ensure_runtime_current(thread, group)
             .await
-            .map_err(DispatchFailure::Uncertain)
+            .map_err(DispatchFailure::Uncertain)?;
+        if running_tools == RunningTools::MoveToBackground
+            && policy.job().is_some()
+            && let Some(input_id) = input_id
+        {
+            self.move_tools_for(thread, group, input_id).await;
+        }
+        Ok(())
     }
 
     pub(super) async fn submit_callback_input(
@@ -965,6 +983,7 @@ mod tests {
             thread_id: THREAD.to_owned(),
             delivery_id: id.to_owned(),
             text: text.to_owned(),
+            running_tools: RunningTools::Finish,
         }
     }
 

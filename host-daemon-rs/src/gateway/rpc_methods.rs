@@ -8,7 +8,7 @@ use crate::navigation::{
     RegisterNavigationDeviceParams, StartNavigationParams,
 };
 use crate::observability::journal::Source;
-use crate::providers::claude::TurnControlError;
+use crate::providers::claude::{RunningTools, TurnControlError};
 use crate::rpc::dispatch::{ClaudeMethod, OwnedRoute, OwnedTarget};
 use crate::rpc::error::{ErrorKind, RETRY_AFTER_MS, RpcCode, RpcData};
 use crate::rpc::{HISTORY_PAGE_RESPONSE_BUDGET, HistoryPageRequest, RpcError, RpcResult};
@@ -929,7 +929,10 @@ impl Gateway {
             ClaudeMethod::Message => self.claude_message(params).await,
             ClaudeMethod::TurnStart => self.claude_turn_start(&params).await,
             ClaudeMethod::ThreadCompactStart => self.claude_compact_start(params, None).await,
-            ClaudeMethod::TurnSteer => self.claude_turn_steer(&params).await,
+            ClaudeMethod::TurnSteer => {
+                self.claude_turn_steer(&params, RunningTools::MoveToBackground)
+                    .await
+            }
             ClaudeMethod::TurnInterrupt => self.claude_turn_interrupt(&params).await,
             ClaudeMethod::QueueAdd => {
                 self.thread_queue_rpc("thread/queue/add", out_tx.id, &params)
@@ -1997,7 +2000,11 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn claude_turn_steer(&self, params: &Value) -> RpcResult {
+    pub(super) async fn claude_turn_steer(
+        &self,
+        params: &Value,
+        running_tools: RunningTools,
+    ) -> RpcResult {
         let thread_id = params
             .get("threadId")
             .and_then(Value::as_str)
@@ -2037,7 +2044,10 @@ impl Gateway {
                 "Claude agent is not running",
             ));
         };
-        match agent.steer(thread_id, expected_turn_id, &input).await {
+        match agent
+            .steer(thread_id, expected_turn_id, &input, running_tools)
+            .await
+        {
             Ok(()) => Ok(serde_json::json!({ "turnId": expected_turn_id })),
             Err(TurnControlError::NotRunning { message }) => Err(RpcError::turn_not_running(
                 message,

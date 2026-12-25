@@ -343,6 +343,7 @@ async fn a_callback_for_a_closing_job_waits_for_its_end_instead_of_killing_it() 
         thread_id: THREAD.to_owned(),
         delivery_id: "child-completion".to_owned(),
         text: "the child finished".to_owned(),
+        running_tools: crate::providers::claude::RunningTools::Finish,
     };
 
     for working in [true, false] {

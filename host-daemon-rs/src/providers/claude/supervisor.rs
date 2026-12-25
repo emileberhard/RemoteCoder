@@ -43,11 +43,13 @@ mod settings;
 mod side_question;
 mod stream;
 mod suspend;
+mod tool_moves;
 mod turns;
 
 pub(crate) use jobs::ClaudeJobInspection;
 pub(crate) use messages::ParentMessage;
 pub(crate) use restart_capture::ResumeDelivery;
+pub(crate) use tool_moves::RunningTools;
 
 const STOP_GRACE_PERIOD: Duration = Duration::from_secs(5);
 const STOP_KILL_PERIOD: Duration = Duration::from_secs(5);
@@ -271,6 +273,7 @@ struct RuntimeTurn {
     awaiting_input: Option<String>,
     continues: Option<String>,
     compact_after_turn: bool,
+    waiting_messages: Vec<String>,
     phase: TurnPhase,
     steering_open: Arc<StdMutex<bool>>,
 }
@@ -296,6 +299,7 @@ impl RuntimeTurn {
             awaiting_input,
             continues: None,
             compact_after_turn: false,
+            waiting_messages: Vec::new(),
             phase: TurnPhase::Running,
             steering_open: Arc::new(StdMutex::new(true)),
         }

@@ -309,6 +309,7 @@ impl Gateway {
                         native_input.as_deref().unwrap_or(&record.delivery_id),
                         text,
                         expected_turn.as_deref(),
+                        crate::providers::claude::RunningTools::MoveToBackground,
                     )
                     .await
             };

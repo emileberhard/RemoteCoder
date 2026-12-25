@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
-fn isolated_agent(
+pub(super) fn isolated_agent(
     notifications: mpsc::Sender<crate::providers::claude::ClaudeNotification>,
 ) -> (ClaudeTestSettings, Arc<ClaudeSupervisor>) {
     let home = ClaudeSettings::isolated_for_test();
@@ -33,7 +33,7 @@ fn selection(model: &str, effort: Option<&str>) -> ClaudeSelection {
     }
 }
 
-fn request(thread_id: &str, first_turn: bool) -> ClaudeTurnRequest {
+pub(super) fn request(thread_id: &str, first_turn: bool) -> ClaudeTurnRequest {
     ClaudeTurnRequest {
         claude_account: None,
         thread_id: thread_id.to_string(),
@@ -525,7 +525,7 @@ fn startup_sweeps_config_files_no_runtime_owns() {
 
 /// A runtime whose stdin is a throwaway `cat`, for paths that need a
 /// registered runtime but no real Claude process.
-fn placeholder_runtime(request: &ClaudeTurnRequest) -> ClaudeRuntime {
+pub(super) fn placeholder_runtime(request: &ClaudeTurnRequest) -> ClaudeRuntime {
     let mut command = Command::new("/bin/cat");
     command
         .stdin(Stdio::piped())
@@ -996,7 +996,7 @@ fn wake_turn(turn_id: &str) -> RuntimeTurn {
     turn
 }
 
-fn silent_wake_turn(turn_id: &str) -> RuntimeTurn {
+pub(super) fn silent_wake_turn(turn_id: &str) -> RuntimeTurn {
     RuntimeTurn::new(
         TurnTranslator::new(
             "claude_a".to_string(),
@@ -1096,7 +1096,7 @@ async fn drive_stream_reader(agent: &Arc<ClaudeSupervisor>, stdout: ChildStdout,
     .expect("the billing guard must terminate the runtime and end the reader");
 }
 
-async fn next_notification(
+pub(super) async fn next_notification(
     rx: &mut mpsc::Receiver<crate::providers::claude::ClaudeNotification>,
 ) -> Value {
     crate::test_support::claude_event(rx.recv().await.expect("a notification was emitted"))
@@ -1438,7 +1438,7 @@ async fn steer_waiting_for_a_writer_slot_cannot_cross_turn_completion() {
         let agent = Arc::clone(&agent);
         async move {
             agent
-                .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"))
+                .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"), RunningTools::Finish)
                 .await
         }
     });
@@ -1469,7 +1469,7 @@ async fn a_finishing_turn_stays_active_refuses_steering_and_holds_new_starts() {
         InputActivity::Running("indexed-turn".into())
     );
     let refused = agent
-        .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"))
+        .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"), RunningTools::Finish)
         .await
         .expect_err("a finishing turn takes no steering");
     assert!(
@@ -1557,7 +1557,7 @@ async fn a_result_closes_steering_but_interruption_still_records_completion() {
     }
     assert!(matches!(
         agent
-            .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"))
+            .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"), RunningTools::Finish)
             .await,
         Err(TurnControlError::NotRunning { .. })
     ));
@@ -2499,7 +2499,7 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
         let agent = Arc::clone(&agent);
         async move {
             agent
-                .steer("claude_a", "claude-turn-1", &ClaudeUserInput::text("steer"))
+                .steer("claude_a", "claude-turn-1", &ClaudeUserInput::text("steer"), RunningTools::Finish)
                 .await
         }
     });
@@ -2530,7 +2530,7 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
     let captured = capture.await.unwrap();
     assert!(!agent.restart_capture_overdue.is_cancelled());
     let Err(TurnControlError::Failed(refused)) = agent
-        .steer("claude_a", "claude-turn-1", &ClaudeUserInput::text("late"))
+        .steer("claude_a", "claude-turn-1", &ClaudeUserInput::text("late"), RunningTools::Finish)
         .await
     else {
         panic!("a steer after closing is refused");
@@ -2977,7 +2977,7 @@ async fn assert_blocked_input_retirement(mode: &'static str) {
                 request.input = ClaudeUserInput::text("a".repeat(1024 * 1024));
                 match mode {
                     "steer" => agent
-                        .steer(thread, "existing-turn", &request.input)
+                        .steer(thread, "existing-turn", &request.input, RunningTools::Finish)
                         .await
                         .map_err(|error| format!("{error:?}")),
                     "settings" => agent
@@ -3092,7 +3092,7 @@ async fn input_stall_answers_unresponsive_without_holding_the_thread_or_killing_
         let agent = Arc::clone(&agent);
         async move {
             agent
-                .steer(thread, "existing-turn", &ClaudeUserInput::text("first"))
+                .steer(thread, "existing-turn", &ClaudeUserInput::text("first"), RunningTools::Finish)
                 .await
         }
     });
@@ -3127,7 +3127,7 @@ async fn input_stall_answers_unresponsive_without_holding_the_thread_or_killing_
         ..ClaudeUserInput::text("second")
     };
     let second = agent
-        .steer(thread, "existing-turn", &queued_behind)
+        .steer(thread, "existing-turn", &queued_behind, RunningTools::Finish)
         .await
         .expect_err("a queued steer is not confirmed");
     let TurnControlError::Failed(second) = second else {

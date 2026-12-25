@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use super::handoff::{Delivery, Handoff};
+use super::routing::DELIVERY_PRODUCER;
 use super::{Activity, invalid, store_error, thread_param};
 use crate::auth::installation_credentials::Grant;
 use crate::chats::store::{ClaimOutcome, EVIDENCE_UNAVAILABLE, INACTIVE_UNKNOWN};
@@ -14,6 +15,7 @@ use crate::chats::{
     Selection,
 };
 use crate::gateway::{ClientTx, Gateway};
+use crate::providers::claude::RunningTools;
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
@@ -836,7 +838,14 @@ impl Gateway {
                     params["additionalContext"] =
                         json!({(STEER_CONTEXT): {"kind":"application","value":note}});
                 }
-                match self.claude_turn_steer(&params).await {
+                let running_tools = if [DELIVERY_PRODUCER, crate::gateway::agent_waits::PRODUCER]
+                    .contains(&record.producer.as_str())
+                {
+                    RunningTools::Finish
+                } else {
+                    RunningTools::MoveToBackground
+                };
+                match self.claude_turn_steer(&params, running_tools).await {
                     Ok(_) => Sent::Accepted(turn.to_owned()),
                     Err(error) => provider_failure(&error),
                 }
