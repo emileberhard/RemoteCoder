@@ -993,6 +993,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cut_off_turn_continues_only_while_it_is_the_latest() {
+        let mut fixture = Fixture::new();
+        fixture.initial_turn().await;
+        let mut newer = json!({"method":"turn/started","params":{"threadId":THREAD,
+            "turn":{"id":"claude-turn-newer","status":"inProgress",
+                "startedAtMs":crate::time::unix_millis() + 1_000}}});
+        fixture
+            .agent
+            .conversation_index
+            .record(&mut newer)
+            .await
+            .unwrap();
+        for (turn, continues) in [("claude-turn-unknown", false), ("claude-turn-newer", true)] {
+            assert_eq!(
+                fixture
+                    .agent
+                    .continue_cut_off_turn(message(turn, "continue"), turn)
+                    .await
+                    .is_ok(),
+                continues
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn legacy_gateway_parent_route_restores_delivery_without_clearing_stop() {
         let mut fixture = Fixture::new();
         fixture.initial_turn().await;

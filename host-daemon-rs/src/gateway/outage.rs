@@ -463,7 +463,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_chat_cut_off_by_an_outage_continues_once_by_itself() {
+        let received = inputs_after_an_outage(None).await;
+        assert_eq!(received.len(), 2);
+        assert!(
+            received[1]
+                .to_string()
+                .contains("Automated notice from RemoteCoder")
+        );
+        assert!(!received[1].to_string().contains("Deploy the site"));
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_chat_with_a_newer_terminal_prompt_is_left_alone() {
+        let prompt = json!({"type":"user","uuid":"typed-in-a-terminal","sessionId":SESSION,
+            "timestamp":"2100-01-01T00:00:00Z","message":{"role":"user","content":"Never mind"}});
+        assert_eq!(inputs_after_an_outage(Some(prompt)).await.len(), 1);
+    }
+
+    async fn inputs_after_an_outage(newer_record: Option<Value>) -> Vec<Value> {
         let stub = StubClaude::new();
+        let asked = json!({"type":"user","uuid":"asked-earlier","sessionId":SESSION,
+            "timestamp":"2026-09-28T10:00:00Z","message":{"role":"user","content":"Deploy the site"}});
+        stub.write_history(SESSION, &format!("{asked}\n"));
         let state = serde_json::to_string(&stub.state.to_string_lossy()).unwrap();
         std::fs::write(
             &stub.settings.claude_path,
@@ -531,23 +552,33 @@ for line in sys.stdin:
             })
             .await
             .unwrap();
-        let received = tokio::time::timeout(
-            Duration::from_secs(20),
-            stub.wait_for_log("received.jsonl", 2),
-        )
+        stub.wait_for_log("received.jsonl", 1).await;
+        let saved = stub.turn_state_path().with_file_name(FILE_NAME);
+        crate::test_support::wait_until("the cut-off chat was saved", move || {
+            std::fs::read_to_string(&saved).is_ok_and(|saved| saved.contains("waiting"))
+        })
+        .await;
+        if let Some(record) = newer_record {
+            stub.write_history(SESSION, &format!("{asked}\n{record}\n"));
+        } else {
+            stub.wait_for_log("received.jsonl", 2).await;
+        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while gateway
+                .outage_resumes
+                .access(|chats| !chats.is_empty())
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
         .await
-        .expect("the cut-off chat never continued");
-        assert!(
-            received[1]
-                .to_string()
-                .contains("Automated notice from RemoteCoder")
-        );
-        assert!(!received[1].to_string().contains("Deploy the site"));
-        tokio::time::sleep(2 * TICK).await;
-        assert_eq!(stub.log("received.jsonl").len(), 2);
-        assert_eq!(gateway.outage_resumes.next_due().await.unwrap(), None);
+        .expect("the cut-off chat never settled");
+        let received = stub.log("received.jsonl");
         gateway.stop().await.unwrap();
         drop(agent);
         ingress.await.unwrap();
+        received
     }
 }
