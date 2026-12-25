@@ -1527,26 +1527,18 @@ export class Workspace {
   setSettledFolded(folded: boolean) {
     this.drawerPreferences.setSettledFolded(folded);
   }
-  setProjectFolded(key: string, folded: boolean) {
-    this.drawerPreferences.setProjectFolded(
-      key,
-      folded,
-      new Set(
-        this.snapshot.sidebar.sections
-          .filter((section) => section.kind === "project")
-          .map((section) => section.id),
-      ),
+  private projectSectionIds() {
+    return new Set(
+      this.snapshot.sidebar.sections
+        .filter((section) => section.kind === "project")
+        .map((section) => section.id),
     );
   }
+  setProjectFolded(key: string, folded: boolean) {
+    this.drawerPreferences.setProjectFolded(key, folded, this.projectSectionIds());
+  }
   setAllSectionsFolded(folded: boolean) {
-    this.drawerPreferences.setAllSectionsFolded(
-      folded,
-      new Set(
-        this.snapshot.sidebar.sections
-          .filter((section) => section.kind === "project")
-          .map((section) => section.id),
-      ),
-    );
+    this.drawerPreferences.setAllSectionsFolded(folded, this.projectSectionIds());
   }
   revealProject(key: string) {
     this.drawerPreferences.revealProject(key);
@@ -1781,10 +1773,7 @@ export class Workspace {
   }
   conversationProviders(address: Address) {
     if (address.enrollment) return undefined;
-    const host = this.hosts.snapshot.find(
-      (host) => host.host.id === address.hostId && !host.target.enrollment,
-    );
-    return host && this.accountUsageStore.conversationProviders(host);
+    return this.hostProviderChoices(address.hostId);
   }
   refreshConversationProviders() {
     return this.accountUsageStore.refreshConversationProviders();

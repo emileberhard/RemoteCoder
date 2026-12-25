@@ -16,7 +16,7 @@ export type AutomationExecution = Readonly<{
   record(rules: readonly { id: string; chat?: AutomationChat }[]): void;
 }>;
 
-const record = (value: unknown) =>
+export const record = (value: unknown) =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const text = (value: unknown) =>
   typeof value === "string" ? value : typeof value === "number" ? String(value) : "";

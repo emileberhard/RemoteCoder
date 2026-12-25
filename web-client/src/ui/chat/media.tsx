@@ -1,19 +1,17 @@
 import { AudioLines, Check, Mic, MicOff, PhoneOff, Play, Square, Volume2, X } from "lucide-react";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
-import {
-  BrowserDictation,
-  BrowserSpeechOutput,
-  BrowserVoiceSession,
-  boundedVoiceHistory,
-  type DictationState,
-  type SavedRecording,
-  type SpeechOutputState,
-  type VoiceHistoryItem,
-  type VoiceState,
-} from "../../platform";
-import type { LocalDictationAudio } from "../../platform/dictation";
+import { boundedVoiceHistory, type VoiceHistoryItem } from "../../platform/contracts";
+import { BrowserDictation, type DictationState, type LocalDictationAudio } from "../../platform/dictation";
 import { LevelMeter } from "../../platform/level-meter";
-import { effectiveVoice, voiceTitle } from "../../platform/voice";
+import type { SavedRecording } from "../../platform/recordings";
+import { BrowserSpeechOutput, type SpeechOutputState } from "../../platform/speech";
+import {
+  BrowserVoiceSession,
+  effectiveVoice,
+  listVoices,
+  type VoiceState,
+  voiceTitle,
+} from "../../platform/voice";
 import { providerNames } from "../../protocol/agent-provider";
 import { type Address, addressKey } from "../../protocol/boundary";
 import { defaultTranscriptionModel } from "../../transcription-settings";
@@ -21,6 +19,7 @@ import type { Conversation } from "../../workspace/conversation-session";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
 import { MenuItem } from "../design-system/menu";
+import { saveBlob } from "../files/download";
 import { effortLabel } from "../formatting";
 import { useWorkspace } from "../workspace-context";
 import { RecordingPlaybackProvider, useRecordingPlayback } from "./recording-player";
@@ -473,12 +472,10 @@ export function RecordingTiles() {
 }
 
 function downloadRecording(recording: SavedRecording) {
-  const url = URL.createObjectURL(recording.blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `dictation-${recording.id}.${recording.blob.type.includes("mp4") ? "m4a" : "webm"}`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  saveBlob(
+    recording.blob,
+    `dictation-${recording.id}.${recording.blob.type.includes("mp4") ? "m4a" : "webm"}`,
+  );
 }
 
 type QuickPhase = "held-sends" | "held-edits" | "sending" | "unsent";
@@ -632,7 +629,7 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
         started = { session, address: conversation.address, provisional, connected: false };
         call.current = started;
         setAddress(conversation.address);
-        const catalog = await session.listVoices();
+        const catalog = await listVoices(session.transport);
         if (call.current !== started) return;
         if (attempt.current !== current) return finish(started);
         setVoices(catalog);

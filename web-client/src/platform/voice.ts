@@ -105,10 +105,6 @@ export class BrowserVoiceSession {
     if (!this.retired) this.onState(this.state);
   }
 
-  listVoices(): Promise<string[]> {
-    return listVoices(this.transport);
-  }
-
   async start(context: VoiceContext): Promise<void> {
     if (this.retired) throw new Error("Voice Mode has been retired");
     requiredString(context.conversationThreadId, "conversation thread");
