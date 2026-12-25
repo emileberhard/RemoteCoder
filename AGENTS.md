@@ -46,10 +46,10 @@ and inspect the candidate wire schema with `CODEX_BIN=<candidate>/bin/codex just
 ## Delivering a request
 
 Keep each change on its own branch and isolated worktree; preserve other agents'
-and users' changes. Run the smallest relevant checks described below. A gateway
-or runtime change needs an isolated end-to-end smoke test before deployment:
-`dev-tools/probes/isolated-gateway.mjs` runs a candidate with separate port,
-token and state. Use copies of transcripts, history and config, never live files.
+and users' changes. A gateway or runtime change needs an isolated end-to-end
+smoke test before deployment. Use `dev-tools/probes/isolated-gateway.mjs`
+with a separate port, token and state. Use copies of transcripts, history and
+config, never live files.
 Relevant `just gateway-e2e-*` probes then verify an explicitly configured deployment.
 
 Public contributions do not carry production deployment or device-install
@@ -62,134 +62,58 @@ exact device ID explicitly; do not let an installer choose a phone implicitly.
 
 ## Build, install and verify
 
-The browser bridge is deployed independently from native releases. Its public
-transport and hosting contract lives in [`web-client/README.md`](web-client/README.md).
-Maintainer deployment, DNS, service ownership and rollback configuration live in
-the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md).
+Run the smallest checks that exercise the change. Use a draft pull request for
+hosted CI and keep the build host's slots for narrow checks.
 
-- `just install-dev` puts an app build on the iPhone ([when](#delivering-a-request)). It snapshots the worktree into
-  an isolated build on the selected host (`scripts/remote-build.py`) and reuses a
-  signed device artifact only when its source, configuration, toolchain and
-  signing inputs still match.
-  Automatic delivery probes the exact enrolled iPhone for at most five seconds:
-  a reachable, unlocked paired phone gets a direct install and launch; otherwise the app's
-  existing managed installation receives the update when the optional delivery
-  integration is configured. Explicit
-  `just delivery=direct install-dev` or `just delivery=mdm install-dev` selects a
-  transport. MDM verifies installation without claiming launch. A failed delivery
-  never silently retries through another transport. Do not run `xcodebuild` directly.
-- `scripts/build-host` defaults to the local builder; private configuration can
-  select an operator build host.
-  `RC_IOS_BUILD_HOST` (iOS kinds)
-  or `RC_GATEWAY_BUILD_HOST` (the other kinds) selects another host, such as
-  `<gui-test-host>` or `local`, through the same capacity and source leases.
-  `just install-phone` selects this machine; a failed builder never silently falls back.
-  Builds preserve configured compiler parallelism limits; agent and CI builds
-  use normal scheduling.
-  `just ios-device-build` prepares the device artifact without phone delivery.
-- Interactive device builds use optimized incremental Swift (`-O`, `singlefile`).
-  Use `just compilation=wholemodule install-dev` for whole-module optimization
-  matching the previous performance lane, or `just optimized=false install-dev`
-  for breakpoint-heavy debugging. Each mode has a separate cache and verified
-  build identity. Release compilation remains owned by its existing lane.
-- `just install-mac` ([when](#delivering-a-request)) builds the snapshot optimized on the
-  configured GUI test host, signs it like the newest published release
-  with its Developer ID entitlements, profile and bundled configuration, keeps its
-  dSYMs for `perf-trace`, then replaces and launches `/Applications/RemoteCoder.app`
-  there. It uses the verified direct app in the GUI test host's release cache, which the
-  GUI test host catch-up fills, independent of the currently installed app. The
-  next release replaces it.
-- `scripts/install-device` builds independently of phone reachability.
-  `just device=<name|UDID> install-dev` selects the exact enrolled or paired
-  device; ambiguous matches fail. There is no TestFlight fallback. It syncs the Google Maps
-  key into the ignored local config, and `scripts/release-config.py
-  verify-development` fails on any field beyond the public ones plus
-  `codexGatewayAuthToken`. The committed `RemoteCoder.xcodeproj/project.xcproj`
-  owns every target, synchronized source folders and shared schemes. Builds use
-  its committed package lock and never resolve newer versions.
-- Shared ad hoc packaging and managed-app onboarding belong to the
-  `apple-devops` skill's iPhone iteration workflow. The repository adapter strips
-  private local configuration, sets production APNs for the ad hoc copy, and
-  verifies the upload payload. It preserves the original development artifact.
-- Worktree leases protect the build host's mutable mirrors and caches, and a
-  physical-device lease protects install, readback and launch. `.xcode-version`
-  owns the default SDK; a per-command override does not change the shared
-  toolchain. [`docs/owned-operations.md`](docs/owned-operations.md) covers build
-  receipts, request ownership, and credential and transport boundaries.
-- **The gates have distinct scopes.** `just test` runs Core's Swift logic suite.
-  `just mac-test` runs the tests that need the app but not iOS inside the Mac
-  app, without its windows and with a separate home folder. `just verify` runs both
-  and adds the source lints, gateway checks, tooling tests and generic iOS app,
-  hosted-test and Mac `RC_PERF_HARNESS` compilation; it remains simulator-free. `just mac-harness-build`
-  provides that build-only Mac harness check on its own.
-  Hosted CI covers the same ground, so use a draft pull request for the full
-  check and keep the build host's slots for narrow ones.
-  `just simulator-suites` runs the hosted app suites on one simulator; the
-  maintainer's release command runs them before it tags changed app inputs.
-  `just core-test <filter>` is the fast Swift loop; `just gateway-check` and
-  `just gateway-test <filter>` are gateway feedback. Successful
-  gateway gates may be reused only for identical source, compiler/configuration
-  and command inputs. Candidates record that evidence. The tooling lane uses
-  the whole tree. The Rust lane and its hosted counterparts share the selector
-  in `scripts/gateway-check.py`. It excludes app sources and unused prose.
-  Compatibility manifests, unclassified paths and tracked metadata for
-  retained files still contribute to the key.
-- Scale verification to the changed behavior. This list owns when checks run:
-  - **Small app/UI changes:** compile with `just ios-build` or `just mac-build`
-    and add the relevant Mac-native tests when changing logic they cover; the user
-    checks the release. Do not run simulator tests by default.
-  - **Logic, history, recovery, voice or gateway changes:** run the affected
-    Mac-native/gateway tests and relevant live gateway probes. Their risk alone
-    does not require the entire iOS simulator suite. `just gateway-e2e-reads` is
-    the read-only gateway baseline. A new test goes to the first of these that can
-    prove it: Core, `RemoteCoderMacTests` (`just mac-test <id>`, for example
-    `RemoteCoderMacTests/StreamingRenderingTests` for splitter changes), then
-    `RemoteCoderTests` for UIKit and iOS services.
-  - **Changed iOS integration or relatively complex UI:** run
-    `just ios-simulator-test <test id>` only when the change affects behavior
-    that those tests actually exercise (for example hosted control lifecycle,
-    keyboard/layout, or iOS service integration). Run the full simulator suite
-    only for a change spanning that coverage or an explicit user request. State
-    the reason and select the smallest relevant suite; it is never a routine
-    prerequisite for a gateway change, cleanup, merge, or release.
-  - **Releases:** open a draft pull request when the release candidate's review
-    starts, so hosted CI runs beside the review. After merging, tag once main CI is
-    green on that commit; it reuses every lane whose inputs the pull request already
-    passed. Hosted CI runs no simulator, so run the relevant targeted iOS tests and
-    live probes for the changed behavior above before tagging.
-- `scripts/build_cache.py` owns the total RemoteCoder-Build cap, including pinned
-  data and every sub-owner. Reclaim only proven rebuildable payloads under their
-  existing leases; publish unmet or unknown totals for the disk-pressure owner
-  as defined in `docs/owned-operations.md`.
-  Optional admission cleanup, retention and seeding never wait on maintenance's
-  lease. Source and completion record publication requires the caller's existing
-  source/worktree lease and uses atomic replacement.
-- Shared build admission keeps two compiler slots: simulator/background work
-  uses one, leaving the other available to interactive work. A job acquires its
-  source/cache lease before waiting for capacity. Do not bypass the runner or
-  clear another job's cache to make a build start sooner. Receipts and
-  `progress.json` separate queue wait, commands and artifact work.
-- When the user asks for build-only verification or no iPhone is connected, run
-  `just ios-build`. It uses the build host's lease and generic iOS Simulator SDK to
-  compile the app and its hosted test targets with `build-for-testing`, but does
-  not create, boot, or run tests in a simulator. `just mac-build` compiles the
-  `RemoteCoderMac` app for `generic/platform=macOS`.
+- **Small app/UI changes** — Compile with `just ios-build` or `just mac-build`.
+  Run the relevant Mac-native tests for changes to logic they cover. The user
+  checks the release. For build-only iOS verification or when no phone is
+  connected, `just ios-build` compiles the app and hosted tests without booting
+  a simulator.
+- **Logic, history, recovery, voice or gateway** — Run the affected Mac-native
+  or gateway tests and relevant live probes. `just gateway-test <filter>` runs
+  focused gateway tests. `just gateway-e2e-reads` is the read-only baseline.
+- **New tests** — Choose the first target that can prove the behavior. Start
+  with Core (`just test` or `just core-test <filter>`), then the Mac app
+  (`just mac-test <id>`), then `RemoteCoderTests` for UIKit and iOS services.
+- **iOS integration or complex UI** — Use `just ios-simulator-test <test id>`
+  only for changed behavior those tests exercise. State the reason and select
+  the smallest relevant suite. Run the full suite only for changes spanning
+  that coverage or an explicit request.
+- **Releases** — Open a draft pull request when review starts. Hosted CI never
+  boots a simulator. Run relevant targeted iOS tests and live probes before
+  tagging. The maintainer's release command runs `just simulator-suites` for
+  changed simulator inputs. After merging, tag only once main CI is green on
+  that commit.
 
-- Local setup needs no bundled runtime seed. Add a gateway in the app's host
-  settings, or optionally copy `RemoteCoder/Resources/RemoteCoderLocalConfig.example.json`
-  to ignored `RemoteCoderLocalConfig.json`. Maps needs its own optional key;
-  basic chat does not. The synchronized Resources folder includes the ignored
-  local configuration when present; its example template is excluded. Provider keys never enter the app. Public identity defaults
-  live in `Config/RemoteCoder.xcconfig`, with ignored `Config/Local.xcconfig`
-  overrides; see [`docs/self-hosting.md`](docs/self-hosting.md).
-- Optional maintainer settings are loaded by `scripts/maintainer_config.py`;
-  `RC_MAINTAINER_CONFIG` selects an explicit file. Missing default configuration
-  leaves public defaults active; an explicitly selected missing file fails.
-  `xcodeSettings` generates local identity overrides while preserving existing
-  development overrides. Signed releases require an actual team and namespace,
-  regenerate the projection and reject example identities. Host/device roles,
-  delivery coordinators, release seeds and service policy live only in the
-  private operations repository.
+`just verify` runs Core and Mac-hosted tests, source lints, gateway and tooling
+checks, and compiles the iOS app, hosted tests and Mac performance harness.
+It boots no simulator. Hosted CI runs Clippy only on Linux. `just gateway-check`
+covers macOS gateway lints and type-checks the visual preview helper. Reuse
+a passing gateway check only for identical source, toolchain, configuration
+and command inputs.
+
+Do not run `xcodebuild` directly, bypass the runner or clear another job's cache.
+Use the committed package lock. Acquire the source/cache lease before waiting
+for capacity. Simulator and background work leave one compiler slot for
+interactive work. Preserve configured compiler limits and normal scheduling.
+
+`scripts/build_cache.py` owns the total RemoteCoder-Build cap, including pinned
+data. Reclaim only proven rebuildable payloads under their leases. Report unmet
+or unknown totals as defined in [owned operations](docs/owned-operations.md).
+Optional cleanup, retention and seeding never wait on maintenance's lease.
+Publish source and completion records atomically under the existing source lease.
+
+For [authorized iPhone installs](#delivering-a-request), use
+`just device=<UDID> install-dev`. Keep the device lease through install,
+readback and launch. Never silently switch builders or transports after
+a failure. MDM verifies installation without claiming launch. There is no
+TestFlight fallback. Shared ad hoc packaging and managed onboarding belong
+to `apple-devops`. Preserve the original development artifact.
+`just install-mac` replaces and launches the app on the configured GUI test host.
+
+The [browser bridge](web-client/README.md) deploys independently of native releases.
+[Self-hosting](docs/self-hosting.md) covers local setup.
 
 ## Releasing
 
