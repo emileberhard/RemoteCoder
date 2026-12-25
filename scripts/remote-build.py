@@ -4,6 +4,7 @@
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -913,6 +914,13 @@ def local_build(kind: str, arguments: list[str]) -> int:
             )
 
 
+def release_cache():
+    spec = importlib.util.spec_from_file_location("release_cache", Path(__file__).with_name("release-cache.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @job_sleep_assertion()
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -940,6 +948,8 @@ def main() -> None:
             read_policy(Path(args.arguments[0])) if args.arguments else load_policy()
         )
         preview = args.kind == "cache-preview"
+        if not preview:
+            release_cache().prune()
         manifest = preview_cache(root, policy) if preview else maintain_cache(root, policy)
         if manifest.get("maintenanceDeferred") or preview:
             print(json.dumps(manifest, indent=2))

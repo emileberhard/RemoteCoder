@@ -355,6 +355,24 @@ class CacheAdmissionTests(unittest.TestCase):
             self.assertGreater(result["unsatisfiedBudgetBytes"], 0)
             self.assertTrue(all(path.exists() for path in pinned))
 
+    def test_eviction_stops_once_the_cache_is_under_its_cap(self):
+        from build_cache import cache_inventory, compilation_admission
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            old = time.time() - 86400
+            entries = [self.entry(root, f"derived-{i}", old + i, tree=str(i)) for i in range(3)]
+            for entry in entries:
+                (entry.path / "Build/Intermediates.noindex/object.o").write_bytes(b"c" * 256 * 1024)
+            before = cache_inventory(root).allocated_bytes
+            result = compilation_admission(
+                root, self.policy(budget=before - 128 * 1024), entries, set(), preview=False, root_bytes=before
+            )
+            self.assertEqual(result["unsatisfiedBudgetBytes"], 0)
+            self.assertEqual(
+                [(entry.path / "Build/Intermediates.noindex").exists() for entry in entries], [False, True, True]
+            )
+
     def test_hardlinked_payload_does_not_prematurely_satisfy_the_total_cap(self):
         from build_cache import cache_inventory, compilation_admission
 
