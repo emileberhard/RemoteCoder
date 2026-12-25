@@ -236,7 +236,8 @@ fn schedule(
     }
 }
 
-#[derive(Debug)]
+#[derive(Serialize)]
+#[serde(tag = "outcome", content = "reason", rename_all = "camelCase")]
 enum Resume {
     Sent,
     Later(String),
@@ -338,7 +339,7 @@ impl Gateway {
         self.journal.runtime(
             "outage_resume",
             json!({"threadId":turn.thread_id(),"turnId":turn.turn_id(),
-                "outcome":format!("{outcome:?}")}),
+                "resume":&outcome}),
         );
         match outcome {
             Resume::Sent => {}
