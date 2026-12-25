@@ -500,6 +500,34 @@ fn sessions_spawn_then_resolve_catches_up_before_worker_scan() {
 }
 
 #[test]
+fn sessions_suffix_resolution_answers_while_a_commit_holds_the_writer() {
+    let f = fixture();
+    scan(&f);
+    let worker = start_worker(&f.store, &f.origins);
+    await_full_pass(&f.store);
+    let mut writer = f.store.writer().unwrap();
+    let commit = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    write(
+        &f.codex.with_file_name("spawned-during-commit.jsonl"),
+        &[codex_meta("spawned-during-commit", None)],
+    );
+    let resolve = |suffix: &str| {
+        query::resolve_thread_suffix(&f.store, "fixture", suffix)
+            .unwrap()
+            .into_iter()
+            .map(|header| header.thread_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(resolve("during-commit"), ["spawned-during-commit"]);
+    assert!(resolve("no-such-agent").is_empty());
+    commit.rollback().unwrap();
+    drop(writer);
+    worker.stop().unwrap();
+}
+
+#[test]
 fn sessions_inventory_reports_an_ingest_failure_instead_of_waiting_out_the_backoff() {
     let f = fixture();
     scan(&f);

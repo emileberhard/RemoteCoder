@@ -289,6 +289,14 @@ pub(crate) fn refresh_inventory(store: &Store) -> Result<()> {
         .inventory(store)
 }
 
+pub(crate) fn unlisted(store: &Store) -> Result<Option<Connection>> {
+    store
+        .worker
+        .get()
+        .context("unavailable: session worker is not running")?
+        .unlisted(store)
+}
+
 pub(super) fn record_failure(
     db: &Connection,
     origin: &Origin,
