@@ -543,6 +543,10 @@ gateway-e2e-queue-live *args:
 gateway-e2e-claude-queue-isolated candidate *model:
     bun dev-tools/probes/claude-queue.mjs "{{ candidate }}" {{ model }}
 
+# Steer Claude while tools run on an isolated gateway with a scripted model; --measure only prints timings.
+gateway-e2e-claude-steer-tools-isolated candidate *args:
+    bun dev-tools/probes/claude-steer-tools.mjs "{{ candidate }}" {{ args }}
+
 # Make a live agent actually call a RemoteCoder tool (both providers by default).
 gateway-e2e-agent-tools-live:
     ./dev-tools/rc-gateway e2e-agent-tools-live

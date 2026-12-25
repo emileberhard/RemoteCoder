@@ -54,6 +54,7 @@ surface:
 | iPhone tool transport, image inference and saved originals | `just gateway-e2e-device-tools-live` |
 | Codex queued messages (FIFO successor turns with their canonical `clientId`, none in the running turn, idle afterwards, held after Stop, Send Now; creates a thread) | `just gateway-e2e-queue-live` |
 | Claude queued messages (isolated gateway, host router: FIFO successor turns with their canonical `clientId`, none in the running turn, Remove from Queue, idle afterwards, held after Stop, Send Now, scoped `thread/queue/changed`, survival across a planned restart, a planned restart of a queue-started turn without a hold) | `just gateway-e2e-claude-queue-isolated /absolute/gateway/binary` |
+| Claude steers while tools run (isolated gateway, installed CLI, scripted model: commands and subagents move to the background, MCP calls and queued messages wait, replies arrive whole, commands finish, sequential commands keep their order, moves racing a command's end) | `just gateway-e2e-claude-steer-tools-isolated /absolute/gateway/binary` |
 | File upload handoff on both providers | `just gateway-e2e-upload-live` |
 | Voice resume context | `just voice-probe-resume-context` |
 
@@ -1840,6 +1841,30 @@ Claude. The `RC_CLAUDE_*` settings are in
   active query, and the next CLI `result` is authoritative for the whole turn.
   Never expect one result per steered input: the gateway would suppress the real
   completion and leave the UI stuck on `Thinking…`.
+- **A waiting message moves running commands, never Claude's own output.** The
+  CLI takes a steer only when every open tool has ended. A steer from a person
+  or a message to a delegated agent therefore asks the CLI to move the running
+  tools to the background with the `background_tasks` control, the wire form of
+  the Agent SDK's `backgroundTasks()` (`supervisor/tool_moves.rs`). The message
+  keeps its default priority. Never use `interrupt` or a `now` priority for
+  this: both can cut a reply or kill the command.
+  - The supervisor decides after each stream frame while such a message is
+    unconsumed. It moves tools only when Claude is not generating and every
+    open tool can move. Shell commands and subagents can move once the CLI
+    emits `system/task_started` for them, about three seconds into a command
+    and at once for a subagent. MCP calls, file tools and gateway tools cannot.
+  - Moving one of several open tools gains nothing, and the CLI would start the
+    next command of that reply before the moved one has ended. Keep the
+    every-tool rule.
+  - The CLI ends the tool call with a result that says the command continues in
+    the background, and reports its completion later as a `task_notification`,
+    which can open an agent-initiated turn.
+  - The control's reply is the capability check. A CLI without it answers with
+    an error, a command that just ended answers `backgrounded: false`, and the
+    message waits as before. Each request journals `runtime tool_move`.
+  - Queued messages, job completions and notices, command-wait wakes, and
+    agent messages to an ordinary chat let the running tools finish
+    (`RunningTools::Finish`).
 - **Parity.** Claude supports live steering and exposes assistant deltas, tool
   actions, plans, reasoning progress, usage and completion through the same UI
   contract as Codex, and `thread/fork` works for both (*A fork copies the

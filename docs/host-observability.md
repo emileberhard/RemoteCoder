@@ -234,7 +234,10 @@ kind-specific fields.
   would have started a fresh session under an existing id, with the reason.
   `input_stalled` (`threadId`, `pid`, `operation`) records a Claude that has
   not read its stdin for 10 s and keeps the process. The usual cause is an
-  unanswered macOS privacy prompt, which the primary service host's resource watchdog reports. `full_disk_access`
+  unanswered macOS privacy prompt, which the primary service host's resource watchdog reports.
+  `tool_move` (`threadId`, `pid`, `toolUseId`, `moved`, `error`) records a request to move
+  a running command or subagent to the background for a waiting message; a `moved` of
+  false means it had already ended, and an absent one means Claude did not answer. `full_disk_access`
   (`required`, `state`, `detail`) is the startup Full Disk Access probe that
   `/health.fullDiskAccess` also reports. The
   [scheduling owner](owned-operations.md#gateway-scheduling) emits

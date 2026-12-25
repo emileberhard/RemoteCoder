@@ -205,6 +205,19 @@ queue-started turn, that message runs exactly once, the queue is never held,
 and the next message still runs as its own successor turn. The receipt holds identities and
 timings only. Success removes the lab root; failure retains it as evidence.
 
+## Claude steer and tools probe
+
+`just gateway-e2e-claude-steer-tools-isolated /absolute/gateway/binary [--measure] [--only CASE,CASE]`
+runs `probes/claude-steer-tools.mjs` against its own gateway and isolated Claude
+home. The installed Claude CLI, or `RC_PROBE_CLAUDE`, talks to a scripted local
+model, so the run uses no subscription. Each case steers one conversation while
+a command, several commands, a subagent, an MCP call, text or thinking is in
+progress, or within 300 ms of a command's end. Every scripted reply must arrive
+whole, every command must write its end marker, and each message must appear once
+in history. `--measure` prints the same timings without requiring a move, which
+gives the baseline of a gateway without the feature. Success removes the lab
+root; failure retains it.
+
 ## Antigravity acceptance probe
 
 `bun dev-tools/probes/antigravity-acceptance.mjs <gateway-binary> <absolute-agy> [copied-migration-fixture]`
