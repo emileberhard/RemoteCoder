@@ -728,6 +728,20 @@ test("untaken steers survive eviction and reload until a canonical echo reconcil
   expect(storage.getItem("remotecoder.web.submissions.v1")).not.toContain(firstClientId ?? "missing");
 });
 
+test("a late start acknowledgment cannot reopen a finished reply", async () => {
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.handler = (method, { threadId }) => {
+    if (method !== "turn/start") return;
+    harness.emit("turn/started", { threadId, turn: { id: "quick" } });
+    harness.emit("turn/completed", { threadId, turn: { id: "quick", status: "completed" } });
+    return { turn: { id: "quick" } };
+  };
+  workspace.updateDraft({ text: "Hello" });
+  await workspace.send();
+  expect(workspace.selectedConversation?.activeTurnId).toBeNull();
+});
+
 test("a steer acknowledgement after turn completion cannot resurrect the turn or confirm untaken input", async () => {
   const { workspace, harness } = await setup();
   await workspace.selectConversation({ hostId: "mini", threadId: "shared" });

@@ -227,7 +227,7 @@ export class ConversationSession {
     this.state.resumeRequired = false;
   }
   admitTurn(id: string) {
-    this.state.activeTurnId = id;
+    if (!this.state.turns.has(id)) this.state.activeTurnId = id;
   }
   setDelivery(id: string, steer: boolean, delivery: Row["delivery"], error?: string) {
     const index = this.state.rows.findIndex((row) => row.entry.item.id === id);
