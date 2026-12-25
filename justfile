@@ -311,7 +311,7 @@ mac-harness-build-local:
         -clonedSourcePackagesDirPath "$derived/SourcePackages" \
         'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RC_PERF_HARNESS' build
 
-# Tests that need the app but not iOS, inside the Mac app without its windows or this Mac's app data.
+# Tests that need the app but not iOS, inside the Mac app without its windows, in a home folder of their own.
 [positional-arguments]
 mac-test *test_ids:
     #!/usr/bin/env bash

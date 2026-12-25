@@ -240,7 +240,7 @@ struct TemporaryDictationRecordings {
     }
 
     @MainActor var voiceProfiles: DictationVoiceProfiles {
-        DictationVoiceProfiles(defaults: AppStorageScope.current.defaults, directory: directory.appending(path: "voice-profile"), history: { nil })
+        DictationVoiceProfiles(defaults: InMemoryDefaults(), directory: directory.appending(path: "voice-profile"), history: { nil })
     }
 
     func cleanUp() {
