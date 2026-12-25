@@ -3,7 +3,6 @@ name: Build state
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,8 +34,8 @@ jobs:
             --jq '.actions_caches[].key' > "$RUNNER_TEMP/saved"
           scripts/ci-lane-inputs | while read -r lane inputs; do
             case $lane in
-              gateway*) inputs=$(git rev-parse HEAD:host-daemon-rs/Cargo.toml) ;;
-              swift) inputs=$(git rev-parse HEAD:Core) ;;
+              gateway*) inputs=$(git rev-parse HEAD:rust-toolchain.toml HEAD:host-daemon-rs/Cargo.toml HEAD:host-daemon-rs/Cargo.lock | git hash-object --stdin) ;;
+              swift) inputs=$(git rev-parse HEAD:.xcode-version HEAD:Core | git hash-object --stdin) ;;
             esac
             grep -q "^build-$lane-[0-9a-f]*-$inputs$" "$RUNNER_TEMP/saved" ||
               jq -nc --arg lane "$lane" --arg inputs "$inputs" '{lane:$lane,inputs:$inputs}'
@@ -47,13 +46,12 @@ jobs:
     if: needs.plan.outputs.lanes != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.lanes) }}
     name: ${{ matrix.lane }}
     runs-on: ${{ matrix.lane == 'gateway-linux' && 'ubuntu-24.04' || 'xcode-27' }}
     timeout-minutes: 35
-    cache-mode: write
     env:
       CARGO_BUILD_JOBS: '4'
       CARGO_INCREMENTAL: '0'
@@ -96,7 +94,9 @@ jobs:
             gateway-linux)
               cargo nextest run "${manifest[@]}" --no-run
               cargo clippy "${manifest[@]}" --all-targets --all-features ;;
-            swift) xcrun swift build --build-tests --package-path Core --scratch-path build/swift-core ;;
+            swift)
+              rm -rf build/swift-core
+              xcrun swift build --build-tests --package-path Core --scratch-path build/swift-core ;;
             apps-ios) just ios-build-local ;;
             apps-mac) just mac-build-local build-for-testing ;;
             apps-mac-harness) just mac-harness-build-local ;;
