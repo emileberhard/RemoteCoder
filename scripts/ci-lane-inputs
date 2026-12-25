@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Print each reusable CI lane with a hash of the committed files it checks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+not_app_sources='host-daemon-rs .cargo rust-toolchain.toml web-client agent-calls relay dev-tools docs .agents .claude AGENTS.md CLAUDE.md README.md CONTRIBUTING.md SECURITY.md PRIVACY.md'
+
+app_inputs() {
+  git ls-tree -r HEAD | awk -F '\t' -v platform="$1" -v excluded="$not_app_sources" '
+    BEGIN { split(excluded, names, " "); for (i in names) skip[names[i]] = 1 }
+    { split($2, path, "/") }
+    path[1] in skip || $2 ~ /^scripts\/tests\// { next }
+    platform != "ios" && path[1] == "RemoteCoderTests" { next }
+    platform != "mac" && path[1] == "RemoteCoderMacTests" { next }
+    platform == "harness" && (path[1] == "RemoteCoderTestSupport" || $2 ~ /^Core\/Tests\//) { next }
+    $2 ~ /^Core\/Tests\// && $2 !~ /^Core\/Tests\/RemoteCoderCoreTests\/SharedSupport\// { next }
+    { print }
+  ' | git hash-object --stdin
+}
+
+gateway=$(python3 scripts/gateway-check.py rust-inputs | git hash-object --stdin)
+echo "gateway $gateway"
+echo "gateway-linux $gateway"
+echo "swift $(git rev-parse 'HEAD^{tree}')"
+echo "apps-ios $(app_inputs ios)"
+echo "apps-mac $(app_inputs mac)"
+echo "apps-mac-harness $(app_inputs harness)"

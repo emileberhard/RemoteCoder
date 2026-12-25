@@ -1,0 +1,46 @@
+name: Restore main's last build
+description: Continue a lane from the build state that the Build state workflow saved for main
+
+inputs:
+  lane:
+    description: The CI lane whose build state to restore
+    required: true
+  inputs:
+    description: Hash of the files the lane checks, to look for an exact state
+    default: none
+
+outputs:
+  path:
+    description: The folder that holds the lane's build state
+    value: ${{ steps.lane.outputs.path }}
+  key:
+    description: The key to save the finished build under
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    - id: lane
+      shell: bash
+      env:
+        LANE: ${{ inputs.lane }}
+      run: |
+        set -euo pipefail
+        case $LANE in
+          gateway*) path=host-daemon-rs/target locks=(rust-toolchain.toml host-daemon-rs/Cargo.lock) ;;
+          swift) path=build/swift-core locks=(.xcode-version) ;;
+          apps-*) path=.local/app-build locks=(.xcode-version RemoteCoder.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) ;;
+        esac
+        echo "path=$path" >> "$GITHUB_OUTPUT"
+        echo "prefix=build-$LANE-$(git rev-parse "${locks[@]/#/HEAD:}" | git hash-object --stdin)-" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.lane.outputs.path }}
+        key: ${{ steps.lane.outputs.prefix }}${{ inputs.inputs }}
+        restore-keys: ${{ steps.lane.outputs.prefix }}
+    - if: ${{ !startsWith(inputs.lane, 'gateway') }}
+      shell: bash
+      run: |
+        defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
+        scripts/stable-mtimes

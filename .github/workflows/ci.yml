@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
@@ -41,26 +42,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          NOT_APP_SOURCES: host-daemon-rs .cargo rust-toolchain.toml web-client agent-calls relay dev-tools docs .agents .claude AGENTS.md CLAUDE.md README.md CONTRIBUTING.md SECURITY.md PRIVACY.md
         run: |
           set -euo pipefail
-          app_inputs() {
-            git ls-tree -r HEAD | awk -F '\t' -v platform="$1" -v excluded="$NOT_APP_SOURCES" '
-              BEGIN { split(excluded, names, " "); for (i in names) skip[names[i]] = 1 }
-              { split($2, path, "/") }
-              path[1] in skip || $2 ~ /^scripts\/tests\// { next }
-              platform != "ios" && path[1] == "RemoteCoderTests" { next }
-              platform != "mac" && path[1] == "RemoteCoderMacTests" { next }
-              platform == "harness" && (path[1] == "RemoteCoderTestSupport" || $2 ~ /^Core\/Tests\//) { next }
-              $2 ~ /^Core\/Tests\// && $2 !~ /^Core\/Tests\/RemoteCoderCoreTests\/SharedSupport\// { next }
-              { print }
-            ' | sha256sum | cut -c1-40
-          }
-          gateway=$(python3 scripts/gateway-check.py rust-inputs | sha256sum | cut -c1-40)
-          swift=$(git rev-parse 'HEAD^{tree}')
-          ios=$(app_inputs ios)
-          mac=$(app_inputs mac)
-          harness=$(app_inputs harness)
           check_lane() {
             local lane=$1 name=ci-lane-$1-$2 run
             if run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
@@ -73,12 +56,8 @@ jobs:
             fi
             printf '%s=%s\n' "$lane" "$name" >> "$GITHUB_OUTPUT"
           }
-          check_lane gateway "$gateway"
-          check_lane gateway-linux "$gateway"
-          check_lane swift "$swift"
-          check_lane apps-ios "$ios"
-          check_lane apps-mac "$mac"
-          check_lane apps-mac-harness "$harness"
+          scripts/ci-lane-inputs > "$RUNNER_TEMP/lanes"
+          while read -r lane inputs; do check_lane "$lane" "$inputs"; done < "$RUNNER_TEMP/lanes"
 
   agent-calls:
     needs: reuse
@@ -108,7 +87,7 @@ jobs:
     timeout-minutes: 35
     env:
       CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
+      CARGO_INCREMENTAL: '1'
       NEXTEST_TEST_THREADS: '12'
       CARGO_PROFILE_DEV_DEBUG: '0'
       RUSTFLAGS: -D warnings -A linker-messages
@@ -124,6 +103,10 @@ jobs:
         uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: nextest@0.9.154
+      - &restore-build
+        uses: ./.github/actions/restore-build
+        with:
+          lane: ${{ github.job }}
       - run: cargo nextest run --manifest-path host-daemon-rs/Cargo.toml --locked --no-run
       - run: cargo nextest run --manifest-path host-daemon-rs/Cargo.toml --locked
       - &write-pass
@@ -149,7 +132,7 @@ jobs:
     timeout-minutes: 35
     env:
       CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
+      CARGO_INCREMENTAL: '1'
       NEXTEST_TEST_THREADS: '4'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
@@ -160,6 +143,7 @@ jobs:
           sudo apt-get install --yes lsof zsh
       - run: rustup show
       - *nextest
+      - *restore-build
       - run: python3 scripts/gateway-check.py cargo
       - *write-pass
       - *publish-pass
@@ -197,6 +181,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.6'
+      - *restore-build
       - run: python3 scripts/core-test.py
       - run: just gateway-script-check
       - run: just mac-tooling-test-local
@@ -243,6 +228,7 @@ jobs:
           mkdir -p "$(dirname "$RC_BUILD_PROVENANCE")"
           jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
             '{sourceCommit:$commit,buildId:$run}' > "$RC_BUILD_PROVENANCE"
+      - *restore-build
       - run: just ios-build-local
       - *write-pass
       - *publish-pass
@@ -258,6 +244,7 @@ jobs:
       - run: scripts/select-xcode
       - *setup-just
       - *provenance
+      - *restore-build
       - run: just mac-test-local
       - *write-pass
       - *publish-pass
@@ -273,6 +260,7 @@ jobs:
       - run: scripts/select-xcode
       - *setup-just
       - *provenance
+      - *restore-build
       - run: just mac-harness-build-local
       - *write-pass
       - *publish-pass
