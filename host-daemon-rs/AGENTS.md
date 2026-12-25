@@ -1690,6 +1690,11 @@ Claude. The `RC_CLAUDE_*` settings are in
     Background tasks are the shells, Monitor watches and subagents in the CLI's
     latest `system/background_tasks_changed` set, which the CLI emits whole on
     every change and never at startup.
+  - A job started on a conversation whose turn has ended but whose background
+    task still runs takes over that process and its tasks. A job owns its
+    conversation only once it has a process or a prepared recovery
+    (`JobEvidence::launched`); before that, messages, restart recovery and Stop
+    treat the conversation as its own.
   - The 10-minute expiry, the idle cap and explicit releases apply only to
     idle runtimes and never delete the resumable JSONL session; the next
     message resumes the exact session. Headless probes release their test

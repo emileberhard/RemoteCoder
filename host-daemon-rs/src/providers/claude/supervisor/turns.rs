@@ -278,7 +278,7 @@ impl ClaudeSupervisor {
             .await
             .get(&request.thread_id)
             .is_some_and(|runtime| {
-                runtime.launch == policy
+                runtime.hosts(&policy)
                     && runtime.session_uuid == request.session_uuid
                     && runtime.cwd == request.cwd
                     && !runtime
@@ -333,8 +333,6 @@ impl ClaudeSupervisor {
         };
 
         let (turn_id, mut translator) = self.new_turn(&request.thread_id, &request.cwd);
-        self.record_job_turn(&request.thread_id, &policy, &turn_id)
-            .await?;
         if request.input.text == "/compact" {
             translator.expect_manual_compaction();
         }
@@ -349,7 +347,7 @@ impl ClaudeSupervisor {
             let mut runtimes = self.runtimes.lock().await;
             self.refuse_while_closing()?;
             match runtimes.get(&request.thread_id) {
-                Some(runtime) if runtime.matches(&request) && runtime.launch == policy => None,
+                Some(runtime) if runtime.matches(&request) && runtime.hosts(&policy) => None,
                 _ if matches!(origin, TurnOrigin::Compaction { .. }) => {
                     return Err(compaction_conflict());
                 }
@@ -390,7 +388,7 @@ impl ClaudeSupervisor {
             .await?;
         self.check_callback_generation(&request.thread_id, origin)
             .await?;
-        let (admitted, slot, process_group_id, mut process_admission) = {
+        let (admitted, slot, process_group_id, mut process_admission, adopted) = {
             let mut runtimes = self.runtimes.lock().await;
             let admitted = self.admit_input(&runtimes)?;
             if let TurnOrigin::Compaction { after_turn } = origin
@@ -411,6 +409,9 @@ impl ClaudeSupervisor {
                 if let Some(active) = &runtime.active_turn {
                     return Err(busy(&request.thread_id, active));
                 }
+                let adopted = (runtime.launch != policy)
+                    .then(|| (runtime.process_identity, runtime.session_uuid.clone()));
+                runtime.launch = policy.clone();
                 runtime.authorized_compaction_after = None;
                 runtime.idle = None;
                 runtime.lifecycle_generation = runtime.lifecycle_generation.wrapping_add(1);
@@ -424,6 +425,7 @@ impl ClaudeSupervisor {
                     slot,
                     group,
                     ProcessAdmission::new(group, Arc::clone(&self.process_registry)),
+                    adopted,
                 )
             } else {
                 drop(runtimes);
@@ -444,7 +446,8 @@ impl ClaudeSupervisor {
                 let stderr = spawned.stderr;
 
                 let mut runtime = spawned.runtime;
-                self.record_job_process(&runtime).await?;
+                self.record_job_process(&policy, runtime.process_identity, &runtime.session_uuid)
+                    .await?;
                 runtime.active_turn = Some(RuntimeTurn::new(
                     translator,
                     agent_initiated,
@@ -473,11 +476,19 @@ impl ClaudeSupervisor {
                     stdout,
                     stderr,
                 );
-                (admitted, slot, process_group_id, process_admission)
+                (admitted, slot, process_group_id, process_admission, None)
             }
         };
 
         self.emit(started_notification).await;
+        if let Err(error) = self
+            .record_job_start(&request.thread_id, &policy, adopted, &turn_id)
+            .await
+        {
+            self.fail_runtime(&request.thread_id, process_group_id, "interrupted", None)
+                .await;
+            return Err(error);
+        }
 
         if let Err(error) = self
             .check_callback_generation(&request.thread_id, origin)

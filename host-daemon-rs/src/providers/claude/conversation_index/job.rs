@@ -208,6 +208,9 @@ impl JobEvidence {
             .as_ref()
             .map_or(&self.input, |saved| &saved.input)
     }
+    pub(crate) fn launched(&self) -> bool {
+        self.owner.is_some() || self.recovery_input.is_some()
+    }
     pub(crate) fn eligible(&self) -> bool {
         self.input_consumed && self.ordinary_result_seen && self.nonambient_tasks.is_empty()
     }
