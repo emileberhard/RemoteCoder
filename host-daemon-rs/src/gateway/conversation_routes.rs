@@ -79,6 +79,13 @@ impl Gateway {
         );
     }
 
+    pub(crate) async fn inference_reachable(&self) -> bool {
+        match self.inference_router.get() {
+            Some(router) if router.configured() => router.reachable().await,
+            _ => true,
+        }
+    }
+
     pub(crate) async fn thread_routes_path(&self) -> Result<String> {
         let Some(home) = self.codex_home() else {
             return Ok("accounts/thread-routes".into());

@@ -94,6 +94,8 @@ pub(crate) struct Candidate {
     pub api_error_status: Option<u16>,
     #[serde(default)]
     pub terminal_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connection_failed: bool,
 }
 
 impl Candidate {
@@ -107,7 +109,8 @@ impl Candidate {
                 .terminal_reason
                 .as_deref()
                 .is_none_or(|reason| reason == "api_error")
-            && matches!(self.api_error_status, Some(408 | 429 | 500..=599))
+            && (self.connection_failed
+                || matches!(self.api_error_status, Some(408 | 429 | 500..=599)))
     }
 
     fn from_result(frame: &Value) -> Self {
@@ -140,6 +143,8 @@ impl Candidate {
                 .get("api_error_status")
                 .and_then(Value::as_u64)
                 .and_then(|status| u16::try_from(status).ok()),
+            connection_failed: frame.get("api_error").and_then(Value::as_str)
+                == Some("connection_failed"),
             terminal_reason: frame
                 .get("terminal_reason")
                 .and_then(Value::as_str)
@@ -430,6 +435,10 @@ mod tests {
                 "subtype":subtype,"api_error_status":status,"terminal_reason":reason}));
             assert!(!candidate.transient_failure());
         }
+        let refused = json!({"type":"result","is_error":true,"subtype":"success",
+            "api_error_status":null,"api_error":"connection_failed","terminal_reason":"api_error",
+            "result":"API Error: Connection refused"});
+        assert!(Candidate::from_result(&refused).transient_failure());
         let untyped = Candidate::from_result(&json!({"type":"result","is_error":true,
             "subtype":"error_during_execution","result":"overloaded, retry later"}));
         assert!(!untyped.transient_failure());

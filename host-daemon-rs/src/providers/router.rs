@@ -8,6 +8,7 @@ use std::time::Duration;
 pub(crate) const DECISIONS: &str = "/vendors/openrouter/alpha/decisions";
 pub(crate) const JEV: &str = "typesafe/jev-1.13";
 pub(crate) const ROUTER_BUDGET: Duration = Duration::from_secs(8);
+const HEALTH_BUDGET: Duration = Duration::from_secs(3);
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -195,6 +196,20 @@ impl Router {
     }
     pub(crate) fn configured(&self) -> bool {
         self.config.is_some()
+    }
+    pub(crate) async fn reachable(&self) -> bool {
+        let Ok(url) = self
+            .config()
+            .and_then(|config| Ok(config.url.join("health")?))
+        else {
+            return false;
+        };
+        self.client
+            .get(url)
+            .timeout(HEALTH_BUDGET)
+            .send()
+            .await
+            .is_ok_and(|response| !response.status().is_server_error())
     }
     pub(crate) fn config(&self) -> Result<&RouterConfig> {
         self.config

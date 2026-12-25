@@ -435,7 +435,9 @@ impl AgentService<'_> {
 
 fn state(execution: &ExecutionState) -> State {
     match execution {
-        ExecutionState::WaitingForProvider { .. } => State::Waiting,
+        ExecutionState::WaitingForProvider { .. } | ExecutionState::RetryWaiting { .. } => {
+            State::Waiting
+        }
         ExecutionState::Unknown { .. } => State::Unknown,
         ExecutionState::Terminal { terminal } => match terminal.outcome {
             JobOutcome::Completed => State::Completed,

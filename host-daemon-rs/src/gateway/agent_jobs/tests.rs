@@ -456,6 +456,96 @@ async fn a_resumed_claude_job_whose_folder_is_gone_fails_with_that_reason() {
 }
 
 #[tokio::test]
+async fn a_claude_job_failed_by_an_unreachable_router_waits_without_spending_retries() {
+    use axum::{http::StatusCode, routing::get};
+
+    use crate::providers::claude::restart::test_support::StubClaude;
+    use crate::providers::router::{Router, RouterConfig};
+
+    let stub = StubClaude::new();
+    let state = serde_json::to_string(&stub.state.to_string_lossy()).unwrap();
+    std::fs::write(
+        &stub.settings.claude_path,
+        format!(
+            r#"#!/usr/bin/python3
+import json, sys
+from pathlib import Path
+def emit(value):
+    print(json.dumps(value), flush=True)
+args = sys.argv[1:]
+session = args[args.index('--resume' if '--resume' in args else '--session-id') + 1]
+with (Path({state}) / 'launches.jsonl').open('a') as output:
+    output.write(json.dumps({{'session':session}}) + '\n')
+emit({{'type':'system','subtype':'init','session_id':session,'apiKeySource':'none','fast_mode_state':'off','permissionMode':'bypassPermissions'}})
+emit(json.loads(sys.stdin.readline()))
+emit({{'type':'result','session_id':session,'is_error':True,'subtype':'success','api_error_status':530,
+    'terminal_reason':'api_error','num_turns':1,'result':'API Error: 530'}})
+sys.stdin.read()
+"#
+        ),
+    )
+    .unwrap();
+    let (gateway, notifications) = claude_job_gateway(&stub);
+    let (probed, mut probes) = tokio::sync::mpsc::unbounded_channel();
+    let (address, router) = crate::test_support::serve(axum::Router::new().route(
+        "/health",
+        get(move || {
+            let probed = probed.clone();
+            async move {
+                probed.send(()).unwrap();
+                StatusCode::from_u16(530).unwrap()
+            }
+        }),
+    ))
+    .await;
+    gateway.set_inference_router(Arc::new(
+        Router::new(Some(RouterConfig::local_for_test(
+            address,
+            stub.settings.router.as_ref().unwrap().key_file().to_owned(),
+        )))
+        .unwrap(),
+    ));
+    let id = JobId::for_mutation(Provider::Claude, "router-outage").unwrap();
+    gateway
+        .jobs
+        .start(
+            StartParams {
+                job_id: id.clone(),
+                spec: JobSpec {
+                    prompt: "Read this fixture".into(),
+                    cwd: stub.cwd.clone().into(),
+                    settings: ExecutionSettings::Claude {
+                        model: "opus".into(),
+                        effort: None,
+                        fast: false,
+                    },
+                    tool_scope: ToolScope::Full,
+                    title: None,
+                },
+                caller: Caller::Operator,
+            },
+            Origin::TopLevel,
+        )
+        .await
+        .unwrap();
+    gateway.jobs.start_driver().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), probes.recv())
+        .await
+        .expect("the due retry never checked the router")
+        .unwrap();
+    let held = gateway.jobs.read(&id).await.unwrap().job;
+    assert!(matches!(
+        held.execution,
+        ExecutionState::RetryWaiting { .. }
+    ));
+    assert_eq!(held.provider_retries.len(), 1);
+    assert_eq!(stub.log("launches.jsonl").len(), 1);
+    gateway.stop().await.unwrap();
+    notifications.await.unwrap();
+    router.abort();
+}
+
+#[tokio::test]
 async fn provider_wait_is_visible_while_another_provider_proceeds() {
     use crate::providers::claude::restart::test_support::StubClaude;
 

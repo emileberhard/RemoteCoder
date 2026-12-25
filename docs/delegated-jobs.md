@@ -104,7 +104,10 @@ never dispatched again. A positively failed transient provider turn may schedule
 up to five successor attempts in the same job and exact conversation. Each failed
 binding and outcome, retry deadline and deterministic successor input identity is
 durable before dispatch. Exponential delays include jitter; restart preserves the
-budget and deadline. Stop during backoff prevents the successor. A successor asks
+budget and deadline. Before a due successor starts,
+the gateway asks llm-router's `/health`. While that fails, the job stays waiting
+without spending an attempt; afterwards one job per two seconds resumes on each
+host, so an outage does not end in a rush. Stop during backoff prevents the successor. A successor asks
 the agent to continue from history and inspect existing effects; it never replays
 the original task. Unknown acceptance or outcome remains reconciliation work,
 never permission to create another attempt.
@@ -127,7 +130,8 @@ inspection and exact-turn items determine progress and the final answer.
 Typed capacity, rate-limit, server and statusless transport errors, and HTTP
 408/429/5xx failures qualify for retry. Authentication, quota, refusal, Stop and untyped errors do not.
 Claude requires its failed result's authoritative `api_error_status` on a normal
-or execution-error result; a known terminal reason must identify an API error. Its preceding
+or execution-error result, or its typed `connection_failed` API error when no
+response arrived; a known terminal reason must identify an API error. Its preceding
 process must have reached the existing EOF/reap fence, and exact session history
 must remain available. The matched Codex and Claude terminal protocols expose no
 Retry-After header, so the job owner cannot observe provider-specific header delays.
