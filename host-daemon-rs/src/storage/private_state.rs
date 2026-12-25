@@ -24,6 +24,18 @@ pub(crate) enum ReadError {
     TooLargeAfterRead,
 }
 
+impl ReadError {
+    pub(crate) fn naming(self, subject: impl std::fmt::Display) -> anyhow::Error {
+        match self {
+            Self::Io(error) => error.into(),
+            Self::NotRegular => anyhow::anyhow!("{subject} must be a regular file"),
+            Self::TooLargeBeforeRead | Self::TooLargeAfterRead => {
+                anyhow::anyhow!("{subject} exceeds its size limit")
+            }
+        }
+    }
+}
+
 pub(crate) fn read_bounded(
     path: &Path,
     max_bytes: u64,
@@ -82,6 +94,21 @@ pub(crate) fn transaction<D, T>(
 
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     write_json_with_sync(path, value, sync_directory)
+}
+
+pub(crate) fn write_json_bounded(
+    path: &Path,
+    value: &impl Serialize,
+    max_bytes: u64,
+    subject: &str,
+) -> Result<()> {
+    let mut contents = serde_json::to_vec(value)?;
+    contents.push(b'\n');
+    anyhow::ensure!(
+        contents.len() as u64 <= max_bytes,
+        "{subject} capacity exceeded; original preserved"
+    );
+    replace(path, &contents)
 }
 
 pub(super) fn write_json_with_sync(

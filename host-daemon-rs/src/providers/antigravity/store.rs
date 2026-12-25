@@ -776,16 +776,8 @@ impl Store {
     }
 
     fn read_forks(path: &Path) -> Result<NativeForks> {
-        let bytes = private_state::read_bounded(path, 32 << 10).map_err(|error| match error {
-            private_state::ReadError::Io(error) => anyhow::Error::from(error),
-            private_state::ReadError::NotRegular => {
-                anyhow::anyhow!("Antigravity fork state must be a regular file")
-            }
-            private_state::ReadError::TooLargeBeforeRead
-            | private_state::ReadError::TooLargeAfterRead => {
-                anyhow::anyhow!("Antigravity fork state exceeds its size limit")
-            }
-        })?;
+        let bytes = private_state::read_bounded(path, 32 << 10)
+            .map_err(|error| error.naming("Antigravity fork state"))?;
         let Some(bytes) = bytes else {
             return Ok(NativeForks {
                 version: 1,

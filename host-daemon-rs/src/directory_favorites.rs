@@ -68,17 +68,19 @@ struct Document {
     paths: Vec<String>,
 }
 
-impl PrivateDocument for Document {
-    const NAME: &'static str = "directory favorites";
-    const MAXIMUM_BYTES: u64 = MAXIMUM_STORE_BYTES;
-
-    fn empty() -> Self {
+impl Default for Document {
+    fn default() -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             revision: 0,
             paths: Vec::new(),
         }
     }
+}
+
+impl PrivateDocument for Document {
+    const NAME: &'static str = "directory favorites";
+    const MAXIMUM_BYTES: u64 = MAXIMUM_STORE_BYTES;
 
     fn validate(&self) -> Result<()> {
         ensure!(

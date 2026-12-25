@@ -787,17 +787,8 @@ impl ConversationMarksStore {
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path, name: &str) -> Result<Option<T>> {
-    use crate::storage::private_state::ReadError;
-
-    let bytes = crate::storage::private_state::read_bounded(path, MAXIMUM_STORE_BYTES).map_err(
-        |error| match error {
-            ReadError::Io(error) => anyhow::Error::from(error),
-            ReadError::NotRegular => anyhow::anyhow!("{name} must be a regular file"),
-            ReadError::TooLargeBeforeRead | ReadError::TooLargeAfterRead => {
-                anyhow::anyhow!("{name} file exceeds its size limit")
-            }
-        },
-    )?;
+    let bytes = crate::storage::private_state::read_bounded(path, MAXIMUM_STORE_BYTES)
+        .map_err(|error| error.naming(name))?;
     let Some(bytes) = bytes else { return Ok(None) };
     serde_json::from_slice::<T>(&bytes)
         .map(Some)

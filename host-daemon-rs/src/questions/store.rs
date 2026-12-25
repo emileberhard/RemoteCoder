@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 use super::{Coverage, DismissRequest, Dismissal, Facts, Record, Resolution, Snapshot};
+use crate::storage::private_state;
 
-const MAXIMUM_BYTES: usize = 16 * 1024 * 1024;
+const MAXIMUM_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -253,22 +254,12 @@ impl QuestionStore {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let path = directory.join(state_name(&thread));
-            crate::storage::private_state::transaction(
+            private_state::transaction(
                 &path,
                 "question state path has no parent",
                 |path| {
-                    let existing =
-                        crate::storage::private_state::read_bounded(path, MAXIMUM_BYTES as u64)
-                            .map_err(|error| match error {
-                                crate::storage::private_state::ReadError::Io(error) => error.into(),
-                                crate::storage::private_state::ReadError::NotRegular => {
-                                    anyhow::anyhow!("question state is not a regular file")
-                                }
-                                crate::storage::private_state::ReadError::TooLargeBeforeRead
-                                | crate::storage::private_state::ReadError::TooLargeAfterRead => {
-                                    anyhow::anyhow!("question state capacity exceeded")
-                                }
-                            })?;
+                    let existing = private_state::read_bounded(path, MAXIMUM_BYTES)
+                        .map_err(|error| error.naming("question state"))?;
                     match existing {
                         Some(bytes) => {
                             let document = Document::decode(&bytes)?;
@@ -287,11 +278,12 @@ impl QuestionStore {
                     Ok((result, *document != before || !path.exists()))
                 },
                 |path, document| {
-                    ensure!(
-                        serde_json::to_vec(document)?.len() <= MAXIMUM_BYTES,
-                        "question state capacity exceeded; original preserved"
-                    );
-                    crate::storage::private_state::write_json(path, document)
+                    private_state::write_json_bounded(
+                        path,
+                        document,
+                        MAXIMUM_BYTES,
+                        "question state",
+                    )
                 },
             )
         })

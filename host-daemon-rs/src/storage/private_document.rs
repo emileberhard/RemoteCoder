@@ -2,18 +2,19 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
-use super::private_state::{self, ReadError};
+use super::private_state;
 
-pub(crate) trait PrivateDocument: Serialize + DeserializeOwned + Send + 'static {
+pub(crate) trait PrivateDocument:
+    Default + Serialize + DeserializeOwned + Send + 'static
+{
     const NAME: &'static str;
     const MAXIMUM_BYTES: u64;
 
-    fn empty() -> Self;
     fn validate(&self) -> Result<()>;
 }
 
@@ -55,7 +56,9 @@ impl<D: PrivateDocument> PrivateDocumentStore<D> {
                 "private document path has no parent",
                 load::<D>,
                 operation,
-                private_state::write_json,
+                |path, document| {
+                    private_state::write_json_bounded(path, document, D::MAXIMUM_BYTES, D::NAME)
+                },
             )
         })
         .await
@@ -63,17 +66,11 @@ impl<D: PrivateDocument> PrivateDocumentStore<D> {
     }
 }
 
-fn load<D: PrivateDocument>(path: &Path) -> Result<D> {
-    let bytes =
-        private_state::read_bounded(path, D::MAXIMUM_BYTES).map_err(|error| match error {
-            ReadError::Io(error) => anyhow::Error::from(error),
-            ReadError::NotRegular => anyhow!("{} must be a regular file", D::NAME),
-            ReadError::TooLargeBeforeRead | ReadError::TooLargeAfterRead => {
-                anyhow!("{} file exceeds its size limit", D::NAME)
-            }
-        })?;
-    let Some(bytes) = bytes else {
-        return Ok(D::empty());
+pub(crate) fn load<D: PrivateDocument>(path: &Path) -> Result<D> {
+    let Some(bytes) = private_state::read_bounded(path, D::MAXIMUM_BYTES)
+        .map_err(|error| error.naming(D::NAME))?
+    else {
+        return Ok(D::default());
     };
     let document = serde_json::from_slice::<D>(&bytes)
         .with_context(|| format!("unreadable {}; original preserved", D::NAME))?;

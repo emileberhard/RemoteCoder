@@ -9,7 +9,6 @@ use crate::push::PushEnvironment;
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
 use crate::storage::private_state;
-use crate::storage::private_state::ReadError;
 use crate::time::unix_seconds;
 use crate::voice::session::voice_mode_prompt;
 use crate::wire::gateway::RealtimeVoiceStartRequest;
@@ -413,17 +412,8 @@ impl Default for CallStore {
 
 impl CallStore {
     fn read(path: &Path) -> Result<Option<Self>> {
-        let Some(bytes) = private_state::read_bounded(path, MAXIMUM_STORE_BYTES).map_err(
-            |error| match error {
-                ReadError::Io(error) => {
-                    anyhow::Error::from(error).context("reading agent call store")
-                }
-                ReadError::NotRegular => anyhow!("agent call store is not a regular file"),
-                ReadError::TooLargeBeforeRead | ReadError::TooLargeAfterRead => {
-                    anyhow!("agent call store capacity exceeded")
-                }
-            },
-        )?
+        let Some(bytes) = private_state::read_bounded(path, MAXIMUM_STORE_BYTES)
+            .map_err(|error| error.naming("agent call store"))?
         else {
             return Ok(None);
         };
