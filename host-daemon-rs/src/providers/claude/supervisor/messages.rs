@@ -160,6 +160,10 @@ impl ClaudeSupervisor {
                 })
                 .await?;
         }
+        self.record_parent_stop(thread_id).await
+    }
+
+    pub(crate) async fn record_parent_stop(&self, thread_id: &str) -> anyhow::Result<()> {
         self.conversation_index
             .update_parent(thread_id, |parent| {
                 parent.stopped = true;

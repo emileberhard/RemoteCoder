@@ -564,17 +564,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_during_outage_checks_cancels_the_notice() {
+    async fn stop_during_outage_checks_blocks_both_the_notice_and_child_results() {
         let stub = StubClaude::with_mode(ClaudeCliMode::Outage);
         let (gateway, _, _ingress) = claude_gateway(&stub);
         let failed = cut_off(&gateway, &stub).await;
         let resumes = &gateway.outage_resumes;
         let at = resumes.dispatch(&failed).await.unwrap().unwrap();
-        let stopped = gateway.stop_claude_turn(THREAD, failed.turn_id()).await;
+        gateway
+            .stop_claude_turn(THREAD, failed.turn_id())
+            .await
+            .unwrap();
         let outcome = gateway.resume_chat(&failed, at).await;
+        let parent = gateway.agent_conversation(THREAD).unwrap();
+        let result = gateway
+            .deliver_job_input(&parent, "child-result", "Work completed", None)
+            .await
+            .unwrap();
         gateway.stop().await.unwrap();
-        stopped.unwrap();
         assert!(matches!(outcome, Resume::Ended(_)));
+        assert_eq!(result["deliveryState"]["kind"], "failed", "{result}");
         assert_eq!(stub.log("received.jsonl").len(), 1);
     }
 

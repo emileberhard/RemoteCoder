@@ -2000,6 +2000,7 @@ impl Gateway {
             Err(TurnControlError::Failed(error)) => return Err(error.into()),
             Err(TurnControlError::NotRunning { message }) => {
                 let _guard = self.chats.lock(&self.public_thread(thread_id)).await;
+                let _lifecycle = agent.lock_lifecycle(thread_id).await;
                 let turn = TurnKey::new(thread_id, turn_id);
                 if agent.active_turn_id(thread_id).await.is_some()
                     || !self.outage_resumes.cancel(&turn).await?
@@ -2010,6 +2011,7 @@ impl Gateway {
                         Some(turn_id),
                     ));
                 }
+                agent.record_parent_stop(thread_id).await?;
             }
         }
         self.stop_waits(thread_id).await;
