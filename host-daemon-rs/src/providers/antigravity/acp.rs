@@ -288,7 +288,7 @@ impl GroupChild {
 
     fn kill(&mut self) {
         if let Some(group) = self.group {
-            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            crate::platform::process::kill_group(group);
         }
         let _ = self.child.start_kill();
     }

@@ -1,10 +1,7 @@
 use super::{conversations::Request, index, query, store::Reader};
 use crate::config::ConfigSources;
 use anyhow::{Context, Result, ensure};
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
+use nix::unistd::Pid;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
@@ -196,7 +193,7 @@ impl Group {
 impl Drop for Group {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
-            let _ = killpg(pid, Signal::SIGKILL);
+            crate::platform::process::kill_group(pid);
         }
     }
 }
