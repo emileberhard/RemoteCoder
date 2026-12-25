@@ -412,7 +412,7 @@ async fn an_agent_message_moves_the_tools_of_a_delegated_agent_but_not_of_an_ord
                     scope: ToolScope::Full,
                 };
             }
-            let translator = &mut runtime.running_turn_mut().unwrap().translator;
+            let turn = runtime.running_turn_mut().unwrap();
             for frame in [
                 json!({"type":"assistant", "message":{"id":tool, "content":[
                     {"type":"tool_use", "id":tool, "name":"Bash", "input":{"command":"sleep 20"}}
@@ -420,7 +420,7 @@ async fn an_agent_message_moves_the_tools_of_a_delegated_agent_but_not_of_an_ord
                 json!({"type":"system", "subtype":"task_started", "task_id":tool,
                     "tool_use_id":tool, "task_type":"local_bash"}),
             ] {
-                translator.translate_frame(&frame);
+                turn.translate_frame(&frame);
             }
         }
         fixture
@@ -436,15 +436,14 @@ async fn an_agent_message_moves_the_tools_of_a_delegated_agent_but_not_of_an_ord
             .await
             .unwrap();
         let mut runtimes = fixture.agent.runtimes.lock().await;
-        let translator = &mut runtimes
+        let turn = runtimes
             .get_mut(THREAD)
             .unwrap()
             .running_turn_mut()
-            .unwrap()
-            .translator;
+            .unwrap();
         let unmoved: &[&str] = if delegated { &[] } else { &[tool] };
-        assert_eq!(translator.claim_movable_tools(), unmoved);
-        translator.translate_frame(&json!({"type":"user", "message":{"role":"user", "content":[
+        assert_eq!(turn.translator.claim_movable_tools(), unmoved);
+        turn.translate_frame(&json!({"type":"user", "message":{"role":"user", "content":[
             {"type":"tool_result", "tool_use_id":tool, "content":"done"}
         ]}}));
     }

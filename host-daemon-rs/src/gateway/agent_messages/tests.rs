@@ -313,6 +313,7 @@ async fn claude_message_continuation_keeps_the_selection_through_a_busy_wake() {
             &thread,
             &wake,
             &ClaudeUserInput::text("fixture: finish wake"),
+            crate::providers::claude::RunningTools::Finish,
         )
         .await
         .unwrap();
