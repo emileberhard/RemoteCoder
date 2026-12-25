@@ -3,6 +3,8 @@ use std::fmt;
 
 use super::jobs::model::{GitSnapshot, JobId, JobOutcome, Provider, ResultEvidence};
 
+const COMPLETION_PREVIEW_CHARACTERS: usize = 12_000;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct EnvelopeError(&'static str);
 
@@ -97,7 +99,7 @@ pub(crate) fn completion(
             let mut characters = result.text.chars();
             let preview = characters
                 .by_ref()
-                .take(4000)
+                .take(COMPLETION_PREVIEW_CHARACTERS)
                 .map(|character| {
                     if valid_xml_character(character) {
                         character
