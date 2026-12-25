@@ -6,9 +6,9 @@ import json
 import sys
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from .config import _resolve_config
+from .file_io import write_receipt
 from .rpc import _drain_ready, _event_thread_id, _initialize, _timed_rpc, _ws_connect, _ws_recv_json
 from .turns import _assert_e2e, _sandbox_policy, mark_purpose
 
@@ -253,15 +253,10 @@ async def _queue_probe(args, cfg) -> dict:
                 await probe.clean_up()
 
 
-def _write_receipt(path: str, rendered: str) -> None:
-    Path(path).expanduser().write_text(rendered + "\n", encoding="utf-8")
-
-
 async def cmd_e2e_queue_live(args: argparse.Namespace) -> int:
     cfg = _resolve_config(args)
     receipt = {"ok": True, "probe": await _queue_probe(args, cfg)}
-    rendered = json.dumps(receipt, indent=2)
     if args.receipt:
-        await asyncio.to_thread(_write_receipt, args.receipt, rendered)
-    print(rendered)
+        await asyncio.to_thread(write_receipt, args.receipt, receipt)
+    print(json.dumps(receipt, indent=2))
     return 0

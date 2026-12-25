@@ -47,8 +47,8 @@ def _parse_since(value: str) -> float:
     return stamp.timestamp()
 
 
-def _journal_day_files(directory: str, since_epoch: float | None) -> list[str]:
-    """Day files to read, oldest first. UTC days, matching the gateway."""
+def _journal_day_files(directory: str, since_epoch: float | None, prefix: str = "gateway") -> list[str]:
+    """Day files to read, oldest first. UTC days, matching the writers."""
     end = datetime.datetime.now(datetime.timezone.utc).date()
     start = (
         datetime.datetime.fromtimestamp(since_epoch, datetime.timezone.utc).date()
@@ -58,7 +58,7 @@ def _journal_day_files(directory: str, since_epoch: float | None) -> list[str]:
     days: list[str] = []
     day = start
     while day <= end:
-        days.append(f"{directory}/gateway-{day.strftime('%Y%m%d')}.jsonl")
+        days.append(f"{directory}/{prefix}-{day.strftime('%Y%m%d')}.jsonl")
         day += datetime.timedelta(days=1)
     return days
 
@@ -337,22 +337,6 @@ async def cmd_e2e_journal_live(args: argparse.Namespace) -> int:
     return 1
 
 
-def _desktop_day_files(directory: str, since_epoch: float | None) -> list[str]:
-    """Desktop day files to read, oldest first. UTC days, like the gateway's."""
-    end = datetime.datetime.now(datetime.timezone.utc).date()
-    start = (
-        datetime.datetime.fromtimestamp(since_epoch, datetime.timezone.utc).date()
-        if since_epoch is not None
-        else end - datetime.timedelta(days=1)
-    )
-    days: list[str] = []
-    day = start
-    while day <= end:
-        days.append(f"{directory}/desktop-{day.strftime('%Y%m%d')}.jsonl")
-        day += datetime.timedelta(days=1)
-    return days
-
-
 def _desktop_summary(record: dict[str, Any]) -> str:
     """One line per record, chosen so a decision and its consequences read in
     sequence without opening the raw JSON."""
@@ -449,7 +433,7 @@ def _desktop_read(args: argparse.Namespace, since_epoch: float | None) -> tuple[
     found, so a transport failure stays distinguishable from an empty journal.
     """
     directory = args.desktop_dir.rstrip("/")
-    paths = _desktop_day_files(directory, since_epoch)
+    paths = _journal_day_files(directory, since_epoch, "desktop")
     command = _desktop_read_command(directory, paths)
     result = subprocess.run(
         _journal_shell(args, command),

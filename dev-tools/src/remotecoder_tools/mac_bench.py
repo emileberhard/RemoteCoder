@@ -35,6 +35,7 @@ from remotecoder_tools.mac_sample import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
 TARGET = Path("/Applications/RemoteCoder.app")
 WORK = ROOT / "build/mac-bench"
 FRAME_COMPLETE = 0
@@ -72,7 +73,6 @@ def running_pids() -> list[int]:
 
 
 def quit_app() -> None:
-    sys.path.insert(0, str(ROOT / "scripts"))
     from process_group import audit_alive, audit_path, process_identity, signal_process
 
     executable = TARGET / "Contents/MacOS/RemoteCoder"
@@ -232,7 +232,6 @@ def sample_seconds(value: str) -> float:
 
 
 def maintainer_settings() -> dict:
-    sys.path.insert(0, str(ROOT / "scripts"))
     from maintainer_config import load
 
     return load()
@@ -270,7 +269,6 @@ def quit_installed_app(args: argparse.Namespace) -> None:
 
 
 def measurement_hold_seconds(args: argparse.Namespace) -> float:
-    sys.path.insert(0, str(ROOT / "scripts"))
     from build_support import MAX_MEASUREMENT_SECONDS
 
     if not 1 <= args.runs <= MAX_MEASUREMENT_SECONDS // 50 or not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -287,7 +285,6 @@ def run(args: argparse.Namespace) -> None:
         raise SystemExit(f"{TARGET} is missing; run `mac-bench install`")
     hold = measurement_hold_seconds(args)
     plan(args, args.label or "measurement")
-    sys.path.insert(0, str(ROOT / "scripts"))
     from build_support import run_connected
 
     result = run_connected([
@@ -319,7 +316,6 @@ def run_admitted(args: argparse.Namespace) -> None:
 
 
 def bench_runs() -> Path:
-    sys.path.insert(0, str(ROOT / "scripts"))
     from build_support import cache_root
 
     return cache_root() / "runs"

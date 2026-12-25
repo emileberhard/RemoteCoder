@@ -5,9 +5,9 @@ import asyncio
 import json
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
 
 from .config import _resolve_config
+from .file_io import write_receipt
 from .rpc import (
     _drain_ready,
     _event_thread_id,
@@ -163,10 +163,6 @@ async def _provider_probe(args, cfg, provider: str) -> dict:
                                  params={"threadId": thread_id, "turnId": cleanup_id}, timeout_s=10)
 
 
-def _write_receipt(path: str, rendered: str) -> None:
-    Path(path).expanduser().write_text(rendered + "\n", encoding="utf-8")
-
-
 async def cmd_e2e_compact_live(args: argparse.Namespace) -> int:
     cfg = _resolve_config(args)
     providers = ["codex", "claude"] if args.provider == "both" else [args.provider]
@@ -174,8 +170,7 @@ async def cmd_e2e_compact_live(args: argparse.Namespace) -> int:
     for provider in providers:
         results.append(await _provider_probe(args, cfg, provider))
     receipt = {"ok": True, "probes": results}
-    rendered = json.dumps(receipt, indent=2)
     if args.receipt:
-        await asyncio.to_thread(_write_receipt, args.receipt, rendered)
-    print(rendered)
+        await asyncio.to_thread(write_receipt, args.receipt, receipt)
+    print(json.dumps(receipt, indent=2))
     return 0

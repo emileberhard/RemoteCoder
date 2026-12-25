@@ -394,8 +394,8 @@ class DesktopJournalShellBoundaryTests(unittest.TestCase):
             gateway_config.os.environ.pop(name, None)
 
     def _day_paths(self, directory) -> tuple[Path, Path]:
-        days = diagnostics._desktop_day_files(directory, None)
-        self.enterContext(patch.object(diagnostics, "_desktop_day_files", return_value=days))
+        days = diagnostics._journal_day_files(directory, None, "desktop")
+        self.enterContext(patch.object(diagnostics, "_journal_day_files", return_value=days))
         yesterday, today = map(Path, days)
         return yesterday, today
 
