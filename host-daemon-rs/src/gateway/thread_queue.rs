@@ -657,7 +657,7 @@ async fn drain_requests(host: Option<&impl QueueHost>) -> Vec<String> {
     }
 }
 
-fn already_started() -> RpcError {
+pub(super) fn already_started() -> RpcError {
     RpcError::new(
         RpcCode::Conflict,
         "This message already started; it cannot be queued again",
