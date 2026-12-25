@@ -3,10 +3,9 @@
 import re
 from pathlib import Path
 
-from swift_sources import source_files
+from swift_sources import run_lint
 
 
-ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = frozenset(
     ("UIKit", "AppKit", "ActivityKit", "CallKit", "PushKit", "LiveCommunicationKit", "CoreHaptics", "GoogleNavigation")
 )
@@ -53,18 +52,5 @@ def reports(path: Path, source: str) -> list[str]:
     return findings
 
 
-def main() -> int:
-    findings = [
-        finding
-        for path in source_files(ROOT)
-        for finding in reports(path, (ROOT / path).read_text())
-    ]
-    if findings:
-        print("\n".join(findings))
-        return 1
-    print("lint-platform-imports: no platform imports outside their owners")
-    return 0
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_lint(reports, "lint-platform-imports: no platform imports outside their owners"))
