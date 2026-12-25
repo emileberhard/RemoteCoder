@@ -36,7 +36,7 @@ async function rpc(client, method, params = {}) {
 }
 
 async function execHome(client) {
-    const result=await client.rpc("command/exec",{command:["/usr/bin/printenv","CODEX_HOME"],cwd:root,
+    const result=await client.rpc("command/exec",{source:"direct",command:["/usr/bin/printenv","CODEX_HOME"],cwd:root,
         timeoutMs:10000,sandboxPolicy:{type:"dangerFullAccess"}});
     assert(!result.error,"Native read-only command failed");
     assert.equal(result.result.exitCode,0);

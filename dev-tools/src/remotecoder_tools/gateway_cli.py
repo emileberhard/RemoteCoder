@@ -129,6 +129,8 @@ async def cmd_rpc(args: argparse.Namespace) -> int:
     params: object | None = {}
     if args.params_json is not None:
         params = json.loads(sys.stdin.read() if args.params_json == "-" else args.params_json)
+    if method == "command/exec" and isinstance(params, dict):
+        params.setdefault("source", "direct")
 
     sent = False
     stage = "connection opening"

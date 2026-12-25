@@ -1,4 +1,9 @@
-export type LiveCommandRequest = Readonly<{ command: readonly string[]; cwd: string; timeoutMs?: number }>;
+export type LiveCommandRequest = Readonly<{
+  visual: { threadId: string; title: string; digest: string };
+  command: readonly string[];
+  cwd: string;
+  timeoutMs?: number;
+}>;
 export type LiveCommandEvent = Readonly<
   { stream: "stdout" | "stderr"; data: Uint8Array<ArrayBuffer> } | { exitCode: number } | { stopped: true }
 >;

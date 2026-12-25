@@ -661,8 +661,8 @@ Provider failures must leave any retained reading visibly stale.
   outside scope `Device`; a failed read omits it. These are the
   authoritative inputs for client feature availability and physical-host routing.
   Missing capabilities stay unknown/unavailable, never guessed from a display
-  name. It is the only way a client learns the home directory; `command/exec` serves
-  user-typed shell commands and live native HTML visuals.
+  name. It is the only way a client learns the home directory; `command/exec` takes
+  direct commands with `source: "direct"`. All page commands use `/commands/live`.
 - One owner (`src/gateway/activity.rs`) computes that snapshot and gives each
   distinct content a `revision`. It is seeded from wall-clock milliseconds at the
   gateway process's first publish and increases by one for each distinct content,
@@ -2758,8 +2758,9 @@ gateway side keeps these invariants:
   saved value and revision. `visual/state/write` broadcasts the revision pointer
   once after commit. Fork and delete lifecycles copy and remove these records.
   `storage::visual_skill` installs the shared provider guide at startup.
-  The digest covers a canonical bundle manifest or standalone HTML. Only the gateway resolves its
-  listed file names to blobs. Keep the manifest commit last, the version and
+  The version digest covers the manifest, including the publishing turn's
+  command scope when allowed. Check the mounted version, conversation and title
+  at command start. Only the gateway resolves the listed files to blobs. Keep the manifest commit last, the version and
   unique-byte accounting under one store lock and range reads cancellable.
   Existing HTML versions remain immutable. Preview failure cannot undo publication.
 - Tool media has one owner, `storage::tool_media::ToolMediaStore`, fed by

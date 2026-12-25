@@ -876,13 +876,6 @@ export class FixtureConnection {
           isFile: false,
         })),
       };
-    if (method === "command/exec")
-      return {
-        exitCode: 0,
-        stdout:
-          "Synthetic command workspace\nRemoteCoder/\nCore/\nweb-client/\n\nNo command ran on a production host.\n",
-        stderr: "",
-      };
     throw new Error(`Fixture method unavailable: ${method}`);
   }
   close() {

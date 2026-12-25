@@ -60,8 +60,8 @@ fix it and publish again. Try the control the page exists for, not every button.
     await tap('#apply');
     await until(() => document.querySelector('#status').textContent === 'Applied');
 
-run() really runs its commands during a try, with this conversation's access; without full
-access they are refused. Pick values that are safe to apply, and put back what you changed.
+run() requires full access in the publishing turn, both in a try and on the published page.
+A try runs real commands. Pick safe values and put back what you changed.
 send() is recorded, not sent, and needs a tap as usual; save() lasts until the try ends. Trying a page
 needs a Mac.
 
@@ -99,11 +99,9 @@ again whenever it comes back on screen.
   page slows the command down instead of losing output. There is no output limit, and no
   time limit unless you set timeoutMs. An AbortController's signal is the Stop button:
   aborting it stops the command and everything it started. The command also stops, and
-  run rejects with an AbortError, when the page leaves the screen, so never use a live
-  command for work that must finish. Until the user returns, a new
-  live command stops the same way. A page still loaded then gets visibilitychange; start
-  the feed again there. With only signal, run collects like a plain run and has its limits. Check remotecoder.live first: an older app
-  ignores these options and returns everything at the end.
+  run rejects with an AbortError, when the page leaves the screen. This applies to every
+  run(), including new calls while hidden. Keep work that must finish outside the page.
+  Restart a feed on visibilitychange. With only signal, run collects like a plain run and has its limits.
 
       const stop = new AbortController();
       stopButton.onclick = () => stop.abort();
@@ -121,7 +119,7 @@ placeholder for live data.
 ## Reading state yourself
 The publish result gives the state file path. Read it to see what the user did (its
 "value" field). Never edit that file; the page writes it with save(). A version named in a
-message block names ~/.remote-coder/visuals/<version>.json (standalone pages can use .html). To change what a visual shows, edit the page file and publish again; the
+message block names ~/.remote-coder/visuals/<version>.json (older pages may use .html). To change what a visual shows, edit the page file and publish again; the
 saved state carries over.
 
 ## What the user's message tells you

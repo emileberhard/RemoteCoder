@@ -67,7 +67,6 @@ final class VisualTry: NSObject, WKScriptMessageHandlerWithReply {
                 saves += 1
                 return Task {}
             },
-            run: { [unowned self] in try await collect(open($0)) },
             commands: commands,
             report: { _ in })
     }
@@ -80,7 +79,7 @@ final class VisualTry: NSObject, WKScriptMessageHandlerWithReply {
             throw PreviewError("Commands are refused in this try: \(reason).")
         case .server(let url, let token, let directory):
             let folder = URL(filePath: directory, directoryHint: .isDirectory)
-            let request = try LiveCommand.request(LiveCommandRequest(command: command.argv,
+            let request = try LiveCommand.request(LiveCommandRequest(visual: nil, command: command.argv,
                 cwd: command.cwd.map { URL(filePath: $0, relativeTo: folder).standardizedFileURL.path } ?? directory,
                 timeoutMs: command.timeout.map { Int($0 / .milliseconds(1)) }), url: url, token: token)
             opened += 1
@@ -94,20 +93,6 @@ final class VisualTry: NSObject, WKScriptMessageHandlerWithReply {
                     guard let self, self.unfinished.removeValue(forKey: id) != nil else { return }
                     self.log(line)
                 }
-            }
-        }
-    }
-
-    private func collect(_ command: LiveCommand) async throws -> VisualCommandResult {
-        var stdout = Data()
-        var stderr = Data()
-        while true {
-            switch try await command.next() {
-            case .output(.stdout, let data): stdout.append(data.prefix(1 << 20 - stdout.count))
-            case .output(.stderr, let data): stderr.append(data.prefix(1 << 20 - stderr.count))
-            case .exit(let code):
-                return VisualCommandResult(exitCode: code, stdout: String(decoding: stdout, as: UTF8.self),
-                                           stderr: String(decoding: stderr, as: UTF8.self))
             }
         }
     }

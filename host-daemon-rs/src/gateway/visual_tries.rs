@@ -1,17 +1,16 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use axum::Router;
-use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
+use axum::{Json, Router};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::broadcast::error::RecvError;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::Gateway;
+use super::live_commands::CommandRequest;
 use crate::agents::jobs::model::ToolScope;
 use crate::agents::tools::Caller;
 use crate::http::live_commands;
@@ -43,32 +42,11 @@ impl Gateway {
         caller: &Caller,
         published: &Published,
         source: &str,
-        turn_end: impl Future<Output = ()>,
-    ) -> Attempt {
-        let mut draining = self.draining.subscribe();
-        let mut attempt = Attempt::default();
-        let outcome = tokio::select! {
-            outcome = self.drive_visual(caller, published, source, &mut attempt) => outcome,
-            () = turn_end => Err("the turn was stopped".into()),
-            _ = draining.wait_for(|draining| *draining) => {
-                Err("the gateway is restarting; publish again once it is back".into())
-            }
-        };
-        if let Err(failure) = outcome {
-            attempt.failure = Some(failure);
-        }
-        attempt
-    }
-
-    async fn drive_visual(
-        self: &Arc<Self>,
-        caller: &Caller,
-        published: &Published,
-        source: &str,
+        directory: Result<String, String>,
         attempt: &mut Attempt,
     ) -> Result<(), String> {
         let state = self.saved_visual_state(caller, &published.title).await;
-        let (commands, _server) = match self.command_directory(caller).await {
+        let (commands, _server) = match directory {
             Ok(directory) => {
                 let (commands, server) = self
                     .serve_commands(directory)
@@ -89,7 +67,11 @@ impl Gateway {
         let _ = self.ended_turns.send(turn.clone());
     }
 
-    pub(crate) fn turn_end(&self, caller: &Caller) -> impl Future<Output = ()> + use<> {
+    pub(crate) fn visual_cancelled(
+        &self,
+        caller: &Caller,
+    ) -> impl Future<Output = &'static str> + use<> {
+        let mut draining = self.draining.subscribe();
         let mut endings = self.ended_turns.subscribe();
         let turn = caller
             .thread_id
@@ -101,19 +83,22 @@ impl Gateway {
             .is_some_and(|turn| self.device_tools.has_ended(turn));
         async move {
             if ended {
-                return;
+                return "The publishing turn stopped.";
             }
             loop {
-                match endings.recv().await {
-                    Ok(ended) if Some(&ended) == turn.as_ref() => return,
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => std::future::pending().await,
+                tokio::select! {
+                    _ = draining.wait_for(|draining| *draining) => return "The host is restarting. Publish again once it is back.",
+                    result = endings.recv() => match result {
+                        Ok(other) if Some(&other) != turn.as_ref() => continue,
+                        Ok(_) => return "The publishing turn stopped.",
+                        Err(_) => return "The publishing turn could not be confirmed.",
+                    }
                 }
             }
         }
     }
 
-    async fn command_directory(&self, caller: &Caller) -> Result<String, String> {
+    pub(crate) async fn visual_command_directory(&self, caller: &Caller) -> Result<String, String> {
         let thread = caller
             .thread_id
             .as_deref()
@@ -179,12 +164,14 @@ impl Gateway {
         let expected = token.clone();
         let app = Router::new().route(
             "/commands/live",
-            post(move |headers: HeaderMap, body: Bytes| async move {
-                if bearer_token(&headers) != Some(expected.as_str()) {
-                    return StatusCode::UNAUTHORIZED.into_response();
-                }
-                live_commands::respond(&gateway, &body, std::future::pending()).await
-            }),
+            post(
+                move |headers: HeaderMap, Json(request): Json<CommandRequest>| async move {
+                    if bearer_token(&headers) != Some(expected.as_str()) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    live_commands::respond(&gateway, request, std::future::pending()).await
+                },
+            ),
         );
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -211,7 +198,7 @@ mod tests {
     async fn a_try_ends_with_its_own_turn_even_when_that_turn_already_ended() {
         let gateway = TestGateway::new();
         let turn_end = |turn: &str| {
-            gateway.turn_end(&Caller {
+            gateway.visual_cancelled(&Caller {
                 provider: ConversationProvider::Codex,
                 thread_id: Some("thread".into()),
                 turn_id: Some(turn.into()),

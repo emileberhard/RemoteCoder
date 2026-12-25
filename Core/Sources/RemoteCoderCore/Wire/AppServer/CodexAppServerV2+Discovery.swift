@@ -54,19 +54,6 @@ extension CodexAppServerV2 {
         let fileName: String
         let isDirectory: Bool
     }
-
-    struct CommandExecParams: Encodable, Sendable, Hashable {
-        let command: [String]
-        let cwd: String?
-        var timeoutMs: Int64? = nil
-        var outputBytesCap: Int? = nil
-    }
-
-    struct CommandExecResponse: Codable, Sendable, Hashable {
-        let exitCode: Int
-        let stdout: String
-        let stderr: String
-    }
 }
 
 

@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::server::HttpState;
 use super::server::auth::Authorized;
+use crate::config::HostPaths;
 use crate::gateway::Gateway;
 use crate::gateway::live_commands::{CommandEvent, CommandRequest, OutputStream, Unavailable};
 
@@ -19,37 +20,50 @@ pub(super) async fn start(
     Authorized(grant): Authorized,
     body: Bytes,
 ) -> Response {
+    let mut request = match serde_json::from_slice::<CommandRequest>(&body) {
+        Ok(request) => request,
+        Err(error) => return refused(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    let denied = || refused(StatusCode::FORBIDDEN, "This version cannot run commands.");
+    let Some(visual) = request.visual.take() else {
+        return denied();
+    };
+    match tokio::task::spawn_blocking(move || visual.allowed(&HostPaths::from_env()?)).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => return denied(),
+        _ => {
+            return refused(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot read this version.",
+            );
+        }
+    }
     let credentials = state.installation_credentials;
     let revoked = async move { credentials.revoked(&grant).await };
-    respond(&state.gateway, &body, revoked).await
+    respond(&state.gateway, request, revoked).await
+}
+
+fn refused(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({"error": message.into()}))).into_response()
 }
 
 pub(crate) async fn respond(
     gateway: &Arc<Gateway>,
-    body: &[u8],
+    request: CommandRequest,
     revoked: impl Future<Output = ()> + Send + 'static,
 ) -> Response {
-    let refused =
-        |status, message: String| (status, Json(json!({"error": message}))).into_response();
-    let request = match serde_json::from_slice::<CommandRequest>(body)
-        .map_err(anyhow::Error::from)
-        .and_then(|request| request.validate().map(|()| request))
-    {
-        Ok(request) => request,
-        Err(error) => return refused(StatusCode::BAD_REQUEST, error.to_string()),
-    };
+    if let Err(error) = request.validate() {
+        return refused(StatusCode::BAD_REQUEST, error.to_string());
+    }
     let run = match gateway.run_live_command(request).await {
         Ok(run) => run,
         Err(Unavailable::Restarting) => {
-            return refused(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "The host is restarting.".into(),
-            );
+            return refused(StatusCode::SERVICE_UNAVAILABLE, "The host is restarting.");
         }
         Err(Unavailable::Busy) => {
             return refused(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "This host already runs its maximum of live commands.".into(),
+                "This host already runs its maximum of live commands.",
             );
         }
         Err(Unavailable::Codex(message)) => return refused(StatusCode::BAD_GATEWAY, message),

@@ -12,6 +12,7 @@ use super::Gateway;
 use crate::observability::journal::Journal;
 use crate::providers::codex::daemon::CodexAppServer;
 use crate::runtime::rpc::RpcClient;
+use crate::storage::visual_store::CommandSource;
 
 const PROCESS: &str = "live";
 const KEEPALIVE: Duration = Duration::from_secs(5);
@@ -21,6 +22,7 @@ static SLOTS: Semaphore = Semaphore::const_new(32);
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CommandRequest {
+    pub(crate) visual: Option<CommandSource>,
     command: Vec<String>,
     cwd: String,
     timeout_ms: Option<u64>,

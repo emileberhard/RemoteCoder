@@ -3,7 +3,6 @@ export type VisualRequest = Readonly<
   | { kind: "send"; text: string }
   | { kind: "load" }
   | { kind: "save"; json: string }
-  | ({ kind: "run" } & VisualCommand)
   | ({ kind: "start"; live: number } & VisualCommand)
   | { kind: "read" | "stop"; live: number }
   | { kind: "error"; message: string }
@@ -44,11 +43,9 @@ function request(message: Record<string, unknown>): VisualRequest | string {
       if (encoder.encode(json).length > maximumStateBytes) return "Visual state exceeds 256 KiB.";
       return { kind: "save", json };
     }
-    case "run":
     case "start": {
       const command = visualCommand(message);
       if (typeof command === "string") return command;
-      if (message.kind === "run") return { kind: "run", ...command };
       const live = liveId(message);
       return live === undefined ? "Unauthorized visual message." : { kind: "start", live, ...command };
     }

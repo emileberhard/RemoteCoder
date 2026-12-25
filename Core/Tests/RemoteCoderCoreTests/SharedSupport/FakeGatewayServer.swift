@@ -546,7 +546,6 @@ actor FakeGatewayServer {
         case "initialize": .object([:])
         case "host/info" where servesVisuals: .object(["homeDirectory": .string("/home/test"), "visualState": .bool(true)])
         case "visual/state/read" where servesVisuals, "visual/state/write" where servesVisuals: .object(visual)
-        case "command/exec" where servesVisuals: .object(["exitCode": .number(0), "stdout": .string("clean"), "stderr": .string("")])
         case "thread/queue/add" where servesVisuals: .object(["queuedSubmission": .object([
             "id": .string("queued-message"), "clientUserMessageId": params["clientUserMessageId"] ?? .null,
         ])])

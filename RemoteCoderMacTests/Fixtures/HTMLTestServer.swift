@@ -64,6 +64,9 @@ final class HTMLTestServer {
                 let mime: String
                 let body: Data
                 switch path {
+                case "/commands/live":
+                    mime = "application/octet-stream"
+                    body = Data([1, 0, 0, 0, 5]) + Data("clean".utf8) + Data([3, 0, 0, 0, 4, 0, 0, 0, 0])
                 case "/style.css":
                     mime = "text/css"; body = Data("h1{color:rgb(12,34,56)}".utf8)
                 case "/script.js":

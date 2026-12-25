@@ -24,7 +24,7 @@ const baseStyle = `<style>:root{color-scheme:var(--rc-color-scheme,light);font-f
 const prelude = `${baseStyle}<script>(()=>{const root=document.documentElement;const themeStyle=document.createElement("style");document.head.append(themeStyle);const variables={};const apply=(theme)=>{if(!theme||typeof theme!=="object")return;for(const[name,value]of Object.entries(theme))if(${themeName}.test(name)&&typeof value==="string"&&!${themeValueForbidden}.test(value))variables[name]=value;themeStyle.textContent=":root{"+Object.entries(variables).map(([name,value])=>name+":"+value).join(";")+"}"};try{apply(JSON.parse(new URLSearchParams(location.search).get("theme")??"{}"))}catch{}root.style.setProperty("overflow-x","clip","important");const margin=Number(new URLSearchParams(location.search).get("margin"));if(margin>0&&margin<=64)root.style.setProperty("padding-inline",margin+"px","important");addEventListener("message",(event)=>{if(event.source===parent)apply(event.data?.rcVisualTheme)});let last=0;const report=()=>{const height=Math.ceil(Math.max(root.getBoundingClientRect().height,document.body?.scrollHeight??0));if(height!==last){last=height;parent.postMessage({rcVisualHeight:height},"*")}};const resize=new ResizeObserver(report);resize.observe(root);document.addEventListener("DOMContentLoaded",()=>{if(document.body)resize.observe(document.body);report()});addEventListener("load",report);document.addEventListener("click",(event)=>{const link=event.target instanceof Element?event.target.closest("a[href]"):null;if(!link||event.defaultPrevented)return;const href=link.getAttribute("href")??"";if(href.startsWith("#")){if(document.baseURI!==location.href){event.preventDefault();location.hash=href}return}let url;try{url=new URL(href,location.href)}catch{return}if(!["https:","http:","mailto:"].includes(url.protocol))return;event.preventDefault();open(url.href,"_blank","noopener,noreferrer")})})();</script>`;
 
 const bridge = `<script>(()=>{
-let port,sequence=0,gesture=-Infinity,sending=false,saveTimer,nextSave,lastPost=-Infinity,loading,running=0,commands=0;
+let port,sequence=0,gesture=-Infinity,sending=false,saveTimer,nextSave,lastPost=-Infinity,loading,commands=0;
 const pending=new Map(),queued=[],encoder=new TextEncoder();
 const activates={pointerdown:(event)=>event.pointerType==="mouse",click:()=>true,keydown:(event)=>event.key!=="Escape"};
 for(const[type,counts]of Object.entries(activates))addEventListener(type,(event)=>{if(event.isTrusted&&counts(event))gesture=performance.now()},true);
@@ -36,7 +36,9 @@ parent.postMessage({rcVisualReady:true},"*");
 const post=()=>{clearTimeout(saveTimer);const save=nextSave;if(!save)return;nextSave=undefined;lastPost=performance.now();request("save",{json:save.json}).then(()=>save.waiters.forEach((waiter)=>waiter.resolve()),(error)=>save.waiters.forEach((waiter)=>waiter.reject(error)))};
 const save=(value)=>{let json;try{json=JSON.stringify(value)}catch(error){return Promise.reject(error)}if(typeof json!=="string")return Promise.reject(new TypeError("save requires a JSON value."));if(encoder.encode(json).length>262144)return Promise.reject(new Error("Visual state exceeds 256 KiB."));return new Promise((resolve,reject)=>{if(!nextSave)nextSave={json,waiters:[]};nextSave.json=json;nextSave.waiters.push({resolve,reject});clearTimeout(saveTimer);saveTimer=setTimeout(post,Math.max(0,50-(performance.now()-lastPost)))})};
 const expected=new WeakSet();
-const live=async(argv,{cwd,timeoutMs,onText,onBytes,signal})=>{
+const run=async(argv,options)=>{
+const{cwd,timeoutMs,onText,onBytes,signal}=options??{};
+if(timeoutMs!=null&&!Number.isFinite(timeoutMs))throw new TypeError("run timeoutMs must be a finite number.");
 for(const callback of[onText,onBytes])if(callback!=null&&typeof callback!=="function")throw new TypeError("onText and onBytes must be functions.");
 if(onText&&onBytes)throw new TypeError("run takes onText or onBytes, not both.");
 signal?.throwIfAborted();
@@ -56,8 +58,7 @@ Object.defineProperty(window,"remotecoder",{value:Object.freeze({
 async send(text){if(typeof text!=="string"||!text.trim()||encoder.encode(text).length>16384)throw new TypeError("send requires non-empty text of at most 16 KiB.");if(performance.now()-gesture>5000)throw new Error("Sending needs a tap.");if(sending)throw new Error("This visual is still sending a message.");gesture=-Infinity;sending=true;try{post();await request("send",{text})}finally{sending=false}},
 load:()=>loading??=request("load").then((json)=>json===null?null:JSON.parse(json)).finally(()=>{loading=undefined}),
 save,
-async run(argv,options={}){if(running>=4)throw new Error("This page already has four commands running.");running++;try{const timeoutMs=options?.timeoutMs;if(timeoutMs!=null&&!Number.isFinite(timeoutMs))throw new TypeError("run timeoutMs must be a finite number.");if(options?.onText!=null||options?.onBytes!=null||options?.signal!=null)return await live(argv,options);return await request("run",{argv,cwd:options?.cwd,timeoutMs})}finally{running--}},
-live:true,
+run,live:true,
 sent:null})});
 addEventListener("pagehide",()=>post());
 document.addEventListener("visibilitychange",()=>{if(document.hidden)post()});
