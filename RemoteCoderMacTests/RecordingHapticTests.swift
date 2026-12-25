@@ -44,7 +44,7 @@ struct RecordingHapticTests {
             try await controller.stopRecording { acknowledged = true }
         }
         #expect(recorder.didStop)
-        #expect(recorder.didDeactivate)
+        #expect(!recorder.didDeactivate)
         #expect(!controller.isRecording)
         #expect(!acknowledged)
         #expect(fixture.native.events.isEmpty)

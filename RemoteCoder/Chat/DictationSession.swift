@@ -120,7 +120,8 @@ final class DictationSession {
         guard let voice = host?.voice, voice.isRecording else { return }
         voice.markStopRequested()
         ownedTasks.start(.handOff) { [weak self] in
-            await self?.finish(captureInterrupted: true)
+            guard let self, !self.isRetired else { return await voice.stopKeepingRecording() }
+            await self.finish(captureInterrupted: true)
         }
     }
 

@@ -164,9 +164,7 @@ final class VoiceInputController {
             captureAccountMonitor = nil
             isRecording = false
             recordingStartTime = nil
-            try? await recorder.deactivateSession()
-            haptics.endCapture(owner: captureOwner)
-            captureRelease.finish(owner: captureOwner)
+            await abandonCapture()
             VoiceModeDiagnostics.log("recording start failed source=composer error=\(error.localizedDescription)")
             throw error
         }
@@ -194,9 +192,7 @@ final class VoiceInputController {
         guard let active else {
             // Stopping without a recording must still stop capture and release its
             // haptic suppression; otherwise every later control stays silent.
-            try? await recorder.deactivateSession()
-            haptics.endCapture(owner: captureOwner)
-            captureRelease.finish(owner: captureOwner)
+            await abandonCapture()
             isRecording = false
             recordingStartTime = nil
             throw DictationError.noActiveRecording
@@ -227,6 +223,12 @@ final class VoiceInputController {
         VoiceModeDiagnostics.log("recording segment stopped")
     }
 
+    private func abandonCapture() async {
+        if captureRelease.isHeld(by: captureOwner) { try? await recorder.deactivateSession() }
+        haptics.endCapture(owner: captureOwner)
+        captureRelease.finish(owner: captureOwner)
+    }
+
     private func releaseCapture(_ onCaptureEnded: (() -> Void)?) async {
         let released: Bool
         do { try await recorder.deactivateSession(); released = true }
@@ -239,6 +241,30 @@ final class VoiceInputController {
         haptics.endCapture(owner: captureOwner)
         captureRelease.finish(owner: captureOwner)
         if released { onCaptureEnded?() }
+    }
+
+    func stopKeepingRecording() async {
+        defer { captureAccountMonitor?.cancel(); captureAccountMonitor = nil }
+        do {
+            try await stopRecording()
+            try await keepStoppedRecording()
+        } catch {
+            isTranscribing = false
+            logger.error("Dictation stopped without a kept recording: \(error.localizedDescription)")
+        }
+    }
+
+    private func keepStoppedRecording() async throws {
+        guard let stopped else { return }
+        self.stopped = nil
+        inFlightRecordingID = nil
+        isTranscribing = false
+        await stopped.live?.dictation.cancel()
+        await stopped.recognition.cancel()
+        switch stopped.audio {
+        case .complete: break
+        case .partial(_, let error), .unsaved(let error): throw DictationError.recordingNotSaved(error)
+        }
     }
 
     func beginQuiescing() {
@@ -254,17 +280,7 @@ final class VoiceInputController {
         await active?.recognition.cancel()
         if active != nil || stopping != nil { try await stopRecording() }
         await releasing?.value
-        if let stopped {
-            await stopped.live?.dictation.cancel()
-            await stopped.recognition.cancel()
-            self.stopped = nil
-            inFlightRecordingID = nil
-            isTranscribing = false
-            switch stopped.audio {
-            case .complete: break
-            case .partial(_, let error), .unsaved(let error): throw DictationError.recordingNotSaved(error)
-            }
-        }
+        try await keepStoppedRecording()
         await library?.finishArchiving()
         if let recordingSaveFailure { throw DictationError.recordingNotSaved(recordingSaveFailure) }
     }

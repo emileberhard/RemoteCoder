@@ -9,8 +9,10 @@ final class CaptureRelease {
 
     func hold(owner: UUID) { holding.insert(owner) }
 
+    func isHeld(by owner: UUID) -> Bool { holding.contains(owner) }
+
     func begin(owner: UUID) {
-        if holding.contains(owner) { releasing.insert(owner) }
+        if isHeld(by: owner) { releasing.insert(owner) }
     }
 
     func finish(owner: UUID) {

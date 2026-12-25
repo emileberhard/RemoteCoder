@@ -262,6 +262,29 @@ struct ChatWorkspaceLifecycleTests {
         #expect(await fixture.workspace.flushForTermination().isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1))) func closingAScreenDuringDictationReleasesTheMicrophoneAndKeepsTheRecording() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        let recordings = try TemporaryDictationRecordings()
+        defer { recordings.cleanUp() }
+        let recorder = StubVoiceRecorder()
+        let release = CaptureRelease()
+        try #require(await screen.prepareDraft())
+        let voice = VoiceInputController(access: .fixture, owner: screen.executionTarget, transcriber: StubTranscriber(text: "unused"),
+                                         recorder: recorder, recordings: recordings.store, captureRelease: release, voices: recordings.voiceProfiles)
+        screen.target.voice = voice
+        screen.micTapStart()
+        await screen.micTapStartAsync()
+
+        screen.close()
+
+        await release.wait()
+        #expect(recorder.didStop && recorder.didDeactivate)
+        try #require(await waitUntil { !voice.isTranscribing })
+        #expect(try await voice.savedRecordings().count == 1)
+    }
+
     @Test(.timeLimit(.minutes(1))) func quittingDuringDictationKeepsTheAudioRecoverableWithoutTranscribingIt() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
