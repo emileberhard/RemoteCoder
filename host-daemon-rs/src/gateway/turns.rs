@@ -523,6 +523,10 @@ impl Gateway {
                 .cloned());
         }
         let now = unix_seconds();
+        let started_at = page
+            .find(&turn_id)
+            .and_then(|turn| turn["startedAt"].as_f64())
+            .unwrap_or(now);
         let turn = {
             let mut core = self.core.lock().await;
             let Some(recovered) = core.turns.take_pending_matching(key, pending) else {
@@ -530,10 +534,11 @@ impl Gateway {
             };
             let turn_key = TurnKey::new(&recovered.thread_id, &turn_id);
             core.turns
-                .start_from_pending(recovered, &turn_id, now, Some(now));
+                .start_from_pending(recovered, &turn_id, now, Some(started_at));
             core.turns.active_turn(&turn_key).cloned()
         };
         self.commit_turn_state().await?;
+        self.refresh_live_activity().await;
         Ok(turn)
     }
 
@@ -1017,6 +1022,7 @@ impl Gateway {
             core.recovered_turn_keys.remove(&turn.key());
             complete_tracked_turn(&mut core, turn, status, hold_queue)
         };
+        self.end_turn_tools(&turn.key());
         self.publish_turn_completion(send, live_activity).await;
         if compact {
             self.schedule_requested_compaction(turn.key());
@@ -1071,6 +1077,7 @@ impl Gateway {
                 status,
                 "finished a tracked turn the app-server reported as ended"
             );
+            self.end_turn_tools(&turn.key());
             self.publish_turn_completion(send, live_activity).await;
             if compact {
                 self.schedule_requested_compaction(turn.key());
@@ -1360,6 +1367,8 @@ mod tests {
             let mut control = FakeControl::attach(&gateway, 8).await.requests;
             let pending = pending_start(Some("input"), None);
             insert_pending(&gateway, &pending).await;
+            let (live_activity, shown) = tokio::sync::watch::channel(Default::default());
+            *gateway.apns_live_activity_tx.lock().await = Some(live_activity);
             let reads = if owns {
                 Vec::new()
             } else {
@@ -1381,7 +1390,7 @@ mod tests {
                 answer(
                     &owner,
                     &request,
-                    json!({"data": [{"id": "running", "status": "inProgress"}], "nextCursor": null}),
+                    json!({"data": [{"id": "running", "status": "inProgress", "startedAt": 100}], "nextCursor": null}),
                 )
                 .await;
                 control
@@ -1396,6 +1405,12 @@ mod tests {
             assert_eq!(reads.await.unwrap().len(), usize::from(!owns));
             assert_eq!(turn.turn_id, "running");
             assert_eq!(turn.owner_client_id == 42, owns);
+            if owns {
+                assert_eq!(
+                    shown.borrow().running,
+                    std::collections::BTreeMap::from([("thread".to_owned(), 100)])
+                );
+            }
             assert_eq!(
                 gateway
                     .core

@@ -16,7 +16,17 @@ nonisolated struct ActiveTasksLiveActivityContent: Codable, Hashable, Sendable {
         let completedAtUnixSeconds: Double?
     }
 
+    struct Running: Codable, Hashable, Sendable, Identifiable {
+        var id: String { "\(hostID?.uuidString ?? "")|\(threadID)" }
+
+        let hostID: UUID?
+        let threadID: String
+        let title: String?
+        let startedAtUnixSeconds: Double
+    }
+
     let activeTaskCount: Int
+    let running: [Running]?
     let attention: [Attention]
     let attentionCount: Int
     let unavailableHostIDs: [UUID]

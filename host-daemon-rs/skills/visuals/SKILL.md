@@ -48,6 +48,23 @@ over from the inline copy.
 Inside a page, change parts in place. Replacing a whole container collapses its height for
 a moment and the view jumps.
 
+## Use it before the user does
+When a page has controls, pass try with the publish: a script that taps, drags and types
+like the user would and throws when a result is wrong. It runs in a hidden light copy of
+the page at phone size. If the script throws or runs past 60 seconds, or the page has an
+uncaught error, nothing is published. The result says what failed and shows the page, so
+fix it and publish again. Try the control the page exists for, not every button.
+
+    await drag('#size', [0.2, 0.5], [0.8, 0.5]);
+    await until(() => document.querySelector('#value').textContent === '80');
+    await tap('#apply');
+    await until(() => document.querySelector('#status').textContent === 'Applied');
+
+run() really runs its commands during a try, with this conversation's access; without full
+access they are refused. Pick values that are safe to apply, and put back what you changed.
+send() is recorded, not sent, and needs a tap as usual; save() lasts until the try ends. Trying a page
+needs a Mac.
+
 ## Motion and snapshots
 JS and CSS animation runs on live pages. A still snapshot stands in while scrolling or
 off screen, so make paused frames read well and respect prefers-reduced-motion. Snapshots
@@ -75,6 +92,26 @@ again whenever it comes back on screen.
   running at once. Use it for live data (git status, a script, a file read). Run read-only
   commands on load; put commands with effects behind a tap, because the page reloads
   whenever it comes back on screen.
+- await run(argv, {onText, onBytes, signal, cwd, timeoutMs}): any of the first three makes
+  the command live, for a log, progress or a camera. onText(text, stream) or
+  onBytes(bytes, stream) gets output as it arrives; stream is "stdout" or "stderr". A
+  callback that returns a promise holds back the next piece until it settles, and a slow
+  page slows the command down instead of losing output. There is no output limit, and no
+  time limit unless you set timeoutMs. An AbortController's signal is the Stop button:
+  aborting it stops the command and everything it started. The command also stops, and
+  run rejects with an AbortError, when the page leaves the screen, so never use a live
+  command for work that must finish. Until the user returns, a new
+  live command stops the same way. A page still loaded then gets visibilitychange; start
+  the feed again there. With only signal, run collects like a plain run and has its limits. Check remotecoder.live first: an older app
+  ignores these options and returns everything at the end.
+
+      const stop = new AbortController();
+      stopButton.onclick = () => stop.abort();
+      await remotecoder.run(['tail', '-f', '/tmp/build.log'],
+          {signal: stop.signal, onText: text => { log.textContent += text; }});
+
+  For a camera or screen, print one JPEG at a time with its length first, collect onBytes
+  into frames and draw only the newest.
 
 State belongs to the visual, not to a version: design the value so a later version of the
 page can still read it. In the publish preview load() gives the real saved value, so the

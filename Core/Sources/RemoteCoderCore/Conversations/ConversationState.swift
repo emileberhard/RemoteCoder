@@ -759,6 +759,10 @@ struct ConversationState: Sendable {
             return
         }
         observeCompaction(event, replay: replay, turnID: turnID)
+        switch event.note.server {
+        case .itemStarted(let update), .itemCompleted(let update): movePrompt(update.item, to: turnID)
+        default: break
+        }
         let knownTurnCount = order.count
         var turn = ensureTurn(turnID)
         let knownItemCount = turn.order.count
@@ -1111,7 +1115,7 @@ struct ConversationState: Sendable {
                 item.observedLive = true
                 turn.items.removeValue(forKey: localID)
                 turn.order.removeAll { $0 == localID }
-                if pending.turnID != turn.id { removeSubmissionItem(localID, from: pending.turnID) }
+                if pending.turnID != turn.id { removeItem(localID, from: pending.turnID) }
             }
             if isMerged, id != primaryID, turn.items[localID]?.value.carriesMergedSends == false {
                 turn.items.removeValue(forKey: localID)
@@ -1125,7 +1129,20 @@ struct ConversationState: Sendable {
         return true
     }
 
-    private mutating func removeSubmissionItem(_ id: String, from turnID: String) {
+    private mutating func movePrompt(_ prompt: CodexAppServerV2.ThreadItem, to turnID: String) {
+        guard case .userMessage = prompt,
+              let source = order.first(where: { $0 != turnID && turns[$0]?.items[prompt.id]?.isLocal == false }),
+              let item = turns[source]?.items[prompt.id] else { return }
+        removeItem(prompt.id, from: source)
+        var turn = ensureTurn(turnID)
+        turn.items[prompt.id] = turn.items[prompt.id] ?? item
+        if !turn.order.contains(prompt.id) { turn.order.append(prompt.id) }
+        turns[turnID] = turn
+        window?.moveEntry(prompt.id, to: turnID)
+        markPersistedChange()
+    }
+
+    private mutating func removeItem(_ id: String, from turnID: String) {
         turns[turnID]?.items.removeValue(forKey: id)
         turns[turnID]?.order.removeAll { $0 == id }
         if turns[turnID]?.order.isEmpty == true {

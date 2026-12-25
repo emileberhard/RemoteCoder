@@ -8,9 +8,7 @@ export type ConversationAgentRelation = {
   agentId: string;
 };
 export type ConversationAgentClassification =
-  | { kind: "unresolved" }
-  | { kind: "root" }
-  | { kind: "child"; relation: ConversationAgentRelation };
+  { kind: "unresolved" } | { kind: "root" } | { kind: "child"; relation: ConversationAgentRelation };
 export type ConversationHeader = Pick<
   Thread,
   | "id"

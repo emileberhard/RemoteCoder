@@ -22,13 +22,7 @@ import { ClusterCoverageStrip } from "./cluster-coverage-strip";
 
 const knownStates = new Set(["working", "waiting", "completed", "interrupted", "failed", "removed"]);
 export type AgentState =
-  | "working"
-  | "waiting"
-  | "completed"
-  | "interrupted"
-  | "failed"
-  | "removed"
-  | "unknown";
+  "working" | "waiting" | "completed" | "interrupted" | "failed" | "removed" | "unknown";
 
 export function parseAgents(value: unknown) {
   const page = object(value);

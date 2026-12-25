@@ -284,6 +284,18 @@ struct HistoryWindow: Codable, Sendable {
         rebuild()
     }
 
+    mutating func moveEntry(_ id: String, to turnID: String) {
+        items = items.replacingElements { _, page in
+            page.elements.map { entry in
+                guard entry.id == id else { return entry }
+                var moved = entry
+                moved.turnId = turnID
+                return moved
+            }
+        }
+        rebuild()
+    }
+
     private static func encodedBytes<Page: Encodable>(_ page: Page) -> Int {
         (try? JSONEncoder().encode(page).count) ?? byteBudget
     }

@@ -1,9 +1,8 @@
-import { ChevronDown, ChevronLeft, ChevronRight, Download, Grid2x2, ImageOff, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Grid2x2, ImageOff, X } from "lucide-react";
 import {
-  type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
   type Ref,
-  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -20,23 +19,32 @@ import type { PhotoImages, PhotoSource, PhotoState } from "./photo-images";
 import { collage, fit, overviewPage, overviewPageCount, overviewRange, type Rect } from "./photo-layout";
 import type { PhotoGroup, PhotoOccurrence } from "./timeline-segments";
 
-type Viewing = Readonly<{ index: number; origin: "strip" | "overview" }>;
-type ViewerHandle = { dismiss(grid: boolean): void; move(direction: 1 | -1): void };
-type OverviewHandle = { dismiss(): void };
+type SurfaceHandle = { move(direction: 1 | -1): void };
+type SheetHandle = {
+  focus(): void;
+  dismiss(): void;
+  pull(y: number): void;
+  release(y: number, speed: number): void;
+};
+type SurfaceProps = {
+  ref: Ref<SurfaceHandle>;
+  images: PhotoImages;
+  photos: readonly PhotoOccurrence[];
+  sources: readonly PhotoSource[];
+  sheet: SheetHandle;
+};
 type Frame = Record<string, string>;
 
 const easing = "cubic-bezier(.22,.74,.18,1)";
-const tileRadius = 12;
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value));
 
-function box(rect: Rect, radius = 0): Frame {
+function box(rect: Rect): Frame {
   return {
     left: `${rect.x}px`,
     top: `${rect.y}px`,
     width: `${rect.width}px`,
     height: `${rect.height}px`,
-    borderRadius: `${radius}px`,
   };
 }
 
@@ -44,23 +52,6 @@ async function animate(element: HTMLElement | null, frames: Frame[], duration: n
   if (!element) return;
   await element.animate(frames, { duration, easing: curve }).finished.catch(() => undefined);
   Object.assign(element.style, frames.at(-1));
-}
-
-function bounds(element: Element): Rect {
-  const rect = element.getBoundingClientRect();
-  return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-}
-
-function landing(element: HTMLElement | undefined): Rect | undefined {
-  if (!element?.isConnected) return undefined;
-  const rect = bounds(element);
-  const onScreen =
-    rect.width > 0 &&
-    rect.y + rect.height > 0 &&
-    rect.y < innerHeight &&
-    rect.x + rect.width > 0 &&
-    rect.x < innerWidth;
-  return onScreen ? rect : undefined;
 }
 
 export function PhotoGallery({
@@ -79,131 +70,160 @@ export function PhotoGallery({
   close(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const viewer = useRef<ViewerHandle>(null);
-  const overview = useRef<OverviewHandle>(null);
+  const content = useRef<SurfaceHandle>(null);
   const mounted = useRef(true);
-  const returnFocus = useRef<HTMLElement | undefined>(undefined);
-  const [page, setPage] = useState(start.kind === "overview" ? start.page : undefined);
-  const [viewing, setViewing] = useState<Viewing | undefined>(
-    start.kind === "viewer" ? { index: start.index, origin: "strip" } : undefined,
-  );
-  const current = useRef({ page, viewing });
-  current.current = { page, viewing };
+  const [surface, setSurface] = useState(start);
   const count = group.photos.length;
   const sources = useMemo(
     () => group.photos.map((photo) => photoSourceOf(photo, hostId, cwd)),
     [group, hostId, cwd],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     element?.showModal();
     return () => {
       mounted.current = false;
       element?.close();
-      const target = returnFocus.current ?? opener;
-      if (target?.isConnected) target.focus({ preventScroll: true });
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
-  const stripElement = useCallback(
-    (index: number) => {
-      const strip = [...document.querySelectorAll<HTMLElement>("[data-photo-group]")].find(
-        (element) => element.dataset.photoGroup === group.id,
-      );
-      return (
-        strip?.querySelector<HTMLElement>(`[data-photo-index="${index}"]`) ??
-        strip?.querySelector<HTMLElement>("[data-photo-overflow]") ??
-        undefined
-      );
-    },
-    [group.id],
-  );
-  const overviewElement = useCallback(
-    (index: number) =>
-      dialog.current?.querySelector<HTMLElement>(`[data-overview-index="${index}"]`) ?? undefined,
-    [],
-  );
-  const origin = useCallback(
-    (view: Viewing) => (view.origin === "strip" ? stripElement(view.index) : overviewElement(view.index)),
-    [stripElement, overviewElement],
-  );
-  useLayoutEffect(() => {
-    if (!viewing || (viewing.origin === "overview" && page !== overviewPage(viewing.index))) return;
-    const element = origin(viewing);
-    element?.setAttribute("data-viewing", "");
-    return () => element?.removeAttribute("data-viewing");
-  }, [viewing, page, origin]);
-  const land = (index: number, grid: boolean) => {
-    if (!grid && current.current.viewing?.origin === "strip") return stripElement(index);
-    flushSync(() => {
-      setPage(overviewPage(index));
-      setViewing({ index, origin: "overview" });
-    });
-    return overviewElement(index);
-  };
-  const finish = () => {
-    const { page, viewing } = current.current;
-    if (page === undefined) {
-      if (viewing) returnFocus.current = stripElement(viewing.index);
-      return close();
-    }
-    flushSync(() => setViewing(undefined));
-    if (viewing) overviewElement(viewing.index)?.focus({ preventScroll: true });
-  };
-  const keys = (event: KeyboardEvent) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    const direction = event.key === "ArrowRight" ? 1 : -1;
-    event.preventDefault();
-    if (viewing) viewer.current?.move(direction);
-    else if (page !== undefined)
-      setPage(Math.max(0, Math.min(overviewPageCount(count) - 1, page + direction)));
-  };
+  const { sheet, scrim, handle } = useSheet(close);
+  const surfaceProps = { ref: content, images, photos: group.photos, sources, sheet: handle };
   return createPortal(
     <dialog
       ref={dialog}
       className="photo-gallery"
-      aria-label={`${count} images`}
+      aria-label={count === 1 ? "Image" : `${count} images`}
       onCancel={(event) => {
         event.preventDefault();
-        if (current.current.viewing) viewer.current?.dismiss(false);
-        else overview.current?.dismiss();
+        handle.dismiss();
       }}
       onClose={() => {
         if (mounted.current) close();
       }}
-      onKeyDown={keys}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        content.current?.move(event.key === "ArrowRight" ? 1 : -1);
+      }}
     >
-      {page !== undefined && (
-        <PhotoOverview
-          ref={overview}
-          images={images}
-          photos={group.photos}
-          sources={sources}
-          page={page}
-          setPage={setPage}
-          animateIn={start.kind === "overview"}
-          covered={viewing !== undefined}
-          open={(index) => setViewing({ index, origin: "overview" })}
-          closed={close}
-        />
-      )}
-      {viewing && (
-        <PhotoViewer
-          ref={viewer}
-          images={images}
-          photos={group.photos}
-          sources={sources}
-          index={viewing.index}
-          select={(index) => setViewing((value) => value && { ...value, index })}
-          from={() => origin(viewing)}
-          land={land}
-          finish={finish}
-          hostId={hostId}
-          cwd={cwd}
-        />
-      )}
+      <button
+        ref={scrim}
+        type="button"
+        className="photo-scrim"
+        tabIndex={-1}
+        aria-label="Close images"
+        onClick={handle.dismiss}
+      />
+      <section ref={sheet} className="photo-sheet" tabIndex={-1}>
+        {surface.kind === "overview" ? (
+          <PhotoOverview
+            {...surfaceProps}
+            page={surface.page}
+            setPage={(page) => setSurface({ kind: "overview", page })}
+            open={(index) => setSurface({ kind: "viewer", index })}
+          />
+        ) : (
+          <PhotoViewer
+            {...surfaceProps}
+            index={surface.index}
+            select={(index) => setSurface({ kind: "viewer", index })}
+            showAll={() => setSurface({ kind: "overview", page: overviewPage(surface.index) })}
+            hostId={hostId}
+            cwd={cwd}
+          />
+        )}
+      </section>
     </dialog>,
     document.body,
+  );
+}
+
+function useSheet(close: () => void) {
+  const sheet = useRef<HTMLElement>(null);
+  const scrim = useRef<HTMLButtonElement>(null);
+  const closing = useRef(false);
+  const handle = useMemo<SheetHandle>(() => {
+    const settle = (frames: Frame[], duration: number) => animate(sheet.current, frames, duration);
+    const place = () => sheet.current?.style.transform || "translateY(0)";
+    const dismiss = async () => {
+      if (closing.current) return;
+      closing.current = true;
+      await Promise.all([
+        reducedMotion()
+          ? settle([{ opacity: "1" }, { opacity: "0" }], 180)
+          : settle([{ transform: place() }, { transform: "translateY(100%)" }], 260),
+        animate(scrim.current, [{ opacity: "1" }, { opacity: "0" }], 240),
+      ]);
+      close();
+    };
+    return {
+      focus: () => sheet.current?.focus({ preventScroll: true }),
+      dismiss: () => void dismiss(),
+      pull(y) {
+        if (closing.current || !sheet.current) return;
+        for (const animation of sheet.current.getAnimations()) animation.cancel();
+        sheet.current.style.transform = `translateY(${Math.max(0, y)}px)`;
+      },
+      release(y, speed) {
+        if (y > 80 || (y > 20 && speed > 0.5)) void dismiss();
+        else if (!closing.current) void settle([{ transform: place() }, { transform: "translateY(0)" }], 180);
+      },
+    };
+  }, [close]);
+  useLayoutEffect(() => {
+    const motion = reducedMotion()
+      ? sheet.current?.animate([{ opacity: 0 }, { opacity: 1 }], 180)
+      : sheet.current?.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0)" }], {
+          duration: 300,
+          easing,
+        });
+    const shade = scrim.current?.animate([{ opacity: 0 }, { opacity: 1 }], 240);
+    return () => {
+      motion?.cancel();
+      shade?.cancel();
+    };
+  }, []);
+  return { sheet, scrim, handle };
+}
+
+function SheetHeader({ title, close, children }: { title: ReactNode; close(): void; children?: ReactNode }) {
+  return (
+    <header className="photo-sheet-header">
+      <span className="photo-sheet-grabber" aria-hidden="true" />
+      <IconButton label="Close" onClick={close}>
+        <X size={19} />
+      </IconButton>
+      {title}
+      <div className="photo-sheet-actions">{children}</div>
+    </header>
+  );
+}
+
+function PhotoPager({
+  index,
+  count,
+  unit,
+  move,
+}: {
+  index: number;
+  count: number;
+  unit: "image" | "page";
+  move(direction: 1 | -1): void;
+}) {
+  return (
+    <div className="photo-pager">
+      <IconButton label={`Previous ${unit}`} disabled={index === 0} onClick={() => move(-1)}>
+        <ChevronLeft size={20} />
+      </IconButton>
+      <span>
+        {index + 1} / {count}
+      </span>
+      <IconButton label={`Next ${unit}`} disabled={index === count - 1} onClick={() => move(1)}>
+        <ChevronRight size={20} />
+      </IconButton>
+    </div>
   );
 }
 
@@ -212,28 +232,16 @@ function PhotoOverview({
   images,
   photos,
   sources,
+  sheet,
   page,
   setPage,
-  animateIn,
-  covered,
   open,
-  closed,
-}: {
-  ref: Ref<OverviewHandle>;
-  images: PhotoImages;
-  photos: readonly PhotoOccurrence[];
-  sources: readonly PhotoSource[];
+}: SurfaceProps & {
   page: number;
   setPage(page: number): void;
-  animateIn: boolean;
-  covered: boolean;
   open(index: number): void;
-  closed(): void;
 }) {
-  const sheet = useRef<HTMLElement>(null);
   const area = useRef<HTMLDivElement>(null);
-  const scrim = useRef<HTMLButtonElement>(null);
-  const busy = useRef(false);
   const dragged = useRef(false);
   const drag = useRef<{ id: number; x: number; y: number; t: number; axis?: "x" | "y" }>(undefined);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -260,40 +268,7 @@ function PhotoOverview({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => {
-    const element = sheet.current;
-    if (!animateIn || !element) return;
-    const motion = reducedMotion()
-      ? element.animate([{ opacity: 0 }, { opacity: 1 }], 180)
-      : element.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0)" }], {
-          duration: 300,
-          easing,
-        });
-    const shade = scrim.current?.animate([{ opacity: 0 }, { opacity: 1 }], 240);
-    return () => {
-      motion.cancel();
-      shade?.cancel();
-    };
-  }, [animateIn]);
-  const dismiss = async () => {
-    if (busy.current) return;
-    busy.current = true;
-    const element = sheet.current;
-    await Promise.all([
-      animate(
-        element,
-        reducedMotion()
-          ? [{ opacity: "1" }, { opacity: "0" }]
-          : [{ transform: element?.style.transform || "translateY(0)" }, { transform: "translateY(100%)" }],
-        reducedMotion() ? 180 : 260,
-      ),
-      animate(scrim.current, [{ opacity: "1" }, { opacity: "0" }], 240),
-    ]);
-    closed();
-  };
-  const dismissRef = useRef(dismiss);
-  dismissRef.current = dismiss;
-  useImperativeHandle(ref, () => ({ dismiss: () => void dismissRef.current() }), []);
+  useEffect(() => sheet.focus(), [sheet]);
   const turn = (direction: 1 | -1) => {
     const next = page + direction;
     if (next < 0 || next >= pages) return;
@@ -307,7 +282,8 @@ function PhotoOverview({
         { duration: 220, easing },
       );
   };
-  const release = async (event: PointerEvent<HTMLElement>) => {
+  useImperativeHandle(ref, () => ({ move: turn }));
+  const release = (event: PointerEvent<HTMLElement>) => {
     const gesture = drag.current;
     if (gesture?.id !== event.pointerId) return;
     drag.current = undefined;
@@ -321,113 +297,67 @@ function PhotoOverview({
       if (ended && Math.abs(dx) > 50) turn(dx < 0 ? 1 : -1);
       return;
     }
-    const speed = dy / Math.max(1, event.timeStamp - gesture.t);
-    if (ended && (dy > 80 || (dy > 20 && speed > 0.5))) return dismiss();
-    busy.current = true;
-    await animate(
-      sheet.current,
-      [{ transform: sheet.current?.style.transform || "translateY(0)" }, { transform: "translateY(0)" }],
-      180,
-    );
-    busy.current = false;
+    sheet.release(ended ? dy : 0, dy / Math.max(1, event.timeStamp - gesture.t));
   };
   return (
-    <>
-      <button
-        ref={scrim}
-        type="button"
-        className="photo-scrim"
-        tabIndex={-1}
-        aria-label="Close images"
-        onClick={() => void dismiss()}
-      />
-      <section
-        ref={sheet}
-        className="photo-overview"
-        aria-label={`${photos.length} images`}
-        inert={covered}
-        onPointerDown={(event) => {
-          if (
-            busy.current ||
-            !event.isPrimary ||
-            event.button !== 0 ||
-            (event.target as Element).closest(".icon-button")
-          )
-            return;
-          dragged.current = false;
-          drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, t: event.timeStamp };
-        }}
-        onPointerMove={(event) => {
-          const gesture = drag.current;
-          if (gesture?.id !== event.pointerId) return;
-          const dx = event.clientX - gesture.x;
-          const dy = event.clientY - gesture.y;
-          if (!gesture.axis) {
-            if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
-            gesture.axis = pages > 1 && Math.abs(dx) > Math.abs(dy) ? "x" : "y";
-            event.currentTarget.setPointerCapture(event.pointerId);
-          }
-          if (gesture.axis === "y" && sheet.current)
-            sheet.current.style.transform = `translateY(${Math.max(0, dy)}px)`;
-          else if (gesture.axis === "x" && area.current) {
-            const edge = (dx > 0 && page === 0) || (dx < 0 && page === pages - 1);
-            area.current.style.transform = `translateX(${edge ? dx * 0.2 : dx}px)`;
-          }
-        }}
-        onPointerUp={(event) => void release(event)}
-        onPointerCancel={(event) => void release(event)}
-        onClickCapture={(event) => {
-          if (!dragged.current) return;
-          dragged.current = false;
-          event.preventDefault();
-          event.stopPropagation();
-        }}
-      >
-        <div className="photo-overview-header">
-          <span className="photo-overview-grabber" aria-hidden="true" />
-          <h2>{photos.length} images</h2>
-          <IconButton label="Close" className="photo-overview-close" onClick={() => void dismiss()}>
-            <X size={19} />
-          </IconButton>
-        </div>
-        <div ref={area} className="photo-overview-page">
-          {photos.slice(start, end).map((photo, offset) => {
-            const rect = rects[offset];
-            const state = states[offset];
-            return (
-              rect && (
-                <button
-                  key={photo.id}
-                  type="button"
-                  className="photo-overview-tile"
-                  data-overview-index={start + offset}
-                  style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
-                  aria-label={
-                    state?.status === "failed" ? `${photoName(photo)}, unavailable` : photoName(photo)
-                  }
-                  onClick={() => open(start + offset)}
-                >
-                  <PhotoThumbnail state={state} />
-                </button>
-              )
-            );
-          })}
-        </div>
-        {pages > 1 && (
-          <div className="photo-overview-pager">
-            <IconButton label="Previous page" disabled={page === 0} onClick={() => turn(-1)}>
-              <ChevronLeft size={20} />
-            </IconButton>
-            <span>
-              {page + 1} / {pages}
-            </span>
-            <IconButton label="Next page" disabled={page === pages - 1} onClick={() => turn(1)}>
-              <ChevronRight size={20} />
-            </IconButton>
-          </div>
-        )}
-      </section>
-    </>
+    <div
+      className="photo-surface"
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0 || (event.target as Element).closest(".icon-button"))
+          return;
+        dragged.current = false;
+        drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, t: event.timeStamp };
+      }}
+      onPointerMove={(event) => {
+        const gesture = drag.current;
+        if (gesture?.id !== event.pointerId) return;
+        const dx = event.clientX - gesture.x;
+        const dy = event.clientY - gesture.y;
+        if (!gesture.axis) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
+          gesture.axis = pages > 1 && Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }
+        if (gesture.axis === "y") sheet.pull(dy);
+        else if (gesture.axis === "x" && area.current) {
+          const edge = (dx > 0 && page === 0) || (dx < 0 && page === pages - 1);
+          area.current.style.transform = `translateX(${edge ? dx * 0.2 : dx}px)`;
+        }
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onClickCapture={(event) => {
+        if (!dragged.current) return;
+        dragged.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      <SheetHeader title={<h2>{photos.length} images</h2>} close={sheet.dismiss} />
+      <div ref={area} className="photo-overview-page">
+        {photos.slice(start, end).map((photo, offset) => {
+          const rect = rects[offset];
+          const state = states[offset];
+          return (
+            rect && (
+              <button
+                key={photo.id}
+                type="button"
+                className="photo-overview-tile"
+                style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+                aria-label={
+                  state?.status === "failed" ? `${photoName(photo)}, unavailable` : photoName(photo)
+                }
+                onClick={() => open(start + offset)}
+              >
+                <PhotoThumbnail state={state} />
+              </button>
+            )
+          );
+        })}
+      </div>
+      {pages > 1 && <PhotoPager index={page} count={pages} unit="page" move={turn} />}
+    </div>
   );
 }
 
@@ -441,35 +371,25 @@ function PhotoViewer({
   images,
   photos,
   sources,
+  sheet,
   index,
   select,
-  from,
-  land,
-  finish,
+  showAll,
   hostId,
   cwd,
-}: {
-  ref: Ref<ViewerHandle>;
-  images: PhotoImages;
-  photos: readonly PhotoOccurrence[];
-  sources: readonly PhotoSource[];
+}: SurfaceProps & {
   index: number;
   select(index: number): void;
-  from(): HTMLElement | undefined;
-  land(index: number, grid: boolean): HTMLElement | undefined;
-  finish(): void;
+  showAll(): void;
   hostId: string;
   cwd: string;
 }) {
   const run = useRun();
-  const layer = useRef<HTMLElement>(null);
-  const shade = useRef<HTMLDivElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLDivElement>(null);
   const other = useRef<HTMLDivElement>(null);
-  const controls = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
-  const busy = useRef(true);
-  const opening = useRef(true);
+  const busy = useRef(false);
   const drag = useRef<Drag>(undefined);
   const pinch = useRef<Pinch>(undefined);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -489,15 +409,12 @@ function PhotoViewer({
     const state = stateOf(value);
     return state?.status === "ready" ? state.aspect : 1;
   };
-  const area = (): Rect => {
-    const element = layer.current;
-    return {
-      x: 0,
-      y: 0,
-      width: element?.clientWidth ?? innerWidth,
-      height: (element?.clientHeight ?? innerHeight) - (controls.current?.offsetHeight ?? 0),
-    };
-  };
+  const area = (): Rect => ({
+    x: 0,
+    y: 0,
+    width: layer.current?.clientWidth ?? 0,
+    height: layer.current?.clientHeight ?? 0,
+  });
   const fitted = (value: number, offset = 0): Rect => {
     const rect = fit(aspectOf(value), area());
     return { ...rect, x: rect.x + offset };
@@ -518,36 +435,7 @@ function PhotoViewer({
     if (main.current) Object.assign(main.current.style, box(fitted(index)));
     applyZoom(zoom.current);
   };
-  const capture = () => {
-    const element = main.current;
-    if (!element) return undefined;
-    const rect = bounds(element);
-    const radius = element.style.borderRadius;
-    applyZoom(unzoomed);
-    Object.assign(element.style, box(rect), { borderRadius: radius });
-    return { ...box(rect), borderRadius: radius || "0px" };
-  };
-  const pull = (y: number, x: number) => {
-    const progress = Math.max(0, Math.min(1, y / ((layer.current?.clientHeight ?? innerHeight) * 0.42)));
-    const scale = 1 - progress * 0.42;
-    const rect = fitted(index);
-    if (main.current)
-      Object.assign(
-        main.current.style,
-        box(
-          {
-            x: rect.x + (rect.width * (1 - scale)) / 2 + x,
-            y: rect.y + (rect.height * (1 - scale)) / 2 + y * 0.65,
-            width: rect.width * scale,
-            height: rect.height * scale,
-          },
-          progress * 20,
-        ),
-      );
-    if (controls.current) controls.current.style.opacity = String(Math.max(0, 1 - progress * 4));
-    if (shade.current) shade.current.style.opacity = String(1 - progress * 0.94);
-  };
-  const distance = () => (layer.current?.clientWidth ?? innerWidth) + 12;
+  const distance = () => (layer.current?.clientWidth ?? 0) + 12;
   const showNeighbor = (direction: 1 | -1, offset: number) => {
     const element = other.current;
     const target = index + direction;
@@ -594,66 +482,6 @@ function PhotoViewer({
     busy.current = false;
     motion.current.place();
   };
-  const settle = async () => {
-    busy.current = true;
-    const start = capture();
-    await Promise.all([
-      start ? animate(main.current, [start, box(fitted(index))], 205) : undefined,
-      animate(shade.current, [{ opacity: shade.current?.style.opacity || "1" }, { opacity: "1" }], 160),
-      animate(controls.current, [{ opacity: controls.current?.style.opacity || "1" }, { opacity: "1" }], 160),
-    ]);
-    busy.current = false;
-  };
-  const dismiss = async (grid: boolean) => {
-    if (opening.current) {
-      opening.current = false;
-      for (const animation of layer.current?.getAnimations({ subtree: true }) ?? []) animation.finish();
-    } else if (busy.current) return;
-    busy.current = true;
-    const start = capture();
-    const target = land(index, grid);
-    const end = landing(target);
-    if (!end || !start || reducedMotion())
-      await animate(layer.current, [{ opacity: "1" }, { opacity: "0" }], 200);
-    else
-      await Promise.all([
-        animate(main.current, [start, box(end, tileRadius)], 360, "cubic-bezier(.27,.75,.22,1)"),
-        animate(shade.current, [{ opacity: shade.current?.style.opacity || "1" }, { opacity: "0" }], 245),
-        animate(
-          controls.current,
-          [{ opacity: controls.current?.style.opacity || "1" }, { opacity: "0" }],
-          150,
-        ),
-      ]);
-    if (!alive.current) return;
-    finish();
-    if (end && target && !reducedMotion())
-      target.animate(
-        [
-          { boxShadow: "0 0 0 0 transparent" },
-          { boxShadow: "0 0 0 2px var(--accent)", offset: 0.19 },
-          { boxShadow: "0 0 0 3px transparent" },
-        ],
-        760,
-      );
-  };
-  const open = async () => {
-    const element = main.current;
-    const end = fitted(index);
-    if (element) Object.assign(element.style, box(end));
-    const start = landing(from());
-    if (!start || reducedMotion()) await animate(layer.current, [{ opacity: "0" }, { opacity: "1" }], 200);
-    else
-      await Promise.all([
-        animate(element, [box(start, tileRadius), box(end)], 345),
-        animate(shade.current, [{ opacity: "0" }, { opacity: "1" }], 330),
-        animate(controls.current, [{ opacity: "0" }, { opacity: "1" }], 380),
-      ]);
-    if (!alive.current || !opening.current) return;
-    opening.current = false;
-    busy.current = false;
-    motion.current.place();
-  };
   const wheel = (event: WheelEvent) => {
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
@@ -661,23 +489,15 @@ function PhotoViewer({
     const current = zoom.current;
     applyZoom({ ...current, scale: current.scale * Math.exp(-event.deltaY * 0.01) });
   };
-  const motion = useRef({ open, place, dismiss, move, wheel });
-  motion.current = { open, place, dismiss, move, wheel };
-  useImperativeHandle(
-    ref,
-    () => ({
-      dismiss: (grid) => void motion.current.dismiss(grid),
-      move: (direction) => void motion.current.move(direction),
-    }),
-    [],
-  );
+  const motion = useRef({ place, move, wheel });
+  motion.current = { place, move, wheel };
+  useImperativeHandle(ref, () => ({ move: (direction) => void move(direction) }));
+  useEffect(() => sheet.focus(), [sheet]);
   useLayoutEffect(() => {
     if (!busy.current && !drag.current && !pinch.current) motion.current.place();
   });
   useLayoutEffect(() => {
-    void motion.current.open();
     const element = layer.current;
-    element?.focus({ preventScroll: true });
     const resize = new ResizeObserver(() => setResized((value) => value + 1));
     const wheel = (event: WheelEvent) => motion.current.wheel(event);
     if (element) {
@@ -748,7 +568,7 @@ function PhotoViewer({
       const offset = target < 0 || target >= count ? dx * 0.2 : dx;
       if (main.current) Object.assign(main.current.style, box(fitted(index, offset)));
       showNeighbor(direction, offset);
-    } else pull(Math.max(0, dy), dx * 0.42);
+    } else sheet.pull(dy);
   };
   const pointerUp = (event: PointerEvent<HTMLElement>) => {
     if (!pointers.current.delete(event.pointerId)) return;
@@ -782,18 +602,14 @@ function PhotoViewer({
       void move(direction, target < 0 || target >= count ? dx * 0.2 : dx, ended && Math.abs(dx) > 36);
       return;
     }
-    const speed = dy / Math.max(1, event.timeStamp - gesture.t);
-    if (ended && (dy > 63 || (dy > 18 && speed > 0.48))) void dismiss(false);
-    else void settle();
+    sheet.release(ended ? dy : 0, dy / Math.max(1, event.timeStamp - gesture.t));
   };
   const photo = photos[index];
   const source = sources[index];
   const neighborPhoto = neighbor === undefined ? undefined : photos[neighbor];
   return (
     <section
-      ref={layer}
-      tabIndex={-1}
-      className="photo-viewer"
+      className="photo-surface"
       aria-roledescription="image viewer"
       aria-label={photo ? `${photoName(photo)}, ${index + 1} of ${count}` : undefined}
       onPointerDown={pointerDown}
@@ -801,61 +617,54 @@ function PhotoViewer({
       onPointerUp={pointerUp}
       onPointerCancel={pointerUp}
       onDoubleClick={(event) => {
-        if (busy.current || (event.target as Element).closest("button")) return;
+        const origin = layer.current?.getBoundingClientRect();
+        if (busy.current || !origin || (event.target as Element).closest("button")) return;
         if (zoom.current.scale > 1) return applyZoom(unzoomed);
         const rect = fitted(index);
         applyZoom({
           scale: 2.5,
-          x: -(event.clientX - rect.x - rect.width / 2) * 1.5,
-          y: -(event.clientY - rect.y - rect.height / 2) * 1.5,
+          x: -(event.clientX - origin.left - rect.x - rect.width / 2) * 1.5,
+          y: -(event.clientY - origin.top - rect.y - rect.height / 2) * 1.5,
         });
       }}
     >
-      <div ref={shade} className="photo-viewer-shade" />
-      <div ref={other} className="photo-viewer-photo" style={{ visibility: "hidden" }} aria-hidden="true">
-        {neighborPhoto && neighbor !== undefined && (
-          <ViewerImage photo={neighborPhoto} state={stateOf(neighbor)} />
-        )}
-      </div>
-      <div ref={main} className="photo-viewer-photo">
-        {photo && (
-          <ViewerImage
-            photo={photo}
-            state={stateOf(index)}
-            retry={() => source && images.retry(source)}
-            download={() => run(() => downloadFile(hostId, photo.media.path, cwd))}
-          />
-        )}
-      </div>
-      <div ref={controls} className="photo-viewer-controls">
+      <SheetHeader
+        title={
+          count > 1 ? (
+            <PhotoPager index={index} count={count} unit="image" move={(direction) => void move(direction)} />
+          ) : (
+            <h2>Image</h2>
+          )
+        }
+        close={sheet.dismiss}
+      >
         {count > 1 && (
-          <IconButton label="Show all images" onClick={() => void dismiss(true)}>
-            <Grid2x2 size={20} />
-          </IconButton>
-        )}
-        {count > 1 && (
-          <IconButton label="Previous image" disabled={index === 0} onClick={() => void move(-1)}>
-            <ChevronLeft size={22} />
-          </IconButton>
-        )}
-        {count > 1 && (
-          <span className="photo-viewer-count">
-            {index + 1} / {count}
-          </span>
-        )}
-        {count > 1 && (
-          <IconButton label="Next image" disabled={index === count - 1} onClick={() => void move(1)}>
-            <ChevronRight size={22} />
+          <IconButton label="All images" onClick={showAll}>
+            <Grid2x2 size={19} />
           </IconButton>
         )}
         {photo && (
           <IconButton label="Download" onClick={() => run(() => downloadFile(hostId, photo.media.path, cwd))}>
-            <Download size={20} />
+            <Download size={19} />
           </IconButton>
         )}
-        <IconButton label="Close" onClick={() => void dismiss(false)}>
-          <ChevronDown size={22} />
-        </IconButton>
+      </SheetHeader>
+      <div ref={layer} className="photo-viewer">
+        <div ref={other} className="photo-viewer-photo" style={{ visibility: "hidden" }} aria-hidden="true">
+          {neighborPhoto && neighbor !== undefined && (
+            <ViewerImage photo={neighborPhoto} state={stateOf(neighbor)} />
+          )}
+        </div>
+        <div ref={main} className="photo-viewer-photo">
+          {photo && (
+            <ViewerImage
+              photo={photo}
+              state={stateOf(index)}
+              retry={() => source && images.retry(source)}
+              download={() => run(() => downloadFile(hostId, photo.media.path, cwd))}
+            />
+          )}
+        </div>
       </div>
     </section>
   );

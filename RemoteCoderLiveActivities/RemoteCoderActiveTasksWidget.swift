@@ -3,7 +3,6 @@ import SwiftUI
 import WidgetKit
 
 private typealias ContentState = RemoteCoderActiveTasksAttributes.ContentState
-private typealias Attention = ContentState.Attention
 
 struct LiveActivityGlyph: View {
     let size: CGFloat
@@ -20,17 +19,73 @@ struct LiveActivityGlyph: View {
     }
 }
 
+private struct ChatRow: Identifiable {
+    enum Status {
+        case question
+        case finished
+        case running(isCurrent: Bool)
+    }
+
+    let id: String
+    let title: String
+    let status: Status
+    let date: Date?
+    let url: URL?
+
+    var isRunning: Bool {
+        if case .running = status { true } else { false }
+    }
+}
+
+private extension RemoteCoderActiveTasksAttributes {
+    func rows(for state: ContentState, isStale: Bool) -> [ChatRow] {
+        let unavailable = state.unavailableHostIDs ?? []
+        let attention = (state.attention ?? []).map {
+            ChatRow(
+                id: $0.id,
+                title: $0.title ?? "Untitled chat",
+                status: $0.reason == .question ? .question : .finished,
+                date: $0.completedAtUnixSeconds.map(Date.init(timeIntervalSince1970:)),
+                url: url(for: $0))
+        }
+        let running = (state.running ?? []).map { row in
+            ChatRow(
+                id: row.id,
+                title: row.title ?? "Untitled chat",
+                status: .running(isCurrent: !isStale && !unavailable.contains(where: { $0 == row.hostID })),
+                date: Date(timeIntervalSince1970: row.startedAtUnixSeconds),
+                url: url(for: row))
+        }
+        return attention + running
+    }
+}
+
+private extension ContentState {
+    var hasUnlistedWork: Bool { activeTaskCount > (running?.count ?? 0) }
+
+    var remainder: String? {
+        let listed = attention?.count ?? 0
+        let waiting = attentionCount ?? listed
+        let more = waiting <= listed ? nil : listed == 0 ? "\(waiting) waiting" : "+\(waiting - listed) more"
+        let parts = [more, unavailableSummary].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
 private struct RunningIndicator: View {
     let count: Int
     let size: CGFloat
 
     var body: some View {
+        let lineWidth = size / 11
+
         ZStack {
             Circle()
-                .stroke(.tint.opacity(0.25), lineWidth: size / 11)
+                .strokeBorder(.tint.opacity(0.25), lineWidth: lineWidth)
             Circle()
+                .inset(by: lineWidth / 2)
                 .trim(from: 0, to: 0.7)
-                .stroke(.tint, style: StrokeStyle(lineWidth: size / 11, lineCap: .round))
+                .stroke(.tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(Double(count) * 120 - 90))
             Text("\(count)")
                 .font(.system(size: size * 0.5, weight: .semibold, design: .rounded))
@@ -44,75 +99,101 @@ private struct RunningIndicator: View {
     }
 }
 
-private struct AttentionMark: View {
-    let reason: Attention.Reason
+private struct StatusMark: View {
+    let status: ChatRow.Status
 
     var body: some View {
-        switch reason {
-        case .finishedUnread:
-            Circle()
-                .fill(.tint)
-                .frame(width: 8, height: 8)
-                .accessibilityLabel("Unread")
+        switch status {
         case .question:
             Image(systemName: "questionmark.bubble.fill")
                 .foregroundStyle(.orange)
                 .accessibilityLabel("Has a question")
+        case .finished:
+            Circle()
+                .fill(.tint)
+                .frame(width: 9, height: 9)
+                .accessibilityLabel("Finished")
+        case .running(let isCurrent):
+            Circle()
+                .trim(from: 0, to: 0.7)
+                .stroke(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary),
+                        style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .frame(width: 11, height: 11)
+                .accessibilityLabel("Running")
+                .accessibilityHidden(!isCurrent)
         }
     }
 }
 
-private struct AttentionRow: View {
-    let attention: Attention
+private struct RowTime: View {
+    let row: ChatRow
 
     var body: some View {
-        HStack(spacing: 8) {
-            AttentionMark(reason: attention.reason)
-                .font(.subheadline)
-                .frame(width: AttentionRow.markWidth)
-            Text(attention.title ?? "Untitled")
-                .font(.subheadline)
-                .fontWeight(.semibold)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            if let completedAt = attention.completedAtUnixSeconds.map(Date.init(timeIntervalSince1970:)) {
-                Text(completedAt, style: .time)
+        if let date = row.date {
+            Group {
+                switch row.status {
+                case .running(isCurrent: true):
+                    Text(.durationOffset(to: date), format: .units(allowed: [.hours, .minutes], width: .narrow))
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 56, alignment: .trailing)
+                case .running(isCurrent: false):
+                    Text("Started \(date, style: .time)")
+                case .question, .finished:
+                    Text(date, style: .time)
+                }
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct ChatRows: View {
+    static let markWidth: CGFloat = 16
+    static let spacing: CGFloat = 6
+
+    let rows: [ChatRow]
+    let remainder: String?
+    let rowHeight: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                if let url = row.url {
+                    Link(destination: url) { content(row) }
+                } else {
+                    content(row)
+                }
+            }
+            if let remainder {
+                Text(remainder)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .padding(.leading, rows.isEmpty ? 0 : Self.markWidth + Self.spacing)
+                    .frame(minHeight: rows.isEmpty ? rowHeight : nil)
             }
         }
+        .lineLimit(1)
+    }
+
+    private func content(_ row: ChatRow) -> some View {
+        HStack(spacing: Self.spacing) {
+            StatusMark(status: row.status)
+                .font(.footnote)
+                .frame(width: Self.markWidth)
+            Text(row.title)
+                .font(.subheadline)
+                .fontWeight(row.isRunning ? .medium : .semibold)
+                .foregroundStyle(row.isRunning ? .secondary : .primary)
+                .allowsTightening(true)
+            Spacer(minLength: 0)
+            RowTime(row: row)
+        }
+        .frame(minHeight: rowHeight)
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
-    }
-
-    static let markWidth: CGFloat = 18
-}
-
-private struct MoreCount: View {
-    let total: Int
-    let shown: Int
-
-    var body: some View {
-        if total > shown {
-            Text(shown == 0 ? "\(total) waiting" : "+\(total - shown) more")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .padding(.leading, shown == 0 ? 0 : AttentionRow.markWidth + 8)
-        }
-    }
-}
-
-private struct Coverage: View {
-    let summary: String?
-
-    var body: some View {
-        if let summary {
-            Label(summary, systemImage: "exclamationmark.icloud")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
     }
 }
 
@@ -146,40 +227,50 @@ private struct CompactStatus: View {
     }
 }
 
-private struct ActiveTasksLockScreen: View {
-    let attributes: RemoteCoderActiveTasksAttributes
+private struct CompactLeading: View {
+    @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
     let state: ContentState
 
     var body: some View {
-        let rows = state.attention ?? []
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                LiveActivityGlyph(size: 20, cornerRadius: 5)
-
-                Coverage(summary: state.unavailableSummary)
-
-                Spacer(minLength: 8)
-
-                if state.activeTaskCount > 0 {
-                    RunningIndicator(count: state.activeTaskCount, size: 22)
-                }
-            }
-
-            let total = state.attentionCount ?? rows.count
-            if total > 0 {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(rows) { attention in
-                        if let url = attributes.url(for: attention) {
-                            Link(destination: url) { AttentionRow(attention: attention) }
-                        } else {
-                            AttentionRow(attention: attention)
-                        }
-                    }
-                    MoreCount(total: total, shown: rows.count)
-                }
-            }
+        if isLimitedInWidth {
+            CompactStatus(state: state, size: 18)
+        } else {
+            LiveActivityGlyph(size: 18, cornerRadius: 4)
         }
+    }
+}
+
+private struct CompactTrailing: View {
+    @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
+    let state: ContentState
+
+    var body: some View {
+        if !isLimitedInWidth {
+            CompactStatus(state: state, size: 18)
+        }
+    }
+}
+
+private struct ActiveTasksLockScreen: View {
+    private static let rowHeight: CGFloat = 30
+
+    let rows: [ChatRow]
+    let state: ContentState
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            VStack(spacing: 4) {
+                LiveActivityGlyph(size: 24, cornerRadius: 0)
+                    .frame(height: Self.rowHeight)
+                if state.hasUnlistedWork {
+                    Spacer(minLength: 0)
+                    RunningIndicator(count: state.activeTaskCount, size: 24)
+                }
+            }
+            ChatRows(rows: rows, remainder: state.remainder, rowHeight: Self.rowHeight)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
     }
@@ -188,41 +279,40 @@ private struct ActiveTasksLockScreen: View {
 struct RemoteCoderActiveTasksWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RemoteCoderActiveTasksAttributes.self) { context in
-            ActiveTasksLockScreen(attributes: context.attributes, state: context.state)
+            ActiveTasksLockScreen(
+                rows: context.attributes.rows(for: context.state, isStale: context.isStale),
+                state: context.state)
                 .widgetURL(context.attributes.tapURL(for: context.state))
         } dynamicIsland: { context in
             let state = context.state
-            let lead = state.attention?.first
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    LiveActivityGlyph(size: 24, cornerRadius: 6)
+                    LiveActivityGlyph(size: 24, cornerRadius: 0)
+                        .padding(.leading, 6)
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    if state.activeTaskCount > 0 {
+                    if state.hasUnlistedWork {
                         RunningIndicator(count: state.activeTaskCount, size: 24)
+                            .padding(.trailing, 6)
                     }
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        let shown = lead == nil ? 0 : 1
-                        if let lead {
-                            AttentionRow(attention: lead)
-                        }
-                        MoreCount(total: state.attentionCount ?? shown, shown: shown)
-                        Coverage(summary: state.unavailableSummary)
-                    }
+                    ChatRows(
+                        rows: context.attributes.rows(for: state, isStale: context.isStale),
+                        remainder: state.remainder,
+                        rowHeight: 25)
                 }
             } compactLeading: {
-                LiveActivityGlyph(size: 18, cornerRadius: 4)
+                CompactLeading(state: state)
             } compactTrailing: {
-                CompactStatus(state: state, size: 18)
+                CompactTrailing(state: state)
             } minimal: {
                 CompactStatus(state: state, size: 16)
             }
-            .keylineTint(lead.map { $0.reason == .question ? Color.orange : Color.accentColor })
+            .keylineTint(state.attention?.first.map { $0.reason == .question ? .orange : .accentColor })
             .widgetURL(context.attributes.tapURL(for: state))
         }
     }

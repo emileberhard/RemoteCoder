@@ -17,8 +17,8 @@ app ═══════════ inner TLS, pinned gateway LAN SPKI, end to
 
 - **VPS.** An operator-provisioned VPS whose reviewed address and port mapping
   live in private topology configuration (see the tracked synthetic example). nftables admits only SSH and
-  443, and SSH takes keys only. Unattended upgrades install updates, but automatic
-  reboot is disabled. Activating a new kernel requires a separately coordinated
+  443, and SSH takes keys only. Unattended upgrades refresh the package lists
+  before each run and install updates, but automatic reboot is disabled. Activating a new kernel requires a separately coordinated
   reboot that preserves active work.
 - **Package activation.** Provisioning installs the relay-owned `policy-rc.d`
   before APT runs. Debian's `invoke-rc.d` and `deb-systemd-invoke` then deny

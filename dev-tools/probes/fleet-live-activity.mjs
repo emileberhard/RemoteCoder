@@ -129,12 +129,19 @@ async function main() {
         return view.content.activeTaskCount === 1 && unavailable(view).length === 0 ? view : null;
     });
     assert.equal(running.content.attentionCount, 0);
+    assert.deepEqual(running.content.running.map(row => [row.hostID, row.threadID]), [[peer.id, runningThread]]);
+    assert(running.content.running[0].startedAtUnixSeconds > Date.now() / 1000 - 120);
+    const name = "Fleet probe chat";
+    await rpc(peer, "thread/name/set", { threadId: runningThread, name });
+    await waitFor("a running row takes the chat's name", async () =>
+        (await fleet(coordinator)).content.running[0]?.title === name);
     const [fleetToken, secondFleetToken] = fleetTokens;
     await registerFleet(coordinator, fleetToken);
     const registry = JSON.parse(await readFile(coordinator.lab.path(".remote-coder/devices.json"), "utf8"));
     assert.equal(registry.version, 2, "A fleet token must write the version-2 registry");
     await waitFor("fleet token receives the running update", () => sent(fleetToken)
-        .some(entry => entry.event === "update" && entry.state.activeTaskCount === 1));
+        .some(entry => entry.event === "update" && entry.state.activeTaskCount === 1
+            && entry.state.running[0]?.threadID === runningThread));
     const local = await rpc(coordinator, "daemon/liveActivity");
     assert.equal(local.content.activeTaskCount, 0, "The legacy read stays local-only");
 
@@ -143,7 +150,9 @@ async function main() {
         const view = await fleet(coordinator);
         return view.content.attentionCount === 1 && view.content.activeTaskCount === 0 ? view : null;
     });
-    assert.deepEqual(attention.content.attention.map(row => [row.hostID, row.threadID]), [[peer.id, runningThread]]);
+    assert.deepEqual(attention.content.attention.map(row => [row.hostID, row.threadID, row.title]),
+        [[peer.id, runningThread, name]]);
+    assert.deepEqual(attention.content.running, []);
     await waitFor("fleet token receives the exact attention row", () => sent(fleetToken).some(entry =>
         entry.event === "update" && entry.state.attention?.[0]?.hostID === peer.id
         && entry.state.attention[0].threadID === runningThread));
@@ -153,7 +162,7 @@ async function main() {
         const view = await fleet(coordinator);
         return JSON.stringify(unavailable(view)) === JSON.stringify([third.id]);
     });
-    await rpc(peer, "conversation/marks/update", { changes: [{ op: "markRead", threadId: runningThread, through: Date.now() + 60000 }] });
+    await rpc(peer, "conversation/marks/update", { changes: [{ op: "markRead", threadId: runningThread, through: attention.content.attention[0].completedAtUnixSeconds }] });
     await waitFor("an empty view with an unavailable member stays an update", async () => {
         const view = await fleet(coordinator);
         const last = sent(fleetToken).at(-1);
@@ -192,8 +201,12 @@ async function main() {
     assert(!deliveries.slice(beforeRestart).some(entry => entry.token === secondFleetToken && entry.event === "end"),
         "A restarted coordinator must not end nonempty work");
     model.release("peer-second");
-    await waitFor("second finished turn becomes attention", async () => (await fleet(coordinator)).content.attentionCount === 1);
-    await rpc(peer, "conversation/marks/update", { changes: [{ op: "markRead", threadId: heldThread, through: Date.now() + 60000 }] });
+    const second = await waitFor("second finished turn becomes attention", async () => {
+        const view = await fleet(coordinator);
+        return view.content.attentionCount === 1 ? view : null;
+    });
+    await rpc(peer, "conversation/marks/update", { changes: [{ op: "markRead", threadId: heldThread,
+        through: second.content.attention[0].completedAtUnixSeconds }] });
     await waitFor("the persisted rotated token ends after restart", () => sent(secondFleetToken).at(-1)?.event === "end");
     assert.equal(sent(secondFleetToken).filter(entry => entry.event === "end").length, 1, "One End per activity lifetime");
     assert.equal(sent(fleetToken).length, firstLifetime.length, "An ended, unregistered token receives nothing more");
@@ -201,7 +214,7 @@ async function main() {
     const legacy = sent(legacyToken);
     assert(legacy.length > 0, "The legacy token still receives local content");
     assert(legacy.every(entry => entry.state.activeTaskCount === 0 && entry.state.attentionCount === 0
-        && !("unavailableHostIDs" in entry.state)), "Legacy payloads stay local-only");
+        && !("unavailableHostIDs" in entry.state) && !("running" in entry.state)), "Legacy payloads stay local-only");
 
     console.log(JSON.stringify({ fleetLiveActivityProbe: "passed",
         hosts: hosts.map(host => ({ name: host.name, hostId: host.id })),

@@ -3,13 +3,7 @@ import { isHostUnavailable } from "./host-presentation";
 import type { HostState } from "./host-services";
 
 export type CoverageState =
-  | "ok"
-  | "unreachable"
-  | "unsupported"
-  | "stale"
-  | "unknown"
-  | "refused"
-  | "unavailable";
+  "ok" | "unreachable" | "unsupported" | "stale" | "unknown" | "refused" | "unavailable";
 export type ClusterCoverage = Readonly<{
   hostId: string;
   name?: string;

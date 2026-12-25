@@ -93,7 +93,6 @@ pub(super) fn supports_chat_route(target: &str) -> bool {
 
 impl Gateway {
     pub(super) async fn start_chats(self: &Arc<Self>) -> Result<()> {
-        self.chats.store.load().await?;
         self.reconcile_chat_inputs().await?;
         for (chat, member) in self.chats.store.unused_codex_members().await? {
             self.retire_unstarted(&chat, &member).await?;
@@ -134,6 +133,11 @@ impl Gateway {
 
     pub(super) fn switched_chat(&self, thread: &str) -> Option<String> {
         self.chats.store.switched_chat(thread)
+    }
+
+    pub(super) fn public_thread(&self, thread: &str) -> String {
+        self.switched_chat(thread)
+            .unwrap_or_else(|| thread.to_owned())
     }
 
     pub(crate) fn is_switched_conversation(&self, thread: &str) -> bool {
@@ -238,6 +242,17 @@ impl Gateway {
             .await
             .map_err(|_| RpcError::conversation_unresolved(chat))?;
         header_cwd(&header).ok_or_else(|| RpcError::conversation_unresolved(chat))
+    }
+
+    pub(in crate::gateway) async fn conversation_directory(
+        &self,
+        thread: &str,
+    ) -> Result<String, RpcError> {
+        let chat = self
+            .switched_chat(thread)
+            .unwrap_or_else(|| thread.to_owned());
+        let stored = self.chats.store.chat(&chat).await.map_err(RpcError::from)?;
+        self.chat_cwd(&chat, stored.as_ref()).await
     }
 
     pub(super) async fn chat_header(&self, chat: &str) -> RpcResult {

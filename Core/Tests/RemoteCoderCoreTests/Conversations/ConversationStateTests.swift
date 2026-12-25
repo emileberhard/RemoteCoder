@@ -368,6 +368,35 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(state.order == ["claude-turn-1789856966285-26"])
     }
 
+    @Test(arguments: ["claude-turn-2", "claude-turn-100-1"], [false, true])
+    func aPromptReadBeforeItsTurnOpensMovesToTheLiveTurn(filedUnder: String, replay: Bool) throws {
+        let sendID = UUID()
+        let prompt = CodexAppServerV2.ThreadItem.userMessage(id: sendID.uuidString,
+            content: [.text(text: "Continue", textElements: [])], clientId: sendID.uuidString)
+        let done = CodexAppServerV2.ThreadItem.agentMessage(id: "reply", text: "Done")
+        var state = ConversationState(conversationID: UUID(), threadID: "claude_thread")
+        state.merge(.fixture(threadID: "claude_thread",
+            wire: entries([prompt], turnID: filedUnder, ordered: false) + entries([done], turnID: "claude-turn-100-1", ordered: false),
+            turns: Set([filedUnder, "claude-turn-100-1"]).sorted(by: >).map { summary($0, status: .completed) }, older: "before-reply"))
+
+        state.apply(try GatewayEventFixture.turn("turn/started", params: ["threadId": .string("claude_thread"),
+            "turn": .object(["id": .string("claude-turn-200-2"), "status": .string("inProgress")])]), replay: replay)
+        let item = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(prompt))
+        state.apply(try GatewayEventFixture.turn("item/completed", params: ["threadId": .string("claude_thread"),
+            "turnId": .string("claude-turn-200-2"), "item": item, "completedAtMs": .number(200_000)]), replay: replay)
+
+        for texts in [["Done", "Continue"], ["Earlier", "Done", "Continue"]] {
+            let snapshot = ConversationProjection.project(state)
+            #expect(Set(snapshot.items.map(\.id)).count == snapshot.items.count)
+            #expect(snapshot.messages.map(\.text) == texts)
+            #expect(snapshot.messages.last?.canonicalTurnID == "claude-turn-200-2")
+            #expect(state.turns["claude-turn-200-2"]?.terminal == false)
+            state.merge(.fixture(threadID: "claude_thread",
+                wire: entries([.agentMessage(id: "earlier", text: "Earlier")], turnID: "claude-turn-50-0", ordered: false),
+                placement: .older("before-reply"), base: state.window))
+        }
+    }
+
     /// Two gateway restarts each resumed a Claude turn and the user steered both.
     /// An earlier read had filed an unindexed row under the running recovery turn,
     /// and a later read named that row's turn differently; adopting the alias's

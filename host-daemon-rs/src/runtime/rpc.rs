@@ -317,17 +317,11 @@ impl RpcClient {
         Ok(client)
     }
 
-    pub(crate) async fn request<P, R>(&mut self, method: &str, params: P) -> Result<R>
-    where
-        P: Serialize,
-        R: DeserializeOwned,
-    {
-        let params = serde_json::to_value(params)?;
-        let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+    pub(crate) async fn send(&mut self, method: &str, params: &Value) -> Result<String> {
         self.next_id += 1;
         let id = format!("runtime:{}", self.next_id);
-        tokio::time::timeout_at(
-            deadline,
+        tokio::time::timeout(
+            RPC_TIMEOUT,
             self.websocket.send(Message::Text(
                 serde_json::json!({
                     "jsonrpc": "2.0",
@@ -341,16 +335,34 @@ impl RpcClient {
         .await
         .with_context(|| format!("{method} timed out"))?
         .with_context(|| format!("failed to send {method}"))?;
+        Ok(id)
+    }
+
+    pub(crate) async fn receive(&mut self) -> Result<Value> {
         loop {
-            let frame = tokio::time::timeout_at(deadline, self.websocket.next())
+            let frame = self
+                .websocket
+                .next()
                 .await
-                .with_context(|| format!("{method} timed out"))?
                 .context("Codex app-server closed the runtime connection")??;
-            let Message::Text(raw) = frame else {
-                continue;
-            };
-            let message: Value = serde_json::from_str(&raw)
-                .with_context(|| format!("{method} returned invalid JSON"))?;
+            if let Message::Text(raw) = frame {
+                return serde_json::from_str(&raw).context("Codex app-server sent invalid JSON");
+            }
+        }
+    }
+
+    pub(crate) async fn request<P, R>(&mut self, method: &str, params: P) -> Result<R>
+    where
+        P: Serialize,
+        R: DeserializeOwned,
+    {
+        let params = serde_json::to_value(params)?;
+        let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+        let id = self.send(method, &params).await?;
+        loop {
+            let message = tokio::time::timeout_at(deadline, self.receive())
+                .await
+                .with_context(|| format!("{method} timed out"))??;
             if message.get("id").and_then(Value::as_str) != Some(id.as_str()) {
                 continue;
             }

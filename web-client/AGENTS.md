@@ -46,7 +46,7 @@ All paths below are under `src/workspace/`.
 | `conversation-settings-selection.ts` | Model visibility/defaults and serialized picker updates/rollback | `ConversationSettingsSelection` |
 | `synced-preference-exchange.ts` | Browser preference listeners and per-host exchange lifetime | `SyncedPreferenceExchange`; value merging stays in `src/preferences.ts` |
 | `inline-pasted-text.ts`, `user-message-text.ts` | The prompt envelope codec (v2 pastes, literal text, visual contexts and replies) and user-message decoding with legacy v1 pastes and attached files | `InlinePastedText`, `UserMessageText` |
-| `visual-pages.ts`, `visual-context.ts` | Each visual's saved state (bounded cache, fenced reads, serialized writes, change delivery), recorded script errors, Ask to fix and its page's send and run; the draft's Point pins and their `remotecoder_visual_v1` encoding; `platform/visuals.ts` hands each created frame one `MessageChannel` port after its first ready message from that window with an opaque origin, and gates send on transient user activation | `VisualStateStore`, `ChatScreenModel.pageChannel` |
+| `visual-pages.ts`, `visual-context.ts` | Each visual's saved state (bounded cache, fenced reads, serialized writes, change delivery), recorded script errors, Ask to fix and its page's send, run and live commands (`platform/live-command.ts` reads one stream, four per tab); the draft's Point pins and their `remotecoder_visual_v1` encoding; `platform/visuals.ts` hands each created frame one `MessageChannel` port after its first ready message from that window with an opaque origin, and gates send on transient user activation | `VisualStateStore`, `ChatScreenModel.pageChannel` |
 | `load-state.ts` | Unread/loading/failed/ready result vocabulary | Native explicit coverage states |
 
 The split isolates existing invariants rather than introducing a shared mutable
@@ -319,8 +319,8 @@ transcript-owned `PhotoImages` shares one read, decode and blob URL per host pat
 across strip, overview and viewer, admits four reads into `filePreviews` with
 gallery requests first, and aborts and revokes when the last consumer leaves.
 `Transcript` owns the open gallery's snapshot and closes it on conversation
-switch; dismissal lands on the current tile by data attribute or fades when it is
-gone. Adjacent sent photos wrap as chips; Markdown and generated images keep
+switch. One sheet shows its photo or its grid and owns the opening, drag and
+dismissal motion. Adjacent sent photos wrap as chips; Markdown and generated images keep
 their own preview.
 
 The staging retention owner also pins `frontend-current` and `frontend-previous`

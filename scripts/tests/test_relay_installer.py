@@ -60,6 +60,7 @@ class RelayInstallerTests(unittest.TestCase):
             "nftables.conf",
             "haproxy.cfg",
             "unattended-upgrades.conf",
+            "apt-daily-upgrade.conf",
             "remote-coder-relay-hosts",
             "remote-coder-relay-hosts.service",
         ):

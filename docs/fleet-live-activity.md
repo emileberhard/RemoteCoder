@@ -5,8 +5,8 @@ Decision for [tracker #683](https://github.com/emileberhard/tracker/issues/683).
 ## Outcome and constraints
 
 The configured machines form one agent platform. One active-tasks Live Activity
-shows its running root conversations and unread completions, with exact
-host-and-thread links. Voice-call activities retain their separate lifecycle.
+lists its unread completions and then its running root conversations by chat name,
+with exact host-and-thread links. Voice-call activities retain their separate lifecycle.
 Updates must continue while iOS suspends the app. An unavailable host never
 becomes an empty host, and it must not prevent healthy hosts from updating.
 Existing released clients must continue working during rollout.
@@ -24,6 +24,17 @@ The coordinator persists the registration's exact declared host UUID set. This
 set follows the device's configured hosts, not the coordinator's entire cluster.
 Rows carry their authoritative host UUID; thread IDs alone are not unique.
 
+Every row, running root and mark in a gateway's projection uses the public chat
+ID. Only the ancestry keys that answer a peer's reference stay native. A
+switched chat runs on native member threads, which the turn ledger, question
+watches and parent links keep; the projection folds them into the chat before it
+applies marks, ancestry, counts or titles, and local parent hops resolve the same
+way. The boundary is the projection rather than the ledger, so accepted work,
+restart recovery and the saved ledger keep exact native identity. A cluster
+report with native IDs is a different meaning, so it has its own capability,
+`liveActivity.v2`, and its own cache version; during an upgrade a member on the
+older version shows as unavailable.
+
 Each cluster member shares only its local authoritative activity snapshot over
 the existing authenticated cluster link. A small sender owned by the existing
 cluster driver's structured lifetime watches local changes, member wakes and
@@ -39,8 +50,9 @@ host. A versioned capability gates the new report protocol.
 
 The existing push aggregation owner is adapted rather than wrapped in a second
 aggregator. Local-only snapshots remain available to older clients. Fleet merges
-sum counts and select the latest three attention rows across the declared hosts.
-Sort ties use host and thread identity. Peer reports never contain fleet merges,
+sum counts and select three rows across the declared hosts: the latest
+attention rows, then the newest running roots in the rows left free. Sort ties
+use host and thread identity. Peer reports never contain fleet merges,
 so data cannot circulate and double count.
 
 `daemon/liveActivity/fleet` returns `content.activeTaskSubagentCounts` alongside
@@ -125,7 +137,10 @@ Current Apple guidance: [Live Activities HIG](https://developer.apple.com/design
 [ActivityKit push updates](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)
 and [ActivityKit lifecycle](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities).
 Apple recommends one activity for multiple events and updates only when content
-changes. ActivityKit limits static and dynamic data together to 4 KiB, so the
+changes. A running row's elapsed time is drawn by the system from its start time,
+so it needs no update. An update marks the activity stale after 30 minutes, so a
+quiet long turn stays current while a lost coordinator does not look live forever.
+ActivityKit limits static and dynamic data together to 4 KiB, so the
 attributes carry only the coordinator id and coverage is a count of
 unavailable hosts. The fleet view lists only declared hosts as unavailable; an
 unresolved tree owned by an undeclared host marks the host that reported it.

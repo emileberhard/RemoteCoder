@@ -41,6 +41,7 @@ surface:
 | History reads, native pages, `daemon/activeTurns` (read-only) | `just gateway-e2e-reads`, optionally `e2e_thread=<id>` |
 | Owned read burst, exact query cancellation and ready capability (isolated gateway) | `just gateway-e2e-query-admission-isolated /absolute/gateway/binary` |
 | Disconnect observation of a >32 MiB Codex history in legacy and paginated modes: bounded observer resume, one registry dispatch and result, exact completion (isolated gateway, deterministic Codex model) | `just gateway-e2e-large-history-observer-isolated /absolute/gateway/binary /absolute/runtime/package` |
+| Live commands and trying a visual: complete output for a late reader, exit codes, time limit, a stalled reader beside chat reads, Stop of the process group, planned restart; a passing, failing, throwing and refused try (isolated gateway, deterministic Codex model) | `just gateway-e2e-live-visuals-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Delegated jobs: Codex and Claude children spawned from a parent's tool process, results, parent callbacks, Stop, restart recovery and same-ID retry (isolated gateway, deterministic Codex model, host router for Claude) | `just gateway-e2e-delegated-jobs-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Fleet Live Activity: merged peer reports, exact rows, unavailable versus empty, End only when every declared host is current and empty, member and coordinator restarts, local-only legacy tokens (three isolated gateways, stub broker, deterministic Codex model) | `just gateway-e2e-fleet-live-activity-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | First-party-first new conversation admission and last-resort effort clamping (isolated gateway, host router; logged-out Codex xhigh runs on Opus, then unavailable Claude forces Argon high, including a resumed Fast request) | `just gateway-e2e-provider-fallback-isolated /absolute/gateway/binary` |
@@ -162,6 +163,11 @@ blocks startup or provider journal retirement.
   descendant revocation; no shared capability authorizes ordinary HTTP,
   WebSocket, speech or peer operations (`docs/owned-operations.md`).
   Token values never appear in logs or source.
+- `POST /commands/live` streams one command's output for a visual
+  (`src/gateway/live_commands.rs`). The HTTP connection owns the command and its
+  private Codex connection; never share either or add a queue between them,
+  because a slow reader must slow only its own command.
+  [Live commands](../docs/html-visuals.md#live-commands) owns the frames.
 - With `RC_CODEX_GATEWAY_LAN_PORT` set, every route is also served over pinned
   TLS 1.3 and published as `lanEndpoint`. It binds dual-stack on every platform and advertises the host's `.local` name. Linux requires loopback plaintext ingress, and its operator network policy admits the TLS port only from the home LAN and tailnet interfaces and blocks container access. The endpoint is published in the
   authorized `/health`. The app's `GatewayRoutes` tries it first on Wi-Fi or Ethernet
@@ -1194,9 +1200,15 @@ web and already installed native builds.
   delivery (no answer, or an unreadable success), so a caller can tell a push
   that may have gone out from one that did not.
 - `src/gateway/live_activity.rs` authors the aggregate Live Activity, so it
-  stays current while the app is suspended. Its content is the count of running
-  root conversations and up to three attention rows: root conversations with
-  an unread finished turn and no running turn. A pending async question never
+  stays current while the app is suspended. The turn ledger is native; the
+  projection first folds every switched chat's members into its public chat
+  (`public_thread`), so rows, marks, ancestry and links use the public ID and a
+  chat counts once. The saved chats therefore load before the turn state at
+  startup. Its content is the count of running
+  root conversations, up to three running rows (local root trees, newest first,
+  each timed from its earliest active turn) and up to three attention rows: root conversations with
+  an unread finished turn and no running turn. The fleet merge shows three rows
+  in all, attention first. A pending async question never
   adds a row. It marks an unread row as a question only when its watch is
   ready and it was asked after the thread was last read
   (`docs/async-questions.md`, *Attention*), so lost question coverage drops
@@ -1209,7 +1221,9 @@ web and already installed native builds.
   once a newer snapshot is pending it still shows its rows, without marking
   the host unavailable, but it cannot certify empty or send End, at
   publication or at delivery, until the newer report replaces it. Rows are
-  ordered newest completion first; a title is the native name, then the preview.
+  ordered newest completion first. A title is the chat's name from the same header
+  read for every provider, bounded to two seconds; an unnamed chat falls
+  back to its preview, as in the chat list.
   Name notifications invalidate the cached titles and refresh the projection. Delegated agent threads fold into their proven root,
   including a root on another member: a child names its remote parent address, and an idle
   thread that a peer names as parent reports its own root (`ancestry`, at most
@@ -1239,7 +1253,7 @@ web and already installed native builds.
   for rollback. Restored content stays last known until a fresh projection or
   report.
 - Each member reports only its local projection with
-  `cluster/liveActivity/report` (`liveActivity.v1` capability), a
+  `cluster/liveActivity/report` (`liveActivity.v2` capability), a
   Connection-lifetime request whose exact dispatch spec precedes the
   `cluster/` prefix. The receiver keys the report by the authenticated peer
   grant and binds the member to the newest inbound connection id: an older
@@ -1252,7 +1266,7 @@ web and already installed native builds.
   intervals). `cluster/driver.rs` resends after a local change or member wake;
   dropping an outbound connection (reader end, call timeout or discarded dead
   socket) wakes its member, so a quietly replaced socket is reported on again. It retries every non-accepted outcome with
-  jittered 0.5–30 s backoff, except that a member lacking `liveActivity.v1`
+  jittered 0.5–30 s backoff, except that a member lacking `liveActivity.v2`
   waits for its next wake.
 - The local projection is published unchanged through `daemon/liveActivity`
   and `daemon/liveActivity/changed` and to `liveActivity` tokens, the per-host
@@ -1270,7 +1284,7 @@ web and already installed native builds.
   characters, or with control characters, are omitted but counted, keeping
   the largest state within ActivityKit's 4 KiB. Both kinds are sent to each
   token that has not yet accepted its current content, so a token registered late still receives
-  the latest state. Updates use APNs priority 10 and a five-minute stale date.
+  the latest state. Updates use APNs priority 10 and a 30-minute stale date.
   Relevance is 100 for attention, 25 for running-only work and 0 for empty
   content. Initial app content always uses
   that score. APNs includes `relevance_score` only after the broker's `/healthz`
@@ -1556,7 +1570,8 @@ steers into an already running turn joins that turn's routing.
   - **Antigravity:** the provider saves the exact accepted turn and native
     session in its conversation store. The replacement continues it after the
     listener opens, as described in *Antigravity provider*.
-  - Launchd's 60 s stop deadline is the outer ceiling.
+  - Launchd's 60 s stop deadline is the outer ceiling. Once capture is done, a
+    client that stopped reading its response holds the exit for at most 5 s.
   - While shutting down, the gateway sends no completion push for an
     `interrupted` turn, because the replacement resumes it. A dynamic-tool or
     approval request issued during the gap has no client to answer it.

@@ -1226,9 +1226,9 @@ fileprivate final class ScrollBench {
     private func validateGeometryContracts() throws {
         try validateHostReuseContract()
         let beforeRow = TranscriptRowIndex.Row(id: "reading", role: .reading, startsTurn: false,
-                                             mountCost: 150, minY: 0, maxY: 1_000)
+                                             mountCost: 150, minY: 0, height: 1_000)
         let afterRow = TranscriptRowIndex.Row(id: "reading", role: .reading, startsTurn: false,
-                                            mountCost: 150, minY: 0, maxY: 1_100)
+                                            mountCost: 150, minY: 0, height: 1_100)
         let bounds = CGRect(x: 0, y: 0, width: 836, height: 1_200)
         let viewport = CGRect(x: 0, y: 500, width: 836, height: 100)
         guard let before = TranscriptRowIndex(rows: [beforeRow], bounds: bounds, following: nil),

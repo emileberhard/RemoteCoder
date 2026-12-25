@@ -15,6 +15,7 @@ use super::{ClientCommand, ClientTx, Gateway};
 use crate::agents::tools::{Caller, ToolContent, ToolOutcome};
 use crate::files::upload::UploadStore;
 use crate::rpc::{RpcError, RpcResult, error::RpcCode};
+use crate::turns::TurnKey;
 
 const MAX_CONNECTIONS: usize = 256;
 const MAX_DRIVERS: usize = 4096;
@@ -442,6 +443,14 @@ impl DeviceTools {
             None => Driver::Cleared,
         };
         state.drivers.insert(key, driver);
+    }
+
+    pub(super) fn has_ended(&self, turn: &TurnKey) -> bool {
+        self.state
+            .lock()
+            .expect("device tools poisoned")
+            .ended_turns
+            .contains_key(&(turn.thread_id().into(), turn.turn_id().into()))
     }
 
     pub(super) fn turn_ended(&self, thread: &str, turn: &str) {
