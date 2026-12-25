@@ -382,9 +382,14 @@ export class Workspace {
       window.addEventListener("pageshow", () => this.syncAccountUsageForeground(), {
         signal: this.lifecycle.signal,
       });
-      window.addEventListener("pagehide", () => this.accountUsageStore.stopForeground(), {
-        signal: this.lifecycle.signal,
-      });
+      window.addEventListener(
+        "pagehide",
+        () => {
+          this.flushDrafts();
+          this.accountUsageStore.stopForeground();
+        },
+        { signal: this.lifecycle.signal },
+      );
     }
   }
   private current() {
@@ -588,7 +593,7 @@ export class Workspace {
     void this.refreshVersions();
   }
   private async readHosts() {
-    const { hosts } = await api<{ hosts: Host[] }>("/api/hosts");
+    const { hosts } = await api<{ hosts: Host[] }>("/api/hosts", { signal: this.lifecycle.signal });
     this.configureHosts(hosts);
   }
 
@@ -2023,8 +2028,7 @@ export class Workspace {
     this.directoryOwners.clear();
     clearTimeout(this.timer);
     clearTimeout(this.geminiResetTimer);
-    this.drafts.flush();
-    this.tokenUsage.flush();
+    this.flushDrafts();
     this.hosts.dispose();
     this.sessions.dispose();
     this.listeners.clear();
