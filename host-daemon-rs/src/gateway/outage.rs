@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, Notify};
 
 use super::Gateway;
 use crate::agents::jobs::retry::{MAX_PROVIDER_RETRIES, retry_at_ms};
-use crate::conversation_marks::Change;
+use crate::conversation_marks::{Change, Marks, SettlementState};
 use crate::providers::claude::ParentMessage;
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
@@ -43,6 +43,18 @@ struct CutOff {
     failed_at_ms: i64,
     attempts: usize,
     phase: Phase,
+}
+
+impl CutOff {
+    fn settled(&self, marks: &Marks, chat: &str) -> bool {
+        marks
+            .threads
+            .get(chat)
+            .and_then(|row| row.settlement)
+            .is_some_and(|mark| {
+                mark.state == SettlementState::Settled && self.failed_at_ms / 1000 <= mark.through
+            })
+    }
 }
 
 type Chats = HashMap<String, CutOff>;
@@ -115,34 +127,20 @@ impl OutageResumes {
         .await
     }
 
-    async fn completed(&self, turn: &TurnKey) -> Result<()> {
+    pub(super) async fn cancel(&self, turn: &TurnKey) -> Result<bool> {
         self.access(|chats| {
-            if chats.get(turn.thread_id()).is_some_and(|cut_off| {
-                matches!(&cut_off.phase, Phase::Resumed { turn_id } if turn_id == turn.turn_id())
-            }) {
+            let pending = chats
+                .get(turn.thread_id())
+                .is_some_and(|cut_off| match &cut_off.phase {
+                    Phase::Resumed { turn_id } => turn_id == turn.turn_id(),
+                    _ => cut_off.failed_turn_id == turn.turn_id(),
+                });
+            if pending {
                 chats.remove(turn.thread_id());
             }
+            pending
         })
         .await
-    }
-
-    async fn cancel(&self, turn: &TurnKey) -> Result<bool> {
-        self.access(|chats| {
-            let waiting = chats.get(turn.thread_id()).is_some_and(|cut_off| {
-                cut_off.failed_turn_id == turn.turn_id()
-                    && matches!(cut_off.phase, Phase::Waiting { .. })
-            });
-            if waiting {
-                chats.remove(turn.thread_id());
-            }
-            waiting
-        })
-        .await
-    }
-
-    async fn abandon(&self, threads: &[&str]) -> Result<()> {
-        self.access(|chats| chats.retain(|thread, _| !threads.contains(&thread.as_str())))
-            .await
     }
 
     async fn started(&self, thread_id: &str, turn_id: &str) -> Result<()> {
@@ -205,18 +203,6 @@ impl OutageResumes {
         })
         .await
     }
-
-    async fn forget(&self, turn: &TurnKey) -> Result<()> {
-        self.access(|chats| {
-            if chats
-                .get(turn.thread_id())
-                .is_some_and(|cut_off| cut_off.failed_turn_id == turn.turn_id())
-            {
-                chats.remove(turn.thread_id());
-            }
-        })
-        .await
-    }
 }
 
 fn schedule(
@@ -255,14 +241,14 @@ fn jitter() -> u64 {
 }
 
 impl Gateway {
-    pub(super) async fn note_cut_off_turn(&self, turn: &TurnKey) {
+    pub(super) async fn note_cut_off_turn(&self, turn: &TurnKey, failed_at_ms: i64) {
         self.journal.runtime(
             "outage_cut_off",
             json!({"threadId":turn.thread_id(),"turnId":turn.turn_id()}),
         );
         if let Err(error) = self
             .outage_resumes
-            .failed(turn, crate::time::unix_millis(), jitter())
+            .failed(turn, failed_at_ms, jitter())
             .await
         {
             tracing::warn!(thread_id = turn.thread_id(), error = %format!("{error:#}"), "a chat cut off by an outage will not resume by itself");
@@ -278,11 +264,11 @@ impl Gateway {
         };
         let noted = match notification["method"].as_str() {
             Some("turn/started") => self.outage_resumes.started(thread, turn).await,
-            Some("turn/completed") if notification["params"]["turn"]["status"] != "failed" => {
-                self.outage_resumes
-                    .completed(&TurnKey::new(thread, turn))
-                    .await
-            }
+            Some("turn/completed") if notification["params"]["turn"]["status"] != "failed" => self
+                .outage_resumes
+                .cancel(&TurnKey::new(thread, turn))
+                .await
+                .map(|_| ()),
             _ => Ok(()),
         };
         if let Err(error) = noted {
@@ -290,27 +276,35 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn note_settled_chats(&self, changes: &[Change]) {
-        let settled: Vec<&str> = changes
+    pub(super) async fn update_marks(
+        &self,
+        changes: Vec<Change>,
+        now: i64,
+    ) -> Result<Option<Marks>> {
+        let mut guards = Vec::new();
+        let settled = changes
             .iter()
             .filter_map(|change| match change {
-                Change::Settle { thread_id, .. } => Some(thread_id.as_str()),
+                Change::Settle { thread_id, .. } => Some(thread_id),
                 _ => None,
             })
-            .collect();
-        if settled.is_empty() {
-            return;
+            .collect::<std::collections::BTreeSet<_>>();
+        for chat in settled {
+            guards.push(self.chats.lock(chat).await);
         }
-        if let Err(error) = self.outage_resumes.abandon(&settled).await {
-            tracing::warn!(error = %format!("{error:#}"), "settled chats may still resume after an outage");
+        let delta = self.marks.update(changes, now).await?;
+        if !guards.is_empty()
+            && let Some(marks) = &delta
+        {
+            self.outage_resumes
+                .access(|chats| {
+                    chats.retain(|thread, cut_off| {
+                        !cut_off.settled(marks, &self.public_thread(thread))
+                    });
+                })
+                .await?;
         }
-    }
-
-    pub(super) async fn cancel_outage_resume(&self, turn: &TurnKey) -> Result<bool, RpcError> {
-        self.outage_resumes
-            .cancel(turn)
-            .await
-            .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))
+        Ok(delta)
     }
 
     pub(crate) fn start_outage_driver(self: &Arc<Self>) -> Result<()> {
@@ -370,16 +364,44 @@ impl Gateway {
                     .refused(&turn, crate::time::unix_millis(), jitter())
                     .await?;
             }
-            Resume::Ended(_) => self.outage_resumes.forget(&turn).await?,
+            Resume::Ended(_) => {
+                self.outage_resumes.cancel(&turn).await?;
+            }
+        }
+        Ok(true)
+    }
+
+    async fn may_continue(&self, chat: &str, turn: &TurnKey) -> Result<bool> {
+        let marks = self.marks.read(crate::time::unix_seconds() as i64).await?;
+        let pending = self
+            .outage_resumes
+            .access(|chats| {
+                chats.get(turn.thread_id()).is_some_and(|cut_off| {
+                    cut_off.failed_turn_id == turn.turn_id()
+                        && cut_off.phase == Phase::Dispatched
+                        && !cut_off.settled(&marks, chat)
+                })
+            })
+            .await?;
+        if !pending || self.switched_chat(turn.thread_id()).is_none() {
+            return Ok(pending);
+        }
+        let store = &self.chats.store;
+        if store.holds_order(chat, None).await? || !store.can_resume_turn(turn).await? {
+            return Ok(false);
+        }
+        for member in store.members(chat).await? {
+            match self.member_activity(&member).await {
+                super::chats::Activity::Idle => {}
+                super::chats::Activity::Background if member.native == turn.thread_id() => {}
+                _ => return Ok(false),
+            }
         }
         Ok(true)
     }
 
     async fn resume_chat(self: &Arc<Self>, turn: &TurnKey, failed_at_ms: i64) -> Resume {
         let thread = turn.thread_id();
-        if self.switched_chat(thread).is_some() {
-            return Resume::Ended("the chat moved to another provider".into());
-        }
         self.external_activity.invalidate().await;
         match self
             .external_snapshot()
@@ -400,6 +422,13 @@ impl Gateway {
             Ok((false, _)) => {}
             Ok((true, _)) => return Resume::Ended("the chat has a newer prompt".into()),
             Err(error) => return Resume::Later(format!("{error:?}")),
+        }
+        let chat = self.public_thread(thread);
+        let _guard = self.chats.lock(&chat).await;
+        match self.may_continue(&chat, turn).await {
+            Ok(true) => {}
+            Ok(false) => return Resume::Ended("the retry was cancelled or superseded".into()),
+            Err(error) => return Resume::Later(format!("{error:#}")),
         }
         let provider = match self.job_claude() {
             Ok(provider) => provider,

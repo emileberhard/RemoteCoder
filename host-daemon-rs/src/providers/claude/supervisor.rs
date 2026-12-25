@@ -550,7 +550,7 @@ pub(crate) enum ClaudeNotification {
     Event(Value),
     IngressBarrier(tokio::sync::oneshot::Sender<()>),
     CompactionRequested(crate::turns::TurnKey),
-    CutOff(crate::turns::TurnKey),
+    CutOff(crate::turns::TurnKey, i64),
     InputReleased {
         thread: String,
         unhandled: Vec<String>,

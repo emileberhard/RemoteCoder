@@ -696,14 +696,15 @@ impl ClaudeSupervisor {
             self.terminate_group(Pid::from_raw(process_group_id)).await;
         }
 
-        self.publish(completed).await;
-        if cut_off {
+        if cut_off
+            && let Some(at) = completed.notification["params"]["turn"]["completedAtMs"].as_i64()
+        {
+            let turn = crate::turns::TurnKey::new(thread_id, &turn_id);
             let _ = self
-                .deliver_notification(ClaudeNotification::CutOff(crate::turns::TurnKey::new(
-                    thread_id, &turn_id,
-                )))
+                .deliver_notification(ClaudeNotification::CutOff(turn, at))
                 .await;
         }
+        self.publish(completed).await;
         if let Some(key) = compaction {
             let _ = self
                 .deliver_notification(ClaudeNotification::CompactionRequested(key))

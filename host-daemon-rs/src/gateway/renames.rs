@@ -290,7 +290,7 @@ impl Gateway {
                     gateway.renames.invalidate_existing(thread_id);
                 }
             }
-            let result = gateway.marks.update(changes, now).await;
+            let result = gateway.update_marks(changes, now).await;
             if let Ok(delta) = &result {
                 gateway.wake_pending_renames();
                 if let Some(delta) = delta {

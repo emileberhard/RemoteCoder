@@ -496,6 +496,21 @@ impl ChatStore {
         .await
     }
 
+    pub(crate) async fn can_resume_turn(&self, turn: &crate::turns::TurnKey) -> Result<bool> {
+        let turn = turn.clone();
+        self.run(move |db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM timeline t JOIN chats c ON c.id=t.chat
+                   JOIN members m ON m.native=t.member
+                 WHERE t.member=?1 AND t.turn=?2 AND t.position=c.position
+                   AND c.revision=c.accepted_revision AND c.target=m.model_provider)",
+                params![turn.thread_id(), turn.turn_id()],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     pub(crate) async fn turn_input(&self, chat: &str, turn: &str) -> Result<Option<InputRecord>> {
         let (chat, turn) = (chat.to_owned(), turn.to_owned());
         self.run(move |db| {

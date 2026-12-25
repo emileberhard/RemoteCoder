@@ -45,7 +45,7 @@ impl Chats {
         }
     }
 
-    async fn lock(&self, chat: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn lock(&self, chat: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut locks = self.locks.lock().expect("chat locks poisoned");
             if locks.len() > MAX_IDLE_LOCKS {

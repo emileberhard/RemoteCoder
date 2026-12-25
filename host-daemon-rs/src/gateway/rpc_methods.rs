@@ -280,7 +280,6 @@ impl Gateway {
                 let Update { changes } = decode_params(params)?;
                 crate::conversation_marks::validate(&changes)
                     .map_err(|error| RpcError::new(RpcCode::InvalidParams, format!("{error:#}")))?;
-                self.note_settled_chats(&changes).await;
                 if changes.iter().any(|change| {
                     matches!(
                         change,
@@ -289,7 +288,7 @@ impl Gateway {
                 }) {
                     return self.update_named_pins(changes, now).await;
                 }
-                let delta = self.marks.update(changes, now).await?;
+                let delta = self.update_marks(changes, now).await?;
                 if let Some(delta) = &delta {
                     self.publish_marks(delta).await;
                 }
@@ -1990,37 +1989,31 @@ impl Gateway {
         thread_id: &str,
         turn_id: &str,
     ) -> std::result::Result<(), RpcError> {
-        let Some(agent) = self.claude_agent() else {
-            return Err(RpcError::new(
-                RpcCode::Internal,
-                "Claude agent is not running",
-            ));
-        };
-        let stopped = agent
+        let agent = self.job_claude()?;
+        match agent
             .interrupt(thread_id, turn_id, async || {
                 self.claude_suspended_turns(thread_id).await
             })
-            .await;
-        match stopped {
-            Ok(()) => {
-                self.stop_waits(thread_id).await;
-                Ok(())
+            .await
+        {
+            Ok(()) => {}
+            Err(TurnControlError::Failed(error)) => return Err(error.into()),
+            Err(TurnControlError::NotRunning { message }) => {
+                let _guard = self.chats.lock(&self.public_thread(thread_id)).await;
+                let turn = TurnKey::new(thread_id, turn_id);
+                if agent.active_turn_id(thread_id).await.is_some()
+                    || !self.outage_resumes.cancel(&turn).await?
+                {
+                    return Err(RpcError::turn_not_running(
+                        message,
+                        thread_id,
+                        Some(turn_id),
+                    ));
+                }
             }
-            Err(TurnControlError::NotRunning { .. })
-                if self
-                    .cancel_outage_resume(&TurnKey::new(thread_id, turn_id))
-                    .await? =>
-            {
-                self.stop_waits(thread_id).await;
-                Ok(())
-            }
-            Err(TurnControlError::NotRunning { message }) => Err(RpcError::turn_not_running(
-                message,
-                thread_id,
-                Some(turn_id),
-            )),
-            Err(TurnControlError::Failed(error)) => Err(RpcError::from(error)),
         }
+        self.stop_waits(thread_id).await;
+        Ok(())
     }
 
     pub(super) async fn claude_turn_steer(&self, params: &Value) -> RpcResult {
