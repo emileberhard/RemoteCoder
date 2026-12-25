@@ -96,8 +96,9 @@ idleness and time alone never mean completion and never free its slot.
 
 Stop is persisted before the provider interrupt. It works after the client is
 gone and is applied before restart recovery. A Stop that cannot be applied then
-leaves only its own conversation unresumed, with the reason on that recovery
-task; every other conversation recovers. A finished job's Stop is never sent to
+leaves only its own Codex turn unresumed, with the reason on that recovery task,
+or its whole conversation while the job has no confirmed turn or belongs to
+another provider; everything else recovers. A finished job's Stop is never sent to
 its provider again. Stale controls cannot act on a newer job. A receipt
 distinguishes accepting Stop from finishing the provider fence and cleanup. A completed turn is finalized from its exact history and
 never dispatched again. A positively failed transient provider turn may schedule
