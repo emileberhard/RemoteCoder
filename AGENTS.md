@@ -115,80 +115,40 @@ to `apple-devops`. Preserve the original development artifact.
 The [browser bridge](web-client/README.md) deploys independently of native releases.
 [Self-hosting](docs/self-hosting.md) covers local setup.
 
+Treat Swift warnings as errors in Debug and Core. Fix the cause, using a
+narrowly scoped `@diagnose(..., as: ignored, reason: "...")` only when a
+justified exception cannot be removed.
+
+Update [CI inputs](scripts/ci-lane-inputs) when target membership changes.
+Reuse requires matching inputs and a successful producing job on a main push
+or same-repository pull request. The `passed` job is the verdict for the exact
+main commit. Release builds start clean. Public contributions never execute on
+personal runners.
+
 ## Releasing
 
-A release is one annotated stable `X.Y.Z` tag (each part 0–999, no leading zeros),
-on pushed `main` and higher than every stable tag. The tag is every artifact's
-marketing version. Tags are immutable; fixes use the next patch. The tag
-annotation is published verbatim as the What to Test, App Store and GitHub
-release notes, so write user-facing notes there, never just the version.
+A release is one annotated stable `X.Y.Z` tag (each part 0–999, no leading zeros)
+on pushed `main`, higher than every stable tag. The tag is every artifact's
+marketing version. Tags are immutable. Fixes use the next patch. Write
+user-facing release notes in the annotation, never just the version. GitHub
+publishes it verbatim. TestFlight and App Store updates use the trimmed text.
 
-Every Debug project build and Core package build fails on compiler warnings,
-locally and in CI; Release archives retain their existing warning behavior. Fix
-the cause, using a narrowly scoped `@diagnose(..., as: ignored, reason: "...")`
-only when a justified exception cannot be removed.
+`Delivery` hands off the admitted tag independently of `Release`. Starting
+another `Release` cancels the running one. Green main CI is required before
+using store credentials and before maintainer delivery. Keep app and gateway
+protocols compatible in either order.
+Direct builds never upload to App Store Connect.
 
-Public hosted CI compiles both apps, their extensions, the simulator tests and the Mac
-performance harness and runs the Core, Mac-hosted, tooling and gateway checks. The Python
-suites run on Ubuntu in `tooling`, where the relay tests must find their sandbox and network
-tools; `swift` runs only the files listed in `mac-tooling-test-local`, which need macOS. It never
-boots a simulator, which hung or lost hosted runners. A lane can skip when a main push or
-same-repository pull request already passed its exact inputs. The `reuse` job
-uses the shared Rust selector for `gateway` and `gateway-linux`; Clippy runs on
-Linux only, so `just gateway-check` owns lints in macOS-only gateway code.
-Swift tooling reads the whole tree. App keys omit standalone Core tests.
-Both app keys include SharedSupport, `RemoteCoderTestSupport` and their own test
-target; the harness key includes no tests. Update the script when target membership changes. Each lane publishes its own
-marker. Reuse requires a successful producing job. The `passed` job remains
-the single verdict for the exact main commit, required by the store track and
-maintainer delivery.
-`scripts/ci-lane-inputs` owns which files each lane checks. A lane that runs
-continues from main's last build: `Build state` compiles the lanes whose inputs
-changed on main and saves one build per lane, and pull requests only read it. The
-gateway lanes save only the compiled dependencies, because continuing the gateway
-crate itself takes more memory and time than compiling it again. `restore-build`
-owns the saved folders and derives file modification times from committed content
-for the Xcode and Swift lanes, whose build systems compare times.
-Release builds start clean and restore nothing.
-`scripts/select-xcode` selects `.xcode-version`
-without changing the host's default Xcode.
+Recheck tag admission before each resumable mutation. Both platforms share one
+App Store Connect build number. Keep the reservation on retries. Check
+with Apple and refuse a second upload if the first is uncertain. See the
+[release pipeline](docs/release-pipeline.md) for retry contracts.
 
-A tag starts two public workflows. `Delivery` admits the tag and hands it to
-maintainer delivery at once; it shares no concurrency group, so a new release
-never waits behind an earlier one's store track. A newer tag cancels the running
-`Release`, which then ends cancelled, not failed. `Release` waits for green main
-CI before any store credential is used. It reserves the next global App Store Connect build
-number shared by both platforms, retains the exact reservation for retries, archives iOS and macOS on
-hosted runners and cloud-signs checked App Store exports. `Config/entitlements-*.json`
-covers every shipped bundle. The upload fence checks earlier attempts' upload
-steps; a retry queries Apple and refuses a second uncertain upload. Each platform then
-waits for processing, updates What to Test under the existing internal distribution
-policy and prepares its App Store version, preserving screenshots. Once the platform
-has a release, it submits the version for App Review. A version waiting for or in
-review, or pending release, is never withdrawn; the newer tag waits until it is
-released. The first submission and every release stay with Emil.
-
-The protected `testflight` environment supplies `APP_BUNDLE_ID`, the ASC key,
-`RC_RELEASE_CONFIGURATION` (the operator's nonsecret xcodeSettings and public
-releaseConfig) and the optional Maps key. Provider and gateway credentials never
-enter release bundles. `scripts/release-config.py` validates this boundary.
-
-`Delivery` hands the exact tag, commit and its run ID to the private
-[operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md).
-It independently admits the tag and requires the commit's green main CI, then runs the
-Mini's gateway build and planned restart/recovery. At the same time it archives the
-same commit locally for ad hoc iPhone and Developer ID Mac delivery, preserving
-the existing semver-derived direct build numbers, cache/capacity leases and host
-job cap. Direct builds never upload to ASC. It retains direct-delivery symbols
-and publishes fleet catch-up when its own delivery completes. The public workflow
-publishes the annotated GitHub release after store preparation, independently of
-direct delivery. Every resumable mutation rechecks current tag admission. Apps and gateway
-preserve their existing protocol compatibility, so upload has no gateway-version
-ordering dependency. Public contributions never execute on personal runners.
-
-`just setup` prepares optional local identity overrides; it generates no project.
-Local development/install commands retain their source, cache and device leases.
-`docs/release-pipeline.md` records the ownership decision and retry contracts.
+Preserve screenshots and internal TestFlight distribution. The first submission
+and every App Store release stay with the maintainer. After a platform's first
+release, the workflow submits updates for review. Never withdraw a version
+waiting for review, in review or pending release. The store step leaves the
+newer version pending and returns.
 
 ## Engineering invariants
 
