@@ -51,6 +51,7 @@ use tracing::{info, warn};
 
 pub(crate) mod calls;
 mod claude_live;
+pub(crate) mod client_socket;
 mod control;
 mod conversation_changes;
 mod conversation_review;
@@ -111,7 +112,6 @@ pub(crate) fn restarting_close() -> axum::extract::ws::CloseFrame<'static> {
 enum ClientCommand {
     Text(String),
     FrameCapacity(transport::RejectedFrame),
-    Pong(Vec<u8>),
     TransportError {
         payload: String,
         flushed: oneshot::Sender<()>,

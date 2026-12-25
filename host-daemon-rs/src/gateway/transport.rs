@@ -4,6 +4,7 @@ use super::{
     UPSTREAM_SEND_TIMEOUT_SECONDS, UpstreamFrame, VoiceRequest, account_context,
     send_client_upstream,
 };
+use crate::gateway::client_socket::ClientSocket;
 use crate::notifications::history::NotificationOrigin;
 use crate::observability::journal::Source;
 use crate::providers::codex::daemon::{CodexWebSocket, MAX_WEBSOCKET_BYTES};
@@ -19,7 +20,7 @@ use crate::rpc::{
     oversized_history_page_error, prune_pending_requests,
 };
 use anyhow::{Context, Result, anyhow};
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::extract::ws::{CloseFrame, Message};
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::Value;
 #[cfg(test)]
@@ -39,8 +40,10 @@ const QUERY_DEADLINE: Duration = Duration::from_secs(60);
 
 mod encoding;
 pub(super) mod queries;
+mod replies;
 pub(super) use encoding::{ClientFrame, RejectedFrame};
 use queries::{ConnectionQueries, QueryEvent};
+use replies::ReplyDeltas;
 
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 const PEER_INBOUND_DEADLINE: Duration = Duration::from_secs(45);
@@ -66,7 +69,7 @@ impl Default for RequestBudgets {
 impl Gateway {
     pub(crate) async fn handle_ws(
         self: Arc<Self>,
-        mut socket: WebSocket,
+        mut socket: ClientSocket,
         cancelled: tokio_util::sync::CancellationToken,
         grant: crate::auth::installation_credentials::Grant,
         antigravity: bool,
@@ -127,7 +130,7 @@ impl Gateway {
         let mut ready = serde_json::json!({
             "notificationEpoch": notification_epoch,
             "notificationSequence": opened_after,
-            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true, "conversationSwitching": true}
+            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true, "conversationSwitching": true, "replyDeltas": true, "filePreviews": true}
         });
         if out_tx.antigravity_routes || !out_tx.antigravity {
             ready["capabilities"]["conversationRoutes"] = serde_json::json!(true);
@@ -203,12 +206,14 @@ impl Gateway {
         }
         let mut tasks = JoinSet::new();
         let mut writer = JoinSet::new();
+        let replies = Arc::new(ReplyDeltas::default());
         {
             let gw = Arc::clone(&self);
             let task_gw = Arc::clone(&gw);
             let closing = cancelled.clone();
+            let written = Arc::clone(&replies);
             writer.spawn(task_gw.run_task_logged("client_writer_loop", async move {
-                gw.client_writer_loop(client_id, client_sink, out_rx, closing)
+                gw.client_writer_loop(client_id, client_sink, out_rx, written, closing)
                     .await
             }));
         }
@@ -228,6 +233,7 @@ impl Gateway {
                         voice_tx,
                         queries,
                     },
+                    &replies,
                 )
                 .await
             }));
@@ -385,8 +391,9 @@ impl Gateway {
     async fn client_writer_loop(
         &self,
         client_id: u64,
-        mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
+        mut sink: futures_util::stream::SplitSink<ClientSocket, Message>,
         mut rx: mpsc::Receiver<ClientCommand>,
+        replies: Arc<ReplyDeltas>,
         closing: tokio_util::sync::CancellationToken,
     ) {
         let mut ping = tokio::time::interval(PING_INTERVAL);
@@ -422,7 +429,6 @@ impl Gateway {
                     let msg = match cmd {
                         ClientCommand::Text(text) => self.bounded_client_text(client_id, text),
                         ClientCommand::FrameCapacity(rejected) => self.rejected_client_frame(client_id, rejected),
-                        ClientCommand::Pong(p) => Message::Pong(p),
                         ClientCommand::TransportError { payload, flushed } => {
                             // SinkExt::send includes flush. Do not let the reader's
                             // completion abort this writer before the diagnostic leaves.
@@ -444,6 +450,10 @@ impl Gateway {
                         }
                     };
 
+                    let msg = match msg {
+                        Message::Text(text) => Message::Text(replies.encode(text)),
+                        other => other,
+                    };
                     let closing = matches!(&msg, Message::Close(_));
 
                     let res = tokio::time::timeout(Duration::from_secs_f64(SEND_TIMEOUT_SECONDS), async {
@@ -478,8 +488,9 @@ impl Gateway {
     async fn client_to_codex_loop(
         self: &Arc<Self>,
         client_id: u64,
-        mut stream: futures_util::stream::SplitStream<WebSocket>,
+        mut stream: futures_util::stream::SplitStream<ClientSocket>,
         requests: ClientRequests,
+        replies: &ReplyDeltas,
     ) {
         let mut queries = ConnectionQueries::new(
             Arc::clone(self),
@@ -554,7 +565,19 @@ impl Gateway {
                                 return;
                             }
                         }
-                        DispatchPlan::Request(request) => {
+                        DispatchPlan::Request(mut request) => {
+                            let raw = match request.object.remove(replies::BASE_MEMBER) {
+                                Some(base) => {
+                                    if let (Some(id), Value::String(chunks)) =
+                                        (request.object.get("id").and_then(Value::as_i64), base)
+                                    {
+                                        replies.expect(id, chunks);
+                                    }
+                                    serde_json::to_string(&request.object)
+                                        .expect("a JSON object always encodes")
+                                }
+                                None => raw,
+                            };
                             if let Err(error) = self
                                 .route_request(
                                     client_id,
@@ -573,10 +596,7 @@ impl Gateway {
                     }
                 }
                 Message::Binary(_) => continue,
-                Message::Ping(payload) => {
-                    let _ = requests.out_tx.try_send(ClientCommand::Pong(payload));
-                }
-                Message::Pong(_) => continue,
+                Message::Ping(_) | Message::Pong(_) => continue,
                 Message::Close(frame) => {
                     info!(client_id, ?frame, "client requested websocket close");
                     return;

@@ -16,6 +16,7 @@ futures-util = "0.3.30"
 hkdf = "0.13.0"
 hyper = { version = "1.9.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1.20", features = ["service", "tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 indexmap = "2.7.0"
 libc = "0.2.169"
@@ -41,6 +42,7 @@ tracing = "0.1.41"
 tracing-appender = "0.2.4"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 walkdir = "3.1.1"
+yawc = { version = "=0.5.0", default-features = false, features = ["zlib"] }
 x25519-dalek = { version = "3.0.0", features = ["getrandom", "static_secrets"] }
 cssparser = { version = "=0.38.0", default-features = false }
 lol_html = "=3.0.3"

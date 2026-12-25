@@ -165,6 +165,11 @@
       "consumers": ["Core/Tests/RemoteCoderCoreTests/Gateway/ReplayProgressTests.swift", "host-daemon-rs/src/gateway/tests.rs"]
     },
     {
+      "path": "replies/deltas.json",
+      "contract": "Three reads of one growing page, each sent against the read before it: the gateway writes exactly these reply frames, with the chunk table first, and the app rebuilds exactly these results, UTF-8 included.",
+      "consumers": ["host-daemon-rs/src/gateway/transport/replies.rs", "Core/Tests/RemoteCoderCoreTests/Gateway/ReplyDeltaTests.swift"]
+    },
+    {
       "path": "request-capacity.json",
       "contract": "Owned error payload for a request refused for capacity.",
       "consumers": ["host-daemon-rs/src/gateway/tests.rs", "Core/Tests/RemoteCoderCoreTests/Gateway/GatewayOwnedContractTests.swift"]

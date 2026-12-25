@@ -715,7 +715,7 @@ async fn conversation_search_publishes_partial_results_after_its_deadline() {
     let out = &connection.requests.out_tx;
     let capacity = out.tx.max_capacity();
     for _ in 0..capacity {
-        out.try_send(ClientCommand::Pong(Vec::new())).unwrap();
+        out.try_send(ClientCommand::Text(String::new())).unwrap();
     }
     connection
         .send(json!({"id":1,"method":"sessions/conversations/search","params":params}))
@@ -731,7 +731,7 @@ async fn conversation_search_publishes_partial_results_after_its_deadline() {
     for _ in 0..capacity {
         assert!(matches!(
             connection.responses.try_recv(),
-            Ok(ClientCommand::Pong(_))
+            Ok(ClientCommand::Text(_))
         ));
     }
     connection.drain().await;

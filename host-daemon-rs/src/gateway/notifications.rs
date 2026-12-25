@@ -279,8 +279,9 @@ impl Gateway {
         req_id: Option<Value>,
         params: Option<Value>,
     ) -> Result<()> {
-        let request =
-            ReplayRequest::from_params(params.as_ref()).including_antigravity(out_tx.antigravity);
+        let request = ReplayRequest::from_params(params.as_ref())
+            .including_antigravity(out_tx.antigravity)
+            .subscribed_to(out_tx.content_subscriptions.threads());
         let page = self
             .core
             .lock()

@@ -1,4 +1,5 @@
 pub(crate) mod dictation_playback;
+pub(crate) mod preview;
 pub(crate) mod upload;
 
 use std::fs::{File, Metadata, OpenOptions};
@@ -104,6 +105,7 @@ pub(crate) enum DownloadError {
     Busy,
     Draining,
     Changed,
+    Unsupported,
     Io(io::Error),
 }
 
@@ -118,6 +120,7 @@ impl DownloadError {
             Self::Busy => "busy",
             Self::Draining => "draining",
             Self::Changed => "changed",
+            Self::Unsupported => "unsupported",
             Self::Io(_) => "io",
         }
     }
@@ -146,6 +149,7 @@ impl DownloadError {
                 "The file changed during the download. Try again when it has finished saving."
                     .to_string()
             }
+            Self::Unsupported => "The host cannot make a preview of this file.".to_string(),
             Self::Io(error) => format!("The file could not be read: {error}"),
         }
     }
@@ -181,6 +185,7 @@ impl IntoResponse for DownloadError {
             Self::Busy => StatusCode::TOO_MANY_REQUESTS,
             Self::Draining => StatusCode::SERVICE_UNAVAILABLE,
             Self::Changed => StatusCode::CONFLICT,
+            Self::Unsupported => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (
@@ -195,6 +200,7 @@ impl IntoResponse for DownloadError {
 #[derive(Clone)]
 pub(crate) struct FileDownloads {
     slots: Arc<Semaphore>,
+    previews: Arc<Semaphore>,
     shutdown: CancellationToken,
     body_stall_timeout: Duration,
 }
@@ -208,6 +214,7 @@ impl Default for FileDownloads {
     fn default() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
+            previews: Arc::new(Semaphore::new(preview::MAX_PREVIEWS)),
             shutdown: CancellationToken::new(),
             body_stall_timeout: BODY_STALL_TIMEOUT,
         }

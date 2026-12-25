@@ -1361,6 +1361,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     func releaseReusableCaches() {
         ownedTasks.cancel(.warmConversations)
         hostServices.imagePreviews.releaseReusableCaches()
+        hostServices.releaseReplyBases()
         recentConversations.removeAll(keeping: shownThreadIDs)
         renderedMessages.trim()
     }

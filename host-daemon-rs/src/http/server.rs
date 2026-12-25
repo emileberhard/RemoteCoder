@@ -26,7 +26,9 @@ use crate::observability::journal::Journal;
 
 use self::auth::{enroll_credential, share_credential};
 use self::client::{app_logs, diagnostics, health, navigation_events, version, ws};
-use self::files::{append_upload, discard_upload, download_file, legacy_upload, upload_status};
+use self::files::{
+    append_upload, discard_upload, download_file, legacy_upload, preview_file, upload_status,
+};
 use self::mcp::{mcp_conversation_links, mcp_get, mcp_notification_hook, mcp_post};
 use super::{accounts, claude_accounts, resets};
 
@@ -319,6 +321,7 @@ fn router(state: HttpState) -> Router {
             put(append_upload).get(upload_status).delete(discard_upload),
         )
         .route("/files/download", post(download_file))
+        .route("/files/preview", post(preview_file))
         .route("/visuals/:id/manifest", get(visuals::manifest))
         .route("/visuals/:id/files/*path", get(visuals::file))
         .merge(buffered)

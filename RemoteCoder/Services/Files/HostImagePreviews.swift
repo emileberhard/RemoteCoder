@@ -66,13 +66,15 @@ actor HostImagePreviews {
     }
 
     private let access: any HostFileAccess
+    private let reduced: (any ReducedImageSource)?
     private let logger = AppLogger(category: "HostFiles")
     private let cache = Mutex(Cache())
     private var queue: Task<Void, Never>?
     private var pendingCount = 0
 
-    init(access: any HostFileAccess) {
+    init(access: any HostFileAccess, reduced: (any ReducedImageSource)?) {
         self.access = access
+        self.reduced = reduced
     }
 
     nonisolated static func canPreview(_ reference: HostFileReference) -> Bool {
@@ -148,21 +150,18 @@ actor HostImagePreviews {
             let started = ContinuousClock.now
             let reference = key.reference
             do {
-                let lease = try await access.open(reference: reference, containingDirectory: nil) { _ in }
-                let preview: HostImagePreview
-                do {
-                    preview = try await Self.decode(lease.url, pixels: key.pixels)
-                } catch {
-                    await access.release(lease)
-                    throw error
+                let (preview, bytes) = if key.pixels < Self.maximumPixelSize,
+                    let data = try await reduced?.reducedImage(reference, maxPixels: key.pixels) {
+                    (try await Self.decode(data, pixels: key.pixels), Int64(data.count))
+                } else {
+                    try await original(reference, pixels: key.pixels)
                 }
-                await access.release(lease)
                 try Task.checkCancellation()
                 let count = cache.withLock { cache in
                     if generation == cache.generation { cache.store(preview, for: key) }
                     return cache.images.count
                 }
-                logger.notice("image preview loaded type=\(reference.diagnosticType) bytes=\(lease.metadata.bytes) pixels=\(Int(preview.pixelSize.width))x\(Int(preview.pixelSize.height)) elapsed=\(started.elapsedMilliseconds)ms cached=\(count)")
+                logger.notice("image preview loaded type=\(reference.diagnosticType) bytes=\(bytes) pixels=\(Int(preview.pixelSize.width))x\(Int(preview.pixelSize.height)) elapsed=\(started.elapsedMilliseconds)ms cached=\(count)")
                 return preview
             } catch {
                 if !(error is CancellationError) {
@@ -179,29 +178,49 @@ actor HostImagePreviews {
         }
     }
 
+    private func original(_ reference: HostFileReference, pixels: Int) async throws -> (HostImagePreview, Int64) {
+        let lease = try await access.open(reference: reference, containingDirectory: nil) { _ in }
+        do {
+            let preview = try await Self.decode(lease.url, pixels: pixels)
+            await access.release(lease)
+            return (preview, lease.metadata.bytes)
+        } catch {
+            await access.release(lease)
+            throw error
+        }
+    }
+
     @concurrent
     private static func decode(_ url: URL, pixels: Int) async throws -> HostImagePreview {
         try Task.checkCancellation()
         let isPDF = UTType(filenameExtension: url.pathExtension)?.conforms(to: .pdf) == true
-        guard let image = isPDF ? firstPage(of: url, pixels: pixels) : thumbnail(of: url, pixels: pixels) else {
-            throw HostImagePreviewError.undecodable
-        }
+        return try preview(isPDF ? firstPage(of: url, pixels: pixels) : thumbnail(of: CGImageSourceCreateWithURL(url as CFURL, sourceOptions), pixels: pixels))
+    }
+
+    @concurrent
+    private static func decode(_ data: Data, pixels: Int) async throws -> HostImagePreview {
+        try Task.checkCancellation()
+        return try preview(thumbnail(of: CGImageSourceCreateWithData(data as CFData, sourceOptions), pixels: pixels))
+    }
+
+    private nonisolated static var sourceOptions: CFDictionary { [kCGImageSourceShouldCache: false] as CFDictionary }
+
+    private nonisolated static func preview(_ image: CGImage?) throws -> HostImagePreview {
+        guard let image else { throw HostImagePreviewError.undecodable }
         try Task.checkCancellation()
         return HostImagePreview(image: DecodedImage.make(cgImage: image),
                                 pixelSize: CGSize(width: image.width, height: image.height),
                                 byteCount: image.bytesPerRow * image.height)
     }
 
-    private nonisolated static func thumbnail(of url: URL, pixels: Int) -> CGImage? {
+    private nonisolated static func thumbnail(of source: CGImageSource?, pixels: Int) -> CGImage? {
+        guard let source else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
-            return nil
-        }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 

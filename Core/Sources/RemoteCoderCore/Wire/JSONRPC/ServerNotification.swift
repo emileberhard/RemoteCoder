@@ -52,6 +52,8 @@ enum ServerNotification: Sendable {
         let dictationEveryone: Bool
         var dictationAudioV1 = false
         var conversationSwitching = false
+        var replyDeltas = false
+        var filePreviews = false
         let providerHealth: ProviderHealth?
         let antigravityStatus: AntigravityStatus?
     }
@@ -218,6 +220,8 @@ extension ServerNotification {
             let dictationEveryone: Bool?
             let dictationAudioV1: Bool?
             let conversationSwitching: Bool?
+            let replyDeltas: Bool?
+            let filePreviews: Bool?
         }
     }
 
@@ -315,7 +319,9 @@ extension ServerNotification {
                 conversationRoutes: payload.capabilities?.conversationRoutes == true,
                 dictationEveryone: payload.capabilities?.dictationEveryone == true,
                 dictationAudioV1: payload.capabilities?.dictationAudioV1 == true,
-                conversationSwitching: payload.capabilities?.conversationSwitching == true, providerHealth: payload.providers,
+                conversationSwitching: payload.capabilities?.conversationSwitching == true,
+                replyDeltas: payload.capabilities?.replyDeltas == true,
+                filePreviews: payload.capabilities?.filePreviews == true, providerHealth: payload.providers,
                 antigravityStatus: payload.antigravity))
         case "calls/changed":
             return .callChanged(try params(CallChanged.self, in: frame))

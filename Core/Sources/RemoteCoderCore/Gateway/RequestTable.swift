@@ -5,14 +5,15 @@ struct PendingGatewayRequest {
         case json(CheckedContinuation<JSONValue, Error>)
         case raw(CheckedContinuation<Data, Error>)
         case observed(CheckedContinuation<(Data, GatewayWireReceipt), Error>)
-    }
-    let completion: Completion
-    var wantsRaw: Bool {
-        switch completion {
-        case .raw, .observed: true
-        case .json: false
+
+        var wantsRaw: Bool {
+            switch self {
+            case .raw, .observed: true
+            case .json: false
+            }
         }
     }
+    let completion: Completion
     func fail(_ error: Error) {
         switch completion {
         case .json(let continuation): continuation.resume(throwing: error)
@@ -37,6 +38,7 @@ struct PendingGatewayRequest {
     let timeoutTask: Task<Void, Never>
     let method: String
     let startedAt: ContinuousClock.Instant
+    var repeated: (key: ReplyKey, base: ReplyBase)?
 }
 
 struct RequestTable {
@@ -45,7 +47,7 @@ struct RequestTable {
 
     var isEmpty: Bool { requests.isEmpty }
     var count: Int { requests.count }
-    var rawResponseIDs: Set<Int64> { Set(requests.filter { $0.value.wantsRaw }.keys) }
+    var rawResponseIDs: Set<Int64> { Set(requests.filter { $0.value.completion.wantsRaw }.keys) }
 
     mutating func allocateID() -> Int64 { defer { nextID += 1 }; return nextID }
     mutating func insert(_ request: PendingGatewayRequest, id: Int64) { requests[id] = request }

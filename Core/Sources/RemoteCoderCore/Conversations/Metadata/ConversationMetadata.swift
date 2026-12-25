@@ -54,6 +54,7 @@ struct SessionMetadataObservation: Codable, Equatable, Sendable {
 struct SessionMetadataLocalState: Codable, Equatable, Sendable {
     var version = 3
     var acknowledged: [String: ConversationMetadata] = [:]
+    var acknowledgedRevision: String?
     var pending: [String: SessionMetadataPending] = [:]
     var invalidated: Set<String>? = nil
     var observed: [String: SessionMetadataObservation]? = nil

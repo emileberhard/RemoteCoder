@@ -8,13 +8,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use tracing::{info, warn};
 
+use crate::files::DownloadError;
 use crate::files::upload::{
     Append, Appended, Declaration, StoredUpload, UploadError, UploadId, UploadStatus,
 };
-use crate::files::{DownloadError, DownloadRequest};
 
 use super::HttpState;
 use super::auth::{Authorized, header_value};
@@ -184,23 +185,37 @@ pub(super) async fn download_file(
     _: Authorized,
     body: Body,
 ) -> Response {
-    if state.gateway.is_draining() {
-        return DownloadError::Draining.into_response();
-    }
-    let bytes =
-        match tokio::time::timeout(Duration::from_secs(30), axum::body::to_bytes(body, 8192)).await
-        {
-            Ok(Ok(bytes)) => bytes,
-            _ => return DownloadError::InvalidPath.into_response(),
-        };
-    let request = match serde_json::from_slice::<DownloadRequest>(&bytes) {
-        Ok(request) => request,
-        Err(_) => return DownloadError::InvalidPath.into_response(),
+    let answer = async {
+        state
+            .files
+            .download(file_request(&state, body).await?)
+            .await
     };
-    match state.files.download(request).await {
-        Ok(response) => response,
-        Err(error) => error.into_response(),
+    answer.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+pub(super) async fn preview_file(
+    State(state): State<HttpState>,
+    _: Authorized,
+    body: Body,
+) -> Response {
+    let answer = async { state.files.preview(file_request(&state, body).await?).await };
+    answer.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+async fn file_request<T: DeserializeOwned>(
+    state: &HttpState,
+    body: Body,
+) -> Result<T, DownloadError> {
+    if state.gateway.is_draining() {
+        return Err(DownloadError::Draining);
     }
+    let bytes = tokio::time::timeout(Duration::from_secs(30), axum::body::to_bytes(body, 8192))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(DownloadError::InvalidPath)?;
+    serde_json::from_slice(&bytes).map_err(|_| DownloadError::InvalidPath)
 }
 
 /// Answers an append that kept its bytes but ended early as `paused`, so the

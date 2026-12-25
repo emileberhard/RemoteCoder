@@ -1,3 +1,4 @@
+pub(crate) mod audience;
 pub(crate) mod history;
 
 use serde_json::Value;
