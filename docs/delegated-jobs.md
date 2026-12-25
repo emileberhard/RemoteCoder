@@ -131,7 +131,8 @@ Typed capacity, rate-limit, server and statusless transport errors, and HTTP
 408/429/5xx failures qualify for retry. Authentication, quota, refusal, Stop and untyped errors do not.
 Claude requires its failed result's authoritative `api_error_status` on a normal
 or execution-error result, or its typed `connection_failed` API error when no
-response arrived; a known terminal reason must identify an API error. Its preceding
+response arrived, which is saved as status 503 so an older gateway retries it
+too; a known terminal reason must identify an API error. Its preceding
 process must have reached the existing EOF/reap fence, and exact session history
 must remain available. The matched Codex and Claude terminal protocols expose no
 Retry-After header, so the job owner cannot observe provider-specific header delays.
@@ -175,7 +176,9 @@ positive receipts rather than inventing a queue ID for already-dispatched work.
 
 A Claude job can span several turns. Its initial dispatch must be consumed and
 an ordinary result must establish eligibility. Every top-level result, including
-a task-notification result, replaces the candidate. Non-ambient background work
+a task-notification result, replaces the candidate, except that a notification
+never replaces the job's own prompt failure while that failure qualifies for
+retry. Non-ambient background work
 and pending recovery keep it open. Quiescence closes input, drains output and
 reaps the process before the final result is frozen. A parent callback that
 arrives during that drain is refused as busy and leaves the process alone;
