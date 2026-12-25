@@ -7,11 +7,11 @@ fn health_matches_the_shared_fixture() {
     ))
     .unwrap();
     let health = ProviderHealth {
-        codex: CodexHealth::Fallback {
+        codex: AgentHealth::Fallback {
             reason: CODEX_SIGN_IN_FAILED.into(),
             fallback: "copilot".into(),
         },
-        claude: Some(ClaudeHealth::Unavailable {
+        claude: Some(AgentHealth::Unavailable {
             reason: "Claude Code is not signed in on mac-mini".into(),
         }),
     };
@@ -43,7 +43,7 @@ async fn native_account_evidence_drives_both_admission_and_health() {
     let gateway = TestGateway::new();
     let mut control = FakeControl::attach(&gateway, 8).await;
     *gateway.control_init_result.lock().await = Some(json!({}));
-    let unknown = CodexHealth::Unavailable {
+    let unknown = AgentHealth::Unavailable {
         reason: "Codex authentication availability is unknown".into(),
     };
     for (account, available, health) in [
@@ -57,19 +57,19 @@ async fn native_account_evidence_drives_both_admission_and_health() {
         (
             json!({"requiresOpenaiAuth":true, "account":null}),
             Some(false),
-            CodexHealth::Unavailable {
+            AgentHealth::Unavailable {
                 reason: "Codex is not signed in".into(),
             },
         ),
         (
             json!({"requiresOpenaiAuth":true, "account":{"type":"apiKey"}}),
             Some(true),
-            CodexHealth::Ready,
+            AgentHealth::Ready,
         ),
         (
             json!({"requiresOpenaiAuth":false, "account":null}),
             Some(true),
-            CodexHealth::Ready,
+            AgentHealth::Ready,
         ),
     ] {
         let (result, ()) = tokio::join!(
@@ -102,7 +102,7 @@ async fn transient_control_states_keep_their_reasons_without_fallback() {
         assert_eq!(error.data, RpcData::RetryAfterMs(RETRY_AFTER_MS));
         assert_eq!(
             gateway.published_codex_health(),
-            CodexHealth::Unavailable {
+            AgentHealth::Unavailable {
                 reason: reason.into()
             }
         );
@@ -128,7 +128,7 @@ async fn replacement_control_does_not_inherit_prior_native_authentication() {
     gateway.refresh_provider_health().await;
     assert_eq!(
         gateway.published_codex_health(),
-        CodexHealth::Unavailable {
+        AgentHealth::Unavailable {
             reason: "Codex authentication availability is unknown".into(),
         }
     );
@@ -189,7 +189,7 @@ async fn claude_uses_cached_auth_and_requires_its_supervisor_without_codex() {
     gateway.refresh_provider_health().await;
     assert_eq!(
         gateway.provider_health.published.lock().unwrap().claude,
-        Some(ClaudeHealth::Ready)
+        Some(AgentHealth::Ready)
     );
     let mut control = FakeControl::attach(&gateway, 8).await;
     *gateway.control_init_result.lock().await = Some(json!({}));
@@ -204,7 +204,7 @@ async fn claude_uses_cached_auth_and_requires_its_supervisor_without_codex() {
     assert!(!available.unwrap());
     assert_eq!(
         gateway.published_codex_health(),
-        CodexHealth::Fallback {
+        AgentHealth::Fallback {
             reason: "Codex is not signed in".into(),
             fallback: "claude".into(),
         }
