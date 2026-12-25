@@ -9,7 +9,7 @@ test("gateway restart preserves the daemon and disposal waits for native shutdow
   try {
     const state = join(lab.nativeDefault, "app-server-daemon");
     await mkdir(state, { recursive: true });
-    const pid = Bun.file(join(state, "app-server.pid"));
+    const pid = join(state, "app-server.pid");
     await Bun.write(pid, "");
     lab.codex = "/usr/bin/false";
     await lab.write(lab.path("isolated-gateway.json"), "{}");
@@ -24,10 +24,10 @@ test("gateway restart preserves the daemon and disposal waits for native shutdow
     expect(await Bun.file(lab.path("isolated-gateway.json")).exists()).toBe(false);
     lab.child = null;
     await expect(lab.dispose()).rejects.toThrow("Could not stop the native daemon");
-    expect(await pid.exists()).toBe(true);
+    expect(await Bun.file(pid).exists()).toBe(true);
     lab.codex = "/usr/bin/true";
     await lab.dispose();
-    expect(await pid.exists()).toBe(false);
+    expect(await Bun.file(pid).exists()).toBe(false);
   } finally {
     await rm(lab.root, { recursive: true, force: true });
   }
