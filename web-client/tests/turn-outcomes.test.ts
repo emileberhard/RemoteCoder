@@ -90,12 +90,13 @@ test("a superseded metadata read cannot report an outcome", async () => {
   };
   const first = workspace.selectConversation({ hostId: "mini", threadId: "shared" }).catch(() => undefined);
   await requested.promise;
-  const second = workspace.loadConversation({ hostId: "mini", threadId: "shared" });
+  await Bun.sleep(0);
+  await workspace.loadConversation({ hostId: "mini", threadId: "shared" });
   late.resolve({
     data: [{ id: "t", status: "failed", error: { message: "stale" }, items: [] }],
     nextCursor: null,
   });
-  await Promise.all([first, second]);
+  await first;
   expect(workspace.selectedConversation?.turns.size).toBe(0);
   expect(outcomes(workspace)).toEqual({});
 });
