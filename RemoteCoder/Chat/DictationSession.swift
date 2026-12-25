@@ -261,7 +261,13 @@ final class DictationSession {
         forgetRetry(recordingID)
         if await drafts.flush() {
             if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
-            if let recording = dictation.recording { await host?.voice.discard(recording) }
+            if let recording = dictation.recording {
+                if try await drafts.hasSavedReceipt(for: recordingID) {
+                    await host?.voice.discard(recording)
+                } else {
+                    refreshRecoverable()
+                }
+            }
         }
         return !empty && (!asRecording || draft.document?.recordings.contains { $0.id == recordingID } == true)
     }

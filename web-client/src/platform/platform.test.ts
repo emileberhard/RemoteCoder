@@ -414,9 +414,14 @@ describe("browser speech service ownership", () => {
     expect(await empty.finish()).toBe(false);
     expect(delivered).toHaveLength(2);
     expect(relayCalls).toBe(0);
-    expect(await empty.recoveries()).toEqual([]);
+    expect(await empty.recoveries()).toHaveLength(1);
     expect(empty.state.status).toBe("idle");
     empty.dispose();
+    const interrupted = replying({ text: "", audioEligible: true });
+    await interrupted.start();
+    expect(await interrupted.interrupt()).toBe(false);
+    expect(await interrupted.recoveries()).toHaveLength(1);
+    interrupted.dispose();
     const cancelled = replying({ text: "words", model: "batch" });
     await cancelled.start();
     const finishing = cancelled.finish();

@@ -144,8 +144,10 @@ with a delivery ID derived from the failed turn. Job pacing and retry limits
 apply. The failed turn must still be latest, with no newer prompt or external
 owner. Switched chats require the same member and accepted selection revision.
 The public chat lock orders submission with Stop and Settle. A Stop naming
-the failure, a committed settlement through its completion time or uncertain
-delivery ends the retry.
+the failure, a committed Settle action on that chat or uncertain delivery ends
+the pending retry. The client may have missed the failure. When resuming from
+disk, a saved settlement only covers failures through its activity timestamp
+because it can predate a later turn.
 
 Antigravity dispatch has no native accepted-input contract: ACP v1's
 `session/prompt` carries no client id and cannot be reattached. The provider

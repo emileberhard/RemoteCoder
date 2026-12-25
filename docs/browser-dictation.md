@@ -17,7 +17,9 @@ transcript is inserted and durably flushed as one draft operation; a failed
 flush restores the previous draft and retains the recording. A successful host
 result is authoritative even when its filtered text is empty. The browser
 never retries it through the relay. A complete recording without visible words
-uses the audio-only placeholder and requires manual sending. When voice filtering removed speakers, the result also carries
+uses the audio-only placeholder and requires manual sending. If no text, audio
+or restorable speech reaches the draft, the recording stays available for Retry.
+When voice filtering removed speakers, the result also carries
 `everyone`, the selected provider's unfiltered text. The browser keeps it with
 the inserted span in the draft, as native `ComposerDictationRestore` does: edits
 before the span shift it, edits inside it drop it, and Restore Everyone
