@@ -593,14 +593,8 @@ def _data_url_for_image_path(path: Path) -> str:
     #
     # This is a dev tool; keep the conversion best-effort and avoid extra deps.
     mime, _enc = mimetypes.guess_type(str(path))
-    suffix = path.suffix.lower()
     if mime is None:
-        if suffix == ".png":
-            mime = "image/png"
-        elif suffix in (".jpg", ".jpeg"):
-            mime = "image/jpeg"
-        else:
-            raise RuntimeError(f"unsupported image extension: {path}")
+        raise RuntimeError(f"unsupported image extension: {path}")
 
     data: bytes | None = None
     if mime == "image/png":
@@ -627,11 +621,7 @@ def _data_url_for_image_path(path: Path) -> str:
     if not data:
         raise RuntimeError(f"image is empty: {path}")
 
-    encoded = base64.b64encode(data).decode("ascii")
-    if not encoded:
-        raise RuntimeError(f"failed to base64-encode image: {path}")
-
-    return f"data:{mime};base64,{encoded}"
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def _add_native_page_flags(s: argparse.ArgumentParser) -> None:
@@ -735,7 +725,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
 
-    # -- config --
     s = sub.add_parser(
         "config",
         help="show resolved gateway config",
@@ -744,7 +733,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reveal-token", action="store_true", help="show the full token")
     s.set_defaults(func=cmd_config)
 
-    # -- health --
     s = sub.add_parser(
         "health",
         help="HTTP health check",
@@ -753,7 +741,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--provider", choices=["gateway", "claude"], default="gateway", help="gateway health or Claude preflight")
     s.set_defaults(func=cmd_health)
 
-    # -- thread-list --
     s = sub.add_parser(
         "thread-list",
         help="list all threads",
@@ -778,7 +765,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=10.0, help="connection setup budget in seconds")
     s.set_defaults(func=cmd_proxy)
 
-    # -- thread-read --
     s = sub.add_parser(
         "thread-read",
         help="read a thread (optionally with turn history)",
@@ -791,7 +777,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=20.0)
     s.set_defaults(func=cmd_thread_read)
 
-    # -- rpc --
     s = sub.add_parser(
         "rpc",
         help="send a raw JSON-RPC request",
@@ -811,7 +796,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=20.0)
     s.set_defaults(func=cmd_rpc)
 
-    # -- e2e-reads --
     s = sub.add_parser(
         "e2e-reads",
         help="run live read/fetch integration checks without creating turns",
@@ -840,7 +824,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--receipt", help="write the exact test identities and final lifecycle snapshot")
     s.set_defaults(func=cmd_e2e_questions_live)
 
-    # -- e2e-fork-live --
     s = sub.add_parser(
         "e2e-fork-live",
         help="run a mutating live bounded-fork/context integration check",
@@ -857,7 +840,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_turn_flags(s)
     s.set_defaults(func=cmd_e2e_fork_live, timeout=120.0)
 
-    # -- listen --
     s = sub.add_parser(
         "listen",
         help="stream live notifications",
@@ -879,7 +861,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--methods-only", action="store_true", help="print only method names (one per line)")
     s.set_defaults(func=cmd_listen)
 
-    # -- active-turns --
     s = sub.add_parser(
         "active-turns",
         help="authoritative list of threads with in-progress turns",
@@ -893,7 +874,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="print a machine-readable JSON payload")
     s.set_defaults(func=cmd_active_turns)
 
-    # -- turn --
     s = sub.add_parser(
         "turn",
         help="start a new turn (thread/start + turn/start) and stream to completion",
@@ -938,7 +918,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.set_defaults(func=cmd_turn)
 
-    # -- steer --
     s = sub.add_parser(
         "steer",
         help="inject input into an active turn (turn/steer)",
@@ -1233,12 +1212,8 @@ async def _amain() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
-    func = getattr(args, "func", None)
-    if func is None:
-        raise SystemExit("missing subcommand")
-
     try:
-        return await func(args)
+        return await args.func(args)
     except TurnDispatchUnavailable as exc:
         if getattr(args, "debug", False):
             raise

@@ -226,7 +226,6 @@ class Backend:
         self.thread = threading.Thread(
             target=lambda: self.server.serve_forever(poll_interval=0.05), daemon=True
         )
-        self.server.timeout = 0.1
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 

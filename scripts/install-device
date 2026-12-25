@@ -35,9 +35,7 @@ if [[ "$SWIFT_TOOLCHAIN_VERSION" != *"Apple Swift version 6.4"* ]]; then
 fi
 
 SCHEME="RemoteCoder"
-PROJECT="RemoteCoder.xcodeproj"
 DERIVED_DATA="${RC_DERIVED_DATA:?The source owner must select DerivedData}"
-APP_PATH="$DERIVED_DATA/Build/Products/Debug-iphoneos/RemoteCoder.app"
 DEPLOY_LOG_DIR="${RC_DEPLOY_LOG_DIR:-$HOME/Library/Logs/remote-coder/deployments}"
 mkdir -p "$DEPLOY_LOG_DIR"
 BUILD_LOG="${RC_IOS_BUILD_LOG:-$DEPLOY_LOG_DIR/ios-device-build-$(date -u +%Y-%m-%dT%H-%M-%SZ).log}"
@@ -49,11 +47,10 @@ BUILD_ONLY=false
 DELIVERY=auto
 FORCE_BUILD=false
 
-# Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
 usage() {
     cat <<'EOF'

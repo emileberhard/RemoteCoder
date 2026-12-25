@@ -117,8 +117,6 @@ check_external_auth() (
             docs/codex/compatibility.json \
             dev-tools/src/remotecoder_tools/external_auth_identity.py \
             "$(destination "$target" "$stage")/")
-    fi
-    if ! same_host "$target" "$execution_host"; then
         rsync -a "$local_stage/approval.json" "$(destination "$target" "$stage")/"
     fi
     identity="$(run_on "$target" "python3 \"\$HOME/$stage/dev-tools/src/remotecoder_tools/external_auth_identity.py\" \
