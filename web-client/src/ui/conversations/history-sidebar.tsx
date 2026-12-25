@@ -3,6 +3,7 @@ import {
   ChevronDown,
   CircleCheck,
   History,
+  LogOut,
   MessagesSquare,
   Pin,
   Search,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { targetKey } from "../../execution-context";
+import { api, sessionEnded } from "../../gateway";
 import type { Address } from "../../protocol/boundary";
 import type {
   ConversationSidebarRow,
@@ -42,11 +44,13 @@ type Undo = Readonly<{ message: string; expiresAt: number; undo(): void }>;
 
 export function HistorySidebar({
   hidden,
+  canSignOut,
   onNavigate,
   openSettings,
   renameChat,
 }: {
   hidden: boolean;
+  canSignOut: boolean;
   onNavigate(): void;
   openSettings(tab: SettingsTab): void;
   renameChat(rename: ChatRename): void;
@@ -94,6 +98,14 @@ export function HistorySidebar({
     if (hidden || menuRowRemoved) rowMenu.surface.current?.hidePopover();
   }, [hidden, menuRowRemoved, rowMenu.surface]);
   const chosen = rows.filter((row) => selection?.has(row.id));
+  const signOut = () => {
+    onNavigate();
+    run(async () => {
+      workspace.prepareForReload();
+      await api("/api/session", { method: "DELETE" });
+      window.dispatchEvent(new Event(sessionEnded));
+    });
+  };
   const open = (address: Address) => {
     onNavigate();
     run(() => workspace.selectConversation(address));
@@ -341,6 +353,11 @@ export function HistorySidebar({
             </button>
           </div>
         )
+      )}
+      {canSignOut && (
+        <button type="button" className="sidebar-status" onClick={signOut}>
+          <LogOut size={16} /> Sign Out
+        </button>
       )}
       <ContextMenu surface={rowMenu.surface}>
         {menuRow && (

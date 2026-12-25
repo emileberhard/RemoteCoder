@@ -264,10 +264,8 @@ try {
             await writeFile(join(evidence, name), Buffer.concat(await Promise.all(files.sort().map(path => readFile(path)))), { mode: 0o600 });
         }
     } catch (error) { failure ??= error; }
-    try { await lab.stop(); } catch (error) { cleanupPassed = false; failure ??= error; await lab.forceStop(); }
-    try { if (await lab.stopNativeDaemon(lab.nativeDefault) !== 0) cleanupPassed = false; } catch (error) { cleanupPassed = false; failure ??= error; }
+    try { await lab.dispose(); } catch (error) { cleanupPassed = false; failure ??= error; }
     const productionAfter = hostValues ? await productionSnapshot(hostValues) : null;
     await writeFile(join(evidence, "summary.json"), JSON.stringify({ productionBefore, productionAfter, productionIdentityStable: productionBefore && productionAfter ? JSON.stringify(productionBefore) === JSON.stringify(productionAfter) : null, cases: results.length, decisionPassed: results.filter(result => result.decisionPassed).length, placementPassed: results.every(result => result.placementPassed), cleanupPassed, failure: failure ? String(failure.message) : null, isolatedHome: lab.root }, null, 2), { mode: 0o600 });
-    if (cleanupPassed) await lab.removeRoot();
 }
 if (failure || !cleanupPassed) process.exitCode = 1;

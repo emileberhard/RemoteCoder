@@ -99,10 +99,7 @@ try {
 } finally {
     const failures = [];
     for (const { lab } of labs) {
-        for (const cleanup of [() => lab.stop(), () => lab.forceStop(),
-            () => lab.stopNativeDaemon(lab.nativeDefault), () => lab.router?.stop(true), () => lab.removeRoot()]) {
-            try { await cleanup(); } catch (error) { failures.push(String(error)); }
-        }
+        try { await lab.dispose(); } catch (error) { failures.push(String(error)); }
     }
     assert.equal(failures.length, 0, failures.join("\n"));
 }

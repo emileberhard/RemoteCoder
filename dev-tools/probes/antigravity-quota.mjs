@@ -73,11 +73,10 @@ try {
     assert(legacyRefresh.error, "an old client reached the quota refresh");
     record("old-client", { readyHasAntigravity: false, refreshRefused: legacyRefresh.error.message });
 } finally {
-    await lab.stop().catch(() => lab.forceStop());
+    await lab.dispose();
     const leftovers = processes().filter(entry => !agyBefore.has(entry.pid) && (entry.ppid === gateway || entry.ppid === 1));
     const hashAfter = await sha256(agy);
     record("cleanup", { leftoverAgyProcesses: leftovers.length, binaryUnchanged: hashAfter === hashBefore, sha256: hashAfter });
-    await lab.removeRoot();
     assert.equal(leftovers.length, 0, `agy processes remained: ${JSON.stringify(leftovers)}`);
     assert.equal(hashAfter, hashBefore, "the pinned agy binary changed");
 }

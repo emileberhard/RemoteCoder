@@ -371,7 +371,7 @@ async function restartBeforeFirstSend(client, threadId, phase) {
     });
     const inputId = crypto.randomUUID();
     await lab.stop();
-    if (await lab.hasNativeDaemon(lab.nativeDefault)) assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0);
+    await lab.stopNativeDaemon(lab.nativeDefault);
     changeStoppedStore(db => {
         db.run(`INSERT INTO members(native,chat,harness,model_provider,state,coverage,created_at)
             SELECT ?,id,'codex',target,'minted',0,unixepoch() FROM chats WHERE id=?`, thread.id, threadId);
@@ -559,10 +559,6 @@ try {
     process.exitCode = 1;
 } finally {
     releaseHeld();
-    await lab.stop();
-    if (await lab.hasNativeDaemon(lab.nativeDefault)) assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0);
-    await lab.router?.stop(true);
-    await router.stop(true);
-    await model.server.stop(true);
-    if (!process.exitCode) await lab.removeRoot();
+    try { await (process.exitCode ? lab.shutdown() : lab.dispose()); }
+    finally { await Promise.all([router.stop(true), model.server.stop(true)]); }
 }

@@ -23,7 +23,6 @@ const settle = id => lab.waitFor(async () => {
     const view = await agent("read", id);
     return view.job.execution.kind === "terminal" ? view : null;
 });
-let failure;
 let stage = "gateway startup";
 let observedJob;
 const checkpoint = name => { stage = name; console.log(`agent-api: ${name}`); };
@@ -146,7 +145,6 @@ try {
         selfHost: self.name, topLevelLifecycle: true, nativeJobs: [adoptedJob.jobId, parentJob.jobId],
         nativeCallbacks: 2, appTurnWithoutCallback: true, steeringRetainsObligation: true, detachedCallerAfterExit: true }));
 } catch (error) {
-    failure = new Error(`Agent API probe failed during ${stage}`, { cause: error });
     if (observedJob) {
         try {
             const { job } = await agent("read", observedJob);
@@ -155,13 +153,7 @@ try {
                 delivery: job.execution.terminal?.completion?.delivery }));
         } catch {}
     }
+    throw new Error(`Agent API probe failed during ${stage}`, { cause: error });
 } finally {
-    try { await lab.stop(); } catch (error) { failure ??= error; await lab.forceStop(); }
-    try {
-        if (await lab.hasNativeDaemon(lab.nativeDefault)) assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0);
-    } catch (error) { failure ??= error; }
-    model.server.stop(true);
-    lab.router?.stop(true);
-    await lab.removeRoot();
+    await lab.dispose().finally(() => model.server.stop(true));
 }
-if (failure) throw failure;

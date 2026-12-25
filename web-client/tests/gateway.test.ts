@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { GatewayConnection } from "../src/gateway";
+import { GatewayConnection, sessionEnded } from "../src/gateway";
 import { Workspace } from "../src/workspace/workspace";
 import { deferred, Harness, host } from "./fixtures/workspace";
 
@@ -134,6 +134,10 @@ test("retirement during session recovery cancels its HTTP owner and fences a lat
 });
 test("an access-key deployment cannot open a socket from an unauthenticated session response", async () => {
   install("fetch", async () => Response.json({ authenticated: false, loginRequired: true }));
+  const tab = new EventTarget();
+  install("window", tab);
+  const lock = jest.fn();
+  tab.addEventListener(sessionEnded, lock);
   const statuses: { state: string; error?: string }[] = [];
   const connection = new GatewayConnection(
     "mini",
@@ -143,6 +147,7 @@ test("an access-key deployment cannot open a socket from an unauthenticated sess
   );
   connections.push(connection);
   await expect(connection.connect()).rejects.toThrow("sign in");
+  expect(lock).toHaveBeenCalledTimes(1);
   expect(sockets).toHaveLength(0);
   expect(statuses.at(-1)).toMatchObject({ state: "disconnected" });
 });

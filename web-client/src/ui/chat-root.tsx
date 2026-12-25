@@ -8,8 +8,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { api } from "../gateway";
-import { browserDiagrams } from "../platform/diagrams";
 import { hasDroppedFiles } from "../platform/dropped-files";
 import { browserVisuals } from "../platform/visuals";
 import { addressKey } from "../protocol/boundary";
@@ -38,7 +36,6 @@ import { IconButton } from "./design-system/icon-button";
 import { DirectoryPicker } from "./directory-picker/directory-picker";
 import { WorkspaceEntry } from "./selection-restore";
 import { SettingsDialog, type SettingsTab } from "./settings/settings-dialog";
-import { UnlockScreen } from "./unlock-screen";
 import { useRun, useSnapshot, useWorkspace } from "./workspace-context";
 
 const compactQuery = "(max-width: 760px)";
@@ -51,12 +48,10 @@ type Modal =
   | { kind: "changes"; reply?: ReplyReview; address?: string }
   | { kind: "directory" | "palette" };
 
-export function ChatRoot() {
+export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
   const workspace = useWorkspace();
   const run = useRun();
   const snapshot = useSnapshot();
-  const [session, setSession] = useState<"loading" | "login" | "ready">("loading");
-  const [loginError, setLoginError] = useState("");
   const [drawer, setDrawer] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [compact, setCompact] = useState(() => matchMedia(compactQuery).matches);
@@ -94,25 +89,9 @@ export function ChatRoot() {
     browserVisuals.setTheme(visualTheme(dark));
   }, [theme, dark]);
   useEffect(() => {
-    api<{ authenticated: boolean; loginRequired: boolean }>("/api/session")
-      .then(async (result) => {
-        if (!result.authenticated && result.loginRequired) {
-          setSession("login");
-          return;
-        }
-        if (!result.authenticated) await api("/api/session", { method: "POST", body: "{}" });
-        setSession("ready");
-        await entry.enterWorkspace();
-      })
-      .catch((error) => {
-        setLoginError(error.message);
-        setSession("login");
-      });
-    return () => {
-      workspace.dispose();
-      browserDiagrams.dispose();
-    };
-  }, [workspace, entry]);
+    run(() => entry.enterWorkspace());
+    return () => workspace.dispose();
+  }, [workspace, entry, run]);
   const conversation = workspace.selectedConversation;
   const currentAddress = conversation && addressKey(conversation.address);
   const reviewReply = useCallback(
@@ -151,7 +130,6 @@ export function ChatRoot() {
     const listener = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !document.querySelector("dialog[open], :popover-open")) setDrawer(false);
       if (
-        session !== "ready" ||
         !isChatNavigationKey(event) ||
         modal ||
         (sidebarOpen && snapshot.search.active) ||
@@ -170,7 +148,6 @@ export function ChatRoot() {
   }, [
     modal,
     run,
-    session,
     sidebarOpen,
     snapshot.search.active,
     snapshot.selected,
@@ -220,23 +197,6 @@ export function ChatRoot() {
     return () => document.removeEventListener("visibilitychange", publish);
   }, [workspace, run, seenKey, completedAt, transcriptCovered]);
   useCommandShortcuts(actions, snapshot.shortcutOverrides);
-  if (session !== "ready")
-    return (
-      <UnlockScreen
-        loading={session === "loading"}
-        error={loginError}
-        unlock={async (key) => {
-          try {
-            await api("/api/session", { method: "POST", body: JSON.stringify({ key }) });
-            setSession("ready");
-            await entry.enterWorkspace();
-          } catch (error) {
-            setLoginError(error instanceof Error ? error.message : "Unlock failed");
-          }
-        }}
-      />
-    );
-
   return (
     <MediaProvider
       hostId={snapshot.selectedHostId}
@@ -255,6 +215,7 @@ export function ChatRoot() {
             />
           )}
           <HistorySidebar
+            canSignOut={canSignOut}
             hidden={compact ? !drawer : sidebarHidden}
             onNavigate={() => setDrawer(false)}
             openSettings={(tab) => setModal({ kind: "settings", tab })}

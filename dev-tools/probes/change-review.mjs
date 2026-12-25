@@ -14,7 +14,6 @@ function git(cwd, ...args) {
     assert.equal(result.exitCode, 0, `git ${args.join(" ")}: ${result.stderr}`);
 }
 
-let failure;
 try {
     const repository = lab.path("repository");
     await mkdir(join(repository, "src"), { recursive: true });
@@ -155,13 +154,6 @@ try {
     const empty = await call("changes/turn", { threadId: thread });
     assert.deepEqual(empty.result, { status: "noRecentEdits", complete: true }, JSON.stringify(empty));
     console.log(JSON.stringify({ ok: true, files: uncommitted.result.snapshot.files.length, turnFiles: turn.result.files.length }));
-} catch (error) {
-    failure = error;
 } finally {
-    try {
-        await lab.stop();
-    } catch (error) {
-        failure ??= error;
-    }
+    await lab.dispose();
 }
-if (failure) throw failure;

@@ -31,6 +31,7 @@ type Pending = {
   cleanup(): void;
   capture: boolean;
 };
+export const sessionEnded = "remotecoder-session-ended";
 class BrowserSessionRequired extends Error {}
 export class GatewayConnection implements Rpc {
   private socket?: WebSocket;
@@ -61,8 +62,10 @@ export class GatewayConnection implements Rpc {
     this.ready = this.open(generation, controller).catch((error) => {
       if (this.generation === generation && !this.retired && this.ready) {
         this.ready = undefined;
-        if (error instanceof BrowserSessionRequired) this.status("disconnected", error.message);
-        else this.scheduleRetry(error);
+        if (error instanceof BrowserSessionRequired) {
+          this.status("disconnected", error.message);
+          window.dispatchEvent(new Event(sessionEnded));
+        } else this.scheduleRetry(error);
       }
       throw error;
     });
@@ -77,7 +80,7 @@ export class GatewayConnection implements Rpc {
       if (this.generation !== generation || this.retired || controller.signal.aborted)
         throw new DOMException("Connection was canceled", "AbortError");
       if (session.authenticated !== true)
-        throw new BrowserSessionRequired("Browser session expired. Reload this page to sign in.");
+        throw new BrowserSessionRequired("Browser session expired. Please sign in again.");
     } finally {
       if (this.bootstrap === controller) this.bootstrap = undefined;
     }

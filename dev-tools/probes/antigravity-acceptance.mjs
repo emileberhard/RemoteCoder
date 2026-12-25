@@ -401,9 +401,7 @@ try {
     await parityPhases(restarted, lab, row.id, workspace);
     console.log(JSON.stringify({ passed: true, receipt }));
 } finally {
-    await broker.stop(true);
-    await lab.stop().catch(() => lab.forceStop());
-    await lab.removeRoot();
+    await lab.dispose().finally(() => broker.stop(true));
 }
 
 

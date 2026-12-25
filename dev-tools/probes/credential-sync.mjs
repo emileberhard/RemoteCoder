@@ -5,7 +5,6 @@ import { IsolatedGateway } from "./isolated-gateway.mjs";
 
 const binary = resolve(process.argv[2]);
 const gateway = await IsolatedGateway.create(binary);
-let failure;
 try {
     await gateway.writeGatewayEnv([]);
     await gateway.start();
@@ -50,15 +49,9 @@ try {
     const persisted = await readFile(gateway.path(".remote-coder/installation-credentials.json"), "utf8");
     for (const secret of [phone, shared, mac, tablet]) assert(!persisted.includes(secret));
 } catch (error) {
-    failure = error;
-} finally {
-    try { await gateway.stop(); } catch (error) { failure ??= error; await gateway.forceStop(); }
-    try { assert.equal(await gateway.stopNativeDaemon(gateway.nativeDefault), 0); } catch (error) { failure ??= error; }
-    await gateway.router?.stop(true);
-    if (!failure) await gateway.removeRoot();
+    console.error(`Retained isolated evidence: ${gateway.root}`);
+    await gateway.shutdown();
+    throw error;
 }
-if (failure) {
-    console.error(`Credential probe retained private evidence at ${gateway.root}`);
-    throw failure;
-}
+await gateway.dispose();
 console.log(JSON.stringify({ passed: true, devices: 3, isolated: true, restart: true, revocation: true, secretsPersisted: false }));

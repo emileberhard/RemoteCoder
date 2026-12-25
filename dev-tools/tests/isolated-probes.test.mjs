@@ -4,9 +4,14 @@ import { join } from "node:path";
 import { installSeed } from "../probes/delegated-job-seed.mjs";
 import { IsolatedGateway } from "../probes/isolated-gateway.mjs";
 
-test("isolated gateway closes clients and waits for its owned process", async () => {
+test("gateway restart preserves the daemon and disposal waits for native shutdown before deleting its home", async () => {
   const lab = new IsolatedGateway("/synthetic/gateway", await mkdtemp("/tmp/rc-gateway-test-"), "synthetic", 12345);
   try {
+    const state = join(lab.nativeDefault, "app-server-daemon");
+    await mkdir(state, { recursive: true });
+    const pid = join(state, "app-server.pid");
+    await Bun.write(pid, "");
+    lab.codex = "/usr/bin/false";
     await lab.write(lab.path("isolated-gateway.json"), "{}");
     let closed = 0;
     let signal;
@@ -17,11 +22,16 @@ test("isolated gateway closes clients and waits for its owned process", async ()
     expect(lab.clients.size).toBe(0);
     expect(signal).toBe("SIGTERM");
     expect(await Bun.file(lab.path("isolated-gateway.json")).exists()).toBe(false);
+    lab.child = null;
+    await expect(lab.dispose()).rejects.toThrow("Could not stop the native daemon");
+    expect(await Bun.file(pid).exists()).toBe(true);
+    lab.codex = "/usr/bin/true";
+    await lab.dispose();
+    expect(await Bun.file(pid).exists()).toBe(false);
   } finally {
-    await lab.removeRoot();
+    await rm(lab.root, { recursive: true, force: true });
   }
 });
-
 
 test("copied job seed remaps provider homes and disables execution without changing its source", async () => {
   const lab = new IsolatedGateway("/synthetic/gateway", await mkdtemp("/tmp/rc-seed-test-"), "synthetic", 12345);
@@ -50,6 +60,6 @@ test("copied job seed remaps provider homes and disables execution without chang
     await writeFile(source, JSON.stringify({ ...job, previousJobId: "uncopied-predecessor" }));
     await expect(installSeed(lab, manifest)).rejects.toThrow("Private seed is missing referenced job uncopied-predecessor");
   } finally {
-    await lab.removeRoot();
+    await lab.dispose();
   }
 });

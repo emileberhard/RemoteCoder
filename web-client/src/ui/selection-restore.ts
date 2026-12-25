@@ -30,13 +30,17 @@ export class WorkspaceEntry {
     this.saved = value;
   }
 
-  capture() {
-    const { location, history, sessionStorage } = this.tab;
+  static captureLink({ location, history, sessionStorage }: Window) {
     const fragment = location.hash;
     if (!fragment.startsWith(conversationFragment)) return;
     history.replaceState(history.state, "", location.pathname + location.search);
     sessionStorage.setItem(pendingKey, fragment);
-    if (this.ready) return this.open(fragment);
+    return fragment;
+  }
+
+  capture() {
+    const fragment = WorkspaceEntry.captureLink(this.tab);
+    if (this.ready && fragment) return this.open(fragment);
   }
 
   async enterWorkspace() {

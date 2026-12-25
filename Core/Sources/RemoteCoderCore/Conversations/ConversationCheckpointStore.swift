@@ -268,6 +268,10 @@ actor ConversationCheckpointStore {
     }
 
     private func replaceDatabase(_ values: [CheckpointDatabase.Record], retaining keys: Set<String>, id: UUID) throws -> CheckpointDatabase.Replacement {
+        #if os(macOS)
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Saving a conversation checkpoint")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        #endif
         let replacement = try database(for: id).replace(values, retaining: keys)
         sourceChanged(id)
         return replacement

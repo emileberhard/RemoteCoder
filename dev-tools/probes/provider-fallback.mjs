@@ -152,9 +152,7 @@ try {
     failure = error;
     console.error(JSON.stringify({ error: String(error.message), isolatedHome: lab.root }));
 } finally {
-    try { await lab.stop(); } catch (error) { failure ??= error; await lab.forceStop(); }
-    try { await lab.stopNativeDaemon(lab.nativeDefault); } catch (error) { failure ??= error; }
-    await Promise.all(secrets.map(path => rm(path, { force: true })));
-    if (!failure) await lab.removeRoot();
+    try { await (failure ? lab.shutdown() : lab.dispose()); }
+    finally { await Promise.all(secrets.map(path => rm(path, { force: true }))); }
 }
 process.exit(failure ? 1 : 0);

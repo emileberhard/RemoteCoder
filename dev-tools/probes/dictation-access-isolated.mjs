@@ -36,7 +36,5 @@ try {
     await read(503);
     console.log(JSON.stringify({ status: "passed", auth: true, uncached: true, rotation: true, gatewayKeyRefused: true, privateFileRequired: true }));
 } finally {
-    await gateway.stop();
-    await gateway.stopNativeDaemon(gateway.nativeDefault);
-    await gateway.removeRoot();
+    await gateway.dispose();
 }

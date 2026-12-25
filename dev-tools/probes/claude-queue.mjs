@@ -248,9 +248,6 @@ try {
     failure = error;
     console.error(JSON.stringify({ error: String(error.message), isolatedHome: lab.root }));
 } finally {
-    try { await lab.stop(); } catch (error) { failure ??= error; await lab.forceStop(); }
-    try { if (await lab.hasNativeDaemon(lab.nativeDefault)) await lab.stopNativeDaemon(lab.nativeDefault); } catch (error) { failure ??= error; }
-    lab.router?.stop(true);
-    if (!failure) await lab.removeRoot();
+    await (failure ? lab.shutdown() : lab.dispose());
 }
 process.exit(failure ? 1 : 0);
