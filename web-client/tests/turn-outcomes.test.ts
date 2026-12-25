@@ -80,17 +80,17 @@ test("live completions report failures and missing replies, and survive a reload
 test("a superseded metadata read cannot report an outcome", async () => {
   const { workspace, harness } = await setup();
   const late = deferred<unknown>();
+  const requested = deferred<void>();
   let reads = 0;
-  harness.handler = (method) =>
-    method === "thread/items/list"
-      ? { data: [user("t", "u1")], nextCursor: null }
-      : method === "thread/turns/list" && ++reads === 1
-        ? late.promise
-        : undefined;
+  harness.handler = (method) => {
+    if (method === "thread/items/list") return { data: [user("t", "u1")], nextCursor: null };
+    if (method !== "thread/turns/list" || ++reads > 1) return undefined;
+    requested.resolve();
+    return late.promise;
+  };
   const first = workspace.selectConversation({ hostId: "mini", threadId: "shared" }).catch(() => undefined);
-  while (reads === 0) await Bun.sleep(1);
+  await requested.promise;
   const second = workspace.loadConversation({ hostId: "mini", threadId: "shared" });
-  await Bun.sleep(1);
   late.resolve({
     data: [{ id: "t", status: "failed", error: { message: "stale" }, items: [] }],
     nextCursor: null,

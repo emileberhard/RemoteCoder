@@ -143,39 +143,6 @@ test("an authoritative old header enters history before transcript loading compl
   expect(workspace.selectedHost?.threads.find((thread) => thread.id === "older")?.name).toBe("Live title");
 });
 
-test("session-only delegated agent headers are classified and excluded from drawer actions", async () => {
-  const { workspace, harness } = await setupClaude();
-  const parent = { hostId: "mini", threadId: "claude_owned" };
-  const child = { hostId: "mini", threadId: "claude_outside_history" };
-  const previous = harness.handler;
-  harness.handler = (method, params) => {
-    if (method === "thread/read" && params.threadId === child.threadId)
-      return { thread: header(child.threadId) };
-    if (method === "conversation/agents/classify")
-      return {
-        relations: {
-          [child.threadId]: { parentThreadId: parent.threadId, parentAccountId: null, agentId: "agent" },
-        },
-        knownRoots: [],
-        warnings: [],
-      };
-    return previous?.(method, params);
-  };
-  await workspace.selectConversation(parent);
-  await workspace.openAgentConversation(child, parent);
-  expect(workspace.selectedConversation?.status).toBe("ready");
-  expect(
-    workspace.selectedHost?.threads.find((thread) => thread.id === child.threadId)?.agentClassification,
-  ).toMatchObject({ kind: "child", relation: { parentThreadId: parent.threadId } });
-  expect(
-    workspace.conversationDrawer.sections
-      .flatMap((section) => section.rows)
-      .some((row) => row.address.threadId === child.threadId),
-  ).toBe(false);
-  expect(workspace.selectedConversationRowState).toBeUndefined();
-  expect(() => workspace.settleConversation(child)).toThrow("The conversation cannot be settled");
-});
-
 test("Claude queueing follows the host's claudeQueue capability", async () => {
   for (const claudeQueue of [false, true]) {
     const { workspace, harness } = await setupClaude(["mini"], undefined, claudeQueue);

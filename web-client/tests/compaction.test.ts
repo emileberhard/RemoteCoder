@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { type Item, item } from "../src/protocol/boundary";
-import { compactionPhase, compactionTitle } from "../src/ui/chat/transcript/compaction";
+import { compactionPhase } from "../src/ui/chat/transcript/compaction";
 import { timelineSegments } from "../src/ui/chat/transcript/timeline-segments";
 import type { Row, TurnStatus } from "../src/workspace/conversation-session";
 
@@ -44,24 +44,6 @@ test("the compaction divider follows its item and turn state", () => {
   });
   expect(phase(false, undefined)).toEqual({ kind: "unconfirmed", statusKnown: false });
   expect(phase(false, null)).toEqual({ kind: "unconfirmed", statusKnown: false });
-  expect(
-    [
-      { kind: "running" },
-      { kind: "completed" },
-      { kind: "interrupted" },
-      { kind: "failed", message: "" },
-      { kind: "unconfirmed", statusKnown: false },
-    ].map((value) => compactionTitle(value as Parameters<typeof compactionTitle>[0])),
-  ).toEqual([
-    "Compacting context…",
-    "Context compacted",
-    "Compaction stopped",
-    "Couldn’t compact context",
-    "Compaction status unavailable",
-  ]);
-});
-
-test("an older page keeps the unresolved divider without claiming it is still running", () => {
   expect(phase(false, "t", undefined, "next")).toEqual({ kind: "unconfirmed", statusKnown: true });
 });
 

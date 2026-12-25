@@ -6,6 +6,7 @@ import {
   sanitizeDiagram,
   validateDiagramSource,
 } from "../src/platform/diagrams";
+import { deferred } from "./fixtures/workspace";
 
 const svg =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 80"><title>Flow</title><path d="M0 0L20 20"/></svg>';
@@ -16,13 +17,6 @@ const globals = new Map<string, PropertyDescriptor | undefined>();
 function install(name: string, value: unknown) {
   globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
   Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-}
-function deferred<T>() {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
 }
 beforeEach(() => {
   window = new Window({ settings: { disableJavaScriptEvaluation: true } });

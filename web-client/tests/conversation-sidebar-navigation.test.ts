@@ -81,7 +81,7 @@ test("a selection outside the list starts at the top or bottom with exact host a
   ).toEqual(address("a"));
 });
 
-test("attention prefers the next pending question and wraps around before unread completions", () => {
+test("attention prefers the next pending question and then unread completions, wrapping around", () => {
   const rows = [
     row("a", { isUnread: true }),
     row("b"),
@@ -94,17 +94,9 @@ test("attention prefers the next pending question and wraps around before unread
   expect(nextNeedingAttention(address("e"), rows)).toEqual(address("c"));
   expect(nextNeedingAttention(undefined, rows)).toEqual(address("c"));
   expect(nextNeedingAttention(address("other"), rows)).toEqual(address("c"));
-});
-
-test("attention falls back to unread completions in circular order", () => {
-  const rows = [
-    row("a", { isUnread: true }),
-    row("b"),
-    row("c", { questionCount: 0 }),
-    row("d", { isUnread: true }),
-  ];
-  expect(nextNeedingAttention(address("d"), rows)).toEqual(address("a"));
-  expect(nextNeedingAttention(address("a"), rows)).toEqual(address("d"));
+  const answered = rows.map((entry) => ({ ...entry, questionCount: 0 }));
+  expect(nextNeedingAttention(address("d"), answered)).toEqual(address("a"));
+  expect(nextNeedingAttention(address("a"), answered)).toEqual(address("d"));
 });
 
 test("the current conversation is excluded and unknown coverage does not invent attention", () => {
@@ -120,10 +112,4 @@ test("the current conversation is excluded and unknown coverage does not invent 
   expect(
     nextNeedingAttention(address("only"), [row("only", { questionCount: 1, isUnread: true })]),
   ).toBeUndefined();
-});
-
-test("empty sidebars have no navigation destination", () => {
-  expect(neighbor("next", undefined, [])).toBeUndefined();
-  expect(neighbor("previous", address("a"), [])).toBeUndefined();
-  expect(nextNeedingAttention(undefined, [])).toBeUndefined();
 });

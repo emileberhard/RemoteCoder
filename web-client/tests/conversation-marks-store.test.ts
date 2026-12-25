@@ -2,15 +2,9 @@ import { expect, test } from "bun:test";
 import { targetKey } from "../src/execution-context";
 import type { Rpc } from "../src/gateway";
 import { ConversationMarksStore } from "../src/workspace/conversation-marks-store";
+import { deferred } from "./fixtures/workspace";
 
 const snapshot = (revision = 1, threads = {}) => ({ schemaVersion: 3, revision, readBaseline: 100, threads });
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 function storage() {
   const data = new Map<string, string>();
   let broken = false;
@@ -387,6 +381,7 @@ test("a refresh requested while a send fails re-reads, drops mutes an older gate
   );
   const sent: unknown[] = [];
   const firstSend = deferred<void>();
+  const delivered = deferred<void>();
   const store = new ConversationMarksStore(
     { hostId: "mini" },
     rpc(async (method, params) => {
@@ -400,7 +395,9 @@ test("a refresh requested while a send fails re-reads, drops mutes an older gate
       return { delta: null };
     }),
     disk.value,
-    () => {},
+    () => {
+      if (sent.length && !store.pendingCount) delivered.resolve();
+    },
   );
   store.recordChanges([
     { op: "mute", threadId: "t" },
@@ -410,7 +407,7 @@ test("a refresh requested while a send fails re-reads, drops mutes an older gate
   const refreshed = store.sync();
   firstSend.resolve();
   await refreshed.catch(() => {});
-  for (let attempt = 0; attempt < 20 && store.pendingCount; attempt++) await tick();
+  await delivered.promise;
   expect(sent).toEqual([{ changes: [{ op: "markUnread", threadId: "t" }] }]);
   expect(store.pendingCount).toBe(0);
   store.dispose();

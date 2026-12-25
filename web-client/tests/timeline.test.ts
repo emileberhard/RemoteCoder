@@ -33,16 +33,30 @@ const shape = (rows: Row[], active: boolean) =>
           : `[${segment.rows.map((entry) => entry.entry.item.id).join(",")}${segment.live ? " live" : ""}]`,
   );
 
-test("a pending steer stays at its live turn's tail past later commentary", () => {
-  const rows = [
-    row("t1", "userMessage", "prompt"),
-    row("t1", "commandExecution", "tool1"),
-    row("t1", "userMessage", "steer", true),
-    row("t1", "agentMessage", "commentary"),
-    row("t1", "commandExecution", "tool2"),
-  ];
-  expect(shape(rows, true)).toEqual(["prompt", "[tool1]", "commentary", "[tool2 live]", "steer"]);
-});
+for (const [name, active, tail, expected] of [
+  [
+    "a pending steer stays at its live turn's tail past later commentary",
+    true,
+    [row("t1", "commandExecution", "tool2")],
+    ["prompt", "[tool1]", "commentary", "[tool2 live]", "steer"],
+  ],
+  [
+    "an unconfirmed steer closes its own turn, before the next turn",
+    false,
+    [row("t2", "userMessage", "next"), row("t2", "commandExecution", "tool2")],
+    ["prompt", "[tool1]", "commentary reply", "steer", "next", "[tool2]"],
+  ],
+] as const)
+  test(name, () => {
+    const rows = [
+      row("t1", "userMessage", "prompt"),
+      row("t1", "commandExecution", "tool1"),
+      row("t1", "userMessage", "steer", true),
+      row("t1", "agentMessage", "commentary"),
+      ...tail,
+    ];
+    expect(shape(rows, active)).toEqual([...expected]);
+  });
 
 test("a message before a steer in its own turn is not the turn's reply", () => {
   const rows = [
@@ -129,6 +143,7 @@ test("activity, documents and turn edges split runs while repeated paths stay di
     ]),
     row("t2", "userMessage", "next"),
     viewed("t2", "d"),
+    tool("t2", "doc", [{ path: "/lead.pdf", mimeType: "application/pdf" }, png("/after.png")]),
   ];
   expect(shape(rows, false)).toEqual([
     "prompt",
@@ -139,27 +154,16 @@ test("activity, documents and turn edges split runs while repeated paths stay di
     "photos:t1:tool:1",
     "next",
     "photos:t2:next",
+    "[doc]",
+    "file:doc:0",
+    "photos:t2:doc:0",
   ]);
   expect(photos(rows)).toEqual([
     ["a:0=/same.png", "b:0=/same.png"],
     ["c:0=/c.png", "tool:0=/one.png"],
     ["tool:2=/one.png"],
     ["d:0=/d.png"],
-  ]);
-});
-
-test("a tool led by a document flushes the earlier run before its event", () => {
-  const rows = [
-    row("t1", "userMessage", "prompt"),
-    viewed("t1", "a"),
-    tool("t1", "doc", [{ path: "/report.pdf", mimeType: "application/pdf" }, png("/after.png")]),
-  ];
-  expect(shape(rows, false)).toEqual([
-    "prompt",
-    "photos:t1:prompt",
-    "[doc]",
-    "file:doc:0",
-    "photos:t1:doc:0",
+    ["doc:1=/after.png"],
   ]);
 });
 
@@ -203,6 +207,10 @@ test("a live completion extends the same group that reload produces", () => {
   expect(shape(completed, true)).toEqual(["prompt", "[shot]", "photos:t1:prompt", "[ live]"]);
   expect(shape(completed, false)).toEqual(["prompt", "[shot]", "photos:t1:prompt"]);
   expect(photos(completed, true)).toEqual([["a:0=/a.png", "shot:0=/shot.png"]]);
+  for (const earlier of [tool("t1", "first"), tool("t1", "first", [png("/a.png")])])
+    expect(shape([prompt, earlier, tool("t1", "second", [png("/b.png")])], true)).toContain(
+      "photos:t1:prompt",
+    );
 });
 
 test("search reveals any group member through its group anchor", () => {
@@ -220,28 +228,6 @@ test("search reveals any group member through its group anchor", () => {
   expect(segmentAnchor(segments, "b")).toBe(photoGroupAnchor(last.group));
   expect(segmentAnchor(segments, "cmd")).toBe("cmd");
   expect(segmentAnchor(segments, "prompt")).toBe("prompt");
-});
-
-test("an unconfirmed steer closes its own turn, before the next turn", () => {
-  const rows = [
-    row("t1", "userMessage", "prompt"),
-    row("t1", "commandExecution", "tool1"),
-    row("t1", "userMessage", "steer", true),
-    row("t1", "agentMessage", "answer"),
-    row("t2", "userMessage", "next"),
-    row("t2", "commandExecution", "tool2"),
-  ];
-  expect(shape(rows, false)).toEqual(["prompt", "[tool1]", "answer reply", "steer", "next", "[tool2]"]);
-});
-
-test("an earlier concurrent tool completing preserves the photo strip anchor", () => {
-  const prompt = row("t1", "userMessage", "prompt");
-  const second = tool("t1", "second", [png("/b.png")]);
-  const pending = [prompt, tool("t1", "first"), second];
-  const finished = [prompt, tool("t1", "first", [png("/a.png")]), second];
-  const anchor = (rows: Row[]) => shape(rows, true).find((key) => key.startsWith("photos:"));
-  expect(anchor(pending)).toBe("photos:t1:prompt");
-  expect(anchor(finished)).toBe(anchor(pending));
 });
 
 test("shell summaries apply once per turn across page edges and keep the original command", () => {
