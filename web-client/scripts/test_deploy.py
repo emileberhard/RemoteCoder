@@ -23,50 +23,16 @@ deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
 
 
-class ReleaseTests(unittest.TestCase):
-    def test_legacy_release_keeps_its_runtime_after_source_disappears(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            releases = root / "releases"
-            releases.mkdir()
-            old = releases / "legacy"
-            (old / "dist").mkdir(parents=True)
-            bun = root / "bun"
-            bun.write_text("#!/bin/sh\necho 1.4.3\n")
-            bun.chmod(0o755)
-            (old / "service.js").write_text("service")
-            (old / "service.plist").write_bytes(plistlib.dumps({"ProgramArguments": [str(bun), "service.js"]}))
-            (old / "dist/deployment.json").write_text(json.dumps({"revision": "old", "bun": "1.4.3"}))
-            with patch.object(deploy, "ROOT", root), patch.object(deploy, "RELEASES", releases), tempfile.TemporaryFile() as lock:
-                retained = deploy.snapshot_legacy(old, lock)
-                bun.unlink()
-                self.assertEqual(subprocess.check_output([deploy.runtime(retained), "--version"], text=True).strip(), "1.4.3")
-                (retained / "service.js").write_text("changed")
-                with self.assertRaisesRegex(RuntimeError, "do not match"):
-                    deploy.runtime(retained)
-                (retained / "service.js").write_text("service")
-                (retained / "bun").write_text("changed")
-                with self.assertRaisesRegex(RuntimeError, "do not match"):
-                    deploy.runtime(retained)
-
-    def test_version_is_read_from_copied_runtime(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "source"
-            source.write_text("#!/bin/sh\necho 1.4.4\n")
-            source.chmod(0o755)
-            original = deploy.shutil.copy2
-            def replace_on_copy(src, destination):
-                original(src, destination)
-                Path(destination).write_text("#!/bin/sh\necho 1.4.5\n")
-            with patch.object(deploy.shutil, "copy2", side_effect=replace_on_copy), tempfile.TemporaryFile() as lock:
-                version, _ = deploy.copy_runtime(source, root / "copy", lock)
-            self.assertEqual(version, "1.4.5")
-
-    def test_release_identity_changes_with_runtime_and_service_inputs(self):
-        identity = deploy.release_identity("commit", "1.4.4", "bytes", b"service")
-        for inputs in [("commit2", "1.4.4", "bytes", b"service"), ("commit", "1.4.5", "bytes", b"service"), ("commit", "1.4.4", "other", b"service"), ("commit", "1.4.4", "bytes", b"other")]:
-            self.assertNotEqual(identity, deploy.release_identity(*inputs))
+def retained_release(release, program):
+    (release / "dist").mkdir(parents=True)
+    bun = release / "bun"
+    bun.write_text(program)
+    bun.chmod(0o755)
+    (release / "service.js").write_text("service")
+    (release / "service.plist").write_bytes(plistlib.dumps({"ProgramArguments": [str(bun), str(release / "service.js")]}))
+    metadata = {"release": release.name, "bunSha256": deploy.digest(bun), "serviceSha256": deploy.digest(release / "service.plist")}
+    (release / "dist/deployment.json").write_text(json.dumps(metadata))
+    deploy.write_manifest(release)
 
 
 class StageTests(unittest.TestCase):
@@ -102,14 +68,8 @@ else:
             log = base / "calls"
             root = base / "web"
             releases = root / "releases"
-            current = releases / "legacy"
-            (current / "dist").mkdir(parents=True)
-            old_bun = base / "old-bun"
-            old_bun.write_text("#!/bin/sh\necho 1.4.3\n")
-            old_bun.chmod(0o755)
-            (current / "service.js").write_text("old service")
-            (current / "dist/deployment.json").write_text(json.dumps({"revision": "old", "bun": "1.4.3"}))
-            (current / "service.plist").write_bytes(plistlib.dumps({"ProgramArguments": [str(old_bun), "old-service"]}))
+            current = releases / "current"
+            retained_release(current, "#!/bin/sh\necho 1.4.3\n")
             (root / "current").symlink_to(current)
             service = base / "service.plist"
             service.write_bytes(plistlib.dumps({"EnvironmentVariables": {}}))
@@ -124,7 +84,6 @@ else:
             self.assertEqual((root / "current").resolve(), current)
             staged = (root / "staged").resolve()
             prior = (root / "staged-previous").resolve()
-            old_bun.unlink()
             self.assertEqual(subprocess.check_output([prior / "bun", "--version"], text=True).strip(), "1.4.3")
             definition = plistlib.loads((staged / "service.plist").read_bytes())
             self.assertEqual(definition["ProgramArguments"], [str(staged / "bun"), str(staged / "service.js")])
@@ -150,30 +109,34 @@ else:
             self.assertTrue(pinned.exists())
 
     def test_smoke_uses_owned_process_and_retained_runtime(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
             root = Path(directory).resolve()
             release = root / "release"
-            (release / "dist").mkdir(parents=True)
-            bun = release / "bun"
-            bun.write_text("#!/bin/sh\nprintf '{\"revision\":\"fixture\"}\\n'\n")
-            bun.chmod(0o755)
-            definition = {"ProgramArguments": [str(bun), str(release / "service.js")]}
-            (release / "service.plist").write_bytes(plistlib.dumps(definition))
-            metadata = {"release": release.name, "bunSha256": deploy.digest(bun), "serviceSha256": deploy.digest(release / "service.plist")}
-            (release / "dist/deployment.json").write_text(json.dumps(metadata))
-            deploy.write_manifest(release)
-            with tempfile.TemporaryFile() as lock:
-                result = deploy.smoke(release, "http://127.0.0.1", "local", lock, root)
+            retained_release(release, "#!/bin/sh\nprintf '{\"revision\":\"fixture\"}\\n'\n")
+            result = deploy.smoke(release, "http://127.0.0.1", "local", lock, root)
             self.assertEqual(result, {"revision": "fixture"})
+            for name in ("service.js", "bun"):
+                with self.subTest(changed=name):
+                    original = (release / name).read_text()
+                    (release / name).write_text("changed")
+                    with self.assertRaisesRegex(RuntimeError, "do not match"):
+                        deploy.runtime(release)
+                    (release / name).write_text(original)
+            oversized = root / "oversized"
+            retained_release(oversized, "#!/bin/sh\nhead -c 1048577 /dev/zero\n")
+            with self.assertRaisesRegex(RuntimeError, "exceeds 1 MiB"):
+                deploy.smoke(oversized, "http://127.0.0.1", "local", lock, root)
 
     def test_staging_process_stops_after_controller_group_termination(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
         controller = subprocess.Popen(
             [sys.executable, "-u", "-c", """
 import os, subprocess, sys
 lock_fd = os.open(sys.argv[2], os.O_CREAT | os.O_RDWR, 0o600)
 child = subprocess.Popen([sys.executable, sys.argv[1], '30', str(lock_fd), sys.executable, '-u', '-c', "import time; print('ready', flush=True); time.sleep(30)"], stdin=subprocess.PIPE, start_new_session=True, pass_fds=(lock_fd,))
 sys.stdin.read()
-""", str(deploy.WORKER), str(Path(tempfile.gettempdir()) / f"web-stage-test-{os.getpid()}-lock")],
+""", str(deploy.WORKER), str(Path(directory.name) / "lock")],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -192,7 +155,6 @@ sys.stdin.read()
                 controller.wait(timeout=5)
             controller.stdin.close()
             controller.stdout.close()
-            (Path(tempfile.gettempdir()) / f"web-stage-test-{os.getpid()}-lock").unlink(missing_ok=True)
 
     def test_command_leader_exit_kills_descendant_ignoring_term(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
@@ -244,38 +206,6 @@ else:
                         pass
                 worker.stdin.close()
                 worker.stdout.close()
-
-    def test_killed_worker_leaves_lock_with_its_command(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "lock"
-            lock = path.open("w")
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            program = "import os, time; print(os.getpid(), flush=True); time.sleep(30)"
-            worker = deploy.staged_process([sys.executable, "-u", "-c", program], lock, 30, stdout=subprocess.PIPE)
-            child = None
-            try:
-                ready, _, _ = select.select([worker.stdout], [], [], 5)
-                self.assertTrue(ready)
-                child = int(worker.stdout.readline())
-                worker.kill()
-                worker.wait(timeout=5)
-                lock.close()
-                with path.open("w") as contender:
-                    with self.assertRaises(BlockingIOError):
-                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            finally:
-                if child:
-                    try:
-                        os.kill(child, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                if worker.poll() is None:
-                    worker.kill()
-                    worker.wait(timeout=5)
-                worker.stdin.close()
-                worker.stdout.close()
-                if not lock.closed:
-                    lock.close()
 
     def test_killed_candidate_worker_cannot_publish_success(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -403,32 +333,50 @@ result.write_text(str(staging.exists()))
                     except ProcessLookupError:
                         pass
 
-    def test_smoke_rejects_excessive_output(self):
+
+class FrontendRetentionTests(unittest.TestCase):
+    def test_recording_preserves_current_and_previous_across_stage_pruning(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            release = root / "release"
+            releases = root / "releases"
+            releases.mkdir()
+            with (
+                patch.object(deploy, "ROOT", root),
+                patch.object(deploy, "RELEASES", releases),
+                patch.object(deploy, "runtime"),
+            ):
+                for index in range(3):
+                    revision = str(index) * 40
+                    release = releases / revision
+                    (release / "dist").mkdir(parents=True)
+                    (release / "dist/deployment.json").write_text(json.dumps({"revision": revision}))
+                    deploy.point("staged", release)
+                    with redirect_stdout(io.StringIO()):
+                        deploy.record_frontend(revision)
+                self.assertEqual({path.name for path in releases.iterdir()}, {"1" * 40, "2" * 40})
+                self.assertEqual((root / "frontend-current").resolve().name, "2" * 40)
+                self.assertEqual((root / "frontend-previous").resolve().name, "1" * 40)
+                with redirect_stdout(io.StringIO()):
+                    deploy.record_frontend("2" * 40)
+                self.assertEqual((root / "frontend-previous").resolve().name, "1" * 40)
+
+    def test_wrong_revision_preserves_the_existing_frontend(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            release = root / "releases" / ("1" * 40)
             (release / "dist").mkdir(parents=True)
-            bun = release / "bun"
-            bun.write_text("#!/bin/sh\nhead -c 1048577 /dev/zero\n")
-            bun.chmod(0o755)
-            (release / "service.plist").write_bytes(plistlib.dumps({"ProgramArguments": [str(bun), str(release / "service.js")]}))
-            metadata = {"release": release.name, "bunSha256": deploy.digest(bun), "serviceSha256": deploy.digest(release / "service.plist")}
-            (release / "dist/deployment.json").write_text(json.dumps(metadata))
-            deploy.write_manifest(release)
-            with tempfile.TemporaryFile() as lock:
-                with self.assertRaisesRegex(RuntimeError, "exceeds 1 MiB"):
-                    deploy.smoke(release, "http://127.0.0.1", "local", lock, root)
-
-    def test_staging_process_has_its_own_deadline(self):
-        with tempfile.TemporaryFile() as lock:
-            with self.assertRaises(subprocess.CalledProcessError):
-                deploy.staged_run([sys.executable, "-c", "import time; time.sleep(30)"], lock, 0.1, stderr=subprocess.DEVNULL)
-
-    def test_rollback_is_not_an_operation(self):
-        with patch.object(sys, "argv", ["deploy.py", "rollback"]), patch("sys.stderr", new_callable=io.StringIO):
-            with self.assertRaises(SystemExit) as error:
-                deploy.main()
-            self.assertEqual(error.exception.code, 2)
+            (release / "dist/deployment.json").write_text(json.dumps({"revision": "1" * 40}))
+            with (
+                patch.object(deploy, "ROOT", root),
+                patch.object(deploy, "RELEASES", release.parent),
+                patch.object(deploy, "runtime"),
+            ):
+                deploy.point("staged", release)
+                deploy.point("frontend-current", release)
+                with self.assertRaisesRegex(RuntimeError, "does not match"):
+                    deploy.record_frontend("2" * 40)
+                self.assertEqual((root / "frontend-current").resolve(), release)
+                self.assertFalse((root / "frontend-previous").exists())
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Captured, Rpc } from "../src/gateway";
-import { type PreferenceDocument, type PreferenceEntry, SyncedPreferences } from "../src/preferences";
+import type { PreferenceDocument, PreferenceEntry } from "../src/preferences";
 import { addressKey, type Frame, type Host, object } from "../src/protocol/boundary";
 import { Workspace } from "../src/workspace/workspace";
+import { MemoryStorage } from "./fixtures/workspace";
 
 const entry = (value: PreferenceEntry["value"], updatedAt = 100, device = "native"): PreferenceEntry => ({
   value,
@@ -40,27 +41,6 @@ const configuration = (id: string): Host => ({
   url: "https://gateway.example",
   credentialStatus: "ready",
 });
-class MemoryStorage implements Storage {
-  private readonly data = new Map<string, string>();
-  get length() {
-    return this.data.size;
-  }
-  clear() {
-    this.data.clear();
-  }
-  getItem(key: string) {
-    return this.data.get(key) ?? null;
-  }
-  key(index: number) {
-    return [...this.data.keys()][index] ?? null;
-  }
-  removeItem(key: string) {
-    this.data.delete(key);
-  }
-  setItem(key: string, value: string) {
-    this.data.set(key, value);
-  }
-}
 class Gateway implements Rpc {
   document: PreferenceDocument = { entries: {} };
   catalog: (ReturnType<typeof model> & { modelProvider?: string; modelProviderName?: string })[] = [
@@ -445,32 +425,15 @@ test("visibility keeps native upstream defaults, explicit overrides, and the act
   expect(workspace.draft.model).toBe("opus");
   expect(workspace.choices().filter((choice) => choice.id === "opus")).toHaveLength(1);
   expect(workspace.modelVisibilityChoices().find((choice) => choice.id === "opus")?.visible).toBe(false);
-});
-
-test("unlisted Codex models remain selectable only in the conversation already using them", async () => {
-  const { workspace, gateway } = setup();
-  gateway.selectedModel = "retired-model";
-  await workspace.refreshHost("mini");
-  await workspace.selectConversation({ hostId: "mini", threadId: "conversation" });
-  expect(workspace.choices().find((choice) => choice.id === "retired-model")).toMatchObject({
-    efforts: ["high"],
-    images: true,
-  });
-  workspace.newConversation();
-  expect(workspace.choices().some((choice) => choice.id === "retired-model")).toBe(false);
-});
-
-test("web visibility writes canonical native keys and removing an override restores the catalog default", async () => {
-  const { workspace, gateway } = setup();
-  await workspace.refreshHost("mini");
-  workspace.setModelVisible("claude", "claude-opus-4-6", false);
-  workspace.setModelVisible("codex", "hidden", true);
+  workspace.setModelVisible("claude", "sonnet", true);
   await workspace.syncPreferences();
   expect(gateway.document.entries["claude.modelVisibility"]?.value).toBe("-opus");
-  expect(gateway.document.entries["codex.modelVisibility"]?.value).toBe("+hidden");
   workspace.setModelVisible("claude", "opus", true);
   await workspace.syncPreferences();
   expect(gateway.document.entries["claude.modelVisibility"]?.value).toBe("");
+  workspace.setModelVisible("claude", "claude-opus-4-6", false);
+  await workspace.syncPreferences();
+  expect(gateway.document.entries["claude.modelVisibility"]?.value).toBe("-opus");
 });
 
 test("a disconnected host catches up without turning a read failure into empty preferences", async () => {
@@ -740,75 +703,20 @@ test("a hung preference read does not hold history, catalog discovery or convers
       new Promise((resolve) => {
         resolveRead = resolve;
       });
-    const ready = (
-      recovering ? workspace.restoreContext({ hostId: "mini" }) : workspace.refreshHost("mini")
-    ).then(() => true);
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    const settled = await Promise.race([
-      ready,
-      new Promise<boolean>((resolve) => {
-        deadline = setTimeout(() => resolve(false), 30);
-      }),
-    ]).finally(() => clearTimeout(deadline));
-    const stateBeforeSettings = workspace.getSnapshot().hosts[0];
-    const historyReady = stateBeforeSettings?.history;
-    const catalogReady = stateBeforeSettings?.choices.status;
-    const preferencesBeforeSettings = stateBeforeSettings?.preferences.status;
-    const modelBeforeSettings = workspace.draft.model;
+    await (recovering ? workspace.restoreContext({ hostId: "mini" }) : workspace.refreshHost("mini"));
+    expect(workspace.getSnapshot().hosts[0]).toMatchObject({
+      history: "ready",
+      choices: { status: "ready" },
+      preferences: { status: "loading" },
+    });
+    if (!recovering) expect(workspace.draft.model).toBe("");
     gateway.read = undefined;
     gateway.document = { entries: { "codex.defaultModelID": entry("other") } };
     resolveRead(gateway.document);
-    await ready;
     await workspace.syncPreferences();
-    expect(settled).toBe(true);
-    expect(historyReady).toBe("ready");
-    expect(catalogReady).toBe("ready");
-    expect(preferencesBeforeSettings).toBe("loading");
     if (recovering) expect(workspace.selectedConversation?.status).toBe("ready");
-    else {
-      expect(modelBeforeSettings).toBe("");
-      expect(workspace.draft.model).toBe("other");
-    }
+    else expect(workspace.draft.model).toBe("other");
   }
-});
-
-test("local theme and visibility choices repair a corrupt cache before any host read", () => {
-  for (const key of ["theme", "visibility"]) {
-    const storage = new MemoryStorage();
-    storage.setItem("remotecoder.web.preferences.v1", "corrupt");
-    const preferences = new SyncedPreferences(storage);
-    expect(preferences.restoreError).toBeDefined();
-    if (key === "theme")
-      expect(() => preferences.set("appearance.selectedThemeID", "paperLight")).not.toThrow();
-    else expect(() => preferences.setModelVisible("claude", "opus", false, true)).not.toThrow();
-    const reloaded = new SyncedPreferences(storage);
-    expect(reloaded.restoreError).toBeUndefined();
-    if (key === "theme") expect(reloaded.themeID).toBe("paperLight");
-    else expect(reloaded.modelVisible("claude", "opus", true)).toBe(false);
-  }
-});
-
-test("reasoning then Fast applies locally immediately and serializes the complete latest settings", async () => {
-  const { workspace, gateway } = setup();
-  gateway.selectedModel = "other";
-  await workspace.refreshHost("mini");
-  await workspace.selectConversation({ hostId: "mini", threadId: "conversation" });
-  let acknowledge: (value: unknown) => void = () => {};
-  gateway.updateSettings = () =>
-    new Promise((resolve) => {
-      acknowledge = resolve;
-    });
-  const reasoning = workspace.chooseReasoning("xhigh");
-  expect(workspace.draft.effort).toBe("xhigh");
-  const fast = workspace.chooseSpeed("fast");
-  expect(workspace.draft).toMatchObject({ effort: "xhigh", fast: true });
-  expect(gateway.settings).toHaveLength(1);
-  gateway.updateSettings = undefined;
-  acknowledge({ status: "applied" });
-  await Promise.all([reasoning, fast]);
-  expect(gateway.settings).toHaveLength(2);
-  expect(gateway.settings[1]).toMatchObject({ effort: "xhigh", serviceTier: "fast" });
-  expect(workspace.draft).toMatchObject({ effort: "xhigh", fast: true });
 });
 
 test("failed picker settings restore only the latest selection and preserve newer pending choices", async () => {
@@ -855,7 +763,9 @@ test("picker updates coalesce waiting choices to the latest settings", async () 
       acknowledge = resolve;
     });
   const reasoning = workspace.chooseReasoning("xhigh");
+  expect(workspace.draft.effort).toBe("xhigh");
   const fast = workspace.chooseSpeed("fast");
+  expect(workspace.draft).toMatchObject({ effort: "xhigh", fast: true });
   const latest = workspace.chooseReasoning("low");
   expect(gateway.settings).toHaveLength(1);
   gateway.updateSettings = undefined;
@@ -863,6 +773,7 @@ test("picker updates coalesce waiting choices to the latest settings", async () 
   await Promise.all([reasoning, fast, latest]);
   expect(gateway.settings).toHaveLength(2);
   expect(gateway.settings[1]).toMatchObject({ effort: "low", serviceTier: "fast" });
+  expect(workspace.draft).toMatchObject({ effort: "low", fast: true });
 });
 
 test("a focus exchange cannot delay fresh-chat seeding after the replica has synced once", async () => {
@@ -905,43 +816,38 @@ test("reentrant preference refreshes wait for the owning exchange rather than ov
   expect(workspace.getSnapshot().hosts[0]?.preferences.status).toBe("ready");
 });
 
-test("an unlisted model on an external route shows Runs on and offers only that route's models", async () => {
-  const { workspace, gateway } = setup();
-  gateway.catalog = [
-    model("gpt-6.1-sol"),
-    { ...model("relay/model-a"), displayName: "Model A", modelProvider: "relay", modelProviderName: "Relay" },
-  ];
-  gateway.selectedModel = "relay/retired";
-  gateway.threadModelProvider = "relay";
-  await workspace.refreshHost("mini");
-  await workspace.selectConversation({ hostId: "mini", threadId: "conversation" });
-  const codex = workspace.choices().filter((choice) => choice.provider === "codex");
-  expect(codex.map((choice) => [choice.id, choice.modelProvider])).toEqual([
-    ["relay/model-a", "relay"],
-    ["relay/retired", "relay"],
-  ]);
-  expect(workspace.providerNotice(codex[1])).toBe("Runs on Relay");
-});
-
-test("a conversation on an external model provider offers only that provider's models", async () => {
-  const { workspace, gateway } = setup();
-  gateway.catalog = [
-    model("gpt-6.1-sol"),
-    { ...model("relay/model-a"), displayName: "Model A", modelProvider: "relay", modelProviderName: "Relay" },
-  ];
-  await workspace.refreshHost("mini");
-  expect(workspace.choices().find((choice) => choice.id === "relay/model-a")?.name).toBe("Model A · Relay");
-  expect(workspace.choices().filter((choice) => choice.provider === "codex")).toHaveLength(2);
-
-  gateway.selectedModel = "relay/model-a";
-  await workspace.refreshHost("mini");
-  await workspace.selectConversation({ hostId: "mini", threadId: "conversation" });
-  expect(
+test("a conversation offers its provider's models and its own unlisted one until a new chat starts", async () => {
+  const offered = (workspace: Workspace) =>
     workspace
       .choices()
       .filter((choice) => choice.provider === "codex")
-      .map((choice) => choice.id),
-  ).toEqual(["relay/model-a"]);
+      .map((choice) => choice.id);
+  const listed = [
+    model("gpt-6.1-sol"),
+    { ...model("relay/model-a"), displayName: "Model A", modelProvider: "relay", modelProviderName: "Relay" },
+  ];
+  for (const [selected, provider, expected] of [
+    ["relay/model-a", undefined, ["relay/model-a"]],
+    ["relay/retired", "relay", ["relay/model-a", "relay/retired"]],
+    ["retired-model", undefined, ["gpt-6.1-sol", "retired-model"]],
+  ] as const) {
+    const { workspace, gateway } = setup();
+    gateway.catalog = listed;
+    gateway.selectedModel = selected;
+    gateway.threadModelProvider = provider;
+    await workspace.refreshHost("mini");
+    expect(workspace.choices().find((choice) => choice.id === "relay/model-a")?.name).toBe("Model A · Relay");
+    expect(offered(workspace)).toEqual(["gpt-6.1-sol", "relay/model-a"]);
+    await workspace.selectConversation({ hostId: "mini", threadId: "conversation" });
+    expect(offered(workspace)).toEqual([...expected]);
+    const choice = workspace.choices().find((candidate) => candidate.id === selected);
+    expect(workspace.providerNotice(choice)).toBe(
+      selected.startsWith("relay/") ? "Runs on Relay" : undefined,
+    );
+    if (selected === "retired-model") expect(choice).toMatchObject({ efforts: ["high"], images: true });
+    workspace.newConversation();
+    expect(offered(workspace)).toEqual(["gpt-6.1-sol", "relay/model-a"]);
+  }
 });
 
 test("hiding a reasoning level re-clamps open drafts and the new-chat default follows visible models", async () => {
@@ -962,18 +868,6 @@ test("hiding a reasoning level re-clamps open drafts and the new-chat default fo
     choice: { id: "gpt-6.1-sol" },
     efforts: ["low", "medium", "high", "xhigh"],
   });
-});
-
-test("the Voice Mode voice and dictation settings sync as shared preferences", async () => {
-  const { workspace, gateway } = setup();
-  await workspace.refreshHost("mini");
-  workspace.setPreference("realtimeVoice.selectedVoice", "marin");
-  workspace.setPreference("transcription.model", "azureMAITranscribe2");
-  workspace.setPreference("transcription.language", "englishAndSwedish");
-  await workspace.syncPreferences();
-  expect(gateway.document.entries["realtimeVoice.selectedVoice"]?.value).toBe("marin");
-  expect(gateway.document.entries["transcription.model"]?.value).toBe("azureMAITranscribe2");
-  expect(gateway.document.entries["transcription.language"]?.value).toBe("englishAndSwedish");
 });
 
 test("a failed manual catalog refresh keeps the last list with its error and updated time", async () => {

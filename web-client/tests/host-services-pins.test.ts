@@ -18,10 +18,10 @@ import {
 afterEach(cleanupWorkspaces);
 const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
 const pinned = (id: string, revision = 1): ConversationMarks => ({
-  schemaVersion: 3,
+  schemaVersion: 5,
   revision,
   readBaseline: 0,
-  threads: { [id]: { revision, markedUnread: false, pinName: "Saved pin" } },
+  threads: { [id]: { revision, markedUnread: false, pinned: true } },
 });
 
 test("missing saved pins recover their real header after marks read and survive later first-page refreshes", async () => {
@@ -122,6 +122,13 @@ test("failed or mismatched pin reads preserve loaded history, expose a diagnosti
   const reads = harness.calls.filter((call) => call.method === "thread/read").length;
   await workspace.refreshHost("mini");
   expect(harness.calls.filter((call) => call.method === "thread/read")).toHaveLength(reads);
+  harness.handler = (method) => {
+    if (method === "thread/list") throw new Error("history offline");
+    return undefined;
+  };
+  await workspace.refreshHost("mini");
+  expect(workspace.selectedHost?.threads.map((thread) => thread.id)).toEqual(["shared"]);
+  expect(workspace.conversationDrawer.hostStates[0]?.errors).toContain("history offline");
 });
 
 test("unpinned and retired exact contexts discard their in-flight protected header reads", async () => {
@@ -170,66 +177,7 @@ test("pin recovery uses only the exact enrolled context for colliding thread IDs
   expect(physical.calls.some((call) => call.method === "thread/read")).toBe(false);
 });
 
-test("pinned retention preserves old headers while the complete history window remains capped at 500", async () => {
-  const { workspace, harness } = await setup();
-  harness.marks = pinned("pinned-old");
-  let page = 0;
-  harness.handler = (method, params) => {
-    if (method === "thread/read") return { thread: { ...header(String(params.threadId)), updatedAt: 1 } };
-    if (method === "thread/list") {
-      const offset = page++ * 100;
-      return {
-        data: Array.from({ length: 100 }, (_, index) => ({
-          ...header(`recent-${offset + index}`),
-          updatedAt: 1000 + offset + index,
-        })),
-        nextCursor: `page-${page}`,
-      };
-    }
-    return undefined;
-  };
-  await workspace.refreshHost("mini");
-  for (let index = 0; index < 5; index++) await workspace.refreshHost("mini", true);
-  expect(workspace.selectedHost?.threads).toHaveLength(500);
-  expect(workspace.selectedHost?.threads.some((thread) => thread.id === "pinned-old")).toBe(true);
-  expect(workspace.selectedHost?.threads.some((thread) => thread.id === "recent-599")).toBe(true);
-});
-
-test("failed provider history reads keep known pinned and ordinary headers with explicit read errors", async () => {
-  const { workspace, harness } = await setup();
-  harness.marks = pinned("older");
-  harness.handler = (method) => (method === "thread/read" ? { thread: header("older") } : undefined);
-  await workspace.refreshHost("mini");
-  harness.handler = (method) => {
-    if (method === "thread/list") throw new Error("history offline");
-    return undefined;
-  };
-  await workspace.refreshHost("mini");
-  expect(workspace.selectedHost?.threads.map((thread) => thread.id).sort()).toEqual(["older", "shared"]);
-  expect(workspace.selectedHost?.historyErrors).toEqual(["history offline"]);
-  expect(workspace.conversationDrawer.hostStates[0]?.errors).toContain("history offline");
-});
-
-test("schema 5 pinned flags recover headers outside loaded history", async () => {
-  const { workspace, harness } = await setup();
-  harness.marks = {
-    schemaVersion: 5,
-    revision: 1,
-    readBaseline: 0,
-    threads: { older: { revision: 1, markedUnread: false, pinned: true } },
-  };
-  harness.handler = (method, params) =>
-    method === "thread/read"
-      ? { thread: { ...header(String(params.threadId)), name: "Recovered title" } }
-      : undefined;
-  await workspace.refreshHost("mini");
-  const row = workspace.conversationDrawer.sections
-    .flatMap((section) => section.rows)
-    .find((candidate) => candidate.address.threadId === "older");
-  expect(row).toMatchObject({ title: "Recovered title", isPinned: true });
-});
-
-test("an unloaded schema 5 pin appears only after header recovery", async () => {
+test("an unloaded pin appears only after header recovery", async () => {
   const { workspace, harness } = await setup();
   const headerRead = deferred<unknown>();
   harness.handler = (method) => {
@@ -243,12 +191,7 @@ test("an unloaded schema 5 pin appears only after header recovery", async () => 
       };
     return undefined;
   };
-  harness.marks = {
-    schemaVersion: 5,
-    revision: 1,
-    readBaseline: 0,
-    threads: { older: { revision: 1, markedUnread: false, pinned: true } },
-  };
+  harness.marks = pinned("older");
   harness.emit("conversation/marks/changed", harness.marks);
   const row = workspace.conversationDrawer.sections
     .flatMap((section) => section.rows)

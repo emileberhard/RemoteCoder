@@ -1,24 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { Bridge } from "../../tests/fixtures/bridge";
+import { deferred } from "../../tests/fixtures/workspace";
 import { dictationWAVLimit } from "./dictation-limits";
 import { fileSha256 } from "./sha256";
 import { BrowserUploadService, prepareUpload, UploadInterrupted, uploadPartBytes } from "./uploads";
 
-function deferred<T>() {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((accept) => {
-    resolve = accept;
-  });
-  return { promise, resolve };
-}
-
 describe("shared browser upload ownership", () => {
-  let directory: string;
   let upstream: Bun.Server<undefined>;
-  let bridge: Bun.Subprocess<"ignore", "pipe", "pipe">;
-  let origin: string;
+  let bridge: Bridge;
   let cookie: string;
   const received: {
     method: string;
@@ -37,7 +27,6 @@ describe("shared browser upload ownership", () => {
   let drainNext = false;
 
   beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), "remotecoder-browser-uploads-"));
     upstream = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -78,7 +67,7 @@ describe("shared browser upload ownership", () => {
         if (session.offset < Number(request.headers.get("x-remotecoder-upload-length")))
           return Response.json({ offset: session.offset });
         const whole = new Uint8Array(await new Blob(session.parts as BlobPart[]).arrayBuffer());
-        const path = join(directory, `${id}.bin`);
+        const path = join(bridge.directory, `${id}.bin`);
         await Bun.write(path, whole);
         session.stored = {
           path,
@@ -88,62 +77,25 @@ describe("shared browser upload ownership", () => {
         return Response.json(session.stored, { status: 201 });
       },
     });
-    const portProbe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    const port = portProbe.port;
-    await portProbe.stop(true);
-    origin = `http://127.0.0.1:${port}`;
-    const tokenFile = join(directory, "synthetic-token");
-    const configFile = join(directory, "hosts.json");
-    await writeFile(tokenFile, "isolated-upload-test-token", { mode: 0o600 });
-    await writeFile(
-      configFile,
-      JSON.stringify([
-        {
-          id: "upload-host",
-          name: "Upload fixture",
-          cwd: "/tmp",
-          url: `http://127.0.0.1:${upstream.port}`,
-          tokenFile,
-        },
-      ]),
-    );
-    bridge = Bun.spawn([process.execPath, resolve(import.meta.dir, "../../server/index.ts")], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        ...process.env,
-        RC_WEB_CONFIG: configFile,
-        RC_WEB_PORT: String(port),
-        RC_WEB_BIND: "127.0.0.1",
-        RC_WEB_ORIGIN: origin,
-        RC_WEB_FIXTURE: "0",
-        RC_WEB_ACCESS_KEY_FILE: "",
-        RC_WEB_STATIC_DIR: directory,
-      },
+    bridge = await Bridge.start({
+      id: "upload-host",
+      port: upstream.port,
+      token: "isolated-upload-test-token",
     });
-    const reader = bridge.stdout.getReader();
-    const ready = await reader.read();
-    reader.releaseLock();
-    if (ready.done) throw new Error(await new Response(bridge.stderr).text());
-    const session = await fetch(`${origin}/api/session`, { method: "POST", headers: { Origin: origin } });
-    cookie = session.headers.get("set-cookie")?.split(";")[0] ?? "";
-    if (!cookie) throw new Error("The fixture browser session was not created");
+    cookie = await bridge.createSession();
   });
 
   afterAll(async () => {
-    bridge?.kill("SIGTERM");
-    if (bridge) await bridge.exited;
-    if (upstream) await upstream.stop(true);
-    if (directory) await rm(directory, { recursive: true, force: true });
+    await bridge?.dispose();
+    await upstream?.stop(true);
   });
 
   const throughBridge = (input: RequestInfo | URL, init?: RequestInit) => {
     const path = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const headers = new Headers(init?.headers);
-    headers.set("Origin", origin);
+    headers.set("Origin", bridge.origin);
     headers.set("Cookie", cookie);
-    return fetch(new URL(path, origin), { ...init, headers });
+    return fetch(new URL(path, bridge.origin), { ...init, headers });
   };
 
   test("sends a file larger than one part through the real BFF in offset-addressed parts", async () => {

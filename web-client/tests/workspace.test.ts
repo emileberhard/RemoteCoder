@@ -100,6 +100,7 @@ test("an existing Claude thread owns its directory despite a restored draft with
   const choice = workspace.choices().find((choice) => choice.provider === "claude");
   if (!choice) throw new Error("The native Claude catalog is unavailable");
   const previous = harness.handler;
+  const history = deferred<unknown>();
   harness.handler = (method, params) =>
     method === "claude/thread/list"
       ? {
@@ -113,52 +114,19 @@ test("an existing Claude thread owns its directory despite a restored draft with
           ],
           nextCursor: null,
         }
-      : previous?.(method, params);
+      : method === "thread/items/list"
+        ? history.promise
+        : previous?.(method, params);
   await workspace.refreshHost("mini");
-  await workspace.selectConversation(address);
+  const loading = workspace.selectConversation(address);
   workspace.updateDraft({ model: choice.id, effort: choice.defaultEffort });
   expect(workspace.draft.text).toBe("Unsent retry");
-  expect(workspace.draft.cwd).toBe("/projects/owned");
-  await workspace.send();
-  expect(harness.calls.find((call) => call.method === "turn/start")?.params.cwd).toBe("/projects/owned");
-  expect(harness.calls.some((call) => call.method === "thread/start")).toBe(false);
-});
-
-test("model defaults seeded while Claude history loads cannot replace its directory", async () => {
-  const { workspace, harness } = await setupClaude();
-  const choice = workspace.choices().find((choice) => choice.provider === "claude");
-  if (!choice) throw new Error("The native Claude catalog is unavailable");
-  const previous = harness.handler;
-  const history = deferred<unknown>();
-  harness.handler = (method, params) => {
-    if (method === "claude/thread/list")
-      return {
-        data: [
-          {
-            ...header("claude_owned"),
-            model: choice.id,
-            reasoningEffort: choice.defaultEffort,
-            cwd: "/projects/owned",
-          },
-        ],
-        nextCursor: null,
-      };
-    if (method === "thread/items/list") return history.promise;
-    return previous?.(method, params);
-  };
-  await workspace.refreshHost("mini");
-  const loading = workspace.selectConversation({ hostId: "mini", threadId: "claude_owned" });
-  workspace.updateDraft({
-    model: choice.id,
-    provider: "claude",
-    effort: choice.defaultEffort,
-    text: "Fixture",
-  });
   expect(workspace.draft.cwd).toBe("/projects/owned");
   history.resolve({ data: [], nextCursor: null });
   await loading;
   await workspace.send();
   expect(harness.calls.find((call) => call.method === "turn/start")?.params.cwd).toBe("/projects/owned");
+  expect(harness.calls.some((call) => call.method === "thread/start")).toBe(false);
 });
 
 test("choosing another directory starts a fresh draft and preserves the existing thread's unsent input", async () => {

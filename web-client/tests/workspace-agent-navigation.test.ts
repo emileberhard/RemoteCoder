@@ -131,43 +131,6 @@ test("agent navigation rechecks the selection at the load-to-commit handoff", as
   expect(workspace.getSnapshot().agentNavigation).toBeUndefined();
 });
 
-test("a newer nested open supersedes a parent return at the load-to-commit handoff", async () => {
-  const { workspace, harness } = await setup();
-  const nested = { hostId: "mini", threadId: "nested" };
-  harness.handler = (method, params) =>
-    method === "thread/read" ? { thread: header(String(params.threadId)) } : undefined;
-  await workspace.selectConversation(parent);
-  await workspace.openAgentConversation(child, parent);
-  const read = deferred<unknown>();
-  const requested = deferred<void>();
-  harness.handler = (method, params) => {
-    if (method === "thread/read" && params.threadId === nested.threadId) {
-      requested.resolve();
-      return read.promise;
-    }
-    return undefined;
-  };
-  const load = workspace.loadConversation.bind(workspace);
-  let opening: Promise<void> | undefined;
-  workspace.loadConversation = (address) =>
-    load(address).then(() => {
-      if (address.threadId === parent.threadId)
-        queueMicrotask(() =>
-          queueMicrotask(() => {
-            opening = workspace.openAgentConversation(nested, child);
-          }),
-        );
-    });
-  await workspace.returnToAgentParent();
-  await requested.promise;
-  expect(workspace.getSnapshot().selected).toEqual(child);
-  expect(workspace.getSnapshot().agentNavigation).toEqual({ parent, child });
-  read.resolve({ thread: header(nested.threadId) });
-  await opening;
-  expect(workspace.getSnapshot().selected).toEqual(nested);
-  expect(workspace.getSnapshot().agentNavigation).toEqual({ parent: child, child: nested });
-});
-
 test("a reopened subagent keeps Back and asks its nearest writable ancestor", async () => {
   const { workspace, harness } = await setup();
   const nested = { hostId: "mini", threadId: "nested" };

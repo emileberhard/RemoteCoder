@@ -191,13 +191,21 @@ test("independent catalogs use configured order and resolve only unique verified
       if (method === keyword) return reply([hit("earlier reply", standaloneId), hit("client id", unknownId)]);
       return undefined;
     },
+    unidentified: (method) => {
+      if (method === "host/info") return { conversationSearch: true };
+      if (method === "cluster/list") throw new Error("cluster/list is unsupported");
+      if (method === keyword) return reply();
+      return undefined;
+    },
   });
   workspace.setDrawerQuery("gateway");
   await advance(200);
   expect(requests(unknownId, keyword)).toEqual([{ query: "gateway", limit: 50 }]);
+  expect(requests("unidentified", keyword)).toEqual([{ query: "gateway", limit: 50 }]);
   first.resolve(reply([hit("first catalog")]));
   await advance(0);
   expect(rows("messages").map((row) => row.address.threadId)).toEqual(["first catalog", "earlier reply"]);
+  expect(isSearchComplete(workspace.getSnapshot().search.status)).toBe(true);
 });
 
 test("an ambiguous named owner never starts a search", async () => {
@@ -346,7 +354,7 @@ test("mirror coverage and truncated work stay separate from legacy and meaning f
   let coverage: unknown;
   let truncated = false;
   let meaningOnline = true;
-  const { workspace, rows } = fixture({
+  const handlers: Parameters<typeof fixture>[0] = {
     mini: (method) => {
       if (method === "host/info") return info(miniId, miniId, true);
       if (method === keyword) return { ...reply(), mirrorSync: coverage, truncated };
@@ -357,7 +365,8 @@ test("mirror coverage and truncated work stay separate from legacy and meaning f
       return undefined;
     },
     linux: (method) => (method === "host/info" ? info(linuxId, miniId) : undefined),
-  });
+  };
+  const { workspace, rows } = fixture(handlers);
   for (const state of ["pending", "failed", "unknown", "synced", undefined]) {
     coverage = state && [{ hostId: linuxId, state }];
     workspace.setDrawerQuery(`gateway ${state}`);
@@ -368,6 +377,20 @@ test("mirror coverage and truncated work stay separate from legacy and meaning f
     expect(status.unknownMirrorHosts).toEqual(state === "unknown" ? ["linux"] : []);
     expect(isSearchComplete(status)).toBe(!state || state === "synced");
   }
+  handlers.unresolved = (method) => (method === "host/info" ? info(standaloneId, unknownId) : undefined);
+  handlers.offline = (method) => {
+    if (method === "host/info") throw new Error("Offline");
+    return undefined;
+  };
+  workspace.configureHosts(Object.keys(handlers).map(host));
+  coverage = [{ hostId: unknownId, state: "unknown" }];
+  workspace.setDrawerQuery("outages");
+  await advance(600);
+  const outages = workspace.getSnapshot().search.status;
+  expect(searchStatusSummary(outages)).toBe(
+    `Message search unavailable · Message search unavailable on offline · Search coverage unknown on ${unknownId}`,
+  );
+  expect(isSearchComplete(outages)).toBe(false);
   truncated = true;
   meaningOnline = false;
   workspace.setDrawerQuery("new query");
@@ -383,22 +406,6 @@ test("Ask an agent starts a new chat that sends the native search prompt", async
   await workspace.askAgentToSearch(" flaky deploy ");
   const start = harness.calls.find((call) => call.method === "turn/start");
   expect(JSON.stringify(start?.params)).toContain("<search_query>\\nflaky deploy\\n</search_query>");
-});
-
-test("a failing legacy identity read still allows direct keyword search", async () => {
-  jest.useFakeTimers();
-  const { workspace, requests } = fixture({
-    mini: (method) => {
-      if (method === "host/info") return { conversationSearch: true };
-      if (method === "cluster/list") throw new Error("cluster/list is unsupported");
-      if (method === keyword) return reply();
-      return undefined;
-    },
-  });
-  workspace.setDrawerQuery("gateway");
-  await advance(200);
-  expect(requests("mini", keyword)).toEqual([{ query: "gateway", limit: 50 }]);
-  expect(isSearchComplete(workspace.getSnapshot().search.status)).toBe(true);
 });
 
 test("meaning settles independently when keyword search fails", async () => {
@@ -419,33 +426,6 @@ test("meaning settles independently when keyword search fails", async () => {
     unansweredHosts: ["mini"],
     failedMeaningHosts: [],
   });
-});
-
-test("unresolved owners and independent outages both show, and unknown mirror coverage names its origin", async () => {
-  jest.useFakeTimers();
-  const { workspace } = fixture({
-    linux: (method) => {
-      if (method === "host/info") return info(linuxId, unknownId);
-      return undefined;
-    },
-    standalone: (method) => {
-      if (method === "host/info") return info(standaloneId);
-      if (method === keyword) return { ...reply(), mirrorSync: [{ hostId: unknownId, state: "unknown" }] };
-      return undefined;
-    },
-    mini: (method) => {
-      if (method === "host/info") throw new Error("Offline");
-      return undefined;
-    },
-  });
-  workspace.setDrawerQuery("gateway");
-  await advance(600);
-  const { status } = workspace.getSnapshot().search;
-  expect(searchStatusSummary(status)).toContain("Message search unavailable");
-  expect(searchStatusSummary(status)).toContain("Message search unavailable on mini");
-  expect(searchStatusSummary(status)).toContain(`Search coverage unknown on ${unknownId}`);
-  expect(status.partialHosts).toEqual([]);
-  expect(isSearchComplete(status)).toBe(false);
 });
 
 test("a cached local title can open while its gateway search metadata is offline", async () => {

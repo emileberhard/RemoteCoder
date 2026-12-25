@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import {
   allowsAction,
   distinctActiveExecution,
@@ -18,7 +18,18 @@ import type { HostState } from "../src/workspace/host-services";
 import { automationChat, LinkedAutomationIndex } from "../src/workspace/linked-automations";
 import { activity, cleanupWorkspaces, deferred, header, setup } from "./fixtures/workspace";
 
-afterEach(cleanupWorkspaces);
+afterEach(() => {
+  cleanupWorkspaces();
+  jest.useRealTimers();
+});
+
+const nextEventLoop = setImmediate;
+
+async function finishAfter(ms: number, operation: Promise<unknown>) {
+  await new Promise<void>((resolve) => nextEventLoop(resolve));
+  jest.advanceTimersByTime(ms);
+  await operation;
+}
 
 const wire = {
   threadId: "codex-thread",
@@ -93,13 +104,6 @@ test("the thread's rcConversation owns provider, model, effort and observation",
   expect(forksAtTurnBoundaries(thread, true)).toBe(false);
 });
 
-test("a thread without rcConversation keeps the provider it was read with", () => {
-  const thread = conversationHeader(header("claude_thread"), "claude");
-  expect(thread.switching).toBeUndefined();
-  expect(thread.provider).toBe("claude");
-  expect(subscribesToGatewayContent(thread)).toBe(true);
-});
-
 test("a malformed turn marker is ignored rather than failing the transcript", () => {
   expect(turnSwitch({ provider: "claude", model: "claude-test", revision: 2, coverage: "partial" })).toEqual({
     provider: "claude",
@@ -112,92 +116,85 @@ test("a malformed turn marker is ignored rather than failing the transcript", ()
   ).toBeUndefined();
 });
 
-for (const [disposition, turnId, expected] of [
-  ["accepted", "turn-2", "started"],
-  ["recovering", "turn-2", "started"],
-  ["accepted", null, "uncertain"],
-  ["delivered", "turn-2", "steered"],
-  ["claimed", null, "pending"],
-  ["sending", null, "pending"],
-  ["unknown", null, "pending"],
-  ["claimed", "turn-2", "pending"],
-  ["wait", null, "notSent"],
-  ["conflict", null, "notSent"],
-  ["notStarted", null, "notSent"],
-  ["missing", null, "uncertain"],
-  ["exploded", null, "uncertain"],
-] as const) {
-  test(`a ${disposition} receipt${turnId ? " with a turn" : ""} reads as ${expected}`, () => {
-    const receipt = inputReceipt({ threadId: "codex-thread", inputId: "input-1", disposition, turnId });
-    expect(receiptOutcome(receipt).kind).toBe(expected);
-  });
-}
+const gatewayMessage = "Another device changed this chat's model. Send again to use the new one.";
+const busy = "The chat was busy, so this message wasn't sent.";
+const refused = "The gateway didn't send this message.";
 
-test("an inactive chat's unresolved input is uncertain, never pending", () => {
-  const receipt = inputReceipt({
-    threadId: "codex-thread",
-    inputId: "input-1",
-    disposition: "unknown",
-    reason: "inactiveUnknown",
-  });
-  expect(receiptOutcome(receipt).kind).toBe("uncertain");
-});
-
-const receiptWith = (disposition: string, reason?: string, message?: string) =>
-  receiptOutcome(
-    inputReceipt({ threadId: "codex-thread", inputId: "input-1", disposition, reason, message }),
-  );
-
-for (const [disposition, reason, expected] of [
-  ["wait", "busy", { kind: "notSent", reason: "The chat was busy, so this message wasn't sent." }],
+for (const [fields, expected] of [
   [
-    "conflict",
-    "revisionChanged",
+    { disposition: "accepted", turnId: "turn-2" },
+    { kind: "started", turnId: "turn-2" },
+  ],
+  [
+    { disposition: "accepted" },
+    { kind: "uncertain", reason: "The gateway accepted the message without naming its turn." },
+  ],
+  [
+    { disposition: "delivered", turnId: "turn-2" },
+    { kind: "steered", turnId: "turn-2" },
+  ],
+  [{ disposition: "claimed" }, { kind: "pending" }],
+  [{ disposition: "unknown" }, { kind: "pending" }],
+  [
+    { disposition: "unknown", reason: "inactiveUnknown" },
+    { kind: "uncertain", reason: "The chat stopped before confirming this message." },
+  ],
+  [
+    { disposition: "unknown", reason: "evidenceUnavailable" },
+    {
+      kind: "uncertain",
+      reason: "The gateway can't confirm this message yet, so it's holding later messages.",
+    },
+  ],
+  [
+    { disposition: "wait", reason: "evidenceUnavailable" },
+    {
+      kind: "notSent",
+      reason: "An earlier message is still unconfirmed, so this one wasn't sent.",
+    },
+  ],
+  [
+    { disposition: "wait", reason: "busy" },
+    { kind: "notSent", reason: busy },
+  ],
+  [
+    { disposition: "wait", reason: "busy", message: " " },
+    { kind: "notSent", reason: busy },
+  ],
+  [
+    { disposition: "conflict", reason: "revisionChanged" },
     { kind: "notSent", reason: "The chat's model changed, so this message wasn't sent." },
   ],
   [
-    "blocked",
-    "cwdMismatch: the conversation runs in another folder",
-    { kind: "notSent", reason: "The gateway didn't send this message." },
+    { disposition: "conflict", reason: "revisionChanged", message: gatewayMessage },
+    { kind: "notSent", reason: gatewayMessage },
   ],
-  ["notStarted", '{"code":-32603}', { kind: "notSent", reason: "The gateway didn't send this message." }],
-  ["missing", "noEvidence", { kind: "uncertain", reason: "The gateway has no record of this message yet." }],
   [
-    "exploded",
-    "anything",
+    { disposition: "blocked", reason: "cwdMismatch: the conversation runs in another folder" },
+    { kind: "notSent", reason: refused },
+  ],
+  [
+    { disposition: "notStarted", reason: '{"code":-32603}' },
+    { kind: "notSent", reason: refused },
+  ],
+  [
+    { disposition: "missing", reason: "noEvidence" },
+    { kind: "uncertain", reason: "The gateway has no record of this message yet." },
+  ],
+  [
+    { disposition: "missing", message: "Still checking." },
+    { kind: "uncertain", reason: "Still checking." },
+  ],
+  [
+    { disposition: "exploded", reason: "anything" },
     { kind: "uncertain", reason: "The gateway couldn't confirm whether this message was sent." },
   ],
 ] as const) {
-  test(`an older gateway's ${disposition} reason never reaches the user`, () => {
-    expect(receiptWith(disposition, reason)).toEqual(expected);
+  test(`the receipt ${Object.values(fields).join(", ")} reads as ${expected.kind}`, () => {
+    const receipt = inputReceipt({ threadId: "codex-thread", inputId: "input-1", ...fields });
+    expect(receiptOutcome(receipt)).toEqual(expected);
   });
 }
-
-test("the gateway's own explanation replaces the local one", () => {
-  const message = "Another device changed this chat's model. Send again to use the new one.";
-  expect(receiptWith("conflict", "revisionChanged", message)).toEqual({ kind: "notSent", reason: message });
-  expect(receiptWith("missing", undefined, "Still checking.")).toEqual({
-    kind: "uncertain",
-    reason: "Still checking.",
-  });
-  expect(receiptWith("wait", "busy", " ")).toEqual({
-    kind: "notSent",
-    reason: "The chat was busy, so this message wasn't sent.",
-  });
-});
-
-test("unavailable evidence holds the message uncertain and refuses later ones", () => {
-  const held = "The gateway can't check whether your earlier message started.";
-  expect(receiptWith("unknown", "evidenceUnavailable", held)).toEqual({ kind: "uncertain", reason: held });
-  expect(receiptWith("unknown", "evidenceUnavailable")).toEqual({
-    kind: "uncertain",
-    reason: "The gateway can't confirm this message yet, so it's holding later messages.",
-  });
-  expect(receiptWith("wait", "evidenceUnavailable")).toEqual({
-    kind: "notSent",
-    reason: "An earlier message is still unconfirmed, so this one wasn't sent.",
-  });
-});
 
 test("a header carries the gateway's hold explanation and tolerates a malformed one", () => {
   const inputHold = { inputId: "input-1", reason: "evidenceUnavailable", message: "Later messages wait." };
@@ -618,9 +615,11 @@ test("a selection save that loses its connection is resent with the same request
     }
     return previous?.(method, params);
   };
-  await workspace.chooseModel(
+  jest.useFakeTimers();
+  const saving = workspace.chooseModel(
     workspace.choices().find((choice) => choice.provider === "claude" && choice.id === "sonnet"),
   );
+  await finishAfter(1000, saving);
   expect(saves).toHaveLength(2);
   expect(saves[1]?.requestId).toBe(saves[0]?.requestId);
   expect(workspace.selectedConversation?.header.switching?.revision).toBe(5);
@@ -700,7 +699,8 @@ test("a send whose acknowledgement is lost reads the same input back instead of 
     return previous?.(method, params);
   };
   workspace.updateDraft({ text: "Hello" });
-  await workspace.send();
+  jest.useFakeTimers();
+  await finishAfter(500, workspace.send());
   const submits = harness.calls.filter((call) => call.method === "conversation/input/submit");
   const read = harness.calls.find((call) => call.method === "conversation/input/read")?.params;
   expect(submits).toHaveLength(1);

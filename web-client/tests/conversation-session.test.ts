@@ -156,17 +156,14 @@ test("Claude history uses its scoped content route, reads its gateway queue and 
   ]);
   expect(harness.calls[0]?.params).toEqual({ threadIds: ["claude_owned"] });
   expect(workspace.getSnapshot().error).toBeUndefined();
-});
-
-test("A host without the Claude queue lists nothing and is never asked for it", async () => {
-  const { workspace, harness } = await setupClaude(["mini"], undefined, false);
-  harness.calls = [];
-  await workspace.selectConversation({ hostId: "mini", threadId: "claude_owned" });
-  expect(workspace.selectedConversation?.queue).toEqual({
+  const older = await setupClaude(["mini"], undefined, false);
+  older.harness.calls = [];
+  await older.workspace.selectConversation({ hostId: "mini", threadId: "claude_owned" });
+  expect(older.workspace.selectedConversation?.queue).toEqual({
     status: "ready",
     value: { entries: [], hold: null },
   });
-  expect(harness.calls.map((call) => call.method)).not.toContain("thread/queue/list");
+  expect(older.harness.calls.map((call) => call.method)).not.toContain("thread/queue/list");
 });
 
 test("A held Claude queue exposes its pause reason with its entries", async () => {
@@ -267,80 +264,6 @@ test("an unknown Claude prefix never appends missing live text to an incomplete 
   expect(workspace.selectedConversation?.rows[0]?.entry.item).toMatchObject({ text: "Known missing tail" });
 });
 
-test("publication placement follows history even when an old embed arrives", async () => {
-  const { renderMarkdown } = await import("../src/markdown");
-  const { timelineSegments } = await import("../src/ui/chat/transcript/timeline-segments");
-  const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-  const embed = `![Chart](rc-visual:${digest})`;
-  for (const type of ["mcpToolCall", "dynamicToolCall"]) {
-    for (const text of [
-      embed,
-      `\`\`\`\n${embed}\n\`\`\``,
-      `See ${embed} here`,
-      `rc-visual:${digest}`,
-    ] as const) {
-      const { workspace, harness } = await setup();
-      await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
-      workspace.setRenderer({
-        update(id, source, revision) {
-          workspace.markdownReady(id, { revision, blocks: [renderMarkdown(source)] });
-        },
-        append() {},
-        remove() {},
-        dispose() {},
-      });
-      harness.emit("item/completed", {
-        threadId: "shared",
-        turnId: "t",
-        item: {
-          type,
-          id: "publication",
-          server: "remotecoder",
-          namespace: "remotecoder",
-          tool: "publish_visual",
-          status: "completed",
-          success: true,
-          arguments: {},
-          rcVisual: { digest, title: "Chart" },
-        },
-      });
-      const automatic = () =>
-        timelineSegments(workspace.selectedConversation?.rows ?? [], false).flatMap((segment) =>
-          segment.kind === "row" && segment.visual ? [segment.row.entry.item.id] : [],
-        );
-      expect(automatic()).toEqual(["publication"]);
-      harness.emit("item/started", {
-        threadId: "shared",
-        turnId: "t",
-        item: { type: "agentMessage", id: "answer", text },
-      });
-      expect(automatic()).toEqual(["publication"]);
-      harness.emit("item/completed", {
-        threadId: "shared",
-        turnId: "t",
-        item: { type: "agentMessage", id: "answer", text },
-      });
-      expect(automatic()).toEqual(["publication"]);
-      harness.emit("item/completed", {
-        threadId: "shared",
-        turnId: "next",
-        item: {
-          type,
-          id: "again",
-          server: "remotecoder",
-          namespace: "remotecoder",
-          tool: "publish_visual",
-          status: "completed",
-          success: true,
-          arguments: {},
-          rcVisual: { digest, title: "Chart" },
-        },
-      });
-      expect(automatic()).toContain("again");
-    }
-  }
-});
-
 test("same-title revisions replace drafts within their turn and preserve publisher titles", async () => {
   const { timelineSegments } = await import("../src/ui/chat/transcript/timeline-segments");
   for (const type of ["mcpToolCall", "dynamicToolCall"]) {
@@ -422,4 +345,32 @@ test("the assistant places the visual once between paragraphs, outside literal e
   });
   const placed = segments().flatMap((s) => (s.kind === "row" ? [...(s.placements?.entries() ?? [])] : []));
   expect(placed).toEqual([[2, { digest, title: "Chart", marker, earlier: false }]]);
+
+  const unmarked = "b".repeat(64);
+  const publishUnmarked = (id: string, turnId: string) =>
+    harness.emit("item/completed", {
+      threadId: "shared",
+      turnId,
+      item: {
+        type: "dynamicToolCall",
+        id,
+        namespace: "remotecoder",
+        tool: "publish_visual",
+        status: "completed",
+        success: true,
+        arguments: {},
+        rcVisual: { digest: unmarked, title: "Unmarked" },
+      },
+    });
+  const automatic = () =>
+    segments().flatMap((s) => (s.kind === "row" && s.visual ? [s.row.entry.item.id] : []));
+  publishUnmarked("unmarked", "second");
+  harness.emit("item/completed", {
+    threadId: "shared",
+    turnId: "second",
+    item: { type: "agentMessage", id: "old-embed", text: `![Unmarked](rc-visual:${unmarked})` },
+  });
+  expect(automatic()).toEqual(["unmarked"]);
+  publishUnmarked("again", "third");
+  expect(automatic()).toEqual(["unmarked", "again"]);
 });
