@@ -217,79 +217,31 @@ UIKit or lower-level APIs wherever they measurably beat SwiftUI.
   APIs that require one.
 
 **Measuring**
-- Start a before/after comparison with the scripted in-app journeys described in
-  the [performance-audit skill](.agents/skills/performance-audit/SKILL.md). They
-  repeat within about 1% and take a minute; record a trace to explain a result.
-- Measure before and after on the cabled test iPhone, not in the simulator; the
-  test iPad is the second device for its layout and for parallel traces.
-  Compare traces only from the same device.
-  `just perf-trace record <label> --device <UDID>` records Instruments on
-  the primary service host the test devices are cabled to and summarizes CPU time by thread, Core
-  Animation commits, GPU time and hitches; its `motion` block limits them to the
-  transcript's `TranscriptScroll` signposts and gives Apple's hitch rate.
-  `--frames` ranks the main thread's top functions by self time and `--callers`
-  attributes system work to app frames. Drive the journey with
-  `dev-tools/perf-sim` or by hand: XCTest-based drivers (agent-device, XCUITest,
-  Xcode device interaction) snapshot the app on its main thread. The
-  `perf-sim` replay's magnitudes are not yet field-calibrated; read
-  [`docs/performance-replay.md`](docs/performance-replay.md) before relying on them.
-  The detector also includes accessibility user-testing snapshot and MIG frames
-  outside `/Developer/Library`. `perf-trace` reports main-thread CPU with and
-  without automation and their CPU share and rejects a trace when automation exceeds
-  1% of app CPU or main-thread CPU, or when an observed automation share is unknown.
-  `dev-tools/streaming-motion-report` measures streaming jitter from a screen
-  recording.
-- To find where an interaction's lag lands, `just perf-trace slice <trace>
-  --signpost <name>` breaks the main thread down per display frame inside each
-  occurrence of a signpost. It attributes each frame to its innermost app
-  function and its mechanism (SwiftUI flush, animation tick, Core Animation
-  commit, touch handling), marks hitches, and lists SwiftUI view updates when
-  the trace carries that instrument. `--until <name>` extends a slice to a
-  following interval, such as `ConversationSwitch` to its `DrawerMovement`;
-  `--from end --tail-ms N` isolates the work after an interval settles.
-- UI performance comparisons report refresh-rate shares, backboardd GPU and power impact alongside app CPU. Measurement code must not change the display frame rate.
-- `perf-trace record --template` selects `Time Profiler` (default),
-  `Processor Trace`, `Swift Concurrency`, `System Trace`, `File Activity`, or
-  `Allocations`; repeat `--instrument` to add Apple instruments. Processor
-  Trace defaults to 5 seconds and requires A18+/M4+ hardware plus the device's
-  Developer → Processor Trace setting. Both cabled test devices are older and
-  cannot record it. Single-process attachment requires a debuggable install
-  signed with `get-task-allow`; distribution builds are excluded from attach
-  discovery. Mac recording also needs Developer Tools profiling access.
-  Other templates retain Time Profiler for the XCTest-driver rejection.
-  File Activity reports logical bytes and operations by exported path (an
-  unavailable path stays unknown), System Trace reports blocked thread time,
-  Swift Concurrency reports task states and actor queues, and Processor Trace
-  reports observed function-call intervals and self cycles. Processor Trace
-  backtraces resolve by UUID through the same dSYMs; its elapsed self duration
-  can include off-CPU waits, so use self cycles to rank CPU work. Unsupported export
-  tables, including allocation events on current Xcode, stay unavailable. Each
-  measurement that hits a guard reports `exceeds export limit` in `exportFailures`;
-  other measurements remain available. Recording, its post-processing and exports
-  share the quarter-memory bound for xctrace and Python combined, using the larger
-  of resident memory and physical footprint per process. A recording has its
-  requested duration plus 120 seconds to finish; each export has 120 seconds.
-  Each xctrace process owns a private TMPDIR removed after it is reaped, including
-  on failure. The XML parser detaches consumed rows, interns frames, and checks its
-  own budget while reducing the table. Sampled-frame and journey analysis share
-  the measurement boundary; unavailable frame details preserve app CPU totals.
-  `--frames` includes UUID/address/source and inline-frame details alongside
-  the existing frame aggregates. Device builds mirror their matching dSYMs to
-  the configured tracing host under leased `RemoteCoder-Build/runs` retention;
-  published release symbols remain in the deployment owner's symbol retention.
-  A trace without app CPU samples fails with a diagnostic. On a device that
-  records only the kernel, verify the app is foreground and unlocked, then
-  repair its profiling services before collecting another measurement.
-- Low Power Mode and serious or critical thermal states set
-  `AppEnergyPolicy.conservesEnergy`, which switches rendering and prefetch
-  paths. A hot phone therefore runs different code, not just slower code.
-  Compare traces only within the same energy state. `AppEnergyMonitor` logs
-  that state at launch and on every change (category `Energy`), so uploaded
-  app logs show which state a period ran in.
-- Known dead end: on iOS, `OSLogStore` ignores `position(date:)` and reverse
-  enumeration (Apple DTS r.87416514, r.87622922), and predicates do not shorten
-  its scan, so every read enumerates the whole process lifetime. App logs reach
-  the host through `AppLogger` at the call instead; never read them back.
+
+- Start with the scripted journeys in the [performance-audit skill](.agents/skills/performance-audit/SKILL.md).
+  They repeat within about 1% and take a minute. Record a trace to explain a result.
+- Measure on the cabled test iPhone. Use the test iPad for its layout or parallel
+  traces. Compare only the same device and energy state. Low Power Mode and
+  serious or critical thermal states change rendering and prefetch paths.
+- Drive the journey by hand or with `dev-tools/perf-sim`. XCTest drivers take
+  snapshots on the app's main thread. Reject traces when automation exceeds
+  1% of app CPU or main-thread CPU, or an observed automation share is unknown.
+  Replay magnitudes are not field-calibrated. Read [performance replay](docs/performance-replay.md)
+  before relying on them.
+- Report refresh-rate shares, backboardd GPU and power impact alongside app CPU.
+  Measurement code must not change the display frame rate.
+- Single-process attachment needs a debuggable install with `get-task-allow`.
+  Mac recording also needs Developer Tools profiling access. Processor Trace
+  requires A18+/M4+ hardware and the device's Developer → Processor Trace setting.
+  Neither cabled test device supports it. Rank CPU work by self cycles because
+  elapsed time can include off-CPU waits.
+- Keep the combined xctrace and Python memory bound at a quarter of host memory.
+  Allow 120 seconds per export and 120 seconds beyond the recording duration.
+  Reap each process before removing its private scratch directory, even on failure.
+  An unavailable measurement must preserve the others.
+- A recording needs app CPU samples or Processor Trace function data. For a
+  kernel-only trace, check that the app is foreground and the device unlocked,
+  then repair profiling services before measuring again.
 
 ## Tests
 
@@ -385,15 +337,9 @@ These hold across the app and the gateway. Each is detailed in the area files.
 
 ## Observability
 
-[`docs/host-observability.md`](docs/host-observability.md) is the logging and
-diagnosis contract; read it before investigating a past gateway, reconnect,
-notification, Voice Mode or iOS lifecycle incident. All host records live under
-`~/Library/Logs/remote-coder/`: the daily gateway journal, tracing logs,
-uploaded iOS OSLog segments, per-call voice logs, ChatGPT
-desktop-reconciliation decisions, deployment logs and launchd redirects. Query
-the journal with `just gateway-journal ...`, and use
-`just gateway-desktop-journal ...` to see why the shared-Codex launcher did or
-did not stop and reopen ChatGPT. Never log the gateway bearer token. App
-lifecycle evidence goes through `AppLogger` at `.notice` or higher; a plain
-`os.Logger` `.debug` is for high-frequency stream noise the journal already
-captures.
+Read [host observability](docs/host-observability.md) before investigating a past
+gateway, reconnect, notification, Voice Mode or iOS lifecycle incident.
+Use `AppLogger` at `.notice` or higher for app lifecycle evidence. Reserve plain
+`os.Logger` debug messages for high-frequency noise the journal already captures.
+Never read logs back with `OSLogStore` on iOS. It scans the process lifetime
+even with a start position or predicate. `AppLogger` copies records at the call.
