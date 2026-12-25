@@ -156,10 +156,7 @@ struct HTMLVisualInline: View {
         Identity(url: url, source: source.map { ObjectIdentifier($0.documents) }, active: active && key != nil, retry: retry,
                  microphoneRevision: instance.microphoneRevision)
     }
-    private var measuredHeight: Double {
-        if instance.page != nil, instance.measured { return instance.height }
-        return inlineSnapshot?.height ?? key.flatMap { source?.renderer.height(for: $0) } ?? 180
-    }
+    private var measuredHeight: Double { knownHeight ?? 180 }
     private var inlineHeight: Double { min(HTMLVisualInlineHeight.limit(interfaceScale: interfaceScale), max(1, measuredHeight)) }
     private var canCapture: Bool {
         captureAllowed && !instance.isResizing && rowVisibility?.isScrolling != true && visible && scenePhase == .active

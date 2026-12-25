@@ -13,7 +13,7 @@ extension GatewayClient {
     func listRealtimeVoices() async throws -> [String] {
         let response: RealtimeVoiceListResponse = try await callDecodable(
             method: "voice/listVoices",
-            params: encodeToJSONValue(RealtimeVoiceListRequest()),
+            params: encodeToJSONValue(GatewayRequestParams.Empty()),
             timeout: timeouts.request
         )
         return response.voices
@@ -95,7 +95,7 @@ extension GatewayClient {
     func stopRealtimeVoiceSession() async throws {
         let _: RealtimeVoiceStopResponse = try await callDecodable(
             method: "voice/session/stop",
-            params: encodeToJSONValue(RealtimeVoiceStopRequest()),
+            params: encodeToJSONValue(GatewayRequestParams.Empty()),
             timeout: timeouts.request
         )
     }

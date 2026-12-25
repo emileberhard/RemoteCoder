@@ -318,7 +318,7 @@ private struct ChatScreen: View {
         .modifier(ReviewedConversationChange(screen: screen, action: followChangeReview))
         #if os(macOS)
         .background {
-            ChatWindowActionsPublisher(
+            ChatWindowActionsPublisher(context: ChatWindowActionContext(
                 workspace: workspace,
                 window: window,
                 screen: screen,
@@ -347,7 +347,7 @@ private struct ChatScreen: View {
                 toggleCommandPalette: { actions in
                     commandPalette = commandPalette == nil ? CommandPaletteCatalog(actions: actions) : nil
                 }
-            )
+            ))
         }
         #endif
         #if RC_PERF_HARNESS

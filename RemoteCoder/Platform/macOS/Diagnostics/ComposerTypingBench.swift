@@ -9,7 +9,7 @@ enum ComposerTypingBench {
             screen.composerAttachments = []
             screen.input = String(String(repeating: "A representative draft paragraph with ordinary words.\n", count: 200).prefix(size))
             try await Task.sleep(for: .milliseconds(150))
-            guard let root = window.contentView, let view = findEditor(in: root), window.makeFirstResponder(view) else {
+            guard let root = window.contentView, let view = ComposerEditingBench.findEditor(in: root), window.makeFirstResponder(view) else {
                 throw Failure("native composer is not mounted or cannot take focus")
             }
             view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
@@ -43,12 +43,6 @@ enum ComposerTypingBench {
             PerfBuild.gauge("composer.\(size).max.us", Int(sorted[sorted.count - 1] / 1_000))
             PerfBuild.gauge("composer.\(size).inlineChips", view.string.unicodeScalars.count(where: { $0.value == 0xFFFC }))
         }
-    }
-
-    private static func findEditor(in view: NSView) -> NSTextView? {
-        if let text = view as? NSTextView, text.isEditable, text.accessibilityIdentifier() == "codex-composer-input" { return text }
-        for child in view.subviews { if let text = findEditor(in: child) { return text } }
-        return nil
     }
 
     private struct Failure: LocalizedError {

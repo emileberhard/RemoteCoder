@@ -130,7 +130,7 @@ private struct DirectoryFolderList: View {
             }
 
             Section("Browse") {
-                ForEach(homeDirectoryRows) { row in
+                ForEach(viewModel.tree.visibleRows(), id: \.item.id) { row in
                     let isRoot = row.item.path == "~"
                     directoryRow(
                         item: row.item,
@@ -193,10 +193,6 @@ private struct DirectoryFolderList: View {
             isVisible = false
             viewModel.cancelPendingLoads()
         }
-    }
-
-    private var homeDirectoryRows: [DirectoryRowEntry] {
-        viewModel.tree.visibleRows().map { DirectoryRowEntry(item: $0.item, level: $0.level) }
     }
 
     private func directoryRow(
@@ -322,13 +318,6 @@ private struct DirectoryFolderList: View {
         return viewModel.selectedPath == item.path
     }
 
-}
-
-private struct DirectoryRowEntry: Identifiable {
-    let item: DirectoryItem
-    let level: Int
-
-    var id: String { item.id }
 }
 
 struct WorkspaceDirectoryPicker: View {

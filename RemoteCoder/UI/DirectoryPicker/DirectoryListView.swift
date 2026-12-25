@@ -55,11 +55,11 @@ struct DirectoryRow: View {
                 }
             }
 
-            Button(action: selectFolder) {
+            Button(action: onSelect) {
                 HStack(spacing: 8) {
                     Image(systemName: isSelected ? "folder.fill" : "folder")
                         .scaledFont(TypeMetrics.symbol(16, weight: .semibold))
-                        .foregroundStyle(isSelected ? selectedIconStyle : AnyShapeStyle(.secondary))
+                        .foregroundStyle(isSelected ? AnyShapeStyle(themeStore.theme.colors.accentTint) : AnyShapeStyle(.secondary))
                         .contentTransition(.symbolEffect(.replace))
 
                     Text(item.path == "~" ? "Home" : item.name)
@@ -99,16 +99,8 @@ struct DirectoryRow: View {
             menu: menu, id: menuID, item: item, supportsFavorite: supportsFavorite, isFavorite: isFavorite,
             preview: ControlPeekPreview(symbol: "folder.fill", title: item.name,
                                         subtitle: isFavorite ? "Favorite folder" : "Remote folder", detail: item.path),
-            onSelect: selectFolder, onToggleFavorite: onToggleFavorite
+            onSelect: onSelect, onToggleFavorite: onToggleFavorite
         ))
-    }
-
-    private func selectFolder() {
-        onSelect()
-    }
-
-    private var selectedIconStyle: AnyShapeStyle {
-        AnyShapeStyle(themeStore.theme.colors.accentTint)
     }
 }
 

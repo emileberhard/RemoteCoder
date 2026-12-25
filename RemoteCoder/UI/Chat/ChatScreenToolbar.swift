@@ -22,7 +22,7 @@ struct ChatScreenToolbar: View {
     private var header: some View {
         ChatHeader(
             screen: screen,
-            hostName: workspace.conversationTargetName(of: screen),
+            hostName: screen.target.hostDisplayName,
             favorites: { workspace.favoriteFolders },
             onChooseFolder: onChooseFolder,
             onSelectFavorite: { workspace.selectFavorite($0, from: screen, ifStillShowing: $1) }

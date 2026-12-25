@@ -45,21 +45,13 @@ final class CompletionNotificationCenter {
         logger.notice("notification in-app event=\(delivery.payload?.eventID ?? "unattributed")")
     }
 
-    /// Expiry begins only when the scene's banner renderer is actually mounted.
-    func bannerDidAppear() {
-        startExpiry()
-    }
-
     func holdExpiry() {
         dismissTask?.cancel()
         dismissTask = nil
     }
 
-    func resumeExpiry() {
-        startExpiry()
-    }
-
-    private func startExpiry() {
+    /// Expiry begins only when the scene's banner renderer is actually mounted.
+    func startExpiry() {
         guard let id = banner?.id, dismissTask == nil else { return }
         dismissTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }

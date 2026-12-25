@@ -207,10 +207,6 @@ struct VisualViewerPage: View {
                     guard screen.viewer.presented?.pointing == true else { return }
                     screen.addVisualPin(to: visual, version: version, label: label, selector: selector)
                 case .unpin(let number):
-                    let pins = screen.composerAttachments.filter {
-                        $0.visualPin?.title.utf8.elementsEqual(visual.title.utf8) == true
-                            && $0.visualPin?.version == version.reference.digest
-                    }
                     if number > 0, number <= pins.count { screen.removeAttachment(pins[number - 1]) }
                 case .error(let message): issues.record(message, row: row)
                 }

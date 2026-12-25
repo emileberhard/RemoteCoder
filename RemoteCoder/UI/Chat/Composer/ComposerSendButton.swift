@@ -14,8 +14,6 @@ struct ComposerSendButton: View {
     var body: some View {
         control
             .disabled(!state.canSend)
-            .tooltip(LocalizedStringKey(state.accessibilityLabel))
-            .accessibilityLabel(state.accessibilityLabel)
             .accessibilityHint(state == .steer ? "Adds guidance to the current turn without stopping it." : "")
             .accessibilityIdentifier("codex-composer-send")
     }

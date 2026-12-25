@@ -41,7 +41,7 @@ private struct ConversationInspector: View {
         NavigationStack {
             Form {
                 Section("Conversation") {
-                    LabeledContent("Host", value: workspace.conversationTargetName(of: screen))
+                    LabeledContent("Host", value: screen.target.hostDisplayName)
                     LabeledContent("Folder") {
                         Text(folder).textSelection(.enabled)
                     }

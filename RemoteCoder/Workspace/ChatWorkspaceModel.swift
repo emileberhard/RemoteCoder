@@ -980,7 +980,6 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         clusterRefreshTask?.cancel()
         clusterRefreshTask = nil
         identityRetryTask?.cancel()
-        notifications.dismiss()
         for model in models {
             model.hostServices.beginFileRetirement()
             model.beginRetirement()
@@ -1123,10 +1122,6 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
                 waitingSince: model.conversationActivity.waitingSince
             )
         }
-    }
-
-    func conversationTargetName(of screen: ChatScreenModel) -> String {
-        screen.target.hostDisplayName
     }
 
     func sidebarSnapshot(arrangedBy layout: ConversationDrawerLayout, in window: ChatWindowModel) -> ConversationSidebarSnapshot {

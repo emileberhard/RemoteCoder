@@ -4,13 +4,8 @@ private struct AutomationConversationOpenerKey: EnvironmentKey {
     static let defaultValue: (@MainActor (AutomationExecutionRoute) async throws -> Bool)? = nil
 }
 
-private struct AutomationSurfaceVisibilityKey: EnvironmentKey { static let defaultValue = false }
-
 extension EnvironmentValues {
-    var automationSurfaceVisible: Bool {
-        get { self[AutomationSurfaceVisibilityKey.self] }
-        set { self[AutomationSurfaceVisibilityKey.self] = newValue }
-    }
+    @Entry var automationSurfaceVisible = false
     var automationConversationOpener: (@MainActor (AutomationExecutionRoute) async throws -> Bool)? {
         get { self[AutomationConversationOpenerKey.self] }
         set { self[AutomationConversationOpenerKey.self] = newValue }

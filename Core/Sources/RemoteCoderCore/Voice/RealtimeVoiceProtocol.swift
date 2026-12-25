@@ -17,8 +17,6 @@ enum RealtimeVoiceConversationContextError: LocalizedError {
     }
 }
 
-struct RealtimeVoiceListRequest: Encodable, Sendable {}
-
 struct RealtimeVoiceStartResponse: Decodable, Sendable {
     let realtimeThreadID: String
     let model: String
@@ -58,7 +56,6 @@ struct RealtimeVoiceStartRequest: Encodable, Sendable {
     }
 }
 
-struct RealtimeVoiceStopRequest: Encodable, Sendable {}
 struct RealtimeVoiceStopResponse: Decodable, Sendable {}
 
 struct RealtimeVoiceSDPNotification: Decodable, Sendable {

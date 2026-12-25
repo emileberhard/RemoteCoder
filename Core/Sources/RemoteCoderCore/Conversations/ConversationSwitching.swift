@@ -20,23 +20,6 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
 
         private enum CodingKeys: String, CodingKey { case provider, model, effort, serviceTier, summary }
 
-        init(provider: AgentProvider, model: String, effort: String?, serviceTier: String?, summary: String?) {
-            self.provider = provider
-            self.model = model
-            self.effort = effort
-            self.serviceTier = serviceTier
-            self.summary = summary
-        }
-
-        init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            provider = try values.decode(AgentProvider.self, forKey: .provider)
-            model = try values.decode(String.self, forKey: .model)
-            effort = try values.decodeIfPresent(String.self, forKey: .effort)
-            serviceTier = try values.decodeIfPresent(String.self, forKey: .serviceTier)
-            summary = try values.decodeIfPresent(String.self, forKey: .summary)
-        }
-
         func encode(to encoder: Encoder) throws {
             var values = encoder.container(keyedBy: CodingKeys.self)
             try values.encode(provider, forKey: .provider)
@@ -247,22 +230,6 @@ struct ConversationInputSubmission: Encodable, Sendable {
     let expectedTurnId: String?
     let additionalContext: [String: CodexAppServerV2.AdditionalContextEntry]?
     let cyberAccessProgram: CodexAppServerV2.CyberAccessProgram?
-
-    private enum CodingKeys: String, CodingKey {
-        case threadId, inputId, input, ifActive, expectedRevision, expectedTurnId, additionalContext, cyberAccessProgram
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(threadId, forKey: .threadId)
-        try values.encode(inputId, forKey: .inputId)
-        try values.encode(input, forKey: .input)
-        try values.encode(ifActive, forKey: .ifActive)
-        try values.encodeIfPresent(expectedRevision, forKey: .expectedRevision)
-        try values.encodeIfPresent(expectedTurnId, forKey: .expectedTurnId)
-        try values.encodeIfPresent(additionalContext, forKey: .additionalContext)
-        try values.encodeIfPresent(cyberAccessProgram, forKey: .cyberAccessProgram)
-    }
 }
 
 struct ConversationInputReceipt: Decodable, Sendable, Equatable {

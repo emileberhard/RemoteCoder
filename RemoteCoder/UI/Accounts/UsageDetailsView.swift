@@ -132,10 +132,8 @@ struct GeminiUsageRingButton: View {
 struct GeminiUsageDetailsView: View {
     var host: ChatTargetModel
     let onShowAllAccounts: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        UsagePopover {
             Button(action: onShowAllAccounts) {
                 Label(["Gemini", host.antigravityStatus?.plan].compactMap { $0 }.joined(separator: " · "), systemImage: "person.2")
                     .scaledFont(.headline)
@@ -154,10 +152,6 @@ struct GeminiUsageDetailsView: View {
                 GeminiUsageRows(status: status, isStale: host.quotaRefreshError != nil)
             }
         }
-        .padding([.horizontal, .bottom], 16)
-        .padding(.top, 6)
-        .frame(idealWidth: dynamicTypeSize.isAccessibilitySize ? nil : 280,
-               maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 280)
     }
 }
 

@@ -341,23 +341,11 @@ struct GatewayHostEditorView: View {
         let trimmedHostname = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedToken = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard !trimmedHostname.isEmpty else {
-            errorMessage = "Hostname is required."
-            HapticService.shared.play(.error)
-            return
-        }
-
+        guard !trimmedHostname.isEmpty else { return fail("Hostname is required.") }
         guard let portValue = Int(port), (1...65535).contains(portValue) else {
-            errorMessage = "Port must be between 1 and 65535."
-            HapticService.shared.play(.error)
-            return
+            return fail("Port must be between 1 and 65535.")
         }
-
-        guard !trimmedToken.isEmpty else {
-            errorMessage = "Authorization token is required."
-            HapticService.shared.play(.error)
-            return
-        }
+        guard !trimmedToken.isEmpty else { return fail("Authorization token is required.") }
 
         let config = GatewayHostConfiguration(
             id: existingID ?? UUID(),
@@ -367,18 +355,16 @@ struct GatewayHostEditorView: View {
             authToken: trimmedToken,
             transport: transport
         )
-
         guard config.gatewayWebSocketURL() != nil else {
-            errorMessage = "Enter a hostname without a scheme, path, or user information."
-            HapticService.shared.play(.error)
-            return
+            return fail("Enter a hostname without a scheme, path, or user information.")
         }
-        if let failure = onSave(config) {
-            errorMessage = failure
-            HapticService.shared.play(.error)
-        } else {
-            HapticService.shared.play(.commit)
-            dismiss()
-        }
+        if let failure = onSave(config) { return fail(failure) }
+        HapticService.shared.play(.commit)
+        dismiss()
+    }
+
+    private func fail(_ message: String) {
+        errorMessage = message
+        HapticService.shared.play(.error)
     }
 }

@@ -154,7 +154,7 @@ struct CompletionNotificationOverlay: UIViewRepresentable {
                         .padding(.top, 10)
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                         .id(notification.id)
-                        .onAppear { workspace.notifications.bannerDidAppear() }
+                        .onAppear { workspace.notifications.startExpiry() }
                         .accessibilityAction(named: "Dismiss") { dismiss(notification.id) }
                         .accessibilityAction(.escape) { dismiss(notification.id) }
                         .accessibilityIdentifier("completion-notification-banner")
@@ -189,7 +189,7 @@ struct CompletionNotificationOverlay: UIViewRepresentable {
             let projectedDistance = hypot(projected.width, projected.height)
             guard projectedDistance > Self.dismissDistance else {
                 withAnimation(reduceMotion ? .smooth(duration: 0.2) : .spring(duration: 0.35, bounce: 0.25)) { drag = .zero }
-                workspace.notifications.resumeExpiry()
+                workspace.notifications.startExpiry()
                 return
             }
             let exit = CGSize(width: projected.width / projectedDistance * Self.exitDistance,

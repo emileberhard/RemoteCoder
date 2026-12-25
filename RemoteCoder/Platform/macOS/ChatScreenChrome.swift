@@ -42,7 +42,7 @@ struct ChatScreenChrome: ViewModifier {
     }
 
     private var subtitle: String {
-        guard let subagent = screen.subagentContext else { return "\(workspace.conversationTargetName(of: screen)) · \(folderTitle)" }
+        guard let subagent = screen.subagentContext else { return "\(screen.target.hostDisplayName) · \(folderTitle)" }
         return subagent.parentTitle.map { "Subagent of \($0)" } ?? "Subagent"
     }
 

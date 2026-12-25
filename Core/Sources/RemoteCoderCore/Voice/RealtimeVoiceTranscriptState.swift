@@ -1,10 +1,8 @@
 import Foundation
 
 struct RealtimeVoiceTranscriptEntry: Identifiable, Equatable, Sendable {
-    typealias Role = RealtimeVoiceRole
-
     let id = UUID()
-    let role: Role
+    let role: RealtimeVoiceRole
     let text: String
 }
 

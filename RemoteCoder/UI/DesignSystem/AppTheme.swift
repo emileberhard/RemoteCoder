@@ -67,65 +67,16 @@ extension AppTheme {
 
 extension AppTheme {
     static func theme(for id: AppThemeID) -> AppTheme {
-        switch id {
-        case .caribbeanSunset:
-            return .caribbeanSunset
-        case .midnightOcean:
-            return .midnightOcean
-        case .forestDusk:
-            return .forestDusk
-        case .orchidNight:
-            return .orchidNight
-        case .paperLight:
-            return .paperLight
-        case .night:
-            return .night
+        let accentTint = switch id {
+        case .caribbeanSunset: Color(red: 0.86, green: 0.35, blue: 0.18) // bright blood orange
+        case .midnightOcean: Color(red: 0.20, green: 0.80, blue: 0.90) // aqua
+        case .forestDusk: Color(red: 0.30, green: 0.90, blue: 0.55) // bright mint
+        case .orchidNight: Color(red: 0.95, green: 0.35, blue: 0.78) // bright pink
+        case .paperLight: Color(red: 0.18, green: 0.20, blue: 0.24) // graphite
+        case .night: Color(red: 0.92, green: 0.93, blue: 0.95) // almost-white
         }
+        return AppTheme(id: id, colors: Colors(accentTint: accentTint))
     }
-
-    // MARK: - Theme Presets
-
-    static let caribbeanSunset = AppTheme(
-        id: .caribbeanSunset,
-        colors: .init(
-            accentTint: Color(red: 0.86, green: 0.35, blue: 0.18) // bright blood orange
-        )
-    )
-
-    static let midnightOcean = AppTheme(
-        id: .midnightOcean,
-        colors: .init(
-            accentTint: Color(red: 0.20, green: 0.80, blue: 0.90) // aqua
-        )
-    )
-
-    static let forestDusk = AppTheme(
-        id: .forestDusk,
-        colors: .init(
-            accentTint: Color(red: 0.30, green: 0.90, blue: 0.55) // bright mint
-        )
-    )
-
-    static let orchidNight = AppTheme(
-        id: .orchidNight,
-        colors: .init(
-            accentTint: Color(red: 0.95, green: 0.35, blue: 0.78) // bright pink
-        )
-    )
-
-    static let paperLight = AppTheme(
-        id: .paperLight,
-        colors: .init(
-            accentTint: Color(red: 0.18, green: 0.20, blue: 0.24) // graphite
-        )
-    )
-
-    static let night = AppTheme(
-        id: .night,
-        colors: .init(
-            accentTint: Color(red: 0.92, green: 0.93, blue: 0.95) // almost-white
-        )
-    )
 }
 
 extension Color {

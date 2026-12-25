@@ -117,11 +117,7 @@ actor HTMLVisualPresentationCache {
         records[key]?.heightOrder = sequence
     }
 
-    func store(_ key: HTMLVisualLayoutKey, height: Double, image: Data?) throws -> Snapshot {
-        try store(key, height: height, image: image, protecting: [])
-    }
-
-    func store(_ key: HTMLVisualLayoutKey, height: Double, image: Data?, protecting protected: Set<HTMLVisualLayoutKey>) throws -> Snapshot {
+    func store(_ key: HTMLVisualLayoutKey, height: Double, image: Data?, protecting protected: Set<HTMLVisualLayoutKey> = []) throws -> Snapshot {
         try requireActive()
         try prepare()
         try requireActive()
