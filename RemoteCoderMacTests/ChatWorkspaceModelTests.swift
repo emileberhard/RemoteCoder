@@ -162,12 +162,14 @@ struct ChatWorkspaceModelTests {
                                            recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
         #expect(await model.prepareDraft())
         let unsent = model.newChatDraftID
+        let drafts = model.target.drafts
+        let dictated = try #require(await drafts.draft(for: model.newChatDestination))
         model.micTapStart()
         await model.micTapStartAsync()
         model.resumeConversation(try fixture.thread("other", updatedAt: 1))
         #expect(await model.prepareDraft())
         model.input = "Other draft"
-        #expect(await waitUntil { !model.target.voice.isTranscribing })
+        #expect(await waitUntil { drafts.document(for: dictated).content.expandedText == "dictated for new chat" })
         #expect(model.input == "Other draft")
         model.openUnsentDraft(unsent)
         #expect(await model.prepareDraft())
