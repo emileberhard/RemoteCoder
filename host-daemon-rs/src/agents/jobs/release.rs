@@ -6,7 +6,7 @@ use tokio::time::Instant;
 const OUTAGE_RECHECK: Duration = Duration::from_secs(15);
 const RELEASE_SPACING: Duration = Duration::from_secs(2);
 
-pub(super) struct RetryRelease {
+pub(crate) struct RetryRelease {
     next: Mutex<Instant>,
 }
 
@@ -19,7 +19,7 @@ impl Default for RetryRelease {
 }
 
 impl RetryRelease {
-    pub(super) async fn admit(&self, reachable: impl Future<Output = bool>) -> bool {
+    pub(crate) async fn admit(&self, reachable: impl Future<Output = bool>) -> bool {
         let Ok(mut next) = self.next.try_lock() else {
             return false;
         };

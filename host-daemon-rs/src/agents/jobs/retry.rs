@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-pub(super) const MAX_PROVIDER_RETRIES: usize = 5;
+pub(crate) const MAX_PROVIDER_RETRIES: usize = 5;
 pub(super) const CONTINUATION_PROMPT: &str = "The previous attempt ended with a transient provider error. Continue the same delegated job from this conversation's history and current state. Inspect existing results and effects before acting; do not repeat completed actions or blindly replay any action whose outcome is uncertain.";
 
 pub(super) fn is_transient(error: &Value) -> bool {
@@ -21,7 +21,7 @@ pub(super) fn is_transient(error: &Value) -> bool {
     }
 }
 
-pub(super) fn retry_at_ms(now_ms: i64, completed_retries: usize, jitter: u64) -> i64 {
+pub(crate) fn retry_at_ms(now_ms: i64, completed_retries: usize, jitter: u64) -> i64 {
     let base = 2_000u64 << (2 * completed_retries.min(MAX_PROVIDER_RETRIES));
     let delay = base + jitter % (base + 1);
     now_ms.saturating_add(delay as i64)

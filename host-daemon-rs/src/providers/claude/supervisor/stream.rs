@@ -637,9 +637,13 @@ impl ClaudeSupervisor {
             (active.translator.turn_id().to_owned(), completed)
         };
         let completed = self.record(completed).await;
-        let (settled, compaction) = {
+        let (settled, compaction, cut_off) = {
             let mut runtimes = self.runtimes.lock().await;
             let mut compaction = None;
+            let cut_off = result.transient
+                && runtimes.get(thread_id).is_some_and(|runtime| {
+                    runtime.process_group_id == process_group_id && runtime.launch.job().is_none()
+                });
             let finished = runtimes
                 .get_mut(thread_id)
                 .filter(|runtime| runtime.process_group_id == process_group_id)
@@ -671,7 +675,7 @@ impl ClaudeSupervisor {
             if let Some((Some(_), ..)) = &finished {
                 runtimes.remove(thread_id);
             }
-            (finished, compaction)
+            (finished, compaction, cut_off)
         };
         self.turn_settled.notify_waiters();
         if let Some((Some(reported), expected, _)) = &settled {
@@ -685,6 +689,13 @@ impl ClaudeSupervisor {
         }
 
         self.publish(completed).await;
+        if cut_off {
+            let _ = self
+                .deliver_notification(ClaudeNotification::CutOff(crate::turns::TurnKey::new(
+                    thread_id, &turn_id,
+                )))
+                .await;
+        }
         if let Some(key) = compaction {
             let _ = self
                 .deliver_notification(ClaudeNotification::CompactionRequested(key))

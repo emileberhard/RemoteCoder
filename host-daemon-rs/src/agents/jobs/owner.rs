@@ -19,7 +19,7 @@ pub(crate) struct JobOwner {
     pub(super) endpoint: Mutex<Option<super::routes::ScopedEndpointLease>>,
     pub(super) root: Option<PathBuf>,
     pub(super) deliveries: super::schedule::DeliverySchedule,
-    pub(super) retry_release: super::release::RetryRelease,
+    pub(crate) retry_release: super::release::RetryRelease,
     store: OnceCell<JobStore>,
     message_claims: Mutex<std::collections::HashMap<String, Weak<Mutex<()>>>>,
     gateway: Weak<Gateway>,

@@ -64,6 +64,7 @@ mod live_activity;
 pub(crate) mod live_commands;
 mod native_mutations;
 mod notifications;
+mod outage;
 mod push;
 mod queue;
 mod renames;
@@ -348,6 +349,7 @@ pub(crate) struct Gateway {
     claude_auth_task: Mutex<Option<JoinHandle<()>>>,
     claude_notification_hook_health: Mutex<Option<Value>>,
     claude_agent: std::sync::Mutex<Option<Arc<ClaudeSupervisor>>>,
+    outage_resumes: outage::OutageResumes,
     inference_router: std::sync::OnceLock<Arc<crate::providers::router::Router>>,
     antigravity: std::sync::OnceLock<Arc<crate::providers::antigravity::Antigravity>>,
     antigravity_task: std::sync::Mutex<Option<JoinHandle<()>>>,
@@ -595,6 +597,9 @@ impl Gateway {
             claude_auth_task: Mutex::new(None),
             claude_notification_hook_health: Mutex::new(None),
             claude_agent: std::sync::Mutex::new(None),
+            outage_resumes: outage::OutageResumes::new(
+                turn_state_path.as_deref().and_then(Path::parent),
+            ),
             inference_router: std::sync::OnceLock::new(),
             antigravity: std::sync::OnceLock::new(),
             antigravity_task: std::sync::Mutex::new(None),
@@ -836,7 +841,11 @@ impl Gateway {
         while let Some(message) = rx.recv().await {
             match message {
                 crate::providers::claude::ClaudeNotification::Event(value) => {
+                    self.note_started_turn(&value).await;
                     self.ingest_agent_notification(value).await
+                }
+                crate::providers::claude::ClaudeNotification::CutOff(turn) => {
+                    self.note_cut_off_turn(&turn).await;
                 }
                 crate::providers::claude::ClaudeNotification::IngressBarrier(acknowledged) => {
                     let _ = acknowledged.send(());

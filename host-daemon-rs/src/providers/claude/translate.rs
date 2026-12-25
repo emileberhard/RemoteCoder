@@ -52,6 +52,7 @@ pub(crate) struct TurnResult {
     pub error_message: Option<String>,
     pub error_info: Option<CodexErrorInfo>,
     pub session_id: Option<String>,
+    pub transient: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -699,6 +700,9 @@ impl TurnTranslator {
             error_message,
             error_info,
             session_id: value["session_id"].as_str().map(str::to_owned),
+            transient: !self.manual_compaction
+                && super::conversation_index::job::Candidate::from_result(value)
+                    .transient_failure(),
         });
         self.end_live_state();
     }
