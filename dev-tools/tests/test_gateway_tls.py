@@ -1,12 +1,14 @@
 import base64
 import hashlib
-import socket
 import ssl
+import subprocess
 import threading
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -14,13 +16,15 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from websockets.asyncio.server import serve
 
+from remotecoder_tools import config
 from remotecoder_tools.config import (
     GatewayConfig,
     _gateway_tls_identity,
     _resolve_config,
+    _ssh_read_env,
 )
 from remotecoder_tools.gateway_cli import _transient_connection_failure, build_parser
-from remotecoder_tools.rpc import _ws_connect
+from remotecoder_tools.rpc import _claude_health, _ws_connect
 from remotecoder_tools.transport import GatewayIdentityError, GatewayTLSIdentity
 
 
@@ -132,23 +136,15 @@ async def test_gateway_redirect_is_rejected_before_the_second_endpoint_upgrade()
     assert payloads == []
 
 
-def test_identity_discovery_connection_refusal_remains_retryable():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    with pytest.raises(ConnectionError, match="TLS identity health request.*unavailable") as raised:
-        _gateway_tls_identity(None, "private-fixture-bearer", port)
-    assert _transient_connection_failure(raised.value, sent=False)
-    assert "private-fixture-bearer" not in str(raised.value)
-
-
-@pytest.mark.parametrize(("status", "body", "retryable"), [
-    (None, b"", True),
-    (503, b"unavailable", True),
-    (401, b"unauthorized", False),
-    (200, b'{"lanEndpoint":{"host":"fixture.local","port":8789,"spkiSha256":"short"}}', False),
+@pytest.mark.parametrize(("status", "body", "error", "message"), [
+    ("refused", b"", ConnectionError, "TLS identity health request.*unavailable"),
+    (None, b"", ConnectionError, "TLS identity health request.*unavailable"),
+    (503, b"unavailable", ConnectionError, "TLS identity health request.*unavailable"),
+    (401, b"unauthorized", GatewayIdentityError, "Cannot establish the gateway TLS identity"),
+    (200, b'{"lanEndpoint":{"host":"fixture.local","port":8789,"spkiSha256":"short"}}', GatewayIdentityError,
+     "Cannot establish the gateway TLS identity"),
 ])
-def test_identity_discovery_distinguishes_unavailable_health_from_invalid_identity(status, body, retryable):
+def test_identity_discovery_distinguishes_unavailable_health_from_invalid_identity(status, body, error, message):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if status is None:
@@ -163,12 +159,42 @@ def test_identity_discovery_distinguishes_unavailable_health_from_invalid_identi
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         server.timeout = 2
         thread = threading.Thread(target=server.handle_request)
-        thread.start()
-        try:
-            with pytest.raises((ConnectionError, GatewayIdentityError)) as raised:
-                _gateway_tls_identity(None, "private-fixture-bearer", server.server_port)
-            assert _transient_connection_failure(raised.value, sent=False) is retryable
-            assert "private-fixture-bearer" not in str(raised.value)
-        finally:
+        if status == "refused":
+            server.server_close()
+        else:
+            thread.start()
+        with pytest.raises(error, match=message) as raised:
+            _gateway_tls_identity(None, "private-fixture-bearer", server.server_port)
+        assert _transient_connection_failure(raised.value, sent=False) is (error is ConnectionError)
+        assert "private-fixture-bearer" not in str(raised.value)
+        if status != "refused":
             thread.join(timeout=5)
         assert not thread.is_alive()
+
+
+async def test_claude_health_timeout_names_the_http_target_without_credentials():
+    cfg = GatewayConfig("fixture.test", 9443, "private-fixture-bearer", "wss")
+    client = AsyncMock()
+    client.get.side_effect = httpx.ReadTimeout("private-fixture-bearer")
+    manager = AsyncMock()
+    manager.__aenter__.return_value = client
+    with patch.object(GatewayConfig, "http_client", return_value=manager):
+        with pytest.raises(TimeoutError, match="Claude health request.*fixture.test:9443") as raised:
+            await _claude_health(cfg)
+    assert cfg.token not in str(raised.value)
+
+
+@pytest.mark.parametrize(("discover", "failure", "message"), [
+    (lambda: _gateway_tls_identity("fixture-host", "private-fixture-bearer", 8787), subprocess.TimeoutExpired("ssh", 10),
+     "TLS identity discovery through SSH to fixture-host.*10 seconds"),
+    (lambda: _gateway_tls_identity("fixture-host", "private-fixture-bearer", 8787), subprocess.CalledProcessError(75, "ssh"),
+     "TLS identity health request to 127.0.0.1:8787 on fixture-host.*5 seconds"),
+    (lambda: _ssh_read_env("fixture-host", "~/.remote-coder/codex-gateway.env"), subprocess.TimeoutExpired("ssh", 10),
+     "configuration read through SSH to fixture-host timed out after 10 seconds"),
+], ids=["identity-ssh", "identity-health", "configuration-ssh"])
+def test_host_reads_name_the_stage_that_timed_out(discover, failure, message):
+    with patch.object(config.subprocess, "run", side_effect=failure) as run:
+        with pytest.raises(TimeoutError, match=message) as raised:
+            discover()
+    assert run.call_args.kwargs["timeout"] == 10
+    assert "private-fixture-bearer" not in str(raised.value)

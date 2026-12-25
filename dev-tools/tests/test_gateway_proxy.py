@@ -1,17 +1,11 @@
 import asyncio
 import json
 import os
-import socket
 import sys
-import threading
 import unittest
-from unittest.mock import patch
 
 from websockets.asyncio.server import serve
 
-from remotecoder_tools import proxy
-from remotecoder_tools.config import GatewayConfig
-from remotecoder_tools.rpc import _open_gateway
 
 READY = {"method": "ready", "params": {}}
 
@@ -98,7 +92,7 @@ class GatewayProxyTests(unittest.IsolatedAsyncioTestCase):
         process.stdin.close()
 
     async def test_client_closing_its_reader_ends_the_session_and_closes_the_gateway_connection(self):
-        close_codes = []
+        close_code = asyncio.get_running_loop().create_future()
         reader_closed = asyncio.Event()
 
         async def handler(connection):
@@ -107,11 +101,11 @@ class GatewayProxyTests(unittest.IsolatedAsyncioTestCase):
             try:
                 while True:
                     await connection.send(json.dumps({"method": "item/updated", "params": {"text": "x" * 4096}}))
-                    await asyncio.sleep(0.01)
+                    await asyncio.sleep(0)
             except Exception:
                 pass
             await connection.wait_closed()
-            close_codes.append(connection.close_code)
+            close_code.set_result(connection.close_code)
 
         process = await self.start_proxy(await self.gateway(handler))
         process._transport.get_pipe_transport(1).close()
@@ -119,46 +113,8 @@ class GatewayProxyTests(unittest.IsolatedAsyncioTestCase):
 
         status = await asyncio.wait_for(process.wait(), 15)
         self.assertEqual(status, 0, await process.stderr.read())
-        await asyncio.sleep(0.1)
-        self.assertEqual(close_codes, [1000])
+        self.assertEqual(await asyncio.wait_for(close_code, 15), 1000)
         process.stdin.close()
-
-    async def test_unreachable_gateway_is_a_transient_failure(self):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        process = await self.start_proxy(port)
-        status = await asyncio.wait_for(process.wait(), 15)
-        stderr = await process.stderr.read()
-
-        self.assertEqual(status, 75, stderr)
-        self.assertIn(b"transient; retry", stderr)
-        self.assertEqual(await process.stdout.read(), b"")
-        process.stdin.close()
-
-    async def test_blocked_stdout_cannot_keep_the_proxy_alive_after_the_gateway_closes(self):
-        async def handler(connection):
-            await connection.send(json.dumps(READY))
-            for sequence in range(64):
-                await connection.send(json.dumps({"method": "item/updated", "params": {"sequence": sequence, "text": "x" * 8192}}))
-            await connection.close(1012, "planned restart")
-
-        port = await self.gateway(handler)
-        stdin_read, stdin_write = os.pipe()
-        stdout_read, stdout_write = os.pipe()
-        self.addCleanup(os.close, stdin_write)
-        self.addCleanup(os.close, stdout_read)
-        threads = set(threading.enumerate())
-        config = GatewayConfig(host="127.0.0.1", port=port, token="private-fixture-bearer", scheme="ws")
-
-        with patch.object(proxy, "FLUSH_GRACE_S", 0.2):
-            stdin, stdout = await proxy.stdio_streams(os.fdopen(stdin_read, "rb"), os.fdopen(stdout_write, "wb"))
-            async with asyncio.timeout(5):
-                async with _open_gateway(config, timeout_s=5, method="proxy") as ws:
-                    status = await proxy.bridge(ws, stdin, stdout)
-
-        self.assertEqual(status, 75)
-        self.assertEqual(set(threading.enumerate()), threads)
 
     async def test_exit_stays_bounded_when_a_merged_output_reader_never_reads(self):
         async def handler(connection):

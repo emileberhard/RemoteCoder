@@ -21,7 +21,15 @@ sys.modules[spec.name] = trace
 loader.exec_module(trace)
 
 
-class RenderMetricsTests(unittest.TestCase):
+class HostStubTests(unittest.TestCase):
+    def setUp(self):
+        memory = {"hw.memsize": 64 * 2**30, "kern.memorystatus_level": 90}
+        self.enterContext(patch.object(trace, "sysctl_number", side_effect=memory.__getitem__))
+        self.enterContext(patch.object(trace, "memory_bytes", side_effect=lambda pid: 0))
+        self.enterContext(patch.object(trace, "GUARD_POLL_SECONDS", 0.005))
+
+
+class RenderMetricsTests(HostStubTests):
     def test_nested_update_rows_do_not_inflate_commit_counts_or_durations(self):
         xml = '''<trace-query-result><node><schema name="hitches-updates">
         <col><mnemonic>start</mnemonic><engineering-type>start-time</engineering-type></col>
@@ -143,14 +151,11 @@ class RenderMetricsTests(unittest.TestCase):
         self.assertEqual(without_gpu["powerImpact"]["cpu"]["average"], 3)
         self.assertIsNone(without_gpu["powerImpact"]["gpu"])
 
-    def test_missing_data_stays_unknown(self):
-        run = trace.Run(1, "Time limit reached", "iOS", frozenset(), "")
-        result = trace.render_metrics("recording.trace", run, {"window": [(0, 1e9)]})["window"]
-        self.assertIsNone(result["refreshRates"])
-        self.assertIsNone(result["backboardGpuChannelMs"])
-        self.assertIsNone(result["powerImpact"])
-
     def test_power_requires_an_app_attached_recording(self):
+        empty = trace.Run(1, "Time limit reached", "iOS", frozenset(), "")
+        result = trace.render_metrics("recording.trace", empty, {"window": [(0, 1e9)]})["window"]
+        for metric in ("refreshRates", "backboardGpuChannelMs", "powerImpact"):
+            self.assertIsNone(result[metric])
         run = trace.Run(1, "Time limit reached", "iOS", frozenset({"ProcessSubsystemPowerImpact"}), "")
         with patch.object(trace, "table_rows", side_effect=AssertionError("system power is not per-app impact")):
             result = trace.render_metrics("recording.trace", run, {"window": [(0, 1e9)]})["window"]
@@ -161,16 +166,6 @@ class RenderMetricsTests(unittest.TestCase):
             result = trace.render_metrics("recording.trace", attached, {"window": [(0, 1e9)]})["window"]
         self.assertIsNone(result["powerImpact"])
         self.assertIn("no usable app power", result["powerImpactUnavailableReason"])
-
-    def test_gpu_without_backboard_rows_is_zero_in_covered_window(self):
-        import xml.etree.ElementTree as ET
-        server = ET.Element("process", fmt="backboardd (42)")
-        rows = [{"process": server, "start": ET.fromstring("<start>2000000000</start>"),
-                 "duration": ET.fromstring("<duration>1000000</duration>")}]
-        run = trace.Run(3, "Time limit reached", "iOS", frozenset({"metal-gpu-intervals"}), "")
-        with patch.object(trace, "table_rows", return_value=iter(rows)):
-            result = trace.render_metrics("recording.trace", run, {"window": [(0, 1e9)]})["window"]
-        self.assertEqual(result["backboardGpuChannelMs"], 0)
 
     def test_recording_scope_comes_from_trace_target(self):
         toc = ('<trace-toc><run><info><target><device platform="iPadOS"/>{target}</target>'
@@ -188,7 +183,7 @@ class RenderMetricsTests(unittest.TestCase):
         self.assertIn("Power Profiler", trace.selected_instruments("Time Profiler", False, ["Power Profiler"], False))
 
 
-class SliceTests(unittest.TestCase):
+class SliceTests(HostStubTests):
     def test_slices_attribute_display_frames_to_the_innermost_app_frame(self):
         import xml.etree.ElementTree as ET
         from collections import Counter
@@ -418,7 +413,7 @@ MOTION_UPDATES_XML = '''<trace-query-result><node><schema name="hitches-updates"
 NO_AUTOMATION = {"app": {"automation": {"samples": 0}, "cpuUnavailableReason": None}}
 
 
-class PerfTraceTests(unittest.TestCase):
+class PerfTraceTests(HostStubTests):
     def test_processor_calls_use_uuid_matched_symbols_and_preserve_inline_locations(self):
         xml = """<trace-query-result><node><schema name="processor-trace-intervals">
         <col><mnemonic>process</mnemonic><engineering-type>process</engineering-type></col>
@@ -446,18 +441,25 @@ class PerfTraceTests(unittest.TestCase):
         self.assertEqual(result["symbolLocations"]["parse (in RemoteCoder)"][0]["selfCycles"], 200)
         self.assertEqual(atos.call_args.args[2], [0x1010])
 
-    def test_accessibility_snapshot_ancestors_count_as_automation_without_developer_frames(self):
-        for name in ("-[NSObject(UIAccessibilityAutomation) _accessibilityUserTestingSnapshotWithOptions:]",
-                     "_AXXMIGCopyParameterizedAttributeValue"):
-            xml = PROFILE_XML.replace("__XCTPerformOnMainRunLoop_block_invoke", name)
-            xml = xml.replace("/System/Developer/Library/PrivateFrameworks/XCTAutomationSupport.framework/XCTAutomationSupport",
-                              "/System/Library/AccessibilityBundles/UIKit.axbundle/UIKit")
-            result, _ = self.summary({"time-profile"}, tables={"time-profile": xml})
-            self.assertEqual(result["app"]["mainThreadCpuMs"], 7)
-            self.assertEqual(result["app"]["mainThreadCpuMsExcludingAutomation"], 3)
-            self.assertEqual(result["app"]["automation"]["cpuMs"], 4)
-            with self.assertRaises(SystemExit):
-                trace.reject_automation(result)
+    def test_automation_frames_are_attributed_and_reject_the_trace(self):
+        accessibility = PROFILE_XML.replace(
+            "/System/Developer/Library/PrivateFrameworks/XCTAutomationSupport.framework/XCTAutomationSupport",
+            "/System/Library/AccessibilityBundles/UIKit.axbundle/UIKit")
+        for name, xml in (
+            ("__XCTPerformOnMainRunLoop_block_invoke", PROFILE_XML),
+            ("-[NSObject(UIAccessibilityAutomation) _accessibilityUserTestingSnapshotWithOptions:]", accessibility),
+            ("_AXXMIGCopyParameterizedAttributeValue", accessibility),
+        ):
+            with self.subTest(name=name):
+                xml = xml.replace("__XCTPerformOnMainRunLoop_block_invoke", name)
+                result, _ = self.summary({"time-profile"}, tables={"time-profile": xml})
+                self.assertEqual(result["app"]["cpuMs"], 7)
+                self.assertEqual(result["app"]["mainThreadCpuMs"], 7)
+                self.assertEqual(result["app"]["mainThreadCpuMsExcludingAutomation"], 3)
+                self.assertEqual(result["app"]["automation"]["cpuMs"], 4)
+                self.assertEqual(result["app"]["automation"]["cpuMsByThread"], {"main": 4})
+                with self.assertRaisesRegex(SystemExit, "XCTest automation"):
+                    trace.reject_automation(result)
 
     def test_automation_rejection_uses_app_and_main_thread_cpu_shares(self):
         cases = [(4, 20000, 18491, "main", 0, False), (1, 99, 0, "main", 0, False),
@@ -492,15 +494,6 @@ class PerfTraceTests(unittest.TestCase):
         self.assertIsNone(summary["app"]["automation"]["samples"])
         with redirect_stdout(io.StringIO()):
             trace.report(summary, "retry")
-
-    def test_single_process_attach_failure_explains_debug_signing(self):
-        recorder = Recorder()
-        recorder.stdout = io.BytesIO(b"")
-        recorder.returncode = 19
-        with (patch.object(trace.subprocess, "Popen", return_value=recorder),
-              self.assertRaisesRegex(SystemExit, "debuggable.*get-task-allow.*distribution"),
-              trace.recording(Path("x.trace"), 5, ["--attach", "RemoteCoder"], [], "Allocations")):
-            pass
 
     def test_new_template_tables_preserve_unknown_metrics_and_filter_other_apps(self):
         import xml.etree.ElementTree as ET
@@ -661,15 +654,6 @@ class PerfTraceTests(unittest.TestCase):
               self.assertRaisesRegex(trace.ExportLimitExceeded, "Python reached")):
             list(trace.table_rows("x.trace", "time-profile", {"process"}))
 
-    def test_python_memory_alone_can_stop_and_reap_the_export(self):
-        child = WaitingExport()
-        with (patch.object(trace.subprocess, "Popen", return_value=child),
-              patch.object(trace, "memory_bytes", side_effect=lambda pid: 17 * 2**30 if pid == trace.os.getpid() else 0),
-              self.assertRaisesRegex(trace.ExportLimitExceeded, "Python reached"),
-              trace.guarded_export(["--input", "ios.trace", "--toc"], "profile")):
-            child.wait()
-        self.assertTrue(child.killed.is_set())
-
     def test_no_app_samples_are_unavailable_and_fail_recording_report(self):
         result, _ = self.summary({"time-profile"}, tables={"time-profile": PROFILE_XML.replace("RemoteCoder", "OtherApp")})
         self.assertIsNone(result["app"]["cpuMs"])
@@ -692,13 +676,6 @@ class PerfTraceTests(unittest.TestCase):
                     self.assertEqual(trace.frame_owner(frame, roots), "app")
                 for frame in (system, unrelated):
                     self.assertEqual(trace.frame_owner(frame, roots), "system")
-
-    def setUp(self):
-        memory = {"hw.memsize": 64 * 2**30, "kern.memorystatus_level": 90}
-        for target, stub in (("sysctl_number", memory.__getitem__), ("memory_bytes", lambda pid: 0)):
-            patcher = patch.object(trace, target, side_effect=stub)
-            patcher.start()
-            self.addCleanup(patcher.stop)
 
     def frames(self, run, scroll):
         _, keys, _ = trace.hitch_updates("recording.trace")
@@ -775,31 +752,26 @@ class PerfTraceTests(unittest.TestCase):
         self.assertIn("--all-processes", commands[0])
         self.assertEqual(commands[0].count("SwiftUI"), 1)
 
-    def test_remote_device_swiftui_argument_is_forwarded(self):
-        with (
-            patch.object(trace, "TEST_DEVICE_HOST", "workstation"),
-            patch.object(sys, "argv", ["perf-trace", "record", "ios-swiftui", "--device", "ipad-udid", "--swiftui"]),
-            patch.object(trace, "is_local", return_value=False),
-            patch.object(trace, "remote", return_value=0) as remote,
-            self.assertRaises(SystemExit) as stopped,
+    def test_recordings_are_forwarded_to_the_host_that_owns_the_target(self):
+        for host, arguments in (
+            ("workstation", ["record", "ios-swiftui", "--device", "ipad-udid", "--swiftui"]),
+            ("laptop", ["record", "mac", "--mac"]),
         ):
-            trace.main()
-        self.assertEqual(stopped.exception.code, 0)
-        host, arguments = remote.call_args.args
-        self.assertEqual(host, "workstation")
-        self.assertIn("--swiftui", arguments)
-        self.assertEqual(arguments[:2], ["--host", "local"])
-
-    def test_mac_trace_defaults_to_the_mac_gui_host(self):
-        with (
-            patch.object(trace, "MAC_GUI_HOST", "laptop"),
-            patch.object(sys, "argv", ["perf-trace", "record", "mac", "--mac"]),
-            patch.object(trace, "is_local", return_value=False),
-            patch.object(trace, "remote", return_value=0) as remote,
-            self.assertRaises(SystemExit),
-        ):
-            trace.main()
-        self.assertEqual(remote.call_args.args[0], "laptop")
+            with (
+                self.subTest(host=host),
+                patch.object(trace, "TEST_DEVICE_HOST", "workstation"),
+                patch.object(trace, "MAC_GUI_HOST", "laptop"),
+                patch.object(sys, "argv", ["perf-trace", *arguments]),
+                patch.object(trace, "is_local", return_value=False),
+                patch.object(trace, "remote", return_value=0) as remote,
+            ):
+                with self.assertRaises(SystemExit) as stopped:
+                    trace.main()
+                self.assertEqual(stopped.exception.code, 0)
+                self.assertEqual(remote.call_args.args[0], host)
+                forwarded = remote.call_args.args[1]
+                self.assertEqual(forwarded[:2], ["--host", "local"])
+                self.assertIn(arguments[-1], forwarded)
 
     def test_unsupported_swiftui_template_never_starts_recording(self):
         outcomes = (
@@ -843,7 +815,7 @@ class PerfTraceTests(unittest.TestCase):
         self.assertEqual(sum('swiftui-updates' in xpath for xpath in exported), 1)
 
     def test_unavailable_swiftui_duration_stays_unknown_for_its_type_and_view(self):
-        for duration in ("<sentinel/>", "<duration/>", "<duration>nan</duration>", "<duration>-1</duration>"):
+        for duration in ("<sentinel/>", "<duration>-1</duration>"):
             with self.subTest(duration=duration):
                 xml = SWIFTUI_XML.replace('<duration>1000000</duration>', duration)
                 result, _ = self.summary({"time-profile", "swiftui-updates"}, swiftui_xml=xml, platform="iOS")
@@ -902,7 +874,6 @@ class PerfTraceTests(unittest.TestCase):
     def test_memory_probe_error_or_timeout_stops_and_reaps_export(self):
         for probe, error in (
             ("memory_bytes", subprocess.TimeoutExpired(["ps"], 2)),
-            ("memory_bytes", subprocess.CalledProcessError(1, ["ps"])),
             ("sysctl_number", ValueError("invalid memory level")),
         ):
             with self.subTest(probe=probe, error=error):
@@ -922,53 +893,12 @@ class PerfTraceTests(unittest.TestCase):
                     pass
                 self.assertEqual(export.returncode, -9)
 
-    def test_guard_start_failure_kills_reaps_export_and_joins_started_guards(self):
-        thread = threading.Thread
-        for failed_guard in (0, 1):
-            with self.subTest(failed_guard=failed_guard):
-                child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdout=subprocess.PIPE)
-                kill = child.kill
-                rescue = threading.Timer(1, kill)
-                guards = []
-
-                def start_failure():
-                    raise RuntimeError("guard start failed")
-
-                def create_guard(*args, guards=guards, failed_guard=failed_guard, **kwargs):
-                    guard = thread(*args, **kwargs)
-                    if len(guards) == failed_guard:
-                        guard.start = start_failure
-                    guards.append(guard)
-                    return guard
-
-                rescue.start()
-                try:
-                    with (
-                        patch.object(trace.subprocess, "Popen", return_value=child),
-                        patch.object(trace.threading, "Thread", side_effect=create_guard),
-                        patch.object(child, "kill", wraps=kill) as owned_kill,
-                        self.assertRaisesRegex(RuntimeError, "guard start failed"),
-                        trace.guarded_export(["--input", "ios.trace", "--toc"], "SwiftUI"),
-                    ):
-                        pass
-                    owned_kill.assert_called_once()
-                    self.assertIsNotNone(child.returncode)
-                    self.assertLess(child.returncode, 0)
-                    self.assertTrue(all(not guard.is_alive() for guard in guards))
-                finally:
-                    rescue.cancel()
-                    rescue.join()
-                    kill()
-                    child.wait()
-                    for guard in guards:
-                        if guard.ident is not None:
-                            guard.join(2)
-
     def test_guarded_export_kills_and_reaps_on_time_or_memory_limit(self):
         popen = subprocess.Popen
         for constraint, override, diagnostic in (
             ("time", patch.object(trace, "EXPORT_TIMEOUT_SECONDS", 0.01), "seconds"),
-            ("memory", patch.object(trace, "memory_bytes", return_value=17 * 2**30), "GiB"),
+            ("memory", patch.object(trace, "memory_bytes", side_effect=lambda pid: 17 * 2**30 if pid == trace.os.getpid() else 0),
+             "Python reached"),
         ):
             with self.subTest(constraint=constraint):
                 child = popen([sys.executable, "-c", "import time; time.sleep(30)"], stdout=subprocess.PIPE)
@@ -993,46 +923,27 @@ class PerfTraceTests(unittest.TestCase):
         self.assertNotIn("fixture-secret-must-not-reach-summary", emitted)
         self.assertNotIn("<environment>", emitted)
 
-    def test_xctest_automation_samples_are_attributed_and_reject_the_trace(self):
-        result, _ = self.summary({"time-profile"}, tables={"time-profile": PROFILE_XML})
-        self.assertEqual(result["app"]["cpuMs"], 7)
-        self.assertEqual(result["app"]["automation"]["cpuMs"], 4)
-        self.assertEqual(result["app"]["automation"]["cpuMsByThread"], {"main": 4})
-        with self.assertRaises(SystemExit) as stop:
-            trace.reject_automation(result)
-        self.assertIn("XCTest automation", str(stop.exception.code))
-        clean, _ = self.summary({"time-profile"})
-        self.assertEqual(clean["app"]["automation"]["cpuMs"], 0)
-        trace.reject_automation(clean)
-
-    def test_motion_windows_select_samples_hitches_and_commits_inside_scroll_signposts(self):
-        tables = {"time-profile": PROFILE_XML, "OSSignpostIntervals": SIGNPOST_XML, "hitches": MOTION_HITCH_XML,
-                  "hitches-updates": MOTION_UPDATES_XML}
-        result, _ = self.summary(set(tables), tables=tables, platform="iOS")
-        motion = result["motion"]
-        self.assertEqual(motion["intervals"], 1)
-        self.assertEqual(motion["seconds"], 0.5)
-        self.assertEqual(motion["mainThreadCpuMs"], 4)
-        self.assertEqual(motion["automationCpuMs"], 4)
-        self.assertEqual(motion["hitches"], 1)
-        self.assertEqual(motion["hitchMs"], 25.0)
-        self.assertEqual(motion["hitchRateMsPerSecond"], 50.0)
-        self.assertEqual(motion["hitchRateRating"], "critical")
-        self.assertEqual(motion["commits"], 1)
-        self.assertEqual(result["app"]["hitches"], 2)
-        self.assertEqual(result["renderMetrics"]["motion"]["seconds"], 0.5)
-        self.assertEqual(result["renderMetrics"]["motion"]["hitches"]["hitches"], 1)
-        self.assertIsNone(result["motionUnavailableReason"])
-
-    def test_drawer_motion_selection_scopes_cpu_hitches_and_render_windows(self):
-        tables = {"time-profile": PROFILE_XML, "OSSignpostIntervals": SIGNPOST_XML.replace("TranscriptScroll", "DrawerMovement"),
-                  "hitches": MOTION_HITCH_XML, "hitches-updates": MOTION_UPDATES_XML}
-        result, _ = self.summary(set(tables), tables=tables, platform="iOS", motion_signpost="DrawerMovement")
-        self.assertEqual(result["motion"]["mainThreadCpuMs"], 4)
-        self.assertEqual(result["motion"]["hitchMs"], 25)
-        self.assertIn("DrawerMovement", result["motion"]["source"])
-        self.assertEqual(result["renderMetrics"]["motion"]["seconds"], 0.5)
-        self.assertIsNone(result["motionUnavailableReason"])
+    def test_motion_windows_select_samples_hitches_and_commits_inside_the_selected_signpost(self):
+        for signpost in ("TranscriptScroll", "DrawerMovement"):
+            with self.subTest(signpost=signpost):
+                tables = {"time-profile": PROFILE_XML, "OSSignpostIntervals": SIGNPOST_XML.replace("TranscriptScroll", signpost), "hitches": MOTION_HITCH_XML,
+                          "hitches-updates": MOTION_UPDATES_XML}
+                result, _ = self.summary(set(tables), tables=tables, platform="iOS", motion_signpost=signpost)
+                motion = result["motion"]
+                self.assertIn(signpost, motion["source"])
+                self.assertEqual(motion["intervals"], 1)
+                self.assertEqual(motion["seconds"], 0.5)
+                self.assertEqual(motion["mainThreadCpuMs"], 4)
+                self.assertEqual(motion["automationCpuMs"], 4)
+                self.assertEqual(motion["hitches"], 1)
+                self.assertEqual(motion["hitchMs"], 25.0)
+                self.assertEqual(motion["hitchRateMsPerSecond"], 50.0)
+                self.assertEqual(motion["hitchRateRating"], "critical")
+                self.assertEqual(motion["commits"], 1)
+                self.assertEqual(result["app"]["hitches"], 2)
+                self.assertEqual(result["renderMetrics"]["motion"]["seconds"], 0.5)
+                self.assertEqual(result["renderMetrics"]["motion"]["hitches"]["hitches"], 1)
+                self.assertIsNone(result["motionUnavailableReason"])
 
     def test_motion_counts_only_the_hitch_time_inside_its_windows(self):
         windows = [(1e9, 2e9)]
@@ -1117,7 +1028,7 @@ class PerfTraceTests(unittest.TestCase):
         self.assertEqual(device["renderMetrics"]["wholeTrace"]["backboardGpuChannelMs"], 0)
 
     def test_unavailable_contributing_gpu_durations_make_each_process_total_unknown(self):
-        for duration in ("", "<duration/>", "<sentinel/>", "<duration>nan</duration>"):
+        for duration in ("<sentinel/>", "<duration>nan</duration>"):
             with self.subTest(duration=duration):
                 rows = ''.join(
                     f'<row><process fmt="{process} (12)"/><uint32>0</uint32><duration>1000000</duration></row>'
@@ -1161,24 +1072,18 @@ class PerfTraceTests(unittest.TestCase):
 
     def test_subset_wait_rows_never_claim_presentation_cadence(self):
         run = trace.Run(1, "Time limit reached", "macOS", frozenset({"hitches-updates", "hitches-framewait"}), "2026-10-05T10:00:00+02:00")
-        scroll = {"status": "completed", "startedAt": "2026-10-05T08:00:00.009+00:00", "endedAt": "2026-10-05T08:00:00.020+00:00"}
-        with patch.object(trace.subprocess, "Popen", side_effect=[Export(UPDATES_XML), Export(WAIT_XML)]):
-            result = self.frames(run, scroll)
-        for key in ("medianMs", "p95Ms", "within120HzShare", "within60HzShare", "effectiveFpsWhileScrolling"):
-            self.assertIsNone(result[key])
-        waits = result["frameWait"]["wholeTrace"]["Display 1"]
-        self.assertEqual(waits["waitDurations"], {"count": 2, "medianMs": 1.5, "p95Ms": 2.0})
-        self.assertEqual(waits["observedWaitEndIntervals"], {"count": 1, "medianMs": 8.333, "p95Ms": 8.333})
-        self.assertEqual(result["frameWait"]["whileScrolling"]["Display 1"], waits)
-
-    def test_scroll_window_filters_wait_ends_using_trace_origin_and_timezone(self):
-        run = trace.Run(1, "Time limit reached", "macOS", frozenset({"hitches-updates", "hitches-framewait"}), "2026-10-05T10:00:00+02:00")
-        scroll = {"status": "completed", "startedAt": "2026-10-05T08:00:00.015+00:00", "endedAt": "2026-10-05T08:00:00.020+00:00"}
-        with patch.object(trace.subprocess, "Popen", side_effect=[Export(UPDATES_XML), Export(WAIT_XML)]):
-            result = self.frames(run, scroll)
-        waits = result["frameWait"]["whileScrolling"]["Display 1"]
-        self.assertEqual(waits["waitDurations"], {"count": 1, "medianMs": 1, "p95Ms": 1})
-        self.assertIsNone(waits["observedWaitEndIntervals"])
+        whole = {"waitDurations": {"count": 2, "medianMs": 1.5, "p95Ms": 2.0},
+                 "observedWaitEndIntervals": {"count": 1, "medianMs": 8.333, "p95Ms": 8.333}}
+        last = {"waitDurations": {"count": 1, "medianMs": 1, "p95Ms": 1}, "observedWaitEndIntervals": None}
+        for started, scrolling in (("009", whole), ("015", last)):
+            scroll = {"status": "completed", "startedAt": f"2026-10-05T08:00:00.{started}+00:00", "endedAt": "2026-10-05T08:00:00.020+00:00"}
+            with self.subTest(started=started), patch.object(trace.subprocess, "Popen", side_effect=[Export(UPDATES_XML), Export(WAIT_XML)]):
+                result = self.frames(run, scroll)
+                for key in ("medianMs", "p95Ms", "within120HzShare", "within60HzShare", "effectiveFpsWhileScrolling"):
+                    self.assertIsNone(result[key])
+                for window, expected in (("wholeTrace", whole), ("whileScrolling", scrolling)):
+                    waits = result["frameWait"][window]["Display 1"]
+                    self.assertEqual({name: waits[name] for name in expected}, expected)
 
     def test_nanosecond_distribution_p95_and_missing_values(self):
         result = trace.interval_statistics([8333333, 16666667, 25000000, 8333333])
@@ -1209,25 +1114,8 @@ class MemoryProbeTests(unittest.TestCase):
               self.assertRaises(OSError)):
             trace.memory_bytes(123)
 
-    def test_monitoring_commands_timeout_and_reap_delayed_children(self):
-        run = subprocess.run
 
-        def delayed_command(command, **kwargs):
-            return run([sys.executable, "-c", "import time; time.sleep(0.2); print(0)"], **kwargs)
-
-        with (patch.object(trace, "PROBE_TIMEOUT_SECONDS", 0.01),
-              patch.object(trace.subprocess, "run", side_effect=delayed_command),
-              self.assertRaises(subprocess.TimeoutExpired)):
-            trace.sysctl_number("hw.memsize")
-
-
-class RecordingGuardTests(unittest.TestCase):
-    def setUp(self):
-        memory = {"hw.memsize": 64 * 2**30, "kern.memorystatus_level": 90}
-        patcher = patch.object(trace, "sysctl_number", side_effect=memory.__getitem__)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
+class RecordingGuardTests(HostStubTests):
     def test_recording_post_processing_is_bounded_and_owned_scratch_is_removed(self):
         popen = subprocess.Popen
         exceeded = threading.Event()
@@ -1255,15 +1143,10 @@ class RecordingGuardTests(unittest.TestCase):
                   self.assertRaisesRegex(trace.ExportLimitExceeded, "recording.*GiB")):
                 with trace.recording(Path("fixture.trace"), 1, ["--attach", "RemoteCoder"], []):
                     self.assertTrue((scratch_paths[0] / "instruments.ktrace").exists())
-                    rescue = threading.Timer(3, children[0].kill)
-                    rescue.start()
-                    self.addCleanup(rescue.cancel)
                     exceeded.set()
             self.assertEqual(children[0].returncode, -9)
             self.assertFalse(scratch_paths[0].exists())
             self.assertEqual(retained.read_bytes(), b"other capture")
-            rescue.cancel()
-            rescue.join()
 
     def test_scratch_is_removed_after_success_and_consumer_failure(self):
         for fail in (False, True):

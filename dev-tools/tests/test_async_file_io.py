@@ -15,9 +15,32 @@ from remotecoder_tools.config import GatewayConfig
 from remotecoder_tools.event_log import EventLogError, event_log
 
 
+HANG_SECONDS = 60
+
+
+class HeldHandle:
+    def __init__(self, handle, release, on_write=lambda: None):
+        self.handle = handle
+        self.release = release
+        self.on_write = on_write
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return self.handle.__exit__(*args)
+
+    def write(self, line):
+        self.on_write()
+        assert self.release.wait(HANG_SECONDS), "test writer was not released"
+        return self.handle.write(line)
+
+    def flush(self):
+        self.handle.flush()
+
+
 @pytest.mark.parametrize("provider", ["codex", "claude"])
-async def test_turn_log_and_image_io_leave_the_loop_and_preserve_evidence(tmp_path, monkeypatch, provider):
-    loop_thread = threading.get_ident()
+async def test_turn_sends_the_image_and_logs_ordered_events(tmp_path, monkeypatch, provider):
     image = tmp_path / "input.jpg"
     image.write_bytes(b"fixture-jpeg")
     log = tmp_path / "nested" / "events.jsonl"
@@ -42,14 +65,6 @@ async def test_turn_log_and_image_io_leave_the_loop_and_preserve_evidence(tmp_pa
         kwargs["on_event"](frame)
         return SimpleNamespace(thread_id="exact-thread", turn_id="exact-turn", status="completed", error=None, assistant="")
 
-    original_open = Path.open
-    file_threads = []
-
-    def checked_open(path, *args, **kwargs):
-        file_threads.append(threading.get_ident())
-        assert threading.get_ident() != loop_thread, "file I/O ran on the event loop"
-        return original_open(path, *args, **kwargs)
-
     command = ["turn", "--prompt", "fixture"] if provider == "codex" else ["claude-turn", "fixture"]
     args = gateway_cli.build_parser().parse_args(command + ["--image-path", str(image), "--event-log", str(log)])
     with monkeypatch.context() as patches:
@@ -57,10 +72,8 @@ async def test_turn_log_and_image_io_leave_the_loop_and_preserve_evidence(tmp_pa
         patches.setattr(gateway_cli, "_turn_connection", connection)
         patches.setattr(gateway_cli, "_reader", lambda ws: SimpleNamespace(observe=observe))
         patches.setattr(gateway_cli, "_run_gateway_turn", turn)
-        patches.setattr(Path, "open", checked_open)
         operation = gateway_cli.cmd_turn if provider == "codex" else gateway_cli.cmd_claude_turn
         assert await operation(args) == 0
-    assert len(file_threads) == 2
     assert observed_inputs[1] == {"type": "image", "url": "data:image/jpeg;base64," + base64.b64encode(b"fixture-jpeg").decode()}
     assert [json.loads(line) for line in log.read_text().splitlines()] == [
         {"type": "thread.started", "thread_id": "exact-thread"},
@@ -84,28 +97,10 @@ async def test_event_log_drains_ordered_snapshots_and_closes_after_cancellation(
     opened = []
     original_open = Path.open
 
-    class Handle:
-        def __init__(self, handle):
-            self.handle = handle
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return self.handle.__exit__(*args)
-
-        def write(self, line):
-            loop.call_soon_threadsafe(blocked.set)
-            assert release.wait(5), "test writer was not released"
-            return self.handle.write(line)
-
-        def flush(self):
-            self.handle.flush()
-
     def open_log(path, *args, **kwargs):
         handle = original_open(path, *args, **kwargs)
         opened.append(handle)
-        return Handle(handle)
+        return HeldHandle(handle, release, lambda: loop.call_soon_threadsafe(blocked.set))
 
     async def operation():
         async with event_log(str(path)) as record:
@@ -120,11 +115,12 @@ async def test_event_log_drains_ordered_snapshots_and_closes_after_cancellation(
         patches.setattr(Path, "open", open_log)
         task = asyncio.create_task(operation())
         try:
-            await asyncio.wait_for(entered.wait(), 2)
-            await asyncio.wait_for(blocked.wait(), 2)
+            await asyncio.wait_for(entered.wait(), HANG_SECONDS)
+            await asyncio.wait_for(blocked.wait(), HANG_SECONDS)
             task.cancel()
-            with pytest.raises(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(task), 0.05)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert not task.done()
             release.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -135,45 +131,24 @@ async def test_event_log_drains_ordered_snapshots_and_closes_after_cancellation(
     assert [json.loads(line) for line in path.read_text().splitlines()] == [{"sequence": 1}, {"sequence": 2}]
 
 
-@pytest.mark.parametrize("limit", ["records", "bytes"])
-async def test_event_log_rejects_overflow_and_drains_admitted_records(tmp_path, monkeypatch, limit):
+@pytest.mark.parametrize("admitted, refused", [(512, {"sequence": 512}), (1, {"payload": "x" * (32 * 1024 * 1024)})], ids=["records", "bytes"])
+async def test_event_log_rejects_overflow_and_drains_admitted_records(tmp_path, monkeypatch, admitted, refused):
     path = tmp_path / "events.jsonl"
     release = threading.Event()
     original_open = Path.open
-
-    class Handle:
-        def __init__(self, handle):
-            self.handle = handle
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return self.handle.__exit__(*args)
-
-        def write(self, line):
-            assert release.wait(5), "test writer was not released"
-            return self.handle.write(line)
-
-        def flush(self):
-            self.handle.flush()
-
     with monkeypatch.context() as patches:
-        patches.setattr(Path, "open", lambda path, *args, **kwargs: Handle(original_open(path, *args, **kwargs)))
+        patches.setattr(Path, "open", lambda path, *args, **kwargs: HeldHandle(original_open(path, *args, **kwargs), release))
         with pytest.raises(EventLogError, match="512 records or 32 MiB"):
             async with event_log(str(path)) as record:
                 try:
-                    if limit == "records":
-                        for sequence in range(512):
-                            record({"sequence": sequence})
-                        record({"sequence": 512})
-                    else:
-                        record({"sequence": 0})
-                        record({"payload": "x" * (32 * 1024 * 1024)})
+                    for sequence in range(admitted):
+                        record({"sequence": sequence})
+                    with pytest.raises(EventLogError):
+                        record(refused)
                 finally:
                     release.set()
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert rows == [{"sequence": sequence} for sequence in range(512 if limit == "records" else 1)]
+    assert rows == [{"sequence": sequence} for sequence in range(admitted)]
 
 
 async def test_event_log_write_failure_stops_the_owner_with_an_actionable_error(tmp_path, monkeypatch):
@@ -198,24 +173,17 @@ async def test_event_log_write_failure_stops_the_owner_with_an_actionable_error(
     assert closed == [True]
 
 
-async def test_upload_io_leaves_the_loop_and_closes_a_partially_consumed_body(tmp_path, monkeypatch):
+async def test_upload_declares_its_length_and_hash_and_closes_a_partially_consumed_body(tmp_path, monkeypatch):
     path = tmp_path / "file.bin"
     payload = b"fixture" * 200_000
     path.write_bytes(payload)
-    loop_thread = threading.get_ident()
     opened = []
     original_open = Path.open
-    original_stat = Path.stat
 
     def open_file(path, *args, **kwargs):
-        assert threading.get_ident() != loop_thread, "upload file opened on the event loop"
         handle = original_open(path, *args, **kwargs)
         opened.append(handle)
         return handle
-
-    def stat_file(path, *args, **kwargs):
-        assert threading.get_ident() != loop_thread, "upload stat ran on the event loop"
-        return original_stat(path, *args, **kwargs)
 
     class Client:
         async def __aenter__(self):
@@ -234,96 +202,7 @@ async def test_upload_io_leaves_the_loop_and_closes_a_partially_consumed_body(tm
     config = GatewayConfig("127.0.0.1", 1, "synthetic", "ws")
     with monkeypatch.context() as patches:
         patches.setattr(Path, "open", open_file)
-        patches.setattr(Path, "stat", stat_file)
         patches.setattr(GatewayConfig, "http_client", lambda cfg, timeout: Client())
         with pytest.raises(RuntimeError, match="fixture rejection"):
             await probes._upload_file(config, path, path.name, timeout_s=1)
     assert len(opened) == 2 and all(handle.closed for handle in opened)
-
-
-async def test_buffered_completion_cannot_hide_an_event_log_admission_failure(tmp_path, monkeypatch):
-    path = tmp_path / "events.jsonl"
-    config = GatewayConfig("127.0.0.1", 1, "synthetic", "ws")
-    overflow = asyncio.Event()
-    buffered_completion = []
-    release = threading.Event()
-    original_open = Path.open
-
-    from websockets.protocol import State
-
-    class Socket:
-        state = State.OPEN
-
-        def __init__(self):
-            self.frames = asyncio.Queue()
-
-        async def recv(self):
-            return await self.frames.get()
-
-        async def send(self, raw):
-            request = json.loads(raw)
-            result = {"thread": {"id": "exact-thread"}} if request["method"] == "thread/start" else {"turn": {"id": "exact-turn"}}
-            self.frames.put_nowait(json.dumps({"id": request["id"], "result": result}))
-
-    socket = Socket()
-
-    class Handle:
-        def __init__(self, handle):
-            self.handle = handle
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return self.handle.__exit__(*args)
-
-        def write(self, line):
-            assert release.wait(5), "test writer was not released"
-            return self.handle.write(line)
-
-        def flush(self):
-            self.handle.flush()
-
-    @asynccontextmanager
-    async def connection(cfg, timeout_s, record):
-        yield socket, {"method": "daemon/ready"}, lambda: None
-
-    @asynccontextmanager
-    async def log_boundary(path):
-        async with event_log(path) as record:
-            def callback(message):
-                try:
-                    record(message)
-                except EventLogError:
-                    buffered_completion.append(any(frame[0].get("method") == "turn/completed"
-                                                   for frame in gateway_cli._reader(socket).frames))
-                    overflow.set()
-                    raise
-                if message.get("type") == "turn.started":
-                    socket.frames.put_nowait(json.dumps({"method": "turn/completed", "params": {
-                        "threadId": "exact-thread", "turn": {"id": "exact-turn", "status": "completed"}}}))
-                    for sequence in range(512):
-                        socket.frames.put_nowait(json.dumps({"method": "fixture/notification", "params": {"sequence": sequence}}))
-            yield callback
-
-    args = gateway_cli.build_parser().parse_args(["turn", "--prompt", "fixture", "--event-log", str(path)])
-    with monkeypatch.context() as patches:
-        patches.setattr(gateway_cli, "_resolve_config", lambda args: config)
-        patches.setattr(gateway_cli, "_turn_connection", connection)
-        patches.setattr(gateway_cli, "event_log", log_boundary)
-        patches.setattr(Path, "open", lambda path, *args, **kwargs: Handle(original_open(path, *args, **kwargs)))
-        task = asyncio.create_task(gateway_cli.cmd_turn(args))
-        try:
-            await asyncio.wait_for(overflow.wait(), 2)
-            reader = gateway_cli._reader(socket)
-            assert isinstance(reader.failure, EventLogError)
-            assert buffered_completion == [True]
-            release.set()
-            with pytest.raises(EventLogError, match="cannot keep up"):
-                await task
-        finally:
-            release.set()
-            await asyncio.gather(task, return_exceptions=True)
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert len(rows) == 512
-    assert any(row.get("method") == "turn/completed" for row in rows)

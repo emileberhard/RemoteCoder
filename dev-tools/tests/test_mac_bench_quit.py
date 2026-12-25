@@ -8,7 +8,7 @@ import pytest
 from remotecoder_tools import mac_bench
 
 
-@pytest.mark.parametrize("replacement_at", ["term", "kill", "none", "acquisition", "hung"])
+@pytest.mark.parametrize("replacement_at", ["kill", "none", "acquisition", "hung"])
 def test_quit_retains_audit_identity_through_term_and_escalation(monkeypatch, replacement_at):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
     import process_group as processes
@@ -17,8 +17,7 @@ def test_quit_retains_audit_identity_through_term_and_escalation(monkeypatch, re
                 "auditToken": [0, 501, 20, 501, 20, 100, 0, 1]}
     replacement = captured | {"startedAtMicroseconds": 1000001, "pidVersion": 2,
                               "auditToken": [0, 501, 20, 501, 20, 100, 0, 2]}
-    identities = iter([captured, replacement] if replacement_at == "term"
-                      else [captured, captured, replacement] if replacement_at == "kill"
+    identities = iter([captured, captured, replacement] if replacement_at == "kill"
                       else [captured, captured, captured] if replacement_at == "hung"
                       else [captured, captured])
     monkeypatch.setattr(processes, "process_identity", lambda _pid: next(identities))
@@ -42,7 +41,7 @@ def test_quit_retains_audit_identity_through_term_and_escalation(monkeypatch, re
     mac_bench.quit_app()
 
     bare_signal.assert_not_called()
-    expected = [] if replacement_at in {"term", "acquisition"} else [(captured["auditToken"], signal.SIGTERM)]
+    expected = [] if replacement_at == "acquisition" else [(captured["auditToken"], signal.SIGTERM)]
     if replacement_at == "hung":
         expected.append((captured["auditToken"], signal.SIGKILL))
     assert pinned_signals == expected

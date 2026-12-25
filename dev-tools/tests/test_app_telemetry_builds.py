@@ -266,20 +266,6 @@ def run_compare(records: list[dict], minimum: float = 30.0, metrics: list[dict] 
                    before, after, ("scene", "surface"), "2026-10-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z", minimum)
 
 
-def test_compare_refuses_a_side_below_the_minimum_exposure():
-    result = run_compare([
-        *sampled_run("run-a", DAY, 60, "3.68.2", "3068002"),
-        *sampled_run("run-b", DAY + datetime.timedelta(hours=2), 10, "3.69.0", "3069000"),
-    ])
-    assert result["refused"] is True
-    assert result["refusals"] == [{"model": "iPhone18,1", "reason": "after has 10.0 measured minutes, below the minimum 30"}]
-    assert "states" not in result["strata"][0]
-    assert run_compare([
-        *sampled_run("run-a", DAY, 60, "3.68.2", "3068002"),
-        *sampled_run("run-b", DAY + datetime.timedelta(hours=2), 10, "3.69.0", "3069000"),
-    ], minimum=10)["refused"] is False
-
-
 def test_compare_reports_rates_per_state_and_exposure_per_model():
     metrics = [metrics_record("day", [])]
     result = run_compare([

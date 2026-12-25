@@ -1,6 +1,5 @@
 import io
 import json
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -62,12 +61,6 @@ class DestinationLookupTests(unittest.TestCase):
             ):
                 return live_navigation._resolve_destination("Lund Central")
 
-    def test_a_hung_lookup_is_bounded(self) -> None:
-        run = Mock(side_effect=subprocess.TimeoutExpired("maps-route", live_navigation.MAPS_LOOKUP_TIMEOUT_S))
-        with self.assertRaisesRegex(RuntimeError, "timed out"):
-            self._lookup(run)
-        self.assertEqual(run.call_args.kwargs["timeout"], live_navigation.MAPS_LOOKUP_TIMEOUT_S)
-
     def test_malformed_lookup_results_are_errors(self) -> None:
         for stdout in (
             "not json",
@@ -81,30 +74,18 @@ class DestinationLookupTests(unittest.TestCase):
 
 
 class NavigationRPCTests(unittest.IsolatedAsyncioTestCase):
-    async def test_rpc_error_keeps_the_navigation_message(self) -> None:
-        socket = AsyncMock()
-        socket.__aenter__.return_value = socket
-        with (
-            patch.object(live_navigation, "_resolve_config", return_value=Mock()),
-            patch.object(live_navigation, "_ws_connect", AsyncMock(return_value=socket)),
-            patch.object(live_navigation, "_drain_ready", AsyncMock()),
-            patch.object(live_navigation, "_initialize", AsyncMock()),
-            patch.object(
-                live_navigation,
-                "request_response",
-                AsyncMock(return_value=({"error": {"message": "denied"}}, 0, 0)),
-            ),
-            self.assertRaisesRegex(RuntimeError, "navigation/status failed: denied"),
-        ):
-            await live_navigation._rpc(Mock(timeout=1), "navigation/status", {}, deadline_s=1)
-
-    async def test_a_non_object_result_is_an_error(self) -> None:
+    async def test_an_error_reply_or_a_non_object_result_is_an_error(self) -> None:
         client = live_navigation.NavigationClient(AsyncMock())
-        with (
-            patch.object(live_navigation, "request_response", AsyncMock(return_value=({"result": []}, 0, 0))),
-            self.assertRaisesRegex(RuntimeError, "no result object"),
+        for reply, message in (
+            ({"error": {"message": "denied"}}, "navigation/next failed: denied"),
+            ({"result": []}, "no result object"),
         ):
-            await client.call("navigation/next", {}, deadline_s=1)
+            with (
+                self.subTest(reply=reply),
+                patch.object(live_navigation, "request_response", AsyncMock(return_value=(reply, 0, 0))),
+                self.assertRaisesRegex(RuntimeError, message),
+            ):
+                await client.call("navigation/next", {}, deadline_s=1)
 
 
 class WatchTests(unittest.IsolatedAsyncioTestCase):

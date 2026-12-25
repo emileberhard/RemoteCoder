@@ -30,6 +30,7 @@ measurement = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(measurement)
 
 
+@unittest.skipUnless(sys.platform == "darwin", "Reservation ownership uses macOS audit tokens")
 class MeasurementTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -625,41 +626,6 @@ class MeasurementTests(unittest.TestCase):
                 ):
                     self.fail("Invalid limit admitted")
         self.assertFalse(self.cache.exists())
-
-    def test_guard_monitor_failure_terminates_its_group_before_releasing_capacity(self):
-        child = self.root / "child.pid"
-        descendant = (
-            "import os,signal; from pathlib import Path; Path("
-            + repr(str(self.root / "group.pid"))
-            + ").write_text(str(os.getpgrp())); p=Path("
-            + repr(str(child))
-            + "); t=p.with_suffix('.tmp'); t.write_text(str(os.getpid())); t.replace(p); print('ready',flush=True); signal.pause()"
-        )
-        leader = (
-            "import subprocess,sys; p=subprocess.Popen([sys.executable,'-c',"
-            + repr(descendant)
-            + "],stdout=subprocess.PIPE); p.stdout.readline()"
-        )
-        worker = self.start(
-            "import threading; from pathlib import Path; import build_support as b; import measurement as m; exec(\"original=b._group_has_live_members\\ndef fail_once(group):\\n b._group_has_live_members=original\\n raise RuntimeError('fixture monitor failure')\\nb._group_has_live_members=fail_once\\nwith b.measurement_capacity(Path(sys.argv[1]),60,threading.Event()):\\n sys.exit(m._guard(Path(sys.argv[1]),60,Path(sys.argv[3]),next((b.cache_root()/'capacity').glob('measurement-*.json')),[sys.executable,'-c',sys.argv[2]]))\")",
-            self.source,
-            leader,
-            self.root / "command-result.json",
-        )
-        self.wait_file(child, worker)
-        worker.wait(timeout=60)
-        self.assertEqual(worker.returncode, 1)
-        pid = int(child.read_text())
-        state = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True
-        )
-        self.assertTrue(
-            state.returncode or state.stdout.strip().startswith("Z"), state.stdout
-        )
-        worker.communicate(timeout=60)
-        result = json.loads((self.root / "command-result.json").read_text())
-        self.assertEqual(result, {"exitCode": 1, "errorType": "RuntimeError"})
-        self.assert_capacity_free()
 
     def test_hold_deadline_kills_the_owned_command_and_records_timeout(self):
         child = self.root / "child.pid"

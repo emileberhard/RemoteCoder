@@ -16,6 +16,8 @@ from websockets.exceptions import InvalidStatus
 if TYPE_CHECKING:
     from .config import GatewayConfig
 
+OPENING_TIMEOUT_S = 5
+
 
 class GatewayIdentityError(RuntimeError):
     pass
@@ -101,10 +103,10 @@ async def websocket(cfg: GatewayConfig):
             "X-RemoteCoder-Agent-Providers": "antigravity, antigravity-routes",
         }
         return await connect(cfg.ws_url, additional_headers=headers,
-                             max_size=32 * 1024 * 1024, open_timeout=5, proxy=None, **options)
+                             max_size=32 * 1024 * 1024, open_timeout=OPENING_TIMEOUT_S, proxy=None, **options)
     except TimeoutError as error:
         raise GatewayOpeningTimeout("WebSocket opening handshake", f"{cfg.host}:{cfg.port}",
-                                    time.perf_counter() - started, 5) from error
+                                    time.perf_counter() - started, OPENING_TIMEOUT_S) from error
 
 
 class _PinnedHTTPTransport(httpx.AsyncBaseTransport):

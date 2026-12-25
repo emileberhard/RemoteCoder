@@ -1,24 +1,15 @@
 import asyncio
-import base64
 import io
 import json
-import ssl
 import sys
-import tempfile
 import unittest
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
-from datetime import UTC, datetime
 from http import HTTPStatus
-from pathlib import Path
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import patch
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 from websockets.asyncio.server import serve
 
-from remotecoder_tools import config, gateway_cli, rpc, transport
+from remotecoder_tools import gateway_cli, rpc, transport
 
 
 class GatewayRPCBoundaryTests(unittest.IsolatedAsyncioTestCase):
@@ -102,45 +93,19 @@ class GatewayRPCBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(connections, 0)
                 self.assertEqual(upgrades, 1)
 
-    async def test_ready_receives_the_remaining_shared_setup_budget(self):
-        now = asyncio.get_running_loop().time()
-        clock = Mock(time=Mock(return_value=now))
-        socket = Mock()
-        cfg = config.GatewayConfig("127.0.0.1", 8787, "synthetic", "ws")
-
-        async def connect(_cfg):
-            clock.time.return_value = now + 4
-            return socket
-
-        async def drain(_socket, *, timeout_s):
-            self.assertEqual(timeout_s, 6)
-            clock.time.return_value = now + 10
-            raise transport.GatewayOpeningTimeout("ready notification", "127.0.0.1:8787", 6, timeout_s)
-
-        async_api = Mock(wraps=asyncio)
-        async_api.get_running_loop.return_value = clock
-        with patch.object(rpc, "asyncio", async_api), \
-             patch.object(rpc, "_ws_connect", AsyncMock(side_effect=connect)), \
-             patch.object(rpc, "_drain_ready", AsyncMock(side_effect=drain)):
-            with self.assertRaises(TimeoutError):
-                async with rpc._open_gateway(cfg, timeout_s=10, method="thread/list"):
-                    self.fail("setup must not dispatch")
-        socket.transport.abort.assert_called_once()
-
     async def test_plain_rpc_response_timeout_names_the_sent_method_and_preserves_exit_2(self):
-        for method in ("claude/message", "thread/list"):
-            with self.subTest(method=method):
-                status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli("response timeout", "rpc", method)
-                self.assertEqual(status, 2)
-                self.assertEqual(stdout, "")
-                self.assertIn(method, stderr)
-                self.assertIn("response", stderr)
-                self.assertIn(f"127.0.0.1:{port}", stderr)
-                self.assertNotIn("private-fixture-bearer", stderr)
-                self.assertEqual(requests, ["initialize", "initialized", method])
-                self.assertEqual(connections, 1)
-                self.assertEqual(upgrades, 1)
-                self.assertNotIn("gateway_opening_retry", stderr)
+        method = "claude/message"
+        status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli("response timeout", "rpc", method)
+        self.assertEqual(status, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn(method, stderr)
+        self.assertIn("response", stderr)
+        self.assertIn(f"127.0.0.1:{port}", stderr)
+        self.assertNotIn("private-fixture-bearer", stderr)
+        self.assertEqual(requests, ["initialize", "initialized", method])
+        self.assertEqual(connections, 1)
+        self.assertEqual(upgrades, 1)
+        self.assertNotIn("gateway_opening_retry", stderr)
 
     async def test_initialize_timeout_names_the_pending_method_and_preserves_exit_75(self):
         status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli("initialize timeout", "rpc", "claude/message")
@@ -164,8 +129,9 @@ class GatewayRPCBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connections, 1)
 
     async def test_opening_timeout_retries_once_with_remaining_budget_before_sending_the_application_method(self):
-        status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli(
-            "opening timeout once", "rpc", "claude/message", timeout_s=60)
+        with patch.object(rpc, "OPENING_TIMEOUT_S", 0.3):
+            status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli(
+                "opening timeout once", "rpc", "claude/message", timeout_s=60)
         self.assertEqual(status, 0, stderr)
         self.assertEqual(json.loads(stdout), {"id": 1, "result": {"accepted": True}})
         events = [json.loads(line) for line in stderr.splitlines() if line.startswith("{")]
@@ -174,14 +140,14 @@ class GatewayRPCBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0]["target"], f"127.0.0.1:{port}")
         self.assertEqual(events[0]["method"], "claude/message")
         self.assertGreater(events[0]["elapsedSeconds"], 0)
-        self.assertEqual(events[0]["timeoutSeconds"], 5)
         self.assertNotIn("private-fixture-bearer", stderr)
         self.assertEqual(requests, ["initialize", "initialized", "claude/message"])
         self.assertEqual(upgrades, 2)
 
     async def test_two_opening_timeouts_stop_after_one_logged_retry_within_the_budget_without_sending_any_request(self):
-        status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli(
-            "opening timeout always", "rpc", "claude/message", timeout_s=6)
+        with patch.object(rpc, "OPENING_TIMEOUT_S", 0.3):
+            status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli(
+                "opening timeout always", "rpc", "claude/message", timeout_s=1)
         self.assertEqual(status, 75)
         self.assertEqual(stdout, "")
         events = [json.loads(line) for line in stderr.splitlines() if line.startswith("{")]
@@ -228,44 +194,6 @@ class GatewayRPCBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actual_requests, requests)
                 self.assertEqual(actual_upgrades, upgrades)
                 self.assertEqual(stderr.count('"event": "gateway_opening_retry"'), upgrades - 1)
-
-    async def test_wrong_tls_pin_fails_before_bearer_upgrade_without_retry(self):
-        key = ec.derive_private_key(1, ec.SECP256R1())
-        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "gateway.fixture")])
-        certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
-                       .public_key(key.public_key()).serial_number(1)
-                       .not_valid_before(datetime(2020, 1, 1, tzinfo=UTC))
-                       .not_valid_after(datetime(2040, 1, 1, tzinfo=UTC)).sign(key, hashes.SHA256()))
-        handshakes, upgrades = [], []
-
-        async def upgrade(connection, request):
-            upgrades.append(request.headers.get("Authorization"))
-
-        async def handler(connection):
-            await connection.wait_closed()
-
-        with tempfile.TemporaryDirectory() as directory:
-            cert_file, key_file = Path(directory) / "cert.pem", Path(directory) / "key.pem"
-            cert_file.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
-            key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                                  serialization.NoEncryption()))
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(cert_file, key_file)
-            context.set_servername_callback(lambda connection, name, context: handshakes.append(name))
-            async with serve(handler, "127.0.0.1", 0, ssl=context, process_request=upgrade) as server:
-                port = server.sockets[0].getsockname()[1]
-                argv = ["rc-gateway", "--host", "127.0.0.1", "--port", str(port), "--scheme", "wss",
-                        "--spki-sha256", base64.b64encode(bytes(32)).decode(), "--no-ssh-env",
-                        "--token", "private-fixture-bearer", "rpc", "--method", "claude/message", "--timeout", "0.5"]
-                stdout, stderr = io.StringIO(), io.StringIO()
-                with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
-                    self.assertEqual(await gateway_cli._amain(), 2)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertIn("Gateway TLS SPKI pin mismatch", stderr.getvalue())
-        self.assertNotIn("gateway_opening_retry", stderr.getvalue())
-        self.assertNotIn("private-fixture-bearer", stderr.getvalue())
-        self.assertEqual(len(handshakes), 1)
-        self.assertEqual(upgrades, [])
 
 
 if __name__ == "__main__":

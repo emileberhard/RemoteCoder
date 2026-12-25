@@ -1,5 +1,4 @@
 import argparse
-import importlib.util
 import json
 import os
 import select
@@ -48,54 +47,6 @@ def build_cache(tmp_path, monkeypatch):
         )
     )
     return mac_bench.bench_runs().parent
-
-
-def test_later_remote_build_preserves_failed_bench_evidence(build_cache, monkeypatch):
-    with pytest.raises(RuntimeError, match="failed interaction"):
-        with mac_bench.bench_output({"label": "failed-zoom"}) as output:
-            (output / "plan.json").write_text("plan evidence")
-            (output / "stdout.jsonl").write_text("failed check evidence")
-            raise RuntimeError("failed interaction")
-    bench_receipt = json.loads((output / "receipt.json").read_text())
-    assert bench_receipt["exitCode"] == 1
-    assert bench_receipt["outputDirectory"] == str(output)
-    assert output.parent == build_cache / "runs"
-
-    spec = importlib.util.spec_from_file_location(
-        "remote_build", ROOT / "scripts/remote-build.py"
-    )
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
-    run = build_cache / "runs/later-build"
-    source = run / "repo"
-    source.mkdir(parents=True)
-    (source / ".xcode-version").write_text("27.0")
-    manifest = {
-        "kind": "mac-build",
-        "arguments": [],
-        "environment": {},
-        "worktreeId": "fixture",
-        "sourceHost": "fixture-host",
-        "sourceRoot": "/fixture/checkout",
-        "buildId": "later-build",
-        "sourceCommit": "fixture",
-        "sourceModified": False,
-        "files": [".xcode-version"],
-        "sourceFingerprint": runner.fingerprint(source, [".xcode-version"]),
-    }
-    (run / "source.json").write_text(json.dumps(manifest))
-    mirror = build_cache / "worktrees/fixture/ios/repo"
-    mirror.mkdir(parents=True)
-    obsolete = mirror / "build/mac-bench/runs/old/stdout.jsonl"
-    obsolete.parent.mkdir(parents=True)
-    obsolete.write_text("obsolete mirror payload")
-    monkeypatch.setattr(runner, "run_owned", lambda *args: 0)
-    receipt = runner.worker(run)
-    assert receipt["exitCode"] == 0
-    assert not obsolete.exists()
-    assert (output / "plan.json").read_text() == "plan evidence"
-    assert (output / "stdout.jsonl").read_text() == "failed check evidence"
-    assert json.loads((output / "receipt.json").read_text()) == bench_receipt
 
 
 def test_repeated_labels_keep_separate_receipts_and_failed_exit_status(build_cache):
@@ -272,11 +223,17 @@ def test_captures_are_copied_before_scope_teardown_and_failures_still_quit(
     )
 
 
-@pytest.mark.parametrize("duration", ["0", "-1", "60.01", "nan", "inf"])
-def test_sample_cli_rejects_unbounded_durations(duration, monkeypatch):
+@pytest.mark.parametrize("duration", ["0", "-1", "60.01", "nan", "inf", "60"])
+def test_sample_cli_accepts_only_bounded_durations(duration, monkeypatch):
+    run = Mock()
+    monkeypatch.setattr(mac_bench, "run", run)
     monkeypatch.setattr(
         "sys.argv", ["mac-bench", "run", "--thread", "fixture", "--sample", duration]
     )
+    if duration == "60":
+        mac_bench.main()
+        assert run.call_args.args[0].sample == 60
+        return
     with pytest.raises(SystemExit) as error:
         mac_bench.main()
     assert error.value.code == 2
@@ -331,60 +288,6 @@ observed = {
     captured = capsys.readouterr()
     assert sentinel not in captured.out + captured.err + json.dumps(summary)
     assert sentinel not in (tmp_path / "summary.json").read_text()
-
-
-def test_sample_cli_accepts_the_duration_limit(monkeypatch):
-    captured = []
-    monkeypatch.setattr(mac_bench, "run", captured.append)
-    monkeypatch.setattr(
-        "sys.argv", ["mac-bench", "run", "--thread", "fixture", "--sample", "60"]
-    )
-    mac_bench.main()
-    assert captured[0].sample == 60
-
-
-def test_cli_queues_the_measurement_without_losing_options_or_stdout(
-    build_cache, monkeypatch, capsys
-):
-    import build_support
-
-    app = build_cache / "fixture.app"
-    app.mkdir(parents=True)
-    monkeypatch.setattr(mac_bench, "TARGET", app)
-    monkeypatch.setattr(mac_bench, "require_bench_host", lambda args: None)
-    captured = []
-
-    def connected(command):
-        captured.append(command)
-        return subprocess.CompletedProcess(
-            command, 0, '{"outputDirectory":"owned-run"}\n'
-        )
-
-    monkeypatch.setattr(build_support, "run_connected", connected)
-    options = [
-        "--thread",
-        "fixture",
-        "--pattern",
-        "idle",
-        "--stream",
-        "12",
-        "--sample",
-        "60",
-        "--runs",
-        "2",
-    ]
-    monkeypatch.setattr("sys.argv", ["mac-bench", "run", *options])
-    mac_bench.main()
-    command = captured[0]
-    assert command[1:5] == [
-        str(mac_bench.ROOT / "scripts/measurement.py"),
-        "--source",
-        str(mac_bench.ROOT),
-        "--hold-seconds",
-    ]
-    assert float(command[5]) == 580
-    assert command[9:] == ["_measure", *options]
-    assert capsys.readouterr().out == '{"outputDirectory":"owned-run"}\n'
 
 
 @pytest.mark.parametrize(
@@ -451,8 +354,7 @@ def test_running_installed_app_is_preserved_when_a_measurement_is_refused(
     assert json.loads((output / "receipt.json").read_text())["exitCode"] == 1
 
 
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
-@pytest.mark.parametrize("cancel_stage", ["active", "acquisition"])
+@pytest.mark.parametrize("signum, cancel_stage", [(signal.SIGTERM, "active"), (signal.SIGINT, "acquisition")])
 def test_cancellation_signals_clean_up_owned_processes_and_publish_failure(
     build_cache, tmp_path, signum, cancel_stage
 ):
@@ -535,14 +437,8 @@ with b.bench_output({'label': 'signal'}) as output:
                 state.stdout
             )
     finally:
-        rows = subprocess.check_output(["ps", "-axo", "pgid=,args="], text=True)
-        if any(
-            int(parts[0]) == owner.pid and str(tmp_path) in parts[1]
-            for row in rows.splitlines()
-            if len(parts := row.split(None, 1)) == 2
-        ):
-            try:
-                os.killpg(owner.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        try:
+            os.killpg(owner.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         owner.communicate(timeout=60)

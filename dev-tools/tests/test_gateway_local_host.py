@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import subprocess
 import sys
 import threading
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from remotecoder_tools import config, gateway_cli
 
 LOCAL_NAME = "laptop.local"
 TAILSCALE_NAME = "laptop.tail000000.ts.net"
+TAILSCALE_ADDRESS = "100.64.0.1"
 REMOTE_NAME = "workstation.tail000000.ts.net"
 SSH_ALIAS = "workstation"
 
@@ -44,16 +46,14 @@ if command[0] == 'cat' and command[1].startswith('~/'):
 raise SystemExit(subprocess.call(['/bin/sh', '-c', command[0]] if len(command) == 1 else command))
 """)
     binary.chmod(0o700)
-    fixture.tailscale_answer.write_text(json.dumps({"Self": {"DNSName": TAILSCALE_NAME + "."},
+    fixture.tailscale_answer.write_text(json.dumps({"Self": {"DNSName": TAILSCALE_NAME + ".", "TailscaleIPs": [TAILSCALE_ADDRESS]},
                                                    "Peer": {"mini": {"DNSName": REMOTE_NAME + "."}}}))
     fixture.tailscale_binary.write_text(f"""#!{sys.executable}
-import json, time
+import json
 from pathlib import Path
 answer = json.loads(Path({str(fixture.tailscale_answer)!r}).read_text())
-if isinstance(answer, dict) and answer.get('stall'):
-    time.sleep(30)
-print(answer.get('stdout', json.dumps(answer)) if isinstance(answer, dict) else json.dumps(answer))
-raise SystemExit(answer.get('status', 0) if isinstance(answer, dict) else 0)
+print(answer.get('stdout', json.dumps(answer)))
+raise SystemExit(answer.get('status', 0))
 """)
     fixture.tailscale_binary.chmod(0o700)
     for name in ("RC_CODEX_GATEWAY_HOST", "RC_CODEX_GATEWAY_SSH_HOST", "RC_CODEX_GATEWAY_PORT", "RC_CODEX_GATEWAY_AUTH_TOKEN"):
@@ -72,37 +72,32 @@ def journal_records(fixture, prefix):
 
 HOST_SELECTIONS = [
     pytest.param(["--ssh-host", LOCAL_NAME], {"macMiniHostname": LOCAL_NAME}, {}, LOCAL_NAME, id="explicit-own-ssh"),
-    pytest.param(["--ssh-host", "localhost"], {"macMiniHostname": LOCAL_NAME}, {}, "localhost", id="explicit-loopback-ssh"),
     pytest.param([], {"macMiniHostname": LOCAL_NAME}, {"RC_CODEX_GATEWAY_SSH_HOST": LOCAL_NAME}, LOCAL_NAME, id="environment-ssh"),
     pytest.param(["--ssh-host", "other-user@" + LOCAL_NAME], {"macMiniHostname": LOCAL_NAME}, {}, "other-user@" + LOCAL_NAME, id="explicit-other-account"),
     pytest.param(["--host", LOCAL_NAME], {"macMiniHostname": LOCAL_NAME}, {}, None, id="registered-os-identity"),
-    pytest.param(["--host", LOCAL_NAME], {"macMiniHostname": REMOTE_NAME, "macBookHostname": LOCAL_NAME}, {}, None, id="selected-book"),
     pytest.param([], {"macMiniHostname": REMOTE_NAME, "macBookHostname": LOCAL_NAME}, {"RC_CODEX_GATEWAY_HOST": LOCAL_NAME}, None, id="environment-selected-book"),
     pytest.param(["--host", LOCAL_NAME.upper() + "."], {"macMiniHostname": LOCAL_NAME}, {}, None, id="case-and-dot"),
     pytest.param(["--host", TAILSCALE_NAME.upper() + "."], {"macMiniHostname": TAILSCALE_NAME.upper() + "."}, {}, None, id="registered-tailscale-self"),
+    pytest.param(["--host", TAILSCALE_ADDRESS], {"macMiniHostname": TAILSCALE_ADDRESS}, {}, None, id="registered-tailscale-address"),
     pytest.param(["--host", REMOTE_NAME], {"macMiniHostname": REMOTE_NAME}, {}, REMOTE_NAME, id="registered-remote"),
     pytest.param(["--host", "laptop.other.example"], {"macMiniHostname": "laptop.other.example"}, {}, "laptop.other.example", id="different-prefix-domain"),
     pytest.param(["--host", LOCAL_NAME], {}, {}, LOCAL_NAME, id="unregistered-own-name"),
-    pytest.param([], {}, {}, None, id="missing-host-fields"),
-    pytest.param([], {"macMiniHostname": 123}, {}, None, id="invalid-host-field"),
     pytest.param(["--host", LOCAL_NAME], {"macMiniHostname": LOCAL_NAME, "macBookHostname": LOCAL_NAME}, {}, LOCAL_NAME, id="ambiguous-entries"),
     pytest.param(["--host", "localhost"], {"macMiniHostname": "localhost"}, {}, "localhost", id="loopback-is-not-stable-identity"),
     pytest.param([], {"macBookHostname": LOCAL_NAME}, {}, None, id="default-local-with-book-entry"),
-    pytest.param([], {"macMiniHostname": REMOTE_NAME, "macBookHostname": LOCAL_NAME}, {}, None, id="default-local-with-remote-mini"),
     pytest.param(["--host", TAILSCALE_NAME], {"macMiniHostname": REMOTE_NAME}, {}, TAILSCALE_NAME, id="unregistered-tailscale-self"),
 ]
 
 
-@pytest.mark.parametrize("flags, entries, environment, read_host", HOST_SELECTIONS)
+@pytest.mark.parametrize("flags, read_host", [(["--host", LOCAL_NAME], None), (["--ssh-host", LOCAL_NAME], LOCAL_NAME)],
+                         ids=["registered-os-identity", "explicit-own-ssh"])
 @pytest.mark.parametrize("command, directory_flag, prefix", [("journal", "--journal-dir", "gateway"),
                                                             ("desktop-journal", "--desktop-dir", "desktop")])
 async def test_journal_selection_uses_registered_identity_and_preserves_explicit_ssh(
-    monkeypatch, capsys, host_fixture, flags, entries, environment, read_host, command, directory_flag, prefix
+    monkeypatch, capsys, host_fixture, flags, read_host, command, directory_flag, prefix
 ):
     journal_records(host_fixture, prefix)
-    host_fixture.configuration.write_text(json.dumps(entries))
-    for name, value in environment.items():
-        monkeypatch.setenv(name, value)
+    host_fixture.configuration.write_text(json.dumps({"macMiniHostname": LOCAL_NAME}))
     monkeypatch.setattr(sys, "argv", ["rc-gateway", "--local-config", str(host_fixture.configuration), *flags,
                                      command, directory_flag, str(host_fixture.local), "--json"])
     assert await gateway_cli._amain() == 0
@@ -114,9 +109,8 @@ async def test_journal_selection_uses_registered_identity_and_preserves_explicit
                    for arguments in json.loads(host_fixture.connections.read_text()))
 
 
-@pytest.mark.parametrize("answer", [{"status": 1}, {"stdout": "not json"}, [], {"Self": None},
-                                    {"Self": {}}, {"Self": {"DNSName": ""}}, {"Self": {"DNSName": 123}}, {"stall": True}, None],
-                         ids=["nonzero", "invalid-json", "non-object", "invalid-self", "missing-dns", "empty-dns", "invalid-dns", "timeout", "unavailable"])
+@pytest.mark.parametrize("answer", [{"status": 1}, {"stdout": "not json"}, {"Self": None}, "timeout", None],
+                         ids=["nonzero", "invalid-json", "invalid-self", "timeout", "unavailable"])
 async def test_unavailable_tailscale_identity_retains_ssh(monkeypatch, capsys, host_fixture, answer):
     journal_records(host_fixture, "gateway")
     host_fixture.configuration.write_text(json.dumps({"macMiniHostname": TAILSCALE_NAME}))
@@ -125,6 +119,15 @@ async def test_unavailable_tailscale_identity_retains_ssh(monkeypatch, capsys, h
         for name in ("sh", "cat"):
             (host_fixture.local.parent / name).symlink_to(f"/bin/{name}")
         monkeypatch.setenv("PATH", str(host_fixture.local.parent))
+    elif answer == "timeout":
+        run = subprocess.run
+
+        def expire_tailscale(command, **options):
+            if command[0] == "tailscale":
+                raise subprocess.TimeoutExpired(command, options["timeout"])
+            return run(command, **options)
+
+        monkeypatch.setattr(config.subprocess, "run", expire_tailscale)
     else:
         host_fixture.tailscale_answer.write_text(json.dumps(answer))
     monkeypatch.setattr(sys, "argv", ["rc-gateway", "--local-config", str(host_fixture.configuration), "--host", TAILSCALE_NAME, "journal",

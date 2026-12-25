@@ -12,7 +12,7 @@ import httpx
 from websockets.protocol import State
 
 from .config import GatewayConfig
-from .transport import GatewayOpeningTimeout, websocket
+from .transport import OPENING_TIMEOUT_S, GatewayOpeningTimeout, websocket
 
 _readers: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
@@ -217,7 +217,7 @@ async def _open_gateway(cfg: GatewayConfig, *, timeout_s: float, method: str):
     minimum_retry_budget_s = 0.1
     stage = "WebSocket opening handshake"
     phase_started = time.perf_counter()
-    phase_timeout_s = min(5, timeout_s)
+    phase_timeout_s = min(OPENING_TIMEOUT_S, timeout_s)
     try:
         async with budget:
             for attempt in range(2):
@@ -226,7 +226,7 @@ async def _open_gateway(cfg: GatewayConfig, *, timeout_s: float, method: str):
                     with ExitStack() as setup:
                         stage = "WebSocket opening handshake"
                         phase_started = time.perf_counter()
-                        phase_timeout_s = min(5, max(0, deadline - loop.time()))
+                        phase_timeout_s = min(OPENING_TIMEOUT_S, max(0, deadline - loop.time()))
                         try:
                             async with asyncio.timeout(phase_timeout_s):
                                 ws = await _ws_connect(cfg)

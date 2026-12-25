@@ -84,6 +84,7 @@ TRACE_MEMORY_FRACTION = 0.25
 EXPORT_TIMEOUT_SECONDS = 120
 CAPABILITY_TIMEOUT_SECONDS = 30
 PROBE_TIMEOUT_SECONDS = 2
+GUARD_POLL_SECONDS = 0.5
 MINIMUM_AVAILABLE_MEMORY_PERCENT = 25
 STARTING_AVAILABLE_MEMORY_PERCENT = 50
 REMOTE_BOOTSTRAP = """\
@@ -216,7 +217,7 @@ def guarded_xctrace(arguments: list[str], label: str, timeout_seconds: float):
 
         def watch() -> None:
             nonlocal peak
-            while not stop.wait(0.5):
+            while not stop.wait(GUARD_POLL_SECONDS):
                 if process.poll() is not None:
                     return
                 try:
