@@ -113,6 +113,10 @@ const entrySize = (value: Entry) =>
   (JSON.stringify(value.item).length + (value.rcShellEdits ? JSON.stringify(value.rcShellEdits).length : 0)) *
   2;
 
+export function userSendIds(item: Item): string[] {
+  return item.type === "userMessage" && item.clientId ? [item.clientId, ...(item.mergedClientIds ?? [])] : [];
+}
+
 type HistoryPage = { ids: Set<string>; older: string | null; newer: string | null };
 
 export class ConversationSession {
@@ -194,6 +198,7 @@ export class ConversationSession {
       cursor &&
       conversation.status === "ready" &&
       !conversation.observationBuffer &&
+      !conversation.observationError &&
       conversation.observationReceipt?.connection === cursor.connection &&
       replaysFromGatewayHistory(conversation.header)
         ? { epoch: cursor.epoch, sequence: cursor.sequence }
@@ -227,7 +232,7 @@ export class ConversationSession {
     this.state.resumeRequired = false;
   }
   admitTurn(id: string) {
-    this.state.activeTurnId = id;
+    if (!this.state.turns.has(id)) this.state.activeTurnId = id;
   }
   setDelivery(id: string, steer: boolean, delivery: Row["delivery"], error?: string) {
     const index = this.state.rows.findIndex((row) => row.entry.item.id === id);
@@ -240,7 +245,7 @@ export class ConversationSession {
   }
   removeSubmission(id: string) {
     const row = this.state.rows.find((row) => row.entry.item.id === id);
-    if (!row) return;
+    if (!row?.delivery) return;
     this.state.rows = this.state.rows.filter((candidate) => candidate !== row);
     this.state.bytes -= row.bytes;
     this.renderer?.remove(renderKey(this.state.address, id));
@@ -404,9 +409,7 @@ export class ConversationSession {
           current.rows.some(
             (candidate) =>
               candidate.entry.item.id === input.id ||
-              (input.clientId &&
-                candidate.entry.item.type === "userMessage" &&
-                candidate.entry.item.clientId === input.clientId),
+              (input.clientId && userSendIds(candidate.entry.item).includes(input.clientId)),
           )
         )
           continue;
@@ -666,6 +669,7 @@ export class ConversationSession {
       conversation[direction] = next;
       const edge = direction === "older" ? this.pages[0] : this.pages.at(-1);
       if (edge) edge[direction] = next;
+      this.actions.reconcileReceipts(conversation);
       if (direction === "newer" && next === null) await this.loadTail("window");
       return;
     }
@@ -691,13 +695,23 @@ export class ConversationSession {
         previous.find((row) => row.entry.item.id === value.item.id),
       );
     if (direction === "older") {
-      conversation.rows.push(...previous.filter((row) => !incoming.ids.has(row.entry.item.id)));
+      const delivered = new Set(values.flatMap((value) => userSendIds(value.item)));
+      for (const row of previous) {
+        const { item } = row.entry;
+        if (
+          incoming.ids.has(item.id) ||
+          (item.type === "userMessage" && item.clientId && delivered.has(item.clientId))
+        )
+          continue;
+        conversation.rows.push(row);
+      }
       conversation.bytes = conversation.rows.reduce((sum, row) => sum + row.bytes, 0);
       this.pages.unshift(incoming);
     } else this.pages.push(incoming);
     this.rebuilding = false;
     conversation[direction] = next;
     this.trimRows(direction);
+    this.actions.reconcileReceipts(conversation);
     this.publish();
     if (direction === "newer" && next === null) await this.loadTail("window");
   }
@@ -891,6 +905,15 @@ export class ConversationSession {
     const conversation = this.state;
     if (value.item.type === "userMessage" && value.item.clientId) {
       const clientId = value.item.clientId;
+      const sends = userSendIds(value.item);
+      if (
+        sends.length === 1 &&
+        conversation.rows.some(({ entry }) => {
+          const ids = userSendIds(entry.item);
+          return ids.length > 1 && ids.includes(clientId);
+        })
+      )
+        return;
       const refs = value.item.content.flatMap((part) =>
         part.type === "rcDictation" ? [{ uploadId: part.uploadId, sha256: part.sha256 }] : [],
       );
@@ -899,7 +922,8 @@ export class ConversationSession {
         const keep =
           row.entry.item.id === value.item.id ||
           row.entry.item.type !== "userMessage" ||
-          row.entry.item.clientId !== clientId;
+          !row.entry.item.clientId ||
+          !sends.includes(row.entry.item.clientId);
         if (!keep) {
           conversation.bytes -= row.bytes;
           dictationFallbacks ??= row.dictationFallbacks;
@@ -1064,12 +1088,7 @@ export class ConversationSession {
     const conversation = this.state;
     for (const [id, receipt] of receipts) {
       if (!receipt.steer || addressKey(receipt.address) !== addressKey(conversation.address)) continue;
-      if (
-        conversation.rows.some(
-          (row) => row.entry.item.type === "userMessage" && row.entry.item.clientId === id,
-        )
-      )
-        continue;
+      if (conversation.rows.some((row) => userSendIds(row.entry.item).includes(id))) continue;
       const value = receipt.steer.entry;
       const row: Row = {
         steer: true,

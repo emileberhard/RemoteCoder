@@ -53,7 +53,7 @@ import {
   slashCommandError,
 } from "./conversation-compaction";
 import { type ConversationHeader, conversationHeader, withSwitchHeader } from "./conversation-header";
-import type { Conversation, Row } from "./conversation-session";
+import { type Conversation, type Row, userSendIds } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
 import { type HostServices, type HostState, type ModelChoice, threadProvider } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
@@ -760,6 +760,22 @@ export class TurnDispatcher {
       session.setDelivery(clientId, Boolean(steerTurnId), value, error);
     delivery("sending");
     this.publish();
+    const finishSubmission = () => {
+      if (!override) {
+        for (const key of new Set([draftKey, destinationKey])) {
+          const revision = key === draftKey ? draft.revision : destinationRevision;
+          if (this.drafts.get(key)?.revision === revision)
+            this.drafts.update(
+              { text: "", attachments: [], pastes: [], visualPins: undefined, uncertain: undefined },
+              key,
+            );
+        }
+        if (draft.visualPins?.length) this.actions.sentVisualPins(draft.visualPins);
+      }
+      if (mode === "queue") session.removeSubmission(clientId);
+      if (draft.forkPoint) void session.load();
+      this.drafts.persist();
+    };
     try {
       validateDraft?.();
       let result: Record<string, unknown>;
@@ -886,36 +902,17 @@ export class TurnDispatcher {
           "The gateway accepted the message, but its saved receipt could not be updated. Refresh after reloading.",
         );
       }
-      if (!override) {
-        if (this.drafts.snapshot.get(draftKey)?.revision === draft.revision)
-          this.drafts.update(
-            { text: "", attachments: [], pastes: [], visualPins: undefined, uncertain: undefined },
-            draftKey,
-          );
-        if (
-          destinationKey !== draftKey &&
-          this.drafts.snapshot.get(destinationKey)?.revision === destinationRevision
-        )
-          this.drafts.update(
-            { text: "", attachments: [], pastes: [], visualPins: undefined, uncertain: undefined },
-            destinationKey,
-          );
-        if (draft.visualPins?.length) this.actions.sentVisualPins(draft.visualPins);
-      }
-      if (mode === "queue") {
-        session.removeSubmission(clientId);
-        await session.refreshQueue();
-      }
-      if (draft.forkPoint) void session.load();
-      this.drafts.persist();
+      finishSubmission();
+      if (mode === "queue") await session.refreshQueue();
     } catch (error) {
       if (accepted) throw error;
+      if (submitted && !this.receipts.has(clientId)) return finishSubmission();
       if (error instanceof SubmissionRefused && error.receipt.disposition === "conflict")
         void this.hosts
           .resolveSwitchHeader(host, current.address.threadId)
           .then((header) => header && this.sessions.acceptSwitchHeader(host, header))
           .catch(() => undefined);
-      if (submitted && steerTurnId && !override && this.receipts.has(clientId) && !this.actions.isRetired()) {
+      if (submitted && steerTurnId && !override && !this.actions.isRetired()) {
         const refused = switched
           ? error instanceof SubmissionRefused &&
             (rejectsSteer(error.receipt) || error.receipt.disposition === "wait")
@@ -930,7 +927,6 @@ export class TurnDispatcher {
       const canceledDraft = error instanceof DraftChangedBeforeSending;
       const uncertain =
         submitted &&
-        this.receipts.has(clientId) &&
         !canceledDraft &&
         (mode === "queue"
           ? uncertainQueueChange(error)
@@ -945,6 +941,7 @@ export class TurnDispatcher {
       if (uncertain) {
         if (mode === "queue") await session.refreshQueue();
         else await session.load();
+        if (!this.receipts.has(clientId)) return;
       }
       throw error;
     } finally {
@@ -1330,11 +1327,7 @@ export class TurnDispatcher {
   reconcileReceipts(conversation: Conversation) {
     const key = addressKey(conversation.address);
     const confirmed = new Set(
-      conversation.rows.flatMap((row) =>
-        !row.delivery && row.entry.item.type === "userMessage" && row.entry.item.clientId
-          ? [row.entry.item.clientId]
-          : [],
-      ),
+      conversation.rows.flatMap((row) => (row.delivery ? [] : userSendIds(row.entry.item))),
     );
     if (conversation.queue.status === "ready")
       for (const queued of conversation.queue.value.entries) {
@@ -1346,6 +1339,7 @@ export class TurnDispatcher {
       const receipt = this.receipts.get(id);
       if (!receipt || addressKey(receipt.address) !== key) continue;
       this.receipts.delete(id);
+      if (receipt.queued) this.sessions.get(conversation.address)?.removeSubmission(id);
       changed = true;
       if (receipt.override) continue;
       for (const draftKey of new Set([receipt.draftKey, key])) {

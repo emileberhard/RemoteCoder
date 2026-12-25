@@ -359,6 +359,24 @@ test("a draft edit during write-ahead receipt persistence removes the unsubmitte
   expect(harness.calls.some(({ method }) => method === "turn/start")).toBe(false);
 });
 
+test("a delivered prompt stays sent when the connection drops before acknowledgment", async () => {
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.handler = (method, { threadId, clientUserMessageId, input }) => {
+    if (method !== "turn/start") return;
+    harness.emit("item/completed", {
+      threadId,
+      turnId: "t",
+      item: { type: "userMessage", id: "prompt", clientId: clientUserMessageId, content: input },
+    });
+    throw new Error("Connection lost");
+  };
+  workspace.updateDraft({ text: "Send once" });
+  await workspace.send();
+  expect(workspace.draft.text).toBe("");
+  expect(workspace.selectedConversation?.rows).toHaveLength(1);
+});
+
 test("a definitive send rejection replaces the published row and retains its unsent draft", async () => {
   const { workspace, harness } = await setup();
   workspace.updateDraft({ model: "test-model", text: "Keep this draft" });
@@ -728,6 +746,20 @@ test("untaken steers survive eviction and reload until a canonical echo reconcil
   expect(storage.getItem("remotecoder.web.submissions.v1")).not.toContain(firstClientId ?? "missing");
 });
 
+test("a late start acknowledgment cannot reopen a finished reply", async () => {
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.handler = (method, { threadId }) => {
+    if (method !== "turn/start") return;
+    harness.emit("turn/started", { threadId, turn: { id: "quick" } });
+    harness.emit("turn/completed", { threadId, turn: { id: "quick", status: "completed" } });
+    return { turn: { id: "quick" } };
+  };
+  workspace.updateDraft({ text: "Hello" });
+  await workspace.send();
+  expect(workspace.selectedConversation?.activeTurnId).toBeNull();
+});
+
 test("a steer acknowledgement after turn completion cannot resurrect the turn or confirm untaken input", async () => {
   const { workspace, harness } = await setup();
   await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
@@ -787,17 +819,22 @@ test("recovery leaves steers pending for unknown activity and unconfirms them on
   expect(workspace.selectedConversation?.rows.at(-1)?.delivery).toBe("uncertain");
 });
 
-test("a canonical user echo arriving before its send acknowledgment stays canonical", async () => {
+test.each(["send", "queue"] as const)("a canonical echo survives a late %s acknowledgment", async (mode) => {
   const { workspace, harness } = await setupClaude();
   const previous = harness.handler;
   const address = { hostId: "mini", threadId: "claude_owned" };
   harness.handler = (method, params) => {
     if (method === "daemon/activeTurns")
       return { ...activity(), activeTurns: [{ threadId: address.threadId, turnId: "active" }] };
-    if (method === "turn/steer") {
+    if (method === (mode === "queue" ? "thread/queue/add" : "turn/steer")) {
+      if (mode === "queue")
+        harness.emit("turn/completed", {
+          threadId: address.threadId,
+          turn: { id: "active", status: "completed" },
+        });
       harness.emit("item/completed", {
         threadId: address.threadId,
-        turnId: "active",
+        turnId: mode === "queue" ? "next" : "active",
         item: {
           type: "userMessage",
           id: params.clientUserMessageId,
@@ -805,7 +842,9 @@ test("a canonical user echo arriving before its send acknowledgment stays canoni
           content: params.input,
         },
       });
-      return { turnId: "active" };
+      return mode === "queue"
+        ? { queuedSubmission: { id: params.clientUserMessageId, ...params } }
+        : { turnId: "active" };
     }
     return previous?.(method, params);
   };
@@ -813,8 +852,10 @@ test("a canonical user echo arriving before its send acknowledgment stays canoni
   const choice = workspace.choices().find((choice) => choice.provider === "claude");
   if (!choice) throw new Error("Missing Claude fixture model");
   workspace.updateDraft({ model: choice.id, text: "Canonical before acknowledgment" });
-  await workspace.send();
-  expect(workspace.selectedConversation?.rows[0]?.delivery).toBeUndefined();
+  await workspace.send(mode);
+  const rows = workspace.selectedConversation?.rows;
+  expect(rows).toHaveLength(1);
+  expect(rows?.[0]?.delivery).toBeUndefined();
 });
 
 test("restoring an unconfirmed steer preserves draft input and attachment identities while freeing exhausted receipts", async () => {
@@ -1195,6 +1236,23 @@ test("queue change uncertainty keeps the receipt when the submission cannot be c
   expect(workspace.draft.uncertain).toBeTruthy();
   expect(storage.getItem("remotecoder.web.submissions.v1")).toContain("Keep one copy");
   expect(harness.calls.filter(({ method }) => method === "thread/queue/add")).toHaveLength(1);
+});
+
+test("a confirmed queue entry replaces the local prompt after a lost response", async () => {
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  let queued: unknown;
+  harness.handler = (method, params) => {
+    if (method === "thread/queue/add") {
+      queued = { id: "q", ...params };
+      throw new Error("Connection lost");
+    }
+    if (method === "thread/queue/list") return { data: [queued] };
+  };
+  workspace.updateDraft({ text: "Send once" });
+  await workspace.send("queue");
+  expect(workspace.selectedConversation?.queue).toMatchObject({ value: { entries: [{ id: "q" }] } });
+  expect(workspace.selectedConversation?.rows).toHaveLength(0);
 });
 
 test("an uncertain override send never marks or clears the composer draft", async () => {

@@ -375,6 +375,41 @@ function reconnect(
 const historyReads = (harness: Awaited<ReturnType<typeof setup>>["harness"]) =>
   harness.calls.filter((call) => call.method === "thread/items/list").length;
 
+test("a chat without a live subscription recovers missed replies while another host is open", async () => {
+  const { workspace, harness } = await setup(["mini", "other"]);
+  const { threadId } = switchedAddress;
+  harness.handler = (method) => {
+    if (method === "thread/list")
+      return { data: [{ ...header(threadId), rcConversation: switchedChat }], nextCursor: null };
+    if (method === "conversation/resolve") return switchedChat;
+    if (method === "conversation/subscriptions/set") {
+      if (harness.connection === 1) throw new Error("Subscription unavailable");
+      return { subscriptions: [{ threadId, epoch: "e1", watermark: 20, resyncRequired: false }] };
+    }
+    if (method === "thread/items/list" && harness.connection === 2)
+      return { data: [{ turnId: "t", isComplete: true, item: agentItem("a", "Missed reply") }] };
+  };
+  harness.emit("daemon/ready", {
+    notificationEpoch: "e1",
+    notificationSequence: 10,
+    capabilities: { conversationSwitching: true },
+  });
+  await workspace.refreshHost("mini");
+  await workspace.selectConversation(switchedAddress);
+  const background = workspace.selectedConversation;
+  expect(background?.observationError).toContain("Subscription unavailable");
+  await workspace.selectConversation({ hostId: "other", threadId: "shared" });
+  harness.emitFrame({
+    method: "turn/completed",
+    params: { threadId: "another", turn: { id: "other-turn", status: "completed" } },
+    rcSequence: 20,
+  });
+  await reconnect(workspace, harness);
+  expect(workspace.selectedConversation?.address.hostId).toBe("other");
+  expect(background?.rows.map((row) => row.entry.item)).toMatchObject([{ text: "Missed reply" }]);
+  expect(background?.observationError).toBeUndefined();
+});
+
 test("a reconnect replays only the switched chat's missed tail, in order and without duplicates", async () => {
   const cursors: unknown[] = [];
   const replays: Record<string, unknown>[] = [];
