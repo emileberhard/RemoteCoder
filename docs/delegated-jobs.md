@@ -105,13 +105,13 @@ never dispatched again. A positively failed transient provider turn may schedule
 up to five successor attempts in the same job and exact conversation. Each failed
 binding and outcome, retry deadline and deterministic successor input identity is
 durable before dispatch. Exponential delays include jitter; restart preserves the
-budget and deadline. Before a due successor starts,
-the gateway asks llm-router's `/health`. While llm-router itself does not answer
-(its own degraded report counts as an answer), the job stays waiting without spending an attempt; afterwards one job per two seconds resumes on each
-host, so an outage does not end in a rush. Stop during backoff prevents the successor. A successor asks
-the agent to continue from history and inspect existing effects; it never replays
-the original task. Unknown acceptance or outcome remains reconciliation work,
-never permission to create another attempt.
+budget and deadline. Before retrying, the gateway checks llm-router's
+`/health`. No response means waiting without spending an attempt. Even a degraded
+response releases one job every two seconds per host. A conversation Stop ends
+a waiting Claude retry even during an outage. Claude checks the saved Stop
+generation at input admission. A successor asks the agent to inspect history and
+prior effects before continuing. It never replays the original request.
+Uncertain acceptance or outcomes require reconciliation.
 
 Finalization atomically commits outcome, bounded result, Git snapshot and the
 immutable completion envelope. Claude provider cleanup follows that commit and
@@ -138,14 +138,14 @@ process must have reached the existing EOF/reap fence, and exact session history
 must remain available. The matched Codex and Claude terminal protocols expose no
 Retry-After header, so the job owner cannot observe provider-specific header delays.
 
-A Claude chat turn without a job that ends in the same kind of failure, except a
-429 usage or rate limit, is owned by `OutageResumes` (`gateway/outage.rs`). The turn's error says that the chat will
-try to continue by itself. The owner saves the failed turn and, once the router
-answers, sends one hidden notice whose delivery ID derives from that
-turn, through the release pacing and retry budget jobs use. It sends only while
-that turn is the chat's latest, no prompt followed it and no other client has the
-chat open; anything else, an uncertain delivery, settling the chat or a Stop
-naming the failed turn ends it.
+`OutageResumes` saves ordinary Claude failures of these kinds except 429 and
+shows a retry notice. Once the router answers it sends one hidden continuation
+with a delivery ID derived from the failed turn. Job pacing and retry limits
+apply. The failed turn must still be latest, with no newer prompt or external
+owner. Switched chats require the same member and accepted selection revision.
+The public chat lock orders submission with Stop and Settle. A Stop naming
+the failure, a committed settlement through its completion time or uncertain
+delivery ends the retry.
 
 Antigravity dispatch has no native accepted-input contract: ACP v1's
 `session/prompt` carries no client id and cannot be reattached. The provider
@@ -175,17 +175,16 @@ input identity, so a crash between native admission and queue-row removal does
 not execute a second turn. The gateway reconciles queue attribution with native
 positive receipts rather than inventing a queue ID for already-dispatched work.
 
-A Claude job can span several turns. Its initial dispatch must be consumed and
-an ordinary result must establish eligibility. Every top-level result, including
-a task-notification result, replaces the candidate, except that a notification
-never replaces the job's own prompt failure while that failure qualifies for
-retry. Non-ambient background work
-and pending recovery keep it open. Quiescence closes input, drains output and
-reaps the process before the final result is frozen. A parent callback that
-arrives during that drain is refused as busy and leaves the process alone;
-delivery keeps it pending and retries, so it starts an ordinary turn once the
-job has ended. A saved final candidate is
-finalized after a crash; otherwise exact-session recovery supplies a generic
+A Claude job can span several turns. It needs consumed input and an ordinary
+result. The latest top-level result wins, except that a notification cannot
+replace a retryable prompt failure.
+Non-ambient tasks and pending recovery keep it open. Finalization closes input,
+drains output and reaps the process. Exit 143 preserves successful text only
+when the bound turn completed without an API error and Stop did not supersede it.
+A parent callback during that drain receives a busy response and leaves the
+process alone. Delivery retries it as an ordinary turn once the job has ended.
+After a crash the gateway finalizes a saved candidate if present.
+Otherwise exact-session recovery supplies a generic
 history-aware prompt. Code does not infer semantic completion from transcript
 wording. Prepared recovery input keeps its UUID and payload across retry.
 
