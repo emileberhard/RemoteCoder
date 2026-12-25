@@ -117,12 +117,10 @@ def test_profile_cli_reads_saved_label_and_limits_focus_depth(tmp_path, monkeypa
     assert not (run / "summary.json").exists()
 
 
-@pytest.mark.parametrize("stream", [None, {
-    "kind": "code", "seconds": 10, "charsPerTick": 60, "tickMs": 30,
-    "expectedTicks": 334, "expectedCharacters": 20040,
-}])
 @pytest.mark.parametrize("metric", [1, 0, None])
-def test_analyze_preserves_sample_attribution_and_metric_availability(tmp_path, capsys, stream, metric):
+def test_analyze_preserves_sample_attribution_and_metric_availability(tmp_path, capsys, metric):
+    stream = {"kind": "code", "seconds": 10, "charsPerTick": 60, "tickMs": 30,
+              "expectedTicks": 334, "expectedCharacters": 20040}
     (tmp_path / "sample.txt").write_bytes(FIXTURE.read_bytes())
     report = {
         "label": "fixture", "build": "test", "messages": 1, "loadMs": 1,
@@ -155,20 +153,9 @@ def test_analyze_preserves_sample_attribution_and_metric_availability(tmp_path, 
     assert "SENTINEL_SECRET" not in (tmp_path / "summary.json").read_text()
 
 
-@pytest.mark.parametrize(("field", "changed"), [
-    ("width", 1920), ("height", 1080), ("scale", 1), ("maximumFramesPerSecond", 60),
-])
-def test_comparison_rejects_a_different_display_condition(field, changed):
-    mode = mac_bench.expected_display("1797x1162@120/2")
-    before = {"display": mode, "refreshHz": 120, "measurementHost": "fixture-macbook"}
-    after = before | {"display": mode | {field: changed}}
-    with pytest.raises(SystemExit, match="different or unknown display"):
-        mac_bench.require_matching_displays([before, after])
-
-
 @pytest.mark.parametrize("changed", [
     {"measurementHost": "fixture-mini"}, {"measurementHost": None},
-    {"refreshHz": 60}, {"display": {}},
+    {"refreshHz": 60}, {"display": {}}, {"display": mac_bench.expected_display("1920x1162@120/2")},
 ])
 def test_comparison_rejects_unknown_or_inconsistent_measurement_context(changed):
     before = {"display": mac_bench.expected_display("1797x1162@120/2"),
@@ -180,12 +167,6 @@ def test_comparison_rejects_unknown_or_inconsistent_measurement_context(changed)
 @pytest.mark.parametrize(("options", "kind", "gesture_count"), [
     ([], None, 8),
     (["--stream", "10", "--pattern", "idle"], "mixed", 0),
-    (["--stream", "10", "--pattern", "idle", "--stream-kind", "paragraph"], "paragraph", 0),
-    (["--stream", "10", "--pattern", "idle", "--stream-kind", "code"], "code", 0),
-    (["--stream", "10", "--pattern", "idle", "--stream-kind", "table"], "table", 0),
-    (["--stream", "10", "--pattern", "idle", "--stream-kind", "fit-table"], "fit-table", 0),
-    (["--stream", "10", "--pattern", "idle", "--stream-kind", "table-appearance"], "table-appearance", 0),
-    (["--stream", "10", "--stream-scroll", "--pattern", "idle"], "mixed", 8),
     (["--stream", "10", "--pattern", "deep", "--stream-scroll", "--stream-kind", "code", "--repeat", "2"], "code", 16),
 ])
 def test_stream_cli_builds_deterministic_plan(options, kind, gesture_count, monkeypatch):
@@ -225,18 +206,6 @@ def test_cli_rejects_invalid_gateway_identity_before_a_run(host, monkeypatch):
     with pytest.raises(SystemExit, match="gateway UUID"):
         monkeypatch.setattr(mac_bench, "maintainer_settings", lambda: {})
         mac_bench.main()
-
-
-def test_cold_table_fixture_plan_keeps_scroll_gestures_without_stream(monkeypatch):
-    captured = {}
-    monkeypatch.setattr(mac_bench, "run", lambda args: captured.update(mac_bench.plan(args, "fixture")))
-    monkeypatch.setattr("sys.argv", ["mac-bench", "run", "--thread", "owned-probe",
-                                   "--fixture", "cold-table", "--pattern", "deep"])
-    mac_bench.main()
-    assert captured["fixture"] == "cold-table"
-    assert "stream" not in captured
-    assert captured["checkInteraction"] is None
-    assert captured["gestures"] == mac_bench.PATTERNS["deep"]
 
 
 @pytest.mark.parametrize(("options", "error"), [

@@ -1,39 +1,22 @@
+import configparser
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-SERVER = Path(__file__).resolve().parents[2] / "relay/server"
-HAPROXY = os.environ.get("RC_RELAY_TEST_HAPROXY", "/usr/sbin/haproxy")
-NFT = os.environ.get("RC_RELAY_TEST_NFT", "/usr/sbin/nft")
-UNIT = Path(
-    os.environ.get("RC_RELAY_TEST_HAPROXY_UNIT", "/lib/systemd/system/haproxy.service")
-)
-NFT_UNIT = Path(
-    os.environ.get("RC_RELAY_TEST_NFT_UNIT", "/lib/systemd/system/nftables.service")
-)
+from relay_lab import SERVER, require
+
+HAPROXY = "/usr/sbin/haproxy"
+NFT = "/usr/sbin/nft"
+UNIT = Path("/lib/systemd/system/haproxy.service")
+NFT_UNIT = Path("/lib/systemd/system/nftables.service")
 
 
 class RelaySystemdTests(unittest.TestCase):
     def test_rendered_haproxy_unit_and_maintenance_dropin_verify(self):
-        required = os.environ.get("RC_RELAY_REQUIRE_SYSTEMD") == "1"
-        missing = [
-            name
-            for name in ("bwrap", "systemd-analyze", HAPROXY, NFT)
-            if not shutil.which(name)
-        ]
-        if (
-            sys.platform != "linux"
-            or missing
-            or not UNIT.is_file()
-            or not NFT_UNIT.is_file()
-        ):
-            if required:
-                self.fail(f"systemd verification prerequisites are missing: {missing}")
-            self.skipTest("systemd verification prerequisites are unavailable")
+        require(self, "bwrap", "systemd-analyze", HAPROXY, NFT, str(UNIT), str(NFT_UNIT))
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory)
             units = fixture / "units"
@@ -154,11 +137,9 @@ class RelaySystemdTests(unittest.TestCase):
             self.assertIn("nonexistent-nft-check", invalid_nft.stderr)
 
     def test_calendar_tracks_stockholm_daylight_saving(self):
-        required = os.environ.get("RC_RELAY_REQUIRE_SYSTEMD") == "1"
-        if sys.platform != "linux" or not shutil.which("systemd-analyze"):
-            if required:
-                self.fail("systemd-analyze is required")
-            self.skipTest("systemd calendar verification is unavailable")
+        require(self, "systemd-analyze")
+        timer = configparser.ConfigParser(interpolation=None)
+        timer.read(SERVER / "remote-coder-relay-maintenance.timer")
         for month, utc_hour in (("01", "05"), ("07", "04")):
             with self.subTest(month=month):
                 result = subprocess.run(
@@ -166,7 +147,7 @@ class RelaySystemdTests(unittest.TestCase):
                         "systemd-analyze",
                         "calendar",
                         f"--base-time=2026-{month}-14 00:00:00 UTC",
-                        "*-*-* 06:33:00 Europe/Stockholm",
+                        timer["Timer"]["OnCalendar"],
                     ],
                     env=os.environ | {"LC_ALL": "C"},
                     capture_output=True,

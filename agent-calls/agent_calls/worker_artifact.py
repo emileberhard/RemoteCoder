@@ -350,15 +350,6 @@ def install(bundle: dict, root: Path) -> dict:
         if destination.is_symlink():
             raise RuntimeError("Worker artifact cannot be a link")
         manifest = {"workerHash": expected, "identity": bundle["identity"], "files": sorted(files)}
-        if destination.exists() and not (destination / "worker-artifact.json").exists():
-            with (destination / "worker-build.json").open("rb") as handle:
-                claim_data = handle.read(65537)
-            if len(claim_data) > 65536:
-                raise RuntimeError("Worker build claim exceeds its capacity")
-            claim = json.loads(claim_data)
-            if claim != manifest or expected in _committed(references):
-                raise RuntimeError("Incomplete worker artifact is referenced or has unknown ownership")
-            _remove_worker(destination)
         created = not destination.exists()
         if not created:
             contract = artifact_contract(destination)

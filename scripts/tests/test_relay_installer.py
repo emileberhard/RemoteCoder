@@ -1,25 +1,21 @@
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-SERVER = ROOT / "relay/server"
+from hang_guard import HANG_SECONDS
+from relay_lab import SERVER, require
 
 
 class RelayInstallerTests(unittest.TestCase):
     def setUp(self):
-        if sys.platform != "linux" or not shutil.which("bwrap"):
-            if os.environ.get("RC_RELAY_REQUIRE_SANDBOX") == "1":
-                self.fail("Linux bubblewrap is required for the installer test")
-            self.skipTest("Linux bubblewrap is unavailable")
+        require(self, "bwrap")
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -30,41 +26,13 @@ class RelayInstallerTests(unittest.TestCase):
             "sbin",
             "local/sbin",
             "shared/bin",
-            "shared/src",
             "shared/state",
             "shared/runtime",
         ):
             (self.root / name).mkdir(parents=True)
         self.shared = self.root / "shared"
         self.src = self.shared / "src"
-        for name in (
-            "apply.sh",
-            "stage.sh",
-            "policy-rc.d",
-            "maintenance-fence-check",
-            "dpkg-maintenance.conf",
-            "maintenance-firewall.nft",
-            "maintenance-startup",
-            "maintenance-recover",
-            "maintenance-prepare",
-            "maintenance_state.py",
-            "maintenance_drain.py",
-            "maintenance_updates.py",
-            "haproxy-maintenance.conf",
-            "nftables-maintenance.conf",
-            "remote-coder-relay-maintenance-recover.service",
-            "remote-coder-relay-maintenance-recover.path",
-            "remote-coder-relay-maintenance.service",
-            "remote-coder-relay-maintenance.timer",
-            "config-activation.sh",
-            "nftables.conf",
-            "haproxy.cfg",
-            "unattended-upgrades.conf",
-            "apt-daily-upgrade.conf",
-            "remote-coder-relay-hosts",
-            "remote-coder-relay-hosts.service",
-        ):
-            shutil.copyfile(SERVER / name, self.src / name)
+        shutil.copytree(SERVER, self.src)
         for name, value in {
             "relay.pem": "synthetic certificate and key",
             "tinyproxy.conf": "tinyproxy configuration A",
@@ -109,7 +77,6 @@ if [[ "$*" == *conntrack* && "$*" != *haproxy* ]]; then
     printf 'package action nftables restart denied\n' >> "$TEST_LOG"
     /usr/bin/env -u REMOTE_CODER_RELAY_STAGE_PACKAGES /usr/sbin/policy-rc.d nftables restart
     printf 'concurrent nftables restart permitted\n' >> "$TEST_LOG"
-    if [[ "${TEST_FAIL:-}" == apt ]]; then exit 1; fi
     for name in conntrack iptables-legacy ip6tables-legacy; do
         if [[ "${TEST_FAIL:-}" != "missing:$name" ]]; then
             /usr/bin/install -m 0755 /usr/bin/true "/usr/sbin/$name"
@@ -195,7 +162,7 @@ esac
         path.write_text("#!/bin/bash\nset -eu\n" + body + "\n")
         path.chmod(0o755)
 
-    def run_installer(self, failure="", script="apply.sh", share_net=False):
+    def run_installer(self, failure="", script="apply.sh"):
         log = self.shared / "calls"
         log.unlink(missing_ok=True)
         command = [
@@ -222,8 +189,6 @@ esac
             "--tmpfs",
             "/tmp",
         ]
-        if share_net:
-            command.insert(2, "--share-net")
         for source, target in (
             ("etc", "/etc"),
             ("varlib", "/var/lib"),
@@ -260,6 +225,7 @@ esac
         return result, log.read_text().splitlines() if log.exists() else []
 
     def test_stage_denies_pending_nftables_restart_and_preserves_live_services(self):
+        self.fake("nft", "exit 99")
         result, calls = self.run_installer(script="stage.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -314,66 +280,6 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Maintenance timer is not disabled", result.stderr)
         self.assertFalse(any(line.startswith("apt-get ") for line in calls))
-
-    def test_stage_keeps_normal_package_policy_after_apt_failure(self):
-        result, _ = self.run_installer(failure="apt", script="stage.sh")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(
-            (self.root / "local/lib/remote-coder-relay/policy-rc.d").read_bytes(),
-            (SERVER / "policy-rc.d").read_bytes(),
-        )
-        self.assertEqual(
-            [
-                path.name
-                for path in (self.root / "local/lib/remote-coder-relay").glob(
-                    "policy-rc.d*"
-                )
-            ],
-            ["policy-rc.d"],
-        )
-
-    def test_unrelated_package_action_is_unaffected_while_apt_is_running(self):
-        self.fake(
-            "apt-get",
-            r"""
-touch /tmp/fixture/apt-ready
-for i in {1..500}; do
-    [[ ! -e /tmp/fixture/apt-continue ]] || break
-    sleep 0.01
-done
-test -e /tmp/fixture/apt-continue
-test "${REMOTE_CODER_RELAY_STAGE_PACKAGES:-}" = 1
-for name in conntrack iptables-legacy ip6tables-legacy; do
-    /usr/bin/install -m 0755 /usr/bin/true "/usr/sbin/$name"
-done
-""",
-        )
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            stage = pool.submit(self.run_installer, script="stage.sh")
-            try:
-                deadline = time.monotonic() + 5
-                while not (self.shared / "apt-ready").exists():
-                    self.assertFalse(stage.done(), "stage exited before APT was ready")
-                    self.assertLess(time.monotonic(), deadline, "APT did not start")
-                    time.sleep(0.01)
-                environment = os.environ.copy()
-                environment.pop("REMOTE_CODER_RELAY_STAGE_PACKAGES", None)
-                environment["DPKG_ROOT"] = str(self.root)
-                action = subprocess.run(
-                    [
-                        "/bin/sh",
-                        str(self.root / "local/lib/remote-coder-relay/policy-rc.d"),
-                        "nftables",
-                        "restart",
-                    ],
-                    env=environment,
-                    check=False,
-                )
-                self.assertEqual(action.returncode, 0)
-            finally:
-                (self.shared / "apt-continue").touch()
-            result, _ = stage.result(timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_stage_refuses_missing_drain_executables(self):
         for name in ("conntrack", "iptables-legacy", "ip6tables-legacy"):
@@ -531,48 +437,21 @@ done
         directory = self.root / "varlib/remote-coder-relay"
         directory.mkdir()
         marker = directory / "maintenance.json"
-        for content in ('{"phase":"preparing"}', '{"phase":"committed"}', "invalid"):
-            with self.subTest(content=content):
-                marker.write_text(content)
+        for place in (
+            lambda: marker.write_text('{"phase":"committed"}'),
+            lambda: marker.write_text("invalid"),
+            lambda: marker.symlink_to("missing"),
+        ):
+            marker.unlink(missing_ok=True)
+            place()
+            before = marker.lstat()
+            with self.subTest(marker=before):
                 result, calls = self.run_installer()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Relay maintenance is pending", result.stderr)
                 self.assertEqual(calls, [])
                 self.assertFalse((self.root / "sbin/policy-rc.d").exists())
-                self.assertEqual(marker.read_text(), content)
-
-    def test_maintenance_guard_refuses_even_an_invalid_marker(self):
-        directory = self.root / "varlib/remote-coder-relay"
-        directory.mkdir()
-        marker = directory / "maintenance.json"
-
-        def run_guard():
-            return subprocess.run(
-                [
-                    "bwrap",
-                    "--unshare-all",
-                    "--die-with-parent",
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--bind",
-                    str(self.root / "varlib"),
-                    "/var/lib",
-                    "--",
-                    "/bin/sh",
-                    str(self.src / "maintenance-fence-check"),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-        self.assertEqual(run_guard().returncode, 0)
-        marker.write_text("invalid")
-        self.assertNotEqual(run_guard().returncode, 0)
-        marker.unlink()
-        marker.symlink_to("missing")
-        self.assertNotEqual(run_guard().returncode, 0)
+                self.assertTrue(os.path.samestat(before, marker.lstat()))
 
     def test_haproxy_startup_applies_a_pending_fence_and_propagates_failure(self):
         directory = self.root / "varlib/remote-coder-relay"
@@ -631,14 +510,18 @@ done
                 startup_command(), stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
             try:
-                time.sleep(0.2)
-                self.assertIsNone(process.poll())
+                waiter = re.compile(rf"-> FLOCK .*:{os.fstat(lock.fileno()).st_ino} ")
+                deadline = time.monotonic() + HANG_SECONDS
+                while not waiter.search(Path("/proc/locks").read_text()):
+                    self.assertIsNone(process.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
                 self.assertEqual(
                     len((self.shared / "nft-calls").read_text().splitlines()), 1
                 )
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
-                process.communicate(timeout=5)
+                process.communicate(timeout=HANG_SECONDS)
             self.assertEqual(process.returncode, 0)
         (self.shared / "fail-nft").touch()
         self.assertNotEqual(start().returncode, 0)

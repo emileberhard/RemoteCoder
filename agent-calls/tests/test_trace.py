@@ -21,20 +21,36 @@ def test_trace_correlates_durable_app_failure_and_redacts_gateway_payload(tmp_pa
     journal = logs / "journal"
     journal.mkdir(parents=True)
     (journal / "gateway-20270115.jsonl").write_text(
-        json.dumps(
-            {
-                "ts": "2027-01-15T08:00:00.000Z",
-                "method": "calls/request",
-                "payload": {
-                    "result": {
-                        "callId": CALL,
-                        "state": "requested",
-                        "brief": "private context",
-                    }
+        "\n".join(
+            json.dumps(entry)
+            for entry in [
+                {
+                    "ts": "2027-01-15T08:00:00.000Z",
+                    "method": "calls/request",
+                    "payload": {
+                        "result": {
+                            "callId": CALL,
+                            "state": "requested",
+                            "brief": "private context",
+                        }
+                    },
                 },
-            }
+                {
+                    "ts": "2027-01-15T08:00:02.000Z",
+                    "event": "callMedia",
+                    "callId": CALL,
+                    "mediaEvent": "phase",
+                    "status": "subscription voice attachment",
+                },
+                {
+                    "ts": "2027-01-15T08:00:03.000Z",
+                    "event": "callMedia",
+                    "callId": CALL,
+                    "mediaEvent": "failed",
+                    "status": "GatewayError",
+                },
+            ]
         )
-        + "\n"
     )
     app = logs / "app-logs" / "phone"
     app.mkdir(parents=True)
@@ -56,9 +72,13 @@ def test_trace_correlates_durable_app_failure_and_redacts_gateway_payload(tmp_pa
         gzip.compress("\n".join(json.dumps(entry) for entry in entries).encode())
     )
     trace = collect_trace(status(), logs, tmp_path / "carrier")
-    assert len(trace["events"]) == 2
+    assert len(trace["events"]) == 4
     assert trace["events"][0]["state"] == "requested"
     assert trace["events"][1]["failure"]["reason"] == "filteredByDoNotDisturb"
+    assert [(event["mediaEvent"], event["status"]) for event in trace["events"][2:]] == [
+        ("phase", "subscription voice attachment"),
+        ("failed", "GatewayError"),
+    ]
     assert trace["coverage"]["appRecords"] == 1
     assert trace["coverage"]["gaps"] == []
     assert "private context" not in json.dumps(trace)
@@ -107,30 +127,3 @@ def test_telephone_trace_does_not_expect_native_app_diagnostics(tmp_path):
         status() | {"recipient": "…1709"}, tmp_path, tmp_path / "carrier"
     )
     assert trace["coverage"]["gaps"] == []
-
-
-def test_trace_keeps_worker_phase_and_failure_class(tmp_path):
-    journal = tmp_path / "journal"
-    journal.mkdir()
-    entries = [
-        {
-            "event": "callMedia",
-            "callId": CALL,
-            "mediaEvent": "phase",
-            "status": "subscription voice attachment",
-        },
-        {
-            "event": "callMedia",
-            "callId": CALL,
-            "mediaEvent": "failed",
-            "status": "GatewayError",
-        },
-    ]
-    (journal / "gateway-20270115.jsonl").write_text(
-        "\n".join(json.dumps(entry) for entry in entries)
-    )
-    events = collect_trace(status(), tmp_path, tmp_path / "carrier")["events"]
-    assert [(event["mediaEvent"], event["status"]) for event in events] == [
-        ("phase", "subscription voice attachment"),
-        ("failed", "GatewayError"),
-    ]

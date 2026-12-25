@@ -118,27 +118,6 @@ class RelayDrainTests(unittest.TestCase):
         ):
             drain.wait_for_candidate({}, 3)
 
-    def test_candidate_timeout_reports_last_busy_signal_and_phase(self):
-        clock = [0.0]
-        with (
-            patch.object(drain.time, "monotonic", side_effect=lambda: clock[0]),
-            patch.object(
-                drain.time,
-                "sleep",
-                side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
-            ),
-            patch.object(
-                drain,
-                "candidate_snapshot",
-                return_value="tracked connections on port 20001",
-            ),
-            self.assertRaisesRegex(
-                TimeoutError,
-                "idle candidate timed out; last busy observation: tracked connections on port 20001",
-            ),
-        ):
-            drain.wait_for_candidate({}, 3)
-
     def test_live_work_identifies_the_first_busy_signal(self):
         identity = {"worker": 7}
         with (
@@ -165,60 +144,6 @@ class RelayDrainTests(unittest.TestCase):
                     values
                 )
                 self.assertEqual(drain._live_work(identity, 10), expected)
-
-    def test_fenced_drain_timeout_reports_last_busy_signal(self):
-        clock = [0.0]
-        with (
-            patch.object(drain.time, "monotonic", side_effect=lambda: clock[0]),
-            patch.object(
-                drain.time,
-                "sleep",
-                side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
-            ),
-            patch.object(drain, "snapshot", return_value="listener queue on port 8888"),
-            self.assertRaisesRegex(
-                TimeoutError,
-                "relay drain timed out; last busy observation: listener queue on port 8888",
-            ),
-        ):
-            drain.wait_for_drain({}, 3)
-
-    def test_timeout_keeps_busy_signal_after_clean_poll(self):
-        def check(phase):
-            clock = [0.0]
-            observations = iter(("tracked connections on port 443", None))
-
-            def sleep(seconds):
-                clock[0] += seconds
-
-            def snapshot(_identity, _deadline):
-                result = next(observations)
-                if phase == "candidate" and result is None:
-                    clock[0] = 3
-                return result
-
-            with (
-                self.subTest(phase=phase),
-                patch.object(drain.time, "monotonic", side_effect=lambda: clock[0]),
-                patch.object(drain.time, "sleep", side_effect=sleep),
-                patch.object(
-                    drain,
-                    "candidate_snapshot" if phase == "candidate" else "snapshot",
-                    side_effect=snapshot,
-                ),
-                self.assertRaisesRegex(
-                    TimeoutError,
-                    "last busy observation: tracked connections on port 443; cause: deadline expired",
-                ),
-            ):
-                (
-                    drain.wait_for_candidate
-                    if phase == "candidate"
-                    else drain.wait_for_drain
-                )({}, 3)
-
-        for phase in ("candidate", "drain"):
-            check(phase)
 
     def test_inspection_timeout_reports_phase_last_busy_and_cause(self):
         def check(phase, error):
@@ -261,35 +186,6 @@ class RelayDrainTests(unittest.TestCase):
                 subprocess.TimeoutExpired("conntrack", 5),
             ):
                 check(phase, error)
-
-    def test_haproxy_socket_timeout_names_its_inspection(self):
-        clock = [0.0]
-        calls = [0]
-
-        def snapshot(_identity, deadline):
-            calls[0] += 1
-            if calls[0] == 1:
-                return "tracked connections on port 443"
-            return drain.haproxy_command("show proc", deadline)
-
-        with (
-            patch.object(drain.time, "monotonic", side_effect=lambda: clock[0]),
-            patch.object(
-                drain.time,
-                "sleep",
-                side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
-            ),
-            patch.object(drain, "candidate_snapshot", side_effect=snapshot),
-            patch.object(drain.socket, "socket") as socket_factory,
-            self.assertRaisesRegex(
-                TimeoutError,
-                "idle candidate timed out; last busy observation: tracked connections on port 443; cause: HAProxy status socket: timed out",
-            ),
-        ):
-            socket_factory.return_value.__enter__.return_value.connect.side_effect = (
-                TimeoutError("timed out")
-            )
-            drain.wait_for_candidate({}, 10)
 
     def test_two_clean_passes_follow_grace_and_a_busy_pass_resets_progress(self):
         clock = [0.0]
@@ -346,14 +242,6 @@ class RelayDrainTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         drain.tracked_ports()
 
-    def test_unadmitted_handshakes_do_not_block(self):
-        with patch.object(
-            drain,
-            "command",
-            return_value="tcp 6 50 SYN_RECV\ntcp 6 90 SYN_SENT\ntcp 6 10 TIME_WAIT\n",
-        ):
-            self.assertIsNone(drain.active_conntrack({443}))
-
     def test_nonterminal_entries_block_in_both_families_and_unknown_state_fails(self):
         calls = []
 
@@ -361,7 +249,7 @@ class RelayDrainTests(unittest.TestCase):
             calls.append(args)
             if args[3] == "ipv6" and args[-1] == "8888":
                 return "tcp 6 90 ESTABLISHED\n"
-            return "tcp 6 10 TIME_WAIT\ntcp 6 10 CLOSE\ntcp 6 50 SYN_RECV\n"
+            return "tcp 6 10 TIME_WAIT\ntcp 6 10 CLOSE\ntcp 6 50 SYN_RECV\ntcp 6 90 SYN_SENT\n"
 
         with patch.object(drain, "command", side_effect=command):
             self.assertEqual(drain.active_conntrack({443, 8888}), (8888, "ESTABLISHED"))

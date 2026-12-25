@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Check this Mac's memory pressure before a heavy build, or sample pressure, free memory and swap while one runs."""
+"""Check this Mac's memory pressure before a heavy build."""
 
 import argparse
-import json
 import re
 import subprocess
 import sys
-import time
-from datetime import UTC, datetime
 
 PRESSURE_LEVELS = {1: "normal", 2: "warn", 4: "critical"}
 
@@ -41,39 +38,16 @@ def check() -> None:
     print(f"Memory pressure is normal: {free_memory_percent()}% free, {swap_used_mb() / 1024:.1f} GB swap in use.")
 
 
-def sample(every: float) -> None:
-    while True:
-        print(
-            json.dumps(
-                {
-                    "at": datetime.now(UTC).isoformat(timespec="seconds"),
-                    "pressure": pressure(),
-                    "swapUsedMB": swap_used_mb(),
-                    "freeMemoryPercent": free_memory_percent(),
-                }
-            ),
-            flush=True,
-        )
-        time.sleep(every)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     operations = parser.add_subparsers(dest="operation", required=True)
     operations.add_parser("check", help="fail unless memory pressure is normal")
-    sampling = operations.add_parser("sample", help="print one JSON line per interval until interrupted")
-    sampling.add_argument("--every", type=float, default=30, metavar="SECONDS")
-    args = parser.parse_args()
-    if args.operation == "check":
-        check()
-    else:
-        sample(args.every)
+    parser.parse_args()
+    check()
 
 
 if __name__ == "__main__":
     try:
         main()
-    except KeyboardInterrupt:
-        sys.exit(0)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

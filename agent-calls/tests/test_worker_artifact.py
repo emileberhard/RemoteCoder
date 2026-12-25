@@ -45,7 +45,7 @@ def test_worker_hash_mismatch_rejects_before_sync_or_filesystem_activation(tmp_p
     assert calls == []
 
 
-def test_failed_frozen_sync_preserves_the_selected_old_worker_and_gateway(tmp_path, monkeypatch):
+def test_failed_frozen_sync_preserves_the_selected_old_worker(tmp_path, monkeypatch):
     root = tmp_path / "call-workers"
     source = bundle()
     selected = old_worker(root, source)
@@ -53,10 +53,6 @@ def test_failed_frozen_sync_preserves_the_selected_old_worker_and_gateway(tmp_pa
     candidate["identity"]["version"] = "3.99.1"
     files = {name: base64.b64decode(data) for name, data in candidate["files"].items()}
     candidate["workerHash"] = worker_artifact.content_hash(candidate["identity"], files)
-    gateway = tmp_path / "gateway"
-    gateway.write_bytes(b"old-gateway")
-    config = tmp_path / "call-delivery.json"
-    config.write_text(json.dumps({"workerPath": str(selected / "dev-tools/agent-call")}))
     calls = []
 
     def fail_sync(arguments, **kwargs):
@@ -68,8 +64,6 @@ def test_failed_frozen_sync_preserves_the_selected_old_worker_and_gateway(tmp_pa
     monkeypatch.setattr(worker_artifact.subprocess, "run", fail_sync)
     with pytest.raises(RuntimeError, match="Locked worker dependency sync failed"):
         worker_artifact.install(candidate, root)
-    assert gateway.read_bytes() == b"old-gateway"
-    assert json.loads(config.read_text())["workerPath"] == str(selected / "dev-tools/agent-call")
     assert worker_artifact.artifact_contract(selected)["workerHash"] == source["workerHash"]
     assert not (root / candidate["workerHash"]).exists()
     assert "--frozen" in calls[0] and "--no-build" in calls[0]
@@ -88,12 +82,10 @@ def test_worker_stage_readback_and_retention_keep_current_and_previous(tmp_path,
     candidate["identity"]["version"] = "3.99.1"
     files = {name: base64.b64decode(data) for name, data in candidate["files"].items()}
     candidate["workerHash"] = worker_artifact.content_hash(candidate["identity"], files)
-    calls = []
 
     def sync_and_readback(arguments, **kwargs):
         if arguments[0] == "ps":
             return _REAL_RUN(arguments, **kwargs)
-        calls.append(arguments)
         result = {"workerHash": candidate["workerHash"], "identity": candidate["identity"], "protocolVersion": 1}
         return subprocess.CompletedProcess(arguments, 0, json.dumps(result), "")
 
@@ -102,41 +94,7 @@ def test_worker_stage_readback_and_retention_keep_current_and_previous(tmp_path,
     assert result["workerPath"] == str(root / candidate["workerHash"] / "dev-tools/agent-call")
     assert len([path for path in root.iterdir() if path.is_dir()]) == 2
     assert not obsolete_path.exists()
-    assert len(calls) == 3
-    assert "--no-build-isolation" in calls[1]
-    assert calls[2][-1] == "--worker-contract"
-    worker_artifact.install(candidate, root)
-    assert calls[3][-1] == "--worker-contract"
-
-
-def test_abandoned_pending_worker_build_is_rebuilt_before_readback(tmp_path, monkeypatch):
-    root = tmp_path / "call-workers"
-    candidate = bundle()
-    destination = root / candidate["workerHash"]
-    destination.mkdir(parents=True)
-    (destination / "worker-build.json").write_text(json.dumps({
-        "identity": candidate["identity"], "workerHash": candidate["workerHash"],
-        "files": sorted(candidate["files"])}))
-    worker_artifact._save_json(root / "references.json", {
-        "gateway-primary": {"selected": None, "pending": None, "generation": None},
-        "gateway-secondary": {"selected": None,
-                              "pending": {"hash": candidate["workerHash"], "rollback": None},
-                              "generation": candidate["reservation"]},
-    })
-    calls = []
-
-    def complete(arguments, **kwargs):
-        if arguments[0] == "ps":
-            return _REAL_RUN(arguments, **kwargs)
-        calls.append(arguments)
-        contract = {"workerHash": candidate["workerHash"], "identity": candidate["identity"], "protocolVersion": 1}
-        return subprocess.CompletedProcess(arguments, 0, json.dumps(contract), "")
-
-    monkeypatch.setattr(worker_artifact.subprocess, "run", complete)
-    result = worker_artifact.install(candidate, root)
-    assert result["workerHash"] == worker_artifact.artifact_contract(destination)["workerHash"]
-    assert len(calls) == 3
-    assert "--frozen" in calls[0] and calls[2][-1] == "--worker-contract"
+    assert worker_artifact.install(candidate, root) == result
 
 
 def _install_in_child(request, root, admitted, release, result, attempting):
@@ -227,12 +185,6 @@ def test_queued_peer_installer_cannot_prune_a_read_back_pending_worker(tmp_path)
         result.close()
 
 
-def _persist_intent_in_child(request, path, ready, release):
-    worker_artifact._save_json(path, request)
-    ready.set()
-    release.recv()
-
-
 def _finish(candidate, selected):
     return {"originHost": candidate["originHost"], "reservation": candidate["reservation"],
             "sourceHash": candidate["previousHash"], "targetHash": candidate["workerHash"],
@@ -250,48 +202,29 @@ def _commands_for(candidate):
     return complete
 
 
-@pytest.mark.parametrize("origin", ["gateway-primary", "gateway-secondary"])
-@pytest.mark.parametrize("source", [None, "a" * 64])
-@pytest.mark.parametrize("cache_exists", [False, True])
-def test_killed_unregistered_intent_reconciles_first_cache_and_source_selection(tmp_path, monkeypatch, origin, source, cache_exists):
+@pytest.mark.parametrize("source, cache_exists", [(None, False), ("a" * 64, True)])
+def test_unregistered_intent_reconciles_first_cache_and_source_selection(tmp_path, monkeypatch, source, cache_exists):
     root = tmp_path / "call-workers"
     if cache_exists:
         root.mkdir()
     candidate = bundle(source)
-    candidate["originHost"] = origin
-    request = _finish(candidate, source)
+    origin = candidate["originHost"]
     intent = tmp_path / "worker-activation.json"
-    context = multiprocessing.get_context("spawn")
-    ready = context.Event()
-    release, resume = context.Pipe(duplex=False)
-    child = context.Process(target=_persist_intent_in_child, args=(request, intent, ready, release))
-    try:
-        child.start()
-        assert ready.wait(5)
-        child.kill()
-        child.join(5)
-        assert child.exitcode is not None and child.exitcode < 0
-        monkeypatch.setattr(worker_artifact.subprocess, "run", _commands_for(candidate))
-        resumed = json.loads(intent.read_text())
+    worker_artifact._save_json(intent, _finish(candidate, source))
+    monkeypatch.setattr(worker_artifact.subprocess, "run", _commands_for(candidate))
+    resumed = json.loads(intent.read_text())
+    worker_artifact.finish_reference(resumed, root)
+    references = json.loads((root / "references.json").read_text())
+    assert references[origin]["selected"] == source
+    assert references[origin]["pending"] is None
+    worker_artifact.finish_reference(resumed, root)
+    assert json.loads((root / "references.json").read_text()) == references
+    candidate["reservation"] = "00000000-0000-0000-0000-000000000002"
+    worker_artifact.install(candidate, root)
+    registered = (root / "references.json").read_bytes()
+    with pytest.raises(RuntimeError, match="acknowledgement is stale"):
         worker_artifact.finish_reference(resumed, root)
-        references = json.loads((root / "references.json").read_text())
-        assert references[origin]["selected"] == source
-        assert references[origin]["pending"] is None
-        worker_artifact.finish_reference(resumed, root)
-        assert json.loads((root / "references.json").read_text()) == references
-        candidate["reservation"] = "00000000-0000-0000-0000-000000000002"
-        worker_artifact.install(candidate, root)
-        registered = (root / "references.json").read_bytes()
-        with pytest.raises(RuntimeError, match="acknowledgement is stale"):
-            worker_artifact.finish_reference(resumed, root)
-        assert (root / "references.json").read_bytes() == registered
-    finally:
-        if child.pid is not None:
-            if child.is_alive():
-                child.kill()
-            child.join(5)
-        release.close()
-        resume.close()
+    assert (root / "references.json").read_bytes() == registered
 
 
 def _publish_worker_in_child(candidate, root, phase, ready, release):
@@ -378,21 +311,19 @@ def test_killed_worker_publication_rebuilds_missing_or_partial_claim(tmp_path, m
         resume.close()
 
 
-def _live_build_owner_in_child(candidate, root, metadata, ready, release):
+def _live_build_owner_in_child(candidate, root, ready, release):
     os.environ["TZ"] = "UTC"
     manifest = {"workerHash": candidate["workerHash"], "identity": candidate["identity"], "files": sorted(candidate["files"])}
     owner = worker_artifact._process_owner(os.getpid())
     assert owner is not None
     worker_artifact._save_json(root / "worker-build.json", {"owner": owner, "manifest": manifest})
-    if metadata:
-        (root / f"references.json.{owner['pid']}.{owner['birth']}.{candidate['reservation']}").write_bytes(b'{"partial":')
+    (root / f"references.json.{owner['pid']}.{owner['birth']}.{candidate['reservation']}").write_bytes(b'{"partial":')
     (root / candidate["workerHash"]).mkdir()
     ready.set()
     release.recv()
 
 
-@pytest.mark.parametrize("metadata", [False, True])
-def test_live_recorded_worker_owner_retains_staging_without_holding_install_lock(tmp_path, monkeypatch, metadata):
+def test_live_recorded_worker_owner_retains_staging_without_holding_install_lock(tmp_path, monkeypatch):
     monkeypatch.setenv("TZ", "Europe/Stockholm")
     root = tmp_path / "call-workers"
     root.mkdir()
@@ -400,18 +331,24 @@ def test_live_recorded_worker_owner_retains_staging_without_holding_install_lock
     context = multiprocessing.get_context("spawn")
     ready = context.Event()
     release, resume = context.Pipe(duplex=False)
-    child = context.Process(target=_live_build_owner_in_child, args=(candidate, root, metadata, ready, release))
+    child = context.Process(target=_live_build_owner_in_child, args=(candidate, root, ready, release))
     try:
         child.start()
         assert ready.wait(5)
         claim = (root / "worker-build.json").read_bytes()
         staged = {path: path.read_bytes() for path in root.glob("references.json.*")}
         monkeypatch.setattr(worker_artifact.subprocess, "run", _commands_for(candidate))
-        with pytest.raises(RuntimeError, match="live process owns"):
+        with pytest.raises(RuntimeError, match="live process owns worker metadata staging"):
+            worker_artifact.install(candidate, root)
+        assert {path: path.read_bytes() for path in root.glob("references.json.*")} == staged
+        for path in staged:
+            path.unlink()
+        with pytest.raises(RuntimeError, match="live process owns the pending worker build"):
             worker_artifact.install(candidate, root)
         assert (root / "worker-build.json").read_bytes() == claim
         assert (root / candidate["workerHash"]).is_dir()
-        assert {path: path.read_bytes() for path in root.glob("references.json.*")} == staged
+        for path, data in staged.items():
+            path.write_bytes(data)
         child.kill()
         child.join(5)
         result = worker_artifact.install(candidate, root)

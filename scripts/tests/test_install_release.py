@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import os
 import plistlib
+import shutil
 import subprocess
 import json
 import sys
@@ -47,12 +48,13 @@ class InstallMacTests(unittest.TestCase):
         self.applications = root / "Applications"
         self.applications.mkdir()
         self.target = self.applications / "RemoteCoder.app"
-        real_run = subprocess.run
+        self.enterContext(patch.dict(os.environ, {"HOME": str(root)}))
 
-        # The fixture bundles are unsigned; ditto stays real.
-        def run(command, **kwargs):
-            if command[0] != "codesign":
-                return real_run(command, **kwargs)
+        def run(command, **_):
+            if command[0] == "ditto":
+                shutil.copytree(command[1], command[2], symlinks=True)
+                return subprocess.CompletedProcess(command, 0)
+            self.assertEqual(command[0], "codesign")
             app = Path(command[-1])
             contents = b"".join(
                 path.read_bytes() for path in sorted(app.rglob("*")) if path.is_file()
@@ -210,15 +212,6 @@ class InstallIPhoneTests(unittest.TestCase):
         self.assertEqual(direct.call_args.args[2:], ("core-1", "Test iPhone"))
         DELIVERY.direct_install_lease.assert_called_once_with("com.example.RemoteCoder", "UDID-1")
         run.assert_not_called()
-
-    def test_a_retry_skips_an_iphone_an_earlier_attempt_reached(self):
-        self.paired = ["core-1", "UDID-1", "Test iPhone"]
-        with patch.object(module, "install_iphone_directly", return_value="installed directly") as direct:
-            self.assertEqual(module.install_iphone(self.ipa), "installed directly")
-            self.assertEqual(
-                module.install_iphone(self.ipa), "skipped, an earlier attempt installed directly"
-            )
-        direct.assert_called_once()
 
     def test_an_unreachable_iphone_gets_the_release_through_simplemdm(self):
         receipt = {"status": "installed", "installed_build": "3045000"}

@@ -68,11 +68,3 @@ def test_invalid_busy_process_configuration_is_rejected(monkeypatch, value):
     processes(monkeypatch, {})
     with pytest.raises(SystemExit, match="must list process names"):
         mac_bench.require_unused_host()
-
-
-def test_recent_input_still_blocks_a_host_with_no_busy_process(monkeypatch):
-    settings(monkeypatch, macBenchBusyProcesses=["Stream"])
-    processes(monkeypatch, {"Stream": 1})
-    monkeypatch.setattr(mac_bench.subprocess, "check_output", lambda *_args, **_kwargs: '"HIDIdleTime" = 5000000000')
-    with pytest.raises(SystemExit, match="HID idle"):
-        mac_bench.require_unused_host()

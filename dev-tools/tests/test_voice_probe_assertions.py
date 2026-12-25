@@ -1,5 +1,5 @@
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +7,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 
 
-@unittest.skipUnless(shutil.which("xcrun"), "the voice probe assertions compile with the Xcode toolchain")
+@unittest.skipUnless(sys.platform == "darwin", "the voice probe assertions compile with the Xcode toolchain")
 class VoiceProbeAssertionTests(unittest.TestCase):
     def test_swift_assertions_hold(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

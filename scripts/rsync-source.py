@@ -9,19 +9,27 @@ import sys
 from build_support import source_sync_command
 
 
+MAX_DESCRIPTORS = 65536
+
+
 def transfer_limit(soft, hard, host_max):
-    maximum = min(65536, host_max)
+    maximum = min(MAX_DESCRIPTORS, host_max)
     if hard != resource.RLIM_INFINITY:
         maximum = min(maximum, hard)
     return max(soft, maximum)
 
 
-def main():
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    host_max = int(
+def process_file_limit():
+    if sys.platform != "darwin":
+        return MAX_DESCRIPTORS
+    return int(
         subprocess.check_output(["sysctl", "-n", "kern.maxfilesperproc"], text=True)
     )
-    requested = transfer_limit(soft, hard, host_max)
+
+
+def main():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    requested = transfer_limit(soft, hard, process_file_limit())
     if requested > soft:
         resource.setrlimit(resource.RLIMIT_NOFILE, (requested, hard))
     arguments = sys.argv[1:]

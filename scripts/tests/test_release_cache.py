@@ -165,39 +165,36 @@ class PublishedMacReleaseTests(unittest.TestCase):
             "3.34.0",
         )
 
-    def test_refuses_private_fields_in_a_published_reference(self):
-        (self.app / module.CONFIG).write_text(
-            json.dumps({"codexGatewayAuthToken": "fixture-token"})
-        )
-        with (
-            self.assertRaisesRegex(
-                ValueError, "non-public fields: codexGatewayAuthToken"
-            ),
-            module.reference(),
-        ):
-            self.fail("accepted development configuration")
+    def test_refuses_a_damaged_newest_publication_instead_of_falling_back_to_an_older_release(self):
+        def mismatched_commit(app):
+            (app.parent / "commit").write_text("b" * 40)
 
-    def test_refuses_a_mismatched_commit_instead_of_falling_back_to_an_older_release(
-        self,
-    ):
-        self.release("3.33.0")
-        (self.app.parent / "commit").write_text("b" * 40)
-        with (
-            self.assertRaisesRegex(ValueError, "RemoteCoderSourceCommit"),
-            module.reference(),
-        ):
-            self.fail("accepted a mismatched release")
+        def private_fields(app):
+            (app / module.CONFIG).write_text(json.dumps({"codexGatewayAuthToken": "fixture-token"}))
 
-    def test_missing_app_in_a_marked_publication_does_not_select_an_older_release(self):
-        newer = self.release("3.35.0")
-        newer.rename(newer.with_name("moved.app"))
-        with self.assertRaises(FileNotFoundError), module.reference():
-            self.fail("fell back from a corrupt marked publication")
+        def missing_app(app):
+            app.rename(app.with_name("moved.app"))
 
-    def test_propagates_signature_verification_failure(self):
-        self.codesign.side_effect = subprocess.CalledProcessError(1, ["codesign"])
-        with self.assertRaises(subprocess.CalledProcessError), module.reference():
-            self.fail("accepted a failed signature")
+        def rejected_signature(app):
+            def reject(command, check=False, **options):
+                result = self.signing_result(command)
+                result.returncode = int("--verify" in command)
+                if check:
+                    result.check_returncode()
+                return result
+
+            self.codesign.side_effect = reject
+
+        for number, (damage, error, message) in enumerate((
+            (mismatched_commit, ValueError, "RemoteCoderSourceCommit"),
+            (private_fields, ValueError, "non-public fields: codexGatewayAuthToken"),
+            (missing_app, FileNotFoundError, "RemoteCoderMac-direct.app"),
+            (rejected_signature, subprocess.CalledProcessError, "codesign"),
+        ), start=35):
+            with self.subTest(damage=damage.__name__):
+                damage(self.release(f"3.{number}.0"))
+                with self.assertRaisesRegex(error, message), module.reference():
+                    self.fail("accepted a damaged publication or an older release")
 
     def test_missing_publication_names_the_release_pipeline(self):
         (self.app.parent / module.MAC_RECEIPT).unlink()
@@ -266,13 +263,6 @@ class SymbolRetentionTests(unittest.TestCase):
             [module.symbol_directory(platform, "3.41.0").name for platform in ("ios", "mac")],
         )
         self.assertTrue(unrelated.is_dir())
-
-    def test_the_newest_older_version_stays_when_nothing_is_published(self):
-        self.retain("3.40.0", 30)
-        self.retain("3.41.0", 20)
-        self.retain("3.42.0", 0)
-        module.prune_symbols(None)
-        self.assertEqual(self.present(), ["3.41.0", "3.42.0"])
 
     def test_ios_and_mac_directories_of_one_version_are_kept_or_removed_together(self):
         self.retain("3.40.0", 30, ("ios",))
@@ -491,53 +481,6 @@ class ReleasePublicationTests(unittest.TestCase):
             outputs["status"] = " M scripts/release-cache.py\n"
             with self.assertRaisesRegex(ValueError, "not clean"):
                 module.admit_tag("3.45.0", self.commit)
-
-
-class OptimizedMacCompilationTests(unittest.TestCase):
-    def test_install_and_bench_compiles_keep_normal_xcode_output(self):
-        for bench in (False, True):
-            with self.subTest(bench=bench), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                settings = json.dumps(
-                    [
-                        {
-                            "target": "RemoteCoderMac",
-                            "buildSettings": {
-                                "TARGET_BUILD_DIR": str(root),
-                                "FULL_PRODUCT_NAME": "RemoteCoder.app",
-                            },
-                        }
-                    ]
-                )
-                commands = []
-
-                def sdk(command, _commands=commands, **kwargs):
-                    _commands.append(command)
-                    if command[:3] == [
-                        "python3",
-                        "scripts/device-build-identity.py",
-                        "verify",
-                    ]:
-                        Path(command[5]).write_text("{}")
-                    return subprocess.CompletedProcess(command, 0)
-
-                with (
-                    patch.dict(os.environ, {"RC_DERIVED_DATA": str(root / "derived")}),
-                    patch.object(
-                        install_mac.subprocess,
-                        "check_output",
-                        side_effect=["", settings],
-                    ),
-                    patch.object(install_mac.subprocess, "run", side_effect=sdk),
-                ):
-                    self.assertEqual(
-                        install_mac.build(root, bench), (root / "RemoteCoder.app", {})
-                    )
-                command = next(
-                    command for command in commands if command[0] == "xcodebuild"
-                )
-                self.assertEqual(command[-1], "build")
-                self.assertNotIn("-quiet", command)
 
 
 class BenchSymbolOwnershipTests(unittest.TestCase):

@@ -137,11 +137,6 @@ async def _probe_replay_notifications(ws, *, next_id, thread_id: str, args, repo
         _assert_e2e(isinstance(notifications, list), "replay returned no notifications array")
         has_more = result.get("hasMore")
         through = result.get("throughSequence")
-        if has_more is None and through is None:
-            latest = result.get("latestSequence")
-            _assert_e2e(type(latest) is int, "legacy replay returned no latestSequence")
-            report("daemon/replayNotifications", elapsed, byte_count, f"thread={thread_id} legacy cursor={latest}")
-            return latest
         _assert_e2e(type(has_more) is bool and type(through) is int, "replay continuation is incomplete")
         _assert_e2e(through >= cursor, "replay cursor moved backward")
         next_epoch = result.get("epoch")

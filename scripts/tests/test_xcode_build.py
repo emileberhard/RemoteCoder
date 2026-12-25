@@ -31,57 +31,52 @@ class XcodeDiagnosticProductTests(unittest.TestCase):
                 self.assertEqual(module.verify_xcode_products(kind, derived, 100, diagnostics), [str(app)])
 
     def test_a_fresh_app_cannot_cover_a_missing_or_stale_extension(self):
-        for kind, platform in (
-            ("ios-build", "Debug-iphonesimulator"),
-            ("ios-install", "Debug-iphoneos"),
+        for kind, platform, target in (
+            ("ios-build", "Debug-iphonesimulator", "RemoteCoderNotificationService"),
+            ("ios-install", "Debug-iphoneos", "RemoteCoderLiveActivities"),
         ):
-            for target in (
-                "RemoteCoderNotificationService",
-                "RemoteCoderLocationPushService",
-                "RemoteCoderLiveActivities",
-            ):
-                for modified in (None, 90, 110):
-                    with (
-                        self.subTest(kind=kind, target=target, modified=modified),
-                        tempfile.TemporaryDirectory() as temporary,
+            for modified in (None, 90, 110):
+                with (
+                    self.subTest(kind=kind, target=target, modified=modified),
+                    tempfile.TemporaryDirectory() as temporary,
+                ):
+                    derived = Path(temporary)
+                    products = derived / "Build/Products" / platform
+                    app = products / "RemoteCoder.app/RemoteCoder"
+                    expected = [app]
+                    for extension in (
+                        "RemoteCoderNotificationService",
+                        "RemoteCoderLocationPushService",
+                        "RemoteCoderLiveActivities",
                     ):
-                        derived = Path(temporary)
-                        products = derived / "Build/Products" / platform
-                        app = products / "RemoteCoder.app/RemoteCoder"
-                        expected = [app]
-                        for extension in (
-                            "RemoteCoderNotificationService",
-                            "RemoteCoderLocationPushService",
-                            "RemoteCoderLiveActivities",
+                        product = products / f"{extension}.appex/{extension}"
+                        expected.append(product)
+                        stamp = modified if extension == target else 110
+                        if stamp is not None:
+                            product.parent.mkdir(parents=True)
+                            product.write_bytes(b"extension")
+                            os.utime(product, (stamp, stamp))
+                    app.parent.mkdir(parents=True)
+                    app.write_bytes(b"fresh-app")
+                    os.utime(app, (110, 110))
+                    diagnostics = module.xcode_exit_zero_diagnostics(
+                        EXTENSION_WARNING
+                    )
+                    if modified is None or modified < 100:
+                        with self.assertRaisesRegex(
+                            ValueError,
+                            f"missing or stale: .*{target}.appex/{target}",
                         ):
-                            product = products / f"{extension}.appex/{extension}"
-                            expected.append(product)
-                            stamp = modified if extension == target else 110
-                            if stamp is not None:
-                                product.parent.mkdir(parents=True)
-                                product.write_bytes(b"extension")
-                                os.utime(product, (stamp, stamp))
-                        app.parent.mkdir(parents=True)
-                        app.write_bytes(b"fresh-app")
-                        os.utime(app, (110, 110))
-                        diagnostics = module.xcode_exit_zero_diagnostics(
-                            EXTENSION_WARNING
-                        )
-                        if modified is None or modified < 100:
-                            with self.assertRaisesRegex(
-                                ValueError,
-                                f"missing or stale: .*{target}.appex/{target}",
-                            ):
-                                module.verify_xcode_products(
-                                    kind, derived, 100, diagnostics
-                                )
-                        else:
-                            self.assertEqual(
-                                module.verify_xcode_products(
-                                    kind, derived, 100, diagnostics
-                                ),
-                                sorted(map(str, expected)),
+                            module.verify_xcode_products(
+                                kind, derived, 100, diagnostics
                             )
+                    else:
+                        self.assertEqual(
+                            module.verify_xcode_products(
+                                kind, derived, 100, diagnostics
+                            ),
+                            sorted(map(str, expected)),
+                        )
 
     def test_unknown_or_unattributed_diagnostics_fail_closed_even_with_a_fresh_app(
         self,

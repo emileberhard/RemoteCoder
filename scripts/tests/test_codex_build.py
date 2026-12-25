@@ -171,11 +171,9 @@ class CodexPackageReuseTests(unittest.TestCase):
                 text = " ".join(command)
                 return next(reply for token, reply in replies if token in text)
 
-            for local, explicit, matching in product(
-                (False, True), (None, chosen), (True, False)
-            ):
+            for explicit, matching in product((None, chosen), (True, False)):
                 expected = explicit.resolve() if explicit else default
-                with self.subTest(local=local, explicit=explicit, matching=matching):
+                with self.subTest(explicit=explicit, matching=matching):
                     arguments = ["codex-build.py", str(root / "source")]
                     if explicit:
                         arguments.append(str(explicit))
@@ -196,7 +194,7 @@ class CodexPackageReuseTests(unittest.TestCase):
                         patch.object(
                             module.socket,
                             "gethostname",
-                            return_value="fixture-macbook" if local else "fixture-mini",
+                            return_value="fixture-mini",
                         ),
                         patch.object(
                             module, "__file__", str(scripts / "codex-build.py")
@@ -212,13 +210,8 @@ class CodexPackageReuseTests(unittest.TestCase):
                             "collecting_worker",
                             return_value=nullcontext(receipt),
                         ),
-                        patch.object(module, "prepare_upload_receiver") as prepare,
-                        patch.object(
-                            module,
-                            "run_connected",
-                            return_value=subprocess.CompletedProcess([], 0),
-                        ) as uploads,
-                        patch.object(module.subprocess, "run") as transfer,
+                        patch.object(module, "prepare_upload_receiver"),
+                        patch.object(module.subprocess, "run"),
                         patch.object(Path, "exists", exists),
                         patch.object(module, "valid_package", side_effect=valid),
                         patch.object(Path, "replace") as publish,
@@ -237,30 +230,7 @@ class CodexPackageReuseTests(unittest.TestCase):
                             ):
                                 module.main()
                         self.assertEqual(destinations[0], expected)
-                        prepare.assert_called_once()
-                        if local:
-                            self.assertEqual(
-                                [
-                                    Path(call.args[0][-2]).name
-                                    for call in uploads.call_args_list
-                                ],
-                                [*module.TOOLS, "request.json"],
-                            )
-                            self.assertTrue(
-                                all(
-                                    Path(call.args[0][1]).name == "rsync-upload.py"
-                                    for call in uploads.call_args_list
-                                )
-                            )
-                        else:
-                            uploads.assert_not_called()
                         publish.assert_not_called()
-                        self.assertTrue(
-                            all(
-                                call.args[0][0] == "rsync"
-                                for call in transfer.call_args_list
-                            )
-                        )
 
     def test_client_prepares_and_uploads_through_both_real_receivers(self):
         for local in (False, True):
@@ -368,30 +338,6 @@ class CodexPackageReuseTests(unittest.TestCase):
             self.assertFalse(package.exists())
             self.assertFalse(package.with_suffix(".json").exists())
 
-    def test_cache_full_fails_until_a_live_reader_releases_its_lease(self):
-        with tempfile.TemporaryDirectory() as temporary, ExitStack() as leases:
-            root = Path(temporary)
-            packages = root / "packages"
-            packages.mkdir()
-            names = ("a" * 64, "b" * 64)
-            for name in names:
-                (packages / name).mkdir()
-                (packages / (name + ".json")).write_text("{}")
-                run = root / "runs" / name
-                run.mkdir(parents=True)
-                (run / "receipt.json").write_text(
-                    json.dumps({"exitCode": 0, "package": str(packages / name)})
-                )
-                leases.enter_context(module.file_lease(run / "collection.lock"))
-            with patch.object(module, "MAX_CACHED_PACKAGES", 2):
-                self.assertFalse(module.make_cache_room(root, packages / ("c" * 64)))
-                self.assertFalse(module.make_cache_room(root, packages / names[0]))
-                self.assertEqual(len(list(packages.glob("*/"))), 2)
-                leases.close()
-                # No durable collected marker is required after process/lease exit.
-                self.assertTrue(module.make_cache_room(root, packages / ("c" * 64)))
-            self.assertEqual(len(list(packages.glob("*/"))), 1)
-
     def test_cache_admission_preserves_warm_packages_when_retirement_cannot_fit(self):
         for pinned_count in (8, 6):
             with (
@@ -427,6 +373,11 @@ class CodexPackageReuseTests(unittest.TestCase):
                     len(list(packages.glob("*/"))),
                     pinned_count + (1 if admitted else 2),
                 )
+                if pinned_count == 8:
+                    cached = packages / f"{0:064x}"
+                    self.assertFalse(module.make_cache_room(root, cached))
+                    leases.close()
+                    self.assertTrue(module.make_cache_room(root, cached))
 
     def test_early_worker_failure_reaches_collector_and_durable_receipt(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -479,37 +430,29 @@ raise SystemExit(module.serve_worker(Path(sys.argv[2])))
                 raise RuntimeError("compiler failed")
             self.assertFalse((run / "package").exists())
 
-    def test_failed_collection_closes_the_worker_pipe_and_releases_its_pin(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            worker = self.reader_worker(root)
-            with (
-                self.assertRaisesRegex(RuntimeError, "transfer failed"),
-                module.collecting_worker([sys.executable, str(worker)]),
-            ):
-                with (
-                    (root / "collection.lock").open("a") as lock,
-                    self.assertRaises(BlockingIOError),
-                ):
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                raise RuntimeError("transfer failed")
-            self.assertTrue((root / "released").exists())
-            with (root / "collection.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-    def test_cancelled_collector_releases_reader_without_a_cleanup_command(self):
-        for sig, expected in (
+    def test_ended_collector_releases_reader_without_a_cleanup_command(self):
+        for ending, expected in (
+            ("exception", 1),
             (signal.SIGTERM, 128 + signal.SIGTERM),
             (signal.SIGKILL, -signal.SIGKILL),
         ):
-            with self.subTest(signal=sig), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 worker = self.reader_worker(root)
-                bootstrap = """import importlib.util,signal,sys
+                bootstrap = """import fcntl,importlib.util,os,signal,sys
 spec=importlib.util.spec_from_file_location('controller',sys.argv[1])
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 with module.collecting_worker([sys.executable,sys.argv[2]]):
- signal.raise_signal(int(sys.argv[3]))
+ with open(sys.argv[3],'a') as lock:
+  try:
+   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except BlockingIOError:
+   pass
+  else:
+   os._exit(3)
+ if sys.argv[4]=='exception':
+  raise RuntimeError('transfer failed')
+ signal.raise_signal(int(sys.argv[4]))
 """
                 client = subprocess.run(
                     [
@@ -518,13 +461,15 @@ with module.collecting_worker([sys.executable,sys.argv[2]]):
                         bootstrap,
                         str(SCRIPTS / "codex-build.py"),
                         str(worker),
-                        str(int(sig)),
+                        str(root / "collection.lock"),
+                        ending if ending == "exception" else str(int(ending)),
                     ],
                     check=False,
                     stderr=subprocess.PIPE,
                     timeout=HANG_SECONDS,
                 )
                 self.assertEqual(client.returncode, expected, client.stderr)
+                self.assertEqual(b"transfer failed" in client.stderr, ending == "exception")
                 self.assertTrue((root / "released").exists(), client.stderr)
                 with (root / "collection.lock").open("a") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -1,5 +1,3 @@
-import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -8,7 +6,8 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
-SERVER = Path(__file__).resolve().parents[2] / "relay/server"
+from relay_lab import SERVER, require
+
 sys.path.insert(0, str(SERVER))
 import maintenance_updates as updates
 
@@ -110,29 +109,13 @@ class RelayUpdatesTests(unittest.TestCase):
         ):
             updates.service_processes("tailscaled.service", optional=True)
 
-    def test_invalid_attempt_is_not_mistaken_for_fresh_evidence(self):
-        (self.proc / "12" / "maps").write_text(
-            "1000-2000 r-xp 0000 00:00 0 /usr/lib/libssl.so.3 (deleted)\n"
-        )
-        updates.ATTEMPT.write_text("not a valid receipt")
-        updates.ATTEMPT.chmod(0o600)
-        with self.assertRaises((RuntimeError, ValueError)):
-            updates.reboot_evidence()
-        self.flag.touch()
-        self.assertIsNotNone(updates.reboot_evidence())
-
     def test_real_deleted_library_mapping_and_executable_in_sandbox(self):
-        if sys.platform != "linux" or not shutil.which("bwrap"):
-            if os.environ.get("RC_RELAY_REQUIRE_HAPROXY") == "1":
-                self.fail("Linux bubblewrap is required")
-            self.skipTest("Linux bubblewrap is unavailable")
+        require(self, "bwrap")
         self.patches[-1].stop()
         fixture = Path(self.temporary.name) / "sandbox"
         fixture.mkdir()
-        shutil.copyfile("/usr/bin/sleep", fixture / "sleep")
-        (fixture / "sleep").chmod(0o755)
         code = r"""
-import mmap, os, subprocess, sys
+import mmap, os, shutil, subprocess, sys
 sys.path.insert(0, '/tmp/source')
 import maintenance_updates as updates
 path = '/usr/lib/locale/libtest.so'
@@ -143,10 +126,13 @@ with open(path, 'rb') as source:
     os.unlink(path)
     assert updates.process_replaced_files(os.getpid())
     mapping.close()
-process = subprocess.Popen(['/usr/lib/locale/sleep', '10'])
+shutil.copy('/usr/bin/cat', '/tmp/cat')
+process = subprocess.Popen(['/tmp/cat'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 try:
-    os.unlink('/usr/lib/locale/sleep')
-    assert updates.process_replaced_files(process.pid)
+    process.stdin.write(b'x')
+    assert process.stdout.read(1) == b'x'
+    os.unlink('/tmp/cat')
+    assert updates.process_replaced_files(process.pid) == {'/tmp/cat (deleted)'}
 finally:
     process.terminate()
     process.wait(timeout=5)

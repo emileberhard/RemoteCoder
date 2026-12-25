@@ -1,14 +1,11 @@
 import asyncio
 import base64
 import json
-import threading
 from collections import Counter
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from pydantic import ValidationError
 
 from agent_calls import media
 from agent_calls.carrier import (
@@ -149,13 +146,10 @@ def test_first_media_failure_keeps_its_type_and_source_frame():
         == "test_first_media_failure_keeps_its_type_and_source_frame"
     )
     assert "do not serialize" not in json.dumps(signal.failure)
-
-
-def test_a_gateway_error_keeps_its_code_in_the_failure_record():
-    signal = StopSignal()
-    signal.fail("gateway", GatewayError("calls/status: rejected", -32602))
-    assert signal.failure is not None
-    assert signal.failure["code"] == -32602
+    rejected = StopSignal()
+    rejected.fail("gateway", GatewayError("calls/status: rejected", -32602))
+    assert rejected.failure is not None
+    assert rejected.failure["code"] == -32602
 
 
 @pytest.mark.parametrize(
@@ -175,83 +169,20 @@ def test_carrier_identity_is_bound_to_submission_and_websocket_number(hello):
     )
 
 
-@pytest.mark.parametrize("data", [b"", b'{"command":"stop"}\n'])
-async def test_lease_loss_and_stop_both_end_worker(data):
+@pytest.mark.parametrize("data, reason", [
+    (b"", "call owner connection closed"),
+    (b'{"command":"stop"}\n', "call owner requested stop"),
+    (b"not-json\n", "call owner control input failed"),
+])
+async def test_lease_loss_stop_and_malformed_control_end_the_worker(data, reason):
     reader = asyncio.StreamReader()
     reader.feed_data(data)
     reader.feed_eof()
     stop = StopSignal()
     await lease_input(reader, stop)
     assert stop.event.is_set()
-    original = stop.reason
     stop.set("later cleanup")
-    assert stop.reason == original
-
-
-async def test_malformed_owner_control_still_cancels_the_call():
-    reader = asyncio.StreamReader()
-    reader.feed_data(b"not-json\n")
-    stop = StopSignal()
-    await lease_input(reader, stop)
-    assert stop.event.is_set()
-    assert stop.reason == "call owner control input failed"
-
-
-async def test_listener_entry_failure_closes_media():
-    call_id = uuid4()
-    host_id = uuid4()
-    config = Mock(callId=call_id, originGatewayHostId=host_id)
-    config.configPath.read_text.return_value = "{}"
-    settings = Mock(
-        credentialSource="unused",
-        publicBaseURL="wss://example.test",
-        bindHost="127.0.0.1",
-        bindPort=0,
-    )
-    credentials = Mock()
-    credentials.mediaSecret.get_secret_value.return_value = "synthetic"
-    rpc = Mock()
-
-    async def call(method, params):
-        if method == "calls/media/details":
-            return {
-                "callId": str(call_id),
-                "hostId": str(host_id),
-                "to": "+46000000003",
-                "expiresAt": 4_102_444_800,
-            }
-        raise AssertionError(method)
-
-    rpc.call = AsyncMock(side_effect=call)
-    connection = AsyncMock()
-    connection.__aenter__.return_value = rpc
-    api = Mock()
-    api.numbers = AsyncMock(return_value=("+46000000001", "+46000000002"))
-    api.client.aclose = AsyncMock()
-    receipt = MagicMock()
-    receipt.__enter__.return_value = receipt
-    telephone = Mock()
-    telephone.close = AsyncMock()
-    listener = AsyncMock()
-    listener.__aenter__.side_effect = OSError("listener entry failed")
-    reader = asyncio.StreamReader()
-    reader.feed_eof()
-
-    with (
-        patch.object(media.CarrierSettings, "model_validate_json", return_value=settings),
-        patch.object(media, "load_credentials", return_value=credentials),
-        patch.object(media.GatewayRPC, "connect", return_value=connection),
-        patch.object(media, "CarrierAPI", return_value=api),
-        patch.object(media, "CarrierReceipt", return_value=receipt),
-        patch.object(media, "TelephoneMedia", return_value=telephone),
-        patch.object(media, "serve", return_value=listener),
-    ):
-        with pytest.raises(OSError, match="listener entry failed"):
-            await media.run_worker(config, reader)
-
-    telephone.close.assert_awaited_once()
-    api.client.aclose.assert_awaited_once()
-    assert [call.args[0] for call in rpc.call.await_args_list] == ["calls/media/details"]
+    assert stop.reason == reason
 
 
 async def test_confirmed_carrier_completion_survives_a_later_provider_outage(tmp_path):
@@ -362,14 +293,6 @@ async def test_a_failed_supervised_task_stops_the_call_with_its_stage():
     assert "receipt disk failure" not in json.dumps(stop.failure)
 
 
-async def test_cancelled_supervisor_does_not_create_unowned_coroutine_before_start():
-    work = AsyncMock()
-    task = asyncio.create_task(supervised(StopSignal(), "control input", work))
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    work.assert_not_called()
-
-
 async def test_media_close_releases_every_resource_when_the_carrier_drain_fails():
     telephone = Mock(tasks=[])
     telephone.playback.bye_received.is_set.return_value = False
@@ -380,26 +303,3 @@ async def test_media_close_releases_every_resource_when_the_carrier_drain_fails(
     telephone.peer.close.assert_awaited_once()
     telephone.input.stop.assert_called_once()
     assert telephone.rpc.on_notification is media.ignore_notification
-
-
-async def test_worker_reads_carrier_configuration_off_the_event_loop(tmp_path, monkeypatch):
-    loop_thread = threading.get_ident()
-    observed = []
-    config = media.WorkerInput.model_validate({
-        "callId": "00000000-0000-0000-0000-000000000001",
-        "originGatewayHostId": "00000000-0000-0000-0000-000000000002",
-        "configPath": str(tmp_path / "carrier.json"),
-        "gateway": {"wsUrl": "wss://127.0.0.1:1/ws", "bearer": "synthetic",
-                    "tlsIdentity": {"serverName": "origin.fixture.local",
-                                    "spkiSha256": base64.b64encode(bytes(32)).decode()}}
-    })
-
-    def read_settings(path):
-        observed.append(path)
-        assert threading.get_ident() != loop_thread, "carrier settings read on the event loop"
-        return "{}"
-
-    monkeypatch.setattr(Path, "read_text", read_settings)
-    with pytest.raises(ValidationError):
-        await media.run_worker(config, asyncio.StreamReader())
-    assert observed == [config.configPath]

@@ -3,23 +3,18 @@ import pytest
 from remotecoder_tools import mac_bench
 
 
-def summary(posted, moved):
-    return {"input": {"postedPixels": posted, "movedPixels": moved}}
-
-
-@pytest.mark.parametrize(("posted", "moved"), [(0, 0), (0, 10460), (12576, 126), (12576, 11000)])
-def test_answered_or_absent_gestures_pass(posted, moved):
-    assert mac_bench.unanswered_gestures(summary(posted, moved), None) is None
-
-
-def test_unanswered_gestures_name_responsive_scrolling():
-    error = mac_bench.unanswered_gestures(summary(12576, 2), "markdownCache")
-    assert error is not None
-    assert "posted 12576 px" in error and "moved 2 px" in error
-    assert "--disable responsiveScrolling" in error
-
-
-def test_unanswered_gestures_with_responsive_scrolling_disabled_omit_the_hint():
-    error = mac_bench.unanswered_gestures(summary(12576, 0), "markdownCache,responsiveScrolling")
-    assert error is not None
-    assert "responsiveScrolling" not in error
+@pytest.mark.parametrize(("posted", "moved", "disabled", "answered", "hint"), [
+    (0, 0, None, True, None),
+    (0, 10460, None, True, None),
+    (12576, 126, None, True, None),
+    (12576, 11000, None, True, None),
+    (12576, 2, "markdownCache", False, True),
+    (12576, 0, "markdownCache,responsiveScrolling", False, False),
+])
+def test_only_unanswered_gestures_are_reported_with_the_scrolling_hint(posted, moved, disabled, answered, hint):
+    error = mac_bench.unanswered_gestures({"input": {"postedPixels": posted, "movedPixels": moved}}, disabled)
+    if answered:
+        assert error is None
+    else:
+        assert f"posted {posted} px" in error and f"moved {moved} px" in error
+        assert ("--disable responsiveScrolling" in error) is hint

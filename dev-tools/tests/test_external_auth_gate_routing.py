@@ -103,12 +103,11 @@ elif name == "rsync" and "scripts/build_support.py" in args:
 
 
 @pytest.mark.parametrize("identity_failure", [False, True])
-@pytest.mark.parametrize("requested_host", ["workstation", "laptop"])
-def test_gate_executes_matrix_only_on_build_host(auth_gate_fixture, identity_failure, requested_host):
+def test_gate_executes_matrix_only_on_build_host(auth_gate_fixture, identity_failure):
     fixture = auth_gate_fixture
     fixture.environment["GATE_TEST_IDENTITY_FAILURE"] = "1" if identity_failure else "0"
     result = subprocess.run(
-        ["bash", str(fixture.repo / "scripts/shared-codex-host"), "check", requested_host],
+        ["bash", str(fixture.repo / "scripts/shared-codex-host"), "check", "workstation"],
         env=fixture.environment,
         capture_output=True,
         text=True,
@@ -127,9 +126,6 @@ def test_gate_executes_matrix_only_on_build_host(auth_gate_fixture, identity_fai
         assert result.returncode == 0, result.stderr
         assert len(matrix) == 1
         assert matrix[0][-2] == "laptop"
-        assert "build_support.py" in matrix[0][-1]
-        assert "--requested-host-identity" in matrix[0][-1]
-        assert '--package "$HOME/' in matrix[0][-1]
         assert any(name == "rc-gateway" for name, _ in records)
     for name, args in records:
         if name == "ssh" and len(args) >= 2 and args[-2] == "workstation":

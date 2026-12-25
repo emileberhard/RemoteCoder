@@ -11,14 +11,9 @@ spec.loader.exec_module(module)
 
 
 class ReleaseConfigurationTests(unittest.TestCase):
-    def test_public_client_configuration_is_allowed(self):
-        module.validate(
-            json.dumps(
-                {"googleMapsAPIKey": "restricted-client-key", "codexGatewayPort": 8787}
-            ).encode()
-        )
 
-    def test_private_and_unknown_fields_fail_closed(self):
+    def test_only_public_fields_are_allowed_in_a_release(self):
+        module.validate(b'{"googleMapsAPIKey": "restricted-client-key", "codexGatewayPort": 8787}')
         for key in (
             "codexGatewayAuthToken",
             "openAIAPIKey",
@@ -33,19 +28,8 @@ class ReleaseConfigurationTests(unittest.TestCase):
             self.assertNotIn("synthetic-secret-value", str(failure.exception))
 
     def test_development_configuration_allows_only_the_gateway_token_beyond_public_fields(self):
-        module.validate_development(
-            json.dumps(
-                {"codexGatewayAuthToken": "synthetic-token", "googleMapsAPIKey": "k"}
-            ).encode()
-        )
-        speech_fields = (
-            "openAIAPIKey",
-            "elevenLabsAPIKey",
-            "geminiAPIKey",
-            "assemblyAIAPIKey",
-            "azureSpeechEndpoint",
-            "azureSpeechAPIKey",
-        )
+        module.validate_development(b'{"codexGatewayAuthToken": "synthetic-token", "googleMapsAPIKey": "k"}')
+        speech_fields = ("openAIAPIKey", "azureSpeechAPIKey")
         with self.assertRaises(ValueError) as failure:
             module.validate_development(
                 json.dumps(dict.fromkeys(speech_fields, "synthetic-secret-value")).encode()

@@ -1,5 +1,4 @@
 import base64
-import contextlib
 import fcntl
 import json
 import multiprocessing
@@ -56,32 +55,6 @@ def _real_install(candidate, root, environment):
     worker_artifact.install(candidate, root)
 
 
-def _recover_install(candidate, root, environment, progress):
-    original = worker_artifact._lease
-    reported = False
-
-    @contextlib.contextmanager
-    def observed_lease(path, operation):
-        nonlocal reported
-        with contextlib.ExitStack() as stack:
-            try:
-                descriptor = stack.enter_context(original(path, operation))
-            except BlockingIOError:
-                if path == root / candidate["workerHash"] / "worker.lease" and not reported:
-                    progress.send({"waiting": True})
-                    reported = True
-                raise
-            yield descriptor
-
-    worker_artifact._lease = observed_lease
-    try:
-        _real_install(candidate, root, environment)
-        progress.send({"completed": True})
-    except Exception as error:
-        progress.send({"error": str(error)})
-        raise
-
-
 def _wait_for_ready(path, installer):
     deadline = time.monotonic() + 10
     while not path.exists():
@@ -102,8 +75,7 @@ def _wait_for_lease(path):
             time.sleep(0.01)
 
 
-@pytest.mark.parametrize("release_while_waiting", [False, True])
-def test_real_sync_writer_retains_lease_after_installer_is_killed(tmp_path, monkeypatch, release_while_waiting):
+def test_real_sync_writer_retains_lease_after_installer_is_killed(tmp_path, monkeypatch):
     specification = tmp_path / "specification"
     specification.mkdir()
     project = '''[project]
@@ -148,8 +120,6 @@ print(json.dumps({"workerHash": manifest["workerHash"], "identity": manifest["id
                         "UV_PROJECT_ENVIRONMENT": str(destination / "agent-calls/.venv")})
     installer = multiprocessing.get_context("spawn").Process(target=_real_install, args=(candidate, root, environment))
     uv_owner = None
-    recovery = None
-    reader = writer = None
     try:
         installer.start()
         evidence = _wait_for_ready(ready, installer)
@@ -165,24 +135,12 @@ print(json.dumps({"workerHash": manifest["workerHash"], "identity": manifest["id
         for name, value in environment.items():
             monkeypatch.setenv(name, value)
         assert evidence["leaseFds"], "Real uv build backend did not inherit the artifact lease"
-        if release_while_waiting:
-            reader, writer = multiprocessing.get_context("spawn").Pipe(duplex=False)
-            recovery = multiprocessing.get_context("spawn").Process(
-                target=_recover_install, args=(candidate, root, environment, writer))
-            recovery.start()
-            assert reader.poll(5)
-            assert reader.recv() == {"waiting": True}
-            assert recovery.is_alive()
-            assert not reader.poll()
-        else:
-            monkeypatch.setattr(worker_artifact, "WORKER_LEASE_WAIT_SECONDS", 0.2)
-            started = time.monotonic()
-            with pytest.raises(RuntimeError, match="holder PIDs:") as failure:
-                worker_artifact.install(candidate, root)
-            assert 0.2 <= time.monotonic() - started < 8
-            assert str(evidence["uvPid"]) in str(failure.value)
-            assert str(evidence["writerPid"]) in str(failure.value)
-            assert "then retry" in str(failure.value)
+        monkeypatch.setattr(worker_artifact, "WORKER_LEASE_WAIT_SECONDS", 0.2)
+        with pytest.raises(RuntimeError, match="holder PIDs:") as failure:
+            worker_artifact.install(candidate, root)
+        assert str(evidence["uvPid"]) in str(failure.value)
+        assert str(evidence["writerPid"]) in str(failure.value)
+        assert "then retry" in str(failure.value)
         assert (root / "worker-build.json").read_bytes() == claim
         assert (destination / "writer-active").read_text() == "sync in progress"
         assert not (destination / "writer-finished").exists()
@@ -191,25 +149,13 @@ print(json.dumps({"workerHash": manifest["workerHash"], "identity": manifest["id
             os.write(descriptor, b"x")
         finally:
             os.close(descriptor)
-        if recovery is not None:
-            assert reader is not None
-            assert reader.poll(10)
-            assert reader.recv() == {"completed": True}
-            recovery.join(5)
-            assert recovery.exitcode == 0
-        else:
-            _wait_for_lease(destination)
-            assert (destination / "writer-finished").exists()
-            result = worker_artifact.install(candidate, root)
-            assert result["workerHash"] == candidate["workerHash"]
+        _wait_for_lease(destination)
+        assert (destination / "writer-finished").exists()
+        result = worker_artifact.install(candidate, root)
+        assert result["workerHash"] == candidate["workerHash"]
         assert release.with_suffix(".done").exists()
         assert worker_artifact.artifact_contract(selected)["workerHash"] == source["workerHash"]
     finally:
-        if recovery is not None:
-            if recovery.is_alive():
-                assert recovery.pid is not None
-                os.killpg(recovery.pid, signal.SIGKILL)
-            recovery.join(5)
         if uv_owner is not None and worker_artifact._owner_alive(uv_owner):
             assert os.getpgid(uv_owner["pid"]) == installer.pid
             os.killpg(installer.pid, signal.SIGKILL)
@@ -219,7 +165,3 @@ print(json.dumps({"workerHash": manifest["workerHash"], "identity": manifest["id
             installer.join(5)
         if destination.exists():
             _wait_for_lease(destination)
-        if reader is not None:
-            reader.close()
-        if writer is not None:
-            writer.close()

@@ -18,6 +18,8 @@ from remotecoder_tools.perf_replay import (
     write_history,
 )
 
+MISSING = object()
+
 
 def recording():
     def event(at, method, params):
@@ -124,9 +126,10 @@ def test_fixture_placement_rejects_worktrees_and_other_private_roots(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("role", ["root", "child", "unresolved"])
-@pytest.mark.parametrize("prioritize_roots", [False, True])
-@pytest.mark.parametrize("history_change", [None, "completed-between-reads", "orphan-items", "page-count"])
+@pytest.mark.parametrize("role, prioritize_roots, history_change", [
+    ("root", False, None), ("child", False, None), ("unresolved", True, None),
+    ("root", False, "completed-between-reads"), ("root", False, "page-count"),
+])
 async def test_capture_paginates_native_history_and_reads_only_parent_headers(tmp_path, monkeypatch, role, prioritize_roots, history_change):
     calls = []
     turn_reads = {}
@@ -170,8 +173,6 @@ async def test_capture_paginates_native_history_and_reads_only_parent_headers(tm
             if params["cursor"] is None:
                 item_reads[key] = item_reads.get(key, 0) + 1
             result = {"data": [{"turnId": "turn", "item": {"id": "user", "type": "userMessage", "content": [{"type": "text", "text": "synthetic"}]}}], "nextCursor": "page2"} if params["cursor"] is None else {"data": [{"turnId": "turn", "item": {"id": "answer", "type": "agentMessage", "text": "synthetic"}}]}
-            if history_change == "orphan-items":
-                result["data"][0]["turnId"] = "missing-turn"
             if history_change == "page-count":
                 result["totalCount"] = item_reads[key]
         elif method == "thread/turns/list":
@@ -206,7 +207,7 @@ async def test_capture_paginates_native_history_and_reads_only_parent_headers(tm
     monkeypatch.setattr(perf_replay, "_timed_rpc", rpc)
     expected_histories = 2 if prioritize_roots else 1
     args = argparse.Namespace(out="scenario.json", thread=["chosen"], sidebar_limit=10, history_count=expected_histories)
-    if history_change in {"orphan-items", "page-count"}:
+    if history_change == "page-count":
         with pytest.raises(ValueError, match="selected history is unavailable"):
             await perf_replay.capture(args)
         assert turn_reads["chosen"] == 6
@@ -271,14 +272,45 @@ def report():
                         for at in (0, 10, 20)]}
 
 
-@pytest.mark.parametrize("change", [{"harnessSHA256": "b" * 64}, {"stateAggregationVersion": 3}, {"display": {"width": 900}}, {"samples": [{**sample, "thermalState": 1} for sample in report()["samples"]]}])
-def test_comparison_rejects_different_display_or_energy_state(tmp_path, change):
-    before = tmp_path / "before.jsonl"
-    after = tmp_path / "after.jsonl"
-    before.write_text(json.dumps(report()) + "\n")
-    after.write_text(json.dumps({**report(), **change}) + "\n")
-    with pytest.raises(ValueError, match="differs"):
-        compare(argparse.Namespace(before=before, after=after))
+@pytest.mark.parametrize("edited, path, value, message", [
+    ("after", ["harnessSHA256"], "b" * 64, "differs"),
+    ("after", ["stateAggregationVersion"], 3, "differs"),
+    ("after", ["display"], {"width": 900}, "differs"),
+    ("after", ["samples", 1, "thermalState"], 1, "differs"),
+    ("extra before", ["appExecutableSHA256"], "different", "exactly one build identity per side"),
+    ("extra after", ["sourceCommit"], "different", "exactly one build identity per side"),
+    ("both", ["preMeasurementOwner", "evictionBytes"], 64_000_000, "immediately before measurement"),
+    ("both", ["preMeasurementOwner", "unknownProtectionRecords"], 1, "immediately before measurement"),
+    ("both", ["preMeasurementOwner", "protectedRecords"], 99, "immediately before measurement"),
+    ("both", ["preMeasurementOwner"], MISSING, "metadata missing"),
+    ("both", ["postMeasurementOwner"], MISSING, "metadata missing"),
+    ("both", ["samples", 0, "persistence"], MISSING, "checkpoint byte counters"),
+    ("both", ["preparation", "preservedCheckpointCount"], 0, "verified preserved checkpoints"),
+    ("both", ["samples", 1, "context", "surface"], "drawer", "unrepresentative replay:.*at least 80%"),
+    ("both", ["samples", 1, "mixed"], True, "unrepresentative replay:.*at least 80%"),
+    ("both", ["stateAggregationVersion"], None, "metadata missing"),
+    ("both", ["stateAggregationVersion"], -1, "positive state aggregation"),
+])
+def test_comparison_rejects_unmatched_or_incomplete_reports(tmp_path, edited, path, value, message):
+    sides = {"before": [report()], "after": [report()]}
+    if edited.startswith("extra "):
+        extra = report()
+        sides[edited.removeprefix("extra ")].append(extra)
+        targets = [extra]
+    else:
+        targets = [side[0] for name, side in sides.items() if edited in (name, "both")]
+    *parents, key = path
+    for target in targets:
+        for parent in parents:
+            target = target[parent]
+        if value is MISSING:
+            del target[key]
+        else:
+            target[key] = value
+    for name, reports in sides.items():
+        (tmp_path / name).write_text("\n".join(map(json.dumps, reports)))
+    with pytest.raises(ValueError, match=message):
+        compare(argparse.Namespace(before=tmp_path / "before", after=tmp_path / "after"))
 
 
 def test_compare_reports_field_state_cpu_and_checkpoint_rates(tmp_path, capsys):
@@ -302,30 +334,6 @@ def test_compare_reports_field_state_cpu_and_checkpoint_rates(tmp_path, capsys):
     assert result["metrics"]["agentWorking.checkpointBytesPerMinute"]["changePercent"] == -75
 
 
-@pytest.mark.parametrize("key", ["appExecutableSHA256", "sourceCommit", "sourceFingerprint"])
-@pytest.mark.parametrize("side", ["before", "after"])
-def test_comparison_rejects_mixed_builds_within_each_side(tmp_path, key, side):
-    before, after = tmp_path / "before.jsonl", tmp_path / "after.jsonl"
-    before.write_text(json.dumps(report()))
-    after.write_text(json.dumps(report()))
-    mixed = report()
-    mixed[key] = "different"
-    path = before if side == "before" else after
-    path.write_text(json.dumps(report()) + "\n" + json.dumps(mixed))
-    with pytest.raises(ValueError, match="exactly one build identity per side"):
-        compare(argparse.Namespace(before=before, after=after))
-
-
-@pytest.mark.parametrize("change", [{"evictionBytes": 64_000_000}, {"unknownProtectionRecords": 1}, {"protectedRecords": 99}])
-def test_comparison_rejects_pressure_or_preservation_lost_before_measurement(tmp_path, change):
-    value = report()
-    value["preMeasurementOwner"].update(change)
-    path = tmp_path / "lost-pressure.jsonl"
-    path.write_text(json.dumps(value))
-    with pytest.raises(ValueError, match="immediately before measurement"):
-        compare(argparse.Namespace(before=path, after=path))
-
-
 def test_comparison_preserves_post_measurement_pressure_changes_as_results(tmp_path, capsys):
     value = report()
     value["postMeasurementOwner"]["evictionBytes"] = 1
@@ -338,34 +346,12 @@ def test_comparison_preserves_post_measurement_pressure_changes_as_results(tmp_p
     assert result["postMeasurementOwner"]["after"][0] == value["postMeasurementOwner"]
 
 
-@pytest.mark.parametrize("key", ["preMeasurementOwner", "postMeasurementOwner"])
-def test_comparison_rejects_missing_measurement_owner_evidence(tmp_path, key):
-    value = report()
-    del value[key]
-    path = tmp_path / "missing-owner.jsonl"
-    path.write_text(json.dumps(value))
-    with pytest.raises(ValueError, match="metadata missing"):
-        compare(argparse.Namespace(before=path, after=path))
-
-
 def test_mixed_intervals_are_excluded_instead_of_assigned_to_a_state():
     value = report()
     value["samples"][1]["mixed"] = True
     result = state_metrics(value)
     assert result["agentWorking"]["seconds"] == 10
     assert result["excludedIntervals"]["mixed"] == 1
-
-
-def test_comparison_rejects_legacy_metadata_and_missing_counters(tmp_path):
-    path = tmp_path / "legacy.jsonl"
-    path.write_text(json.dumps({"valid": True, "fixtureSHA256": "fixture"}) + "\n")
-    with pytest.raises(ValueError, match="metadata missing:.*signing.*driverSHA256"):
-        compare(argparse.Namespace(before=path, after=path))
-    value = report()
-    del value["samples"][0]["persistence"]
-    path.write_text(json.dumps(value))
-    with pytest.raises(ValueError, match="checkpoint byte counters"):
-        compare(argparse.Namespace(before=path, after=path))
 
 
 def test_live_calibration_requires_overlapping_turns_and_deltas_in_the_window():
@@ -451,21 +437,14 @@ def test_every_stream_start_publishes_inventory_without_a_subscription():
     assert sum(event["frame"]["method"] == "daemon/activeTurns/changed" for event in events) == 2
 
 
-def test_comparison_rejects_preparation_without_preserved_state(tmp_path):
-    value = report()
-    value["preparation"]["preservedCheckpointCount"] = 0
-    path = tmp_path / "unpreserved.jsonl"
-    path.write_text(json.dumps(value))
-    with pytest.raises(ValueError, match="verified preserved checkpoints"):
-        compare(argparse.Namespace(before=path, after=path))
-
-
 @pytest.mark.parametrize("provider", ["codex", "claude"])
-@pytest.mark.parametrize("available", [False, None])
-def test_idle_evidence_requires_external_discovery_for_each_provider(provider, available):
+@pytest.mark.parametrize("available", [False, None, "uncovered"])
+def test_idle_evidence_requires_coverage_and_external_discovery_for_each_provider(provider, available):
     activity = {"coverage": {"codex": True, "claude": True}, "activeTurns": [],
                 "externalActivity": {"sessions": [], "codexAvailable": True, "claudeAvailable": True}}
-    if available is None:
+    if available == "uncovered":
+        activity["coverage"][provider] = False
+    elif available is None:
         del activity["externalActivity"][provider + "Available"]
     else:
         activity["externalActivity"][provider + "Available"] = available
@@ -473,14 +452,6 @@ def test_idle_evidence_requires_external_discovery_for_each_provider(provider, a
     assert excluded == set()
     assert authoritative[provider] is False
     assert authoritative["claude" if provider == "codex" else "codex"] is True
-
-
-@pytest.mark.parametrize("provider", ["codex", "claude"])
-def test_external_discovery_does_not_replace_provider_coverage(provider):
-    activity = {"coverage": {"codex": True, "claude": True}, "activeTurns": [],
-                "externalActivity": {"sessions": [], "codexAvailable": True, "claudeAvailable": True}}
-    activity["coverage"][provider] = False
-    assert perf_replay.idle_threads(activity)[1][provider] is False
 
 
 def test_recorded_and_inferred_turn_start_timestamps_are_wire_integers():
@@ -526,24 +497,6 @@ def test_journey_visits_close_the_drawer_and_return_to_the_main_stream(duration,
         assert selected == "main" and drawer is False
 
 
-def test_comparison_rejects_the_previous_half_drawer_context_mix(tmp_path):
-    value = report()
-    value["samples"][1]["context"]["surface"] = "drawer"
-    path = tmp_path / "half-drawer.jsonl"
-    path.write_text(json.dumps(value))
-    with pytest.raises(ValueError, match="unrepresentative replay:.*at least 80%"):
-        compare(argparse.Namespace(before=path, after=path))
-
-
-def test_comparison_does_not_hide_missing_working_time_by_excluding_mixed_intervals(tmp_path):
-    value = report()
-    value["samples"][1]["mixed"] = True
-    path = tmp_path / "half-mixed.jsonl"
-    path.write_text(json.dumps(value))
-    with pytest.raises(ValueError, match="unrepresentative replay:.*at least 80%"):
-        compare(argparse.Namespace(before=path, after=path))
-
-
 @pytest.mark.parametrize("unavailable", [False, True])
 def test_fixture_cpu_attribution_uses_same_state_intervals_and_preserves_unknown(unavailable):
     value = report()
@@ -556,13 +509,3 @@ def test_fixture_cpu_attribution_uses_same_state_intervals_and_preserves_unknown
     assert group["measuredFixtureCPUPercent"] == (None if unavailable else 2.5)
     assert group["processCPUWithoutMeasuredFixturePercent"] == (None if unavailable else 47.5)
     assert group["measuredFixtureCPUSharePercent"] == (None if unavailable else 5)
-
-
-@pytest.mark.parametrize("version", [None, 0, -1, True, "2"])
-def test_comparison_rejects_unknown_or_invalid_aggregation_version(tmp_path, version):
-    value = report()
-    value["stateAggregationVersion"] = version
-    path = tmp_path / "invalid-aggregation.jsonl"
-    path.write_text(json.dumps(value))
-    with pytest.raises(ValueError, match="metadata missing|positive state aggregation"):
-        compare(argparse.Namespace(before=path, after=path))

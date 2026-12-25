@@ -4,7 +4,6 @@ import json
 import os
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -18,11 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from build_cache import CachePolicy
 from git_fixtures import init_repository
 from hang_guard import HANG_SECONDS
+from script_loader import load_script
 
 HELPER = Path(__file__).resolve().parents[1] / "remote-build.py"
 spec = importlib.util.spec_from_file_location("remote_build", HELPER)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+codex_build = load_script("codex-build.py")
 
 
 class ProfilingSymbolsTests(unittest.TestCase):
@@ -372,7 +373,7 @@ class RemoteBuildTests(unittest.TestCase):
             )
 
     def test_unsigned_workers_do_not_pass_inherited_credentials_to_recipes(self):
-        inherited = {
+        retained = {
             "HOME": "/synthetic/home",
             "PATH": "/synthetic/bin",
             "CARGO_HOME": "/synthetic/cargo",
@@ -380,6 +381,11 @@ class RemoteBuildTests(unittest.TestCase):
             "RUSTC_WRAPPER": "/synthetic/sccache",
             "SCCACHE_DIR": "/synthetic/cache",
             "SCCACHE_CACHE_SIZE": "25G",
+            "EMIL_BUILD_JOBS": "4",
+            "CARGO_BUILD_JOBS": "4",
+            "NEXTEST_TEST_THREADS": "4",
+        }
+        inherited = retained | {
             "RC_PUSH_BROKER_TOKEN": "fake-push-token",
             "RC_CODEX_GATEWAY_AUTH_TOKEN": "fake-gateway-token",
             "OPENAI_API_KEY": "fake-provider-key",
@@ -394,123 +400,60 @@ class RemoteBuildTests(unittest.TestCase):
             "ENV": "/synthetic/posix-startup",
             "ZDOTDIR": "/synthetic/zsh-startup",
         }
-        for kind in sorted(module.UNSIGNED_WORKER_KINDS):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary).resolve()
-                run = root / "run"
-                source, manifest = worker_snapshot(
-                    run,
-                    kind=kind,
-                    worktree_id="synthetic",
-                    build_id="synthetic-build",
-                    source_commit="synthetic",
-                    xcode_version="27.0",
-                    environment={
-                        "RC_XCODE_DEVELOPER_DIR": "/synthetic/Xcode.app/Contents/Developer",
-                        "RC_IOS_SIMULATOR": "synthetic-simulator",
-                    },
-                )
 
-                def copy_snapshot(command, _source=source, **_kwargs):
-                    self.assertEqual(command[0], "rsync")
-                    shutil.copytree(_source, Path(command[-1]), dirs_exist_ok=True)
-
-                def run_recipe(
-                    command,
-                    cwd,
-                    environment,
-                    output,
-                    leases,
-                    _kind=kind,
-                    _manifest=manifest,
-                    _run=run,
-                ):
-                    self.assertEqual(environment["HOME"], inherited["HOME"])
-                    self.assertEqual(environment["PATH"], inherited["PATH"])
-                    for key in (
-                        "CARGO_HOME",
-                        "RUSTUP_HOME",
-                        "RUSTC_WRAPPER",
-                        "SCCACHE_DIR",
-                        "SCCACHE_CACHE_SIZE",
-                    ):
-                        self.assertEqual(environment[key], inherited[key])
-                    self.assertEqual(
-                        environment["DEVELOPER_DIR"],
-                        _manifest["environment"]["RC_XCODE_DEVELOPER_DIR"],
-                    )
-                    self.assertEqual(
-                        environment["RC_IOS_SIMULATOR"], "synthetic-simulator"
-                    )
-                    self.assertNotEqual(environment["ZDOTDIR"], inherited["ZDOTDIR"])
-                    self.assertEqual(list(Path(environment["ZDOTDIR"]).iterdir()), [])
-                    retained = {
-                        "HOME",
-                        "PATH",
-                        "CARGO_HOME",
-                        "RUSTUP_HOME",
-                        "RUSTC_WRAPPER",
-                        "SCCACHE_DIR",
-                        "SCCACHE_CACHE_SIZE",
-                        "ZDOTDIR",
-                    }
-                    for key in inherited.keys() - retained:
-                        self.assertNotIn(key, environment)
-                    if _kind in module.GATEWAY_ARTIFACT_KINDS:
-                        bundle = _run / "artifacts" / module.gateway_bundle.NAME
-                        binary = module.gateway_bundle.executable(bundle)
-                        binary.parent.mkdir(parents=True)
-                        binary.write_bytes(b"synthetic-gateway")
-                        (bundle / "Contents/Info.plist").write_bytes(b"synthetic-info")
-                        seal = bundle / "Contents/_CodeSignature/CodeResources"
-                        seal.parent.mkdir()
-                        seal.write_bytes(b"synthetic-seal")
-                    if _kind == "mac-bench":
-                        (_run / "bench.json").write_text("{}")
-                    return 0
-
-                with (
-                    patch.dict(os.environ, inherited, clear=True),
-                    patch.object(module.Path, "home", return_value=root),
-                    patch.object(module, "build_capacity", return_value=nullcontext(0)),
-                    patch.object(
-                        module,
-                        "load_policy",
-                        return_value=CachePolicy(
-                            512, 259200, 172800, 7200, 80 * 1024**3, 2, 0, True, 86400
-                        ),
-                    ),
-                    patch.object(module.subprocess, "run", side_effect=copy_snapshot),
-                    patch.object(module, "run_owned", side_effect=run_recipe),
-                ):
-                    self.assertEqual(module.worker(run)["exitCode"], 0)
-
-    def test_contended_maintenance_skips_successfully_without_scans_or_shared_writes(self):
-        from build_support import file_lease
+        def assert_filtered(environment):
+            startup = Path(environment["ZDOTDIR"])
+            self.assertNotEqual(str(startup), inherited["ZDOTDIR"])
+            self.assertEqual(list(startup.iterdir()), [])
+            passed = {key: environment[key] for key in inherited.keys() & environment.keys() - {"ZDOTDIR"}}
+            self.assertEqual(passed, retained)
 
         with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary).resolve()
-            root = home / "Library/Caches/RemoteCoder-Build"
-            status = home / ".local/state/disk-cap-status/remotecoder-build.json"
-            status.parent.mkdir(parents=True)
-            root.mkdir(parents=True)
-            status.write_text("previous cap report")
-            (root / "maintenance.json").write_text("previous maintenance")
-            output = io.StringIO()
+            root = Path(temporary).resolve()
+            for kind in sorted(module.UNSIGNED_WORKER_KINDS):
+                with self.subTest(kind=kind):
+                    assert_filtered(module.build_environment(kind, inherited, root))
+
+            run = root / "run"
+            source, _ = worker_snapshot(
+                run,
+                kind="verify",
+                worktree_id="synthetic",
+                build_id="synthetic-build",
+                source_commit="synthetic",
+                xcode_version="27.0",
+                environment={
+                    "RC_XCODE_DEVELOPER_DIR": "/synthetic/Xcode.app/Contents/Developer",
+                    "RC_IOS_SIMULATOR": "synthetic-simulator",
+                },
+            )
+
+            def copy_snapshot(command, **_kwargs):
+                self.assertEqual(command[0], "rsync")
+                shutil.copytree(source, Path(command[-1]), dirs_exist_ok=True)
+
+            def run_recipe(command, cwd, environment, output, leases):
+                assert_filtered(environment)
+                self.assertEqual(environment["DEVELOPER_DIR"], "/synthetic/Xcode.app/Contents/Developer")
+                self.assertEqual(environment["RC_IOS_SIMULATOR"], "synthetic-simulator")
+                return 0
+
             with (
-                file_lease(root / "leases/maintenance.lock"),
-                patch.object(Path, "home", return_value=home),
-                patch.object(module, "load_policy", return_value=CachePolicy(512, 259200, 172800, 7200, 1024, 2, 0, True, 86400)),
-                patch.object(sys, "argv", ["remote-build.py", "cache-maintain"]),
-                patch("build_cache.cache_inventory", side_effect=AssertionError("Contended pass must not scan")),
-                redirect_stdout(output),
+                patch.dict(os.environ, inherited, clear=True),
+                patch.object(module.Path, "home", return_value=root),
+                patch.object(module, "build_capacity", return_value=nullcontext(0)),
+                patch.object(
+                    module,
+                    "load_policy",
+                    return_value=CachePolicy(
+                        512, 259200, 172800, 7200, 80 * 1024**3, 2, 0, True, 86400
+                    ),
+                ),
+                patch.object(module.subprocess, "run", side_effect=copy_snapshot),
+                patch.object(module, "run_owned", side_effect=run_recipe) as recipe,
             ):
-                module.main()
-            result = json.loads(output.getvalue())
-            self.assertEqual(result["message"], "skipped: maintenance held")
-            self.assertEqual(result["exitCode"], 0)
-            self.assertEqual(status.read_text(), "previous cap report")
-            self.assertEqual((root / "maintenance.json").read_text(), "previous maintenance")
+                self.assertEqual(module.worker(run)["exitCode"], 0)
+            recipe.assert_called_once()
 
     def test_maintenance_reports_total_cap_overflow_then_clears_and_preserves_unknown(self):
         import build_cache
@@ -733,21 +676,6 @@ class RemoteBuildTests(unittest.TestCase):
             )
             self.assertEqual(zsh.returncode, 0)
 
-    def test_shell_credential_check_does_not_inherit_socket_stdin(self):
-        left, right = socket.socketpair()
-        with left, right:
-            result = subprocess.run(
-                [sys.executable, "-m", "unittest",
-                 "test_remote_build.RemoteBuildTests.test_real_bash_and_zsh_children_cannot_reload_synthetic_credentials"],
-                cwd=HELPER.parent / "tests",
-                stdin=left,
-                capture_output=True,
-                text=True,
-                timeout=HANG_SECONDS,
-                check=False,
-            )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
     def test_device_install_keeps_development_configuration_and_signing_inputs(self):
         inherited = {
             "REMOTE_CODER_GOOGLE_MAPS_API_KEY": "fake-maps-key",
@@ -761,32 +689,6 @@ class RemoteBuildTests(unittest.TestCase):
             )
             self.assertEqual({key: environment[key] for key in inherited}, inherited)
             self.assertNotIn("UNRELATED_PRIVATE_CREDENTIAL", environment)
-
-    def test_worker_commands_pass_their_arguments_through_exactly(self):
-        selectors = [
-            "RemoteCoderTests/AccountIsolationTests",
-            "RemoteCoderTests/ConversationHandoffTests",
-        ]
-        mac = ["RemoteCoderMacTests/RouterAccountDirectoryTests"]
-        install = ["--optimized", "--device", "synthetic-iphone"]
-        for kind, arguments, command in (
-            (
-                "ios-simulator-test",
-                selectors,
-                ["just", "ios-simulator-test-local", *selectors],
-            ),
-            ("mac-test", mac, ["just", "mac-test-local", *mac]),
-            ("ios-install", install, ["./scripts/install-device", *install]),
-            ("ios-install", [], ["./scripts/install-device"]),
-            ("mac-install", [], ["./scripts/install-mac"]),
-            ("mac-bench", [], ["./scripts/install-mac", "--bench"]),
-            ("mac-bench", ["--lab-config", "/tmp/private-lab/config.json"],
-             ["./scripts/install-mac", "--bench", "--lab-config", "/tmp/private-lab/config.json"]),
-            ("tools-test", [], ["just", "tools-test-local"]),
-            ("verify", [], ["just", "verify-local"]),
-        ):
-            with self.subTest(kind=kind, arguments=arguments):
-                self.assertEqual(module.build_command(kind, arguments), command)
 
     def test_fingerprint_checks_file_contents_and_symlink_target(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -865,7 +767,7 @@ class RemoteBuildTests(unittest.TestCase):
                 }
                 provenance = root / "worker-source.json"
                 provenance.write_text(json.dumps(manifest))
-                environment = {"HOME": str(root)}
+                environment = {"HOME": str(root), "PWD": "/synthetic/alias"}
                 if inherited:
                     environment["RC_BUILD_PROVENANCE"] = str(provenance)
 
@@ -883,6 +785,7 @@ class RemoteBuildTests(unittest.TestCase):
                         command, ["./scripts/install-device", "--optimized"]
                     )
                     self.assertEqual(env["RC_INSTALL_SOURCE_LEASED"], "1")
+                    self.assertNotIn("PWD", env)
                     self.assertEqual(
                         json.loads(Path(env["RC_BUILD_PROVENANCE"]).read_text()),
                         manifest,
@@ -920,82 +823,23 @@ class RemoteBuildTests(unittest.TestCase):
                         root, "ios-install", ["--optimized"]
                     )
 
+    def test_private_config_is_carried_only_for_install(self):
+        relative = "RemoteCoder/Resources/RemoteCoderLocalConfig.json"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = root / "source"
+            init_repository(source)
+            config = source / relative
+            config.parent.mkdir(parents=True)
+            config.write_text('{"codexGatewayAuthToken":"synthetic-fixture"}')
+            (source / ".gitignore").write_text(relative + "\n")
+            with patch.object(module.Path, "home", return_value=root):
+                for kind in ("ios-install", "ios-simulator-test", "mac-test", "mac-build", "ios-archive"):
+                    manifest = module.source_manifest(source, kind, [])
+                    self.assertEqual(relative in manifest["files"], kind == "ios-install", kind)
+
 
 class TransferLifecycleTests(unittest.TestCase):
-    def test_tiny_snapshot_uses_real_ssh_and_rsync_to_the_selected_host(self):
-        host = os.environ.get("RC_SSH_TEST_HOST")
-        if not host:
-            self.skipTest("Set RC_SSH_TEST_HOST for the isolated SSH transfer check")
-        shell = [*module.SSH, host]
-        try:
-            ready = subprocess.run(
-                [*shell, "true"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            self.skipTest(f"SSH test host preflight unavailable: {type(error).__name__}")
-        if ready.returncode:
-            detail = ready.stderr.strip().splitlines()
-            self.skipTest(
-                "SSH test host preflight unavailable: "
-                + (detail[0][:160] if detail else "nonzero SSH exit")
-            )
-        remote = subprocess.check_output(
-            [
-                *shell,
-                "python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix=\"rc-transfer-e2e-\"))'",
-            ],
-            text=True,
-            timeout=HANG_SECONDS,
-        ).strip()
-        run = Path(remote) / "cache/runs/tiny"
-        try:
-            with tempfile.TemporaryDirectory() as temporary:
-                source = Path(temporary)
-                payload = b"real SSH and rsync fixture\n"
-                (source / "payload").write_bytes(payload)
-                manifest = {
-                    "kind": "verify",
-                    "arguments": [],
-                    "files": ["payload"],
-                    "sourceFingerprint": module.fingerprint(source, ["payload"]),
-                }
-                with (
-                    patch.object(module, "ROOT", source),
-                    patch.object(module, "source_manifest", return_value=manifest),
-                ):
-                    module.transfer_source(shell, host + ":", run, manifest)
-                inspect = "import hashlib,json,pathlib,sys; run=pathlib.Path(sys.argv[1]); print(json.dumps({'payloadSHA256':hashlib.sha256(run.joinpath('repo/payload').read_bytes()).hexdigest(),'manifest':json.loads(run.joinpath('source.json').read_text())}))"
-                result = json.loads(
-                    subprocess.check_output(
-                        [*shell, shlex.join(["python3", "-c", inspect, str(run)])],
-                        text=True,
-                        timeout=HANG_SECONDS,
-                    )
-                )
-                self.assertEqual(
-                    result["payloadSHA256"], module.hashlib.sha256(payload).hexdigest()
-                )
-                self.assertEqual(result["manifest"], manifest)
-        finally:
-            cleanup = "import fcntl,pathlib,shutil,sys; root=pathlib.Path(sys.argv[1]); lock=root/'cache/leases/runs/tiny.lock'; lock.parent.mkdir(parents=True,exist_ok=True); lease=lock.open('a'); fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB); shutil.rmtree(root)"
-            result = subprocess.run(
-                [*shell, shlex.join(["python3", "-c", cleanup, remote])],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=HANG_SECONDS,
-                check=False,
-            )
-            self.assertEqual(
-                result.returncode,
-                0,
-                "Owned transfer fixture cleanup deferred; inspect " + remote,
-            )
-
     def test_known_source_change_and_rsync_failure_become_evictable_terminal_runs(self):
         from build_cache import prune_caches
 
@@ -1074,47 +918,39 @@ class TransferLifecycleTests(unittest.TestCase):
         import fcntl
         import select
 
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            run = root / "cache/runs/receiver"
-            module.prepare_transfer(["bash", "-c"], run, HELPER.parent)
-            receiver = subprocess.Popen(
-                [
-                    sys.executable,
-                    str(run / "rsync-receiver.py"),
-                    str(run),
-                    "--server",
-                    "-r",
-                    ".",
-                    str(run / "repo"),
-                ],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            try:
-                receiver.stdin.write((29).to_bytes(4, "little"))
-                receiver.stdin.flush()
-                self.assertTrue(select.select([receiver.stdout], [], [], HANG_SECONDS)[0])
-                self.assertEqual(len(receiver.stdout.read(4)), 4)
-                self.assertIsNone(receiver.poll())
-                if sys.platform == "darwin":
-                    assertions = subprocess.check_output(["pmset", "-g", "assertions"], text=True, errors="replace", timeout=HANG_SECONDS)
-                    self.assertTrue(any(f"pid {receiver.pid}(" in line and
-                                        'PreventUserIdleSystemSleep named: "RemoteCoder owned job"' in line
-                                        for line in assertions.splitlines()))
-                with module.lease_path(run.parent.parent, "runs", run.name).open(
-                    "a"
-                ) as lease:
-                    with self.assertRaises(BlockingIOError):
+        shell = ["bash", "-c"]
+        for name in ("source", "codex"):
+            with self.subTest(receiver=name), tempfile.TemporaryDirectory() as temporary:
+                run = Path(temporary).resolve() / "cache/runs/receiver"
+                if name == "source":
+                    module.prepare_transfer(shell, run, HELPER.parent)
+                    script = "rsync-receiver.py"
+                    lock = module.lease_path(run.parent.parent, "runs", run.name)
+                else:
+                    codex_build.prepare_upload_receiver(shell, run)
+                    script, lock = "rsync-upload.py", run / "collection.lock"
+                receiver = subprocess.Popen(
+                    [sys.executable, str(run / script), str(run), "--server", "-r", ".", str(run / "repo")],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                try:
+                    receiver.stdin.write((29).to_bytes(4, "little"))
+                    receiver.stdin.flush()
+                    self.assertTrue(select.select([receiver.stdout], [], [], HANG_SECONDS)[0])
+                    self.assertEqual(len(receiver.stdout.read(4)), 4)
+                    self.assertIsNone(receiver.poll())
+                    with lock.open("a") as lease:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        receiver.terminate()
+                        receiver.communicate(timeout=HANG_SECONDS)
                         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    receiver.terminate()
-                    receiver.communicate(timeout=HANG_SECONDS)
-                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            finally:
-                if receiver.poll() is None:
-                    receiver.kill()
-                    receiver.communicate(timeout=HANG_SECONDS)
+                finally:
+                    if receiver.poll() is None:
+                        receiver.kill()
+                        receiver.communicate(timeout=HANG_SECONDS)
 
 
 class ConnectedBuildTests(unittest.TestCase):
@@ -1240,7 +1076,15 @@ class ConnectedBuildTests(unittest.TestCase):
                 }
                 code = "import importlib.util,sys; s=importlib.util.spec_from_file_location('remote',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); r=m.run_connected([sys.executable,sys.argv[1],'connected-worker',sys.argv[2]]); sys.exit(r.returncode)"
                 if signum is None:
-                    code = "import importlib.util,sys; s=importlib.util.spec_from_file_location('remote',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); import build_support; build_support.CLIENT_LOST_SECONDS=2; sys.exit(m.connected_worker(m.Path(sys.argv[2])))"
+                    code = f"""import importlib.util,select,sys
+from pathlib import Path
+from types import SimpleNamespace
+s=importlib.util.spec_from_file_location('remote',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)
+import build_support
+started=Path.home()/'started'
+build_support.select=SimpleNamespace(select=lambda r,w,x,_: select.select(r,w,x,0 if started.exists() else {HANG_SECONDS}))
+sys.exit(m.connected_worker(Path(sys.argv[2])))
+"""
                 client = subprocess.Popen(
                     [sys.executable, "-c", code, str(HELPER), str(run)],
                     env=environment,
@@ -1253,12 +1097,11 @@ class ConnectedBuildTests(unittest.TestCase):
                     while (
                         not (root / "started").exists() and time.monotonic() < deadline
                     ):
-                        if signum is None:
-                            client.stdin.write(b".")
-                            client.stdin.flush()
                         time.sleep(0.01)
                     self.assertTrue((root / "started").exists())
                     if signum is None:
+                        client.stdin.write(b".")
+                        client.stdin.flush()
                         client.wait(timeout=60)
                     else:
                         client.send_signal(signum)

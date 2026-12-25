@@ -1,10 +1,11 @@
 import datetime
 import gzip
 import json
-import subprocess
 from pathlib import Path
 
-from remotecoder_tools import app_telemetry, app_telemetry_store, config
+import pytest
+
+from remotecoder_tools import app_telemetry, app_telemetry_store
 from remotecoder_tools.app_telemetry_summary import (
     activity,
     checkpoint_inventories,
@@ -153,15 +154,6 @@ def test_a_changed_segment_is_indexed_again(tmp_path, monkeypatch):
     assert app_telemetry_store.read_index(changed) is None
 
 
-def test_a_tailscale_address_of_this_mac_is_local(monkeypatch):
-    answer = json.dumps({"Self": {"DNSName": "mini.tail.ts.net.", "TailscaleIPs": ["100.64.0.1"]}})
-    monkeypatch.setattr(config.socket, "gethostname", lambda: "mini.local")
-    monkeypatch.setattr(config.subprocess, "run",
-                        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=answer))
-    assert config._matches_local_identity("100.64.0.1")
-    assert not config._matches_local_identity("100.64.0.2")
-
-
 def sample(seq: int, seconds: float, cpu_ms: int, reason: str = "interval", battery: int = 80, mixed: bool = False,
            **context) -> dict:
     state = {"scene": "active", "surface": "chat", "turnRunningVisible": False, "voiceCall": False,
@@ -227,30 +219,18 @@ def test_activity_sums_each_state_kind_apart():
     assert rows[("background", False)]["cpuSeconds"] == 0.6
 
 
-def test_recording_activity_and_timeline_keep_idle_and_legacy_unknown_apart():
+@pytest.mark.parametrize("state", ["recording", "composing"])
+def test_activity_and_timeline_keep_active_idle_and_legacy_unknown_apart(state):
     records = [
         sample(1, 0, 0),
-        sample(2, 30, 100, recording=False),
-        sample(3, 60, 300, recording=True),
-        sample(4, 90, 900, recording=False),
+        sample(2, 30, 100, **{state: False}),
+        sample(3, 60, 300, **{state: True}),
+        sample(4, 90, 900, **{state: False}),
     ]
     intervals = sample_intervals(records)
-    rows = {row["state"]["recording"]: row for row in activity(intervals)}
+    rows = {row["state"][state]: row for row in activity(intervals)}
     assert {key: row["cpuSeconds"] for key, row in rows.items()} == {None: 0.1, False: 0.2, True: 0.6}
-    assert [row["state"]["recording"] for row in timeline(intervals)] == [None, False, True]
-
-
-def test_composing_activity_and_timeline_keep_editing_idle_and_legacy_unknown_apart():
-    records = [
-        sample(1, 0, 0),
-        sample(2, 30, 100, composing=False),
-        sample(3, 60, 300, composing=True),
-        sample(4, 90, 900, composing=False),
-    ]
-    intervals = sample_intervals(records)
-    rows = {row["state"]["composing"]: row for row in activity(intervals)}
-    assert {key: row["cpuSeconds"] for key, row in rows.items()} == {None: 0.1, False: 0.2, True: 0.6}
-    assert [row["state"]["composing"] for row in timeline(intervals)] == [None, False, True]
+    assert [row["state"][state] for row in timeline(intervals)] == [None, False, True]
 
 
 def test_export_share_counts_only_exports_inside_the_sampled_coverage():

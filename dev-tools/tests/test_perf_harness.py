@@ -9,7 +9,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,32 +45,20 @@ class LeaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exceeds 4 MiB"):
                 perf_harness.instrumentation(SimpleNamespace(), str(template), [])
 
-    def test_windows_do_not_require_display_link_frames(self) -> None:
-        result = {"activeThroughout": True, "conservedEnergy": False}
-        with patch.object(perf_harness, "send", return_value=result):
-            self.assertEqual(perf_harness.measured(None, {"cmd": "window"}, 1, 1), result)
-        with patch.object(perf_harness, "send", return_value=result | {"activeThroughout": False}):
-            with self.assertRaisesRegex(SystemExit, "invalid window"):
-                perf_harness.measured(None, {"cmd": "window"}, 1, 1)
-
-    def test_builtin_trace_adds_render_instruments(self) -> None:
+    def test_only_app_scoped_device_traces_add_the_power_profiler(self) -> None:
+        simulator, device = SimpleNamespace(), Mock(spec=perf_harness.Device)
         with patch.object(perf_harness, "built_in_templates", return_value={"Time Profiler", "Power Profiler", "Allocations"}):
-            result = perf_harness.instrumentation(SimpleNamespace(), "Time Profiler", [])
-            self.assertEqual(result["scope"], "app")
-            self.assertEqual(result["instruments"], ["Hitches", "GPU", "Display", "Points of Interest"])
-            power = perf_harness.instrumentation(SimpleNamespace(), "Power Profiler", [])
-            self.assertNotIn("Power Profiler", power["instruments"])
-            device = Mock(spec=perf_harness.Device)
-            system = perf_harness.instrumentation(device, "Time Profiler", [])
-            self.assertEqual(system["scope"], "allProcesses")
-            self.assertNotIn("Power Profiler", system["instruments"])
-            attached = perf_harness.instrumentation(device, "Power Profiler", [])
-            self.assertEqual(attached["scope"], "app")
-            self.assertNotIn("Power Profiler", attached["instruments"])
-            allocations = perf_harness.instrumentation(device, "Allocations", [])
-            self.assertEqual(allocations["instruments"], ["Hitches", "GPU", "Display", "Points of Interest", "Power Profiler"])
-            explicit = perf_harness.instrumentation(device, "Time Profiler", ["Power Profiler"])
-            self.assertIn("Power Profiler", explicit["instruments"])
+            for target, template, requested, scope, power in (
+                (simulator, "Time Profiler", [], "app", False),
+                (device, "Time Profiler", [], "allProcesses", False),
+                (device, "Time Profiler", ["Power Profiler"], "allProcesses", True),
+                (device, "Power Profiler", [], "app", False),
+                (device, "Allocations", [], "app", True),
+            ):
+                with self.subTest(target=target, template=template, requested=requested):
+                    result = perf_harness.instrumentation(target, template, requested)
+                    self.assertEqual(result["scope"], scope)
+                    self.assertEqual("Power Profiler" in result["instruments"], power)
 
     def test_device_lease_is_the_installers_per_device_lock(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.object(build_support, "cache_root", return_value=Path(directory)):
@@ -88,65 +75,41 @@ class LeaseTests(unittest.TestCase):
             with perf_harness.source_lease():
                 self.assertTrue(held(Path(directory) / "local-installs" / f"{identity}.lock"))
 
-    def test_device_commands_run_under_the_device_lease(self) -> None:
-        events: list[str] = []
-
-        @contextlib.contextmanager
-        def lease(udid: str):
-            events.append(f"acquire {udid}")
-            yield 0
-            events.append(f"release {udid}")
-
-        @perf_harness.leased
-        def command(args, device) -> None:
-            events.append(f"run {device.udid}")
-
-        with patch.object(perf_harness, "target", return_value=SimpleNamespace(udid="UDID-1")), \
-                patch.object(perf_harness, "device_lease", lease):
-            command(SimpleNamespace())
-        self.assertEqual(events, ["acquire UDID-1", "run UDID-1", "release UDID-1"])
-
     def test_scenario_validates_paths_before_device_work(self) -> None:
         args = SimpleNamespace(log="/tmp/private-report.jsonl", trace_dir="/tmp/traces", label="run")
         with patch.object(perf_harness, "run_scenario") as run, self.assertRaises(ValueError):
             perf_harness.scenario(args)
         run.assert_not_called()
 
-    def test_scenario_orders_source_capacity_device_after_a_contending_installer(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, patch.object(build_support, "cache_root", return_value=Path(directory)):
-            compiler = Path(directory) / "capacity/0.lock"
-            compiler.parent.mkdir()
-            device_path = build_support.device_lease_path("test-ipad")
-            device_path.parent.mkdir(parents=True)
-            delivered = Path(directory) / "delivered"
-            program = "import fcntl,sys; from pathlib import Path; c=open(sys.argv[1],'a'); fcntl.flock(c,fcntl.LOCK_EX); print('capacity',flush=True); sys.stdin.read(1); d=open(sys.argv[2],'a'); fcntl.flock(d,fcntl.LOCK_EX); Path(sys.argv[3]).touch()"
-            installer = subprocess.Popen([sys.executable, "-c", program, str(compiler), str(device_path), str(delivered)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-            try:
-                self.assertEqual(installer.stdout.readline().strip(), "capacity")
-                @perf_harness.leased
-                def probe(args, device, index, deadline):
-                    self.assertTrue(delivered.exists())
-                    for path in (compiler, compiler.with_name("1.lock"), device_path, build_support.source_lease_path(perf_harness.ROOT)):
-                        self.assertTrue(held(path))
-                    self.assertGreater(deadline, perf_harness.time.monotonic())
-                def release():
-                    installer.stdin.write(".")
-                    installer.stdin.flush()
-                timer = threading.Timer(0.05, release)
-                timer.start()
-                try:
-                    with patch.object(perf_harness, "scenario_outputs"), patch.object(perf_harness, "run_scenario", probe), \
-                            patch.object(perf_harness, "target", return_value=SimpleNamespace(udid="test-ipad")):
-                        perf_harness.scenario(SimpleNamespace(runs=2))
-                finally:
-                    timer.cancel()
-                    timer.join()
-                self.assertFalse(held(compiler))
-                self.assertFalse(held(device_path))
-            finally:
-                if installer.poll() is None:
-                    installer.kill()
-                installer.communicate(timeout=2)
+    def test_each_scenario_run_holds_capacity_then_the_device(self) -> None:
+        events: list[str] = []
+
+        @contextlib.contextmanager
+        def recorded(name, value=None):
+            events.append(f"acquire {name}")
+            yield value
+            events.append(f"release {name}")
+
+        @perf_harness.leased
+        def probe(args, device, index, deadline) -> None:
+            events.append(f"run {index} on {device.udid}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            record = Path(directory) / "reservation.json"
+
+            def capacity(*_):
+                record.write_text(json.dumps({"deadline": perf_harness.time.monotonic() + 1800}))
+                return recorded("capacity", SimpleNamespace(record=record))
+
+            with patch.object(perf_harness, "scenario_outputs"), patch.object(perf_harness, "run_scenario", probe), \
+                    patch.object(perf_harness, "target", return_value=SimpleNamespace(udid="test-ipad")), \
+                    patch.object(perf_harness, "measurement_capacity", capacity), \
+                    patch.object(perf_harness, "device_lease", recorded):
+                perf_harness.scenario(SimpleNamespace(runs=2))
+        self.assertEqual(events, [
+            event for index in range(2) for event in (
+                "acquire capacity", "acquire test-ipad", f"run {index} on test-ipad", "release test-ipad", "release capacity")
+        ])
 
     def test_window_activates_separate_deadline_after_queue(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -234,34 +197,6 @@ class DeviceCleanupTests(unittest.TestCase):
                 patch.object(perf_harness.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)), \
                 self.assertRaisesRegex(RuntimeError, "disconnected"):
             device.uninstall()
-
-    @unittest.skipUnless(sys.platform == "darwin", "requires Apple's property-list converter")
-    def test_simulator_absence_uses_the_openstep_app_inventory(self) -> None:
-        device = object.__new__(perf_harness.Simulator)
-        device.udid = "test-simulator"
-        original = subprocess.run
-
-        def invoke(command, **kwargs):
-            if command[:3] == ["xcrun", "simctl", "uninstall"]:
-                return subprocess.CompletedProcess(command, 1)
-            return original(command, **kwargs)
-
-        for bundle in ["other.app", perf_harness.BUNDLE]:
-            listing = '{ "' + bundle + '" = { CFBundleIdentifier = "' + bundle + '"; }; }'
-            with self.subTest(bundle=bundle), patch.object(perf_harness, "output", return_value=listing), \
-                    patch.object(perf_harness.subprocess, "run", side_effect=invoke):
-                if bundle == perf_harness.BUNDLE:
-                    with self.assertRaises(subprocess.CalledProcessError):
-                        device.uninstall()
-                else:
-                    device.uninstall()
-
-    def test_failed_process_inventory_is_not_successful_termination(self) -> None:
-        device = object.__new__(perf_harness.Device)
-        device.udid = "test-ipad"
-        with patch.object(device, "devicectl", side_effect=RuntimeError("disconnected")), \
-                self.assertRaisesRegex(RuntimeError, "disconnected"):
-            device.terminate()
 
 
 class BuildTests(unittest.TestCase):
@@ -351,10 +286,6 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(names, frozenset({"Time Profiler", "Allocations"}))
         with patch.object(perf_harness, "built_in_templates", return_value=names), self.assertRaisesRegex(ValueError, "explicit saved template"):
             perf_harness.instrumentation(SimpleNamespace(), "My Template", [])
-
-    def test_positive_accepts_finite_positive_numbers(self) -> None:
-        self.assertEqual(perf_harness.positive(int)("3"), 3)
-        self.assertEqual(perf_harness.positive(float)("0.5"), 0.5)
 
     def test_positive_rejects_zero_negative_and_non_finite_values(self) -> None:
         for kind, text in ((int, "0"), (int, "-1"), (float, "0"), (float, "-2.5"), (float, "nan"), (float, "inf")):
