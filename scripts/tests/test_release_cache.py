@@ -176,7 +176,14 @@ class PublishedMacReleaseTests(unittest.TestCase):
             app.rename(app.with_name("moved.app"))
 
         def rejected_signature(app):
-            self.codesign.side_effect = subprocess.CalledProcessError(1, ["codesign"])
+            def reject(command, check=False, **options):
+                result = self.signing_result(command)
+                result.returncode = int("--verify" in command)
+                if check:
+                    result.check_returncode()
+                return result
+
+            self.codesign.side_effect = reject
 
         for number, (damage, error, message) in enumerate((
             (mismatched_commit, ValueError, "RemoteCoderSourceCommit"),
