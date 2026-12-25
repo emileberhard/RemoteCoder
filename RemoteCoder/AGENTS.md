@@ -2280,7 +2280,10 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   19 once moved. The recorder reserves each start before suspension and orders complete
   starts, interruption and route changes and teardown through one task chain. Stop
   detaches the sink synchronously and cancels a pending start; session release
-  and the next start wait for teardown. For dictation that output appends each
+  and the next start wait for teardown. `CaptureRelease` marks a stop until the
+  session is released, because the audio session is shared by every host's
+  recorder, playback and calls: each of them waits for it before taking the
+  session, or the late release silences it. For dictation that output appends each
   chunk to the recording writer and then to the `RealtimeDictation`. It pauses
   on interruptions and route changes, and resumes when an interruption ends with
   `shouldResume` or an input route returns.

@@ -74,6 +74,7 @@ final class VoiceInputController {
     private let recorder: any VoiceInputRecording
     private let recordings: DictationRecordingStore<ExecutionTarget>
     private let haptics: HapticService
+    private let captureRelease: CaptureRelease
     let library: SharedDictationLibrary?
     private let voices: DictationVoiceProfiles
     private let captureOwner = UUID()
@@ -101,6 +102,7 @@ final class VoiceInputController {
         recorder: any VoiceInputRecording = AudioRecorder(session: AVCaptureAudioSession()),
         recordings: DictationRecordingStore<ExecutionTarget> = .app,
         haptics: HapticService = .shared,
+        captureRelease: CaptureRelease = .shared,
         library: SharedDictationLibrary? = nil,
         voices: DictationVoiceProfiles,
         configuration: @escaping @MainActor () -> TranscriptionConfiguration = { .current() }
@@ -109,6 +111,7 @@ final class VoiceInputController {
         self.access = access
         self.owner = owner
         self.haptics = haptics
+        self.captureRelease = captureRelease
         self.library = library
         self.voices = voices
         self.transcriber = transcriber
@@ -142,7 +145,8 @@ final class VoiceInputController {
     private func openCapture() async throws {
         VoiceModeDiagnostics.log("recording start requested source=composer")
         do {
-            await releasing?.value
+            await captureRelease.wait()
+            try Task.checkCancellation()
             await VoiceMessagePlayback.interrupt()
             try await recorder.ensurePermission()
             try Task.checkCancellation()
@@ -153,12 +157,14 @@ final class VoiceInputController {
             recordingStartTime = Date()
             VoiceModeDiagnostics.log("recording started source=composer")
         } catch {
+            captureRelease.begin(owner: captureOwner)
             captureAccountMonitor?.cancel()
             captureAccountMonitor = nil
             isRecording = false
             recordingStartTime = nil
             try? await recorder.deactivateSession()
             haptics.endCapture(owner: captureOwner)
+            captureRelease.finish(owner: captureOwner)
             VoiceModeDiagnostics.log("recording start failed source=composer error=\(error.localizedDescription)")
             throw error
         }
@@ -174,6 +180,7 @@ final class VoiceInputController {
 
     private func stopCapture(onCaptureEnded: (() -> Void)?) async throws {
         let stopRequested = ContinuousClock.now
+        captureRelease.begin(owner: captureOwner)
         VoiceModeDiagnostics.log("recording stop requested")
         if let starting {
             starting.cancel()
@@ -187,6 +194,7 @@ final class VoiceInputController {
             // haptic suppression; otherwise every later control stays silent.
             try? await recorder.deactivateSession()
             haptics.endCapture(owner: captureOwner)
+            captureRelease.finish(owner: captureOwner)
             isRecording = false
             recordingStartTime = nil
             throw DictationError.noActiveRecording
@@ -227,6 +235,7 @@ final class VoiceInputController {
         // The capture graph has stopped even if the session release failed. Keep
         // transcribing the retained recording, but do not promise a tactile stop.
         haptics.endCapture(owner: captureOwner)
+        captureRelease.finish(owner: captureOwner)
         if released { onCaptureEnded?() }
     }
 

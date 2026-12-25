@@ -205,11 +205,12 @@ final class TestFlag: Sendable {
 /// Records what dictation did to the microphone without touching `AVAudioSession`.
 @MainActor
 final class StubVoiceRecorder: VoiceInputRecording {
+    private(set) var didActivate = false
     private(set) var didStop = false
     private(set) var didDeactivate = false
 
     func ensurePermission() async throws {}
-    func activateSession() async throws {}
+    func activateSession() async throws { didActivate = true }
     func deactivateSession() async throws { didDeactivate = true }
     func start(output: PCM16CaptureOutput) async throws {
         output.receive(Data(repeating: 1, count: output.sampleRate / 10 * 2))
