@@ -359,6 +359,24 @@ test("a draft edit during write-ahead receipt persistence removes the unsubmitte
   expect(harness.calls.some(({ method }) => method === "turn/start")).toBe(false);
 });
 
+test("a delivered prompt stays sent when the connection drops before acknowledgment", async () => {
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.handler = (method, { threadId, clientUserMessageId, input }) => {
+    if (method !== "turn/start") return;
+    harness.emit("item/completed", {
+      threadId,
+      turnId: "t",
+      item: { type: "userMessage", id: "prompt", clientId: clientUserMessageId, content: input },
+    });
+    throw new Error("Connection lost");
+  };
+  workspace.updateDraft({ text: "Send once" });
+  await workspace.send();
+  expect(workspace.draft.text).toBe("");
+  expect(workspace.selectedConversation?.rows).toHaveLength(1);
+});
+
 test("a definitive send rejection replaces the published row and retains its unsent draft", async () => {
   const { workspace, harness } = await setup();
   workspace.updateDraft({ model: "test-model", text: "Keep this draft" });
@@ -1218,6 +1236,23 @@ test("queue change uncertainty keeps the receipt when the submission cannot be c
   expect(workspace.draft.uncertain).toBeTruthy();
   expect(storage.getItem("remotecoder.web.submissions.v1")).toContain("Keep one copy");
   expect(harness.calls.filter(({ method }) => method === "thread/queue/add")).toHaveLength(1);
+});
+
+test("a confirmed queue entry replaces the local prompt after a lost response", async () => {
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  let queued: unknown;
+  harness.handler = (method, params) => {
+    if (method === "thread/queue/add") {
+      queued = { id: "q", ...params };
+      throw new Error("Connection lost");
+    }
+    if (method === "thread/queue/list") return { data: [queued] };
+  };
+  workspace.updateDraft({ text: "Send once" });
+  await workspace.send("queue");
+  expect(workspace.selectedConversation?.queue).toMatchObject({ value: { entries: [{ id: "q" }] } });
+  expect(workspace.selectedConversation?.rows).toHaveLength(0);
 });
 
 test("an uncertain override send never marks or clears the composer draft", async () => {
