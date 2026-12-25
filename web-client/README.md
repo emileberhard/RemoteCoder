@@ -171,7 +171,8 @@ The browser preserves Core's marks, activity, sidebar, directory and usage rules
 without depending on Swift presentation. Exact execution contexts own marks
 replicas; physical hosts own favorites/home and versions; provider HTTP
 inventories own account usage. The drawer is a pure projection cached by
-metadata identity, so streamed text does not re-project history. Mutable
+metadata identity. Draft edits refresh the unsent draft list independently, so
+neither typing nor streamed text re-projects history. Mutable
 transcripts remain inside conversation sessions. The compact drawer uses the
 native iOS five-row project cap and holds ranks while open; local folds,
 unread-only and reveals remain separate from the synced drawer mode.
