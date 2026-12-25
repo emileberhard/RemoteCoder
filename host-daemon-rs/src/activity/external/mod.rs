@@ -16,7 +16,7 @@ mod transcript {
     use anyhow::Result;
 
     use super::ActivityState;
-    use crate::storage::file_revision::FileRevision;
+    use crate::storage::file_revision::{FileRevision, SampledRevision};
 
     #[derive(Clone, Copy)]
     pub(super) struct Boundary {
@@ -41,9 +41,8 @@ mod transcript {
     }
 
     struct CachedTranscript {
-        revision: FileRevision,
+        source: SampledRevision,
         boundary: Option<Boundary>,
-        sampled: tokio::time::Instant,
     }
 
     impl TranscriptCache {
@@ -53,26 +52,20 @@ mod transcript {
             project: impl Fn(&[u8]) -> Result<Option<Boundary>>,
         ) -> Result<Option<Boundary>> {
             self.seen.insert(path.to_path_buf());
-            let revision = FileRevision::from(std::fs::metadata(path)?);
+            let source = SampledRevision::before_reading(std::fs::metadata(path)?);
             if let Some(cached) = self.entries.get(path)
-                && cached.revision.can_reuse(&revision, cached.sampled)
+                && cached.source.still_describes(source.revision())
             {
                 return Ok(cached.boundary);
             }
             self.entries.remove(path);
             let boundary = tail_boundary(path, project)?;
             anyhow::ensure!(
-                FileRevision::from(std::fs::metadata(path)?) == revision,
+                FileRevision::from(std::fs::metadata(path)?) == *source.revision(),
                 "session changed during activity read"
             );
-            self.entries.insert(
-                path.to_path_buf(),
-                CachedTranscript {
-                    revision,
-                    boundary,
-                    sampled: tokio::time::Instant::now(),
-                },
-            );
+            self.entries
+                .insert(path.to_path_buf(), CachedTranscript { source, boundary });
             Ok(boundary)
         }
 
@@ -86,9 +79,9 @@ mod transcript {
         }
     }
 
-    #[test]
+    #[tokio::test(start_paused = true)]
     #[cfg(target_os = "linux")]
-    fn coarse_metadata_cannot_retain_an_activity_boundary_forever() {
+    async fn coarse_metadata_cannot_retain_an_activity_boundary_forever() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let mut cache = TranscriptCache::default();
         let project = |line: &[u8]| {
@@ -108,8 +101,8 @@ mod transcript {
         );
         std::fs::write(file.path(), b"work\n").unwrap();
         let cached = cache.entries.get_mut(file.path()).unwrap();
-        cached.revision = FileRevision::from(std::fs::metadata(file.path()).unwrap());
-        cached.sampled = tokio::time::Instant::now() - std::time::Duration::from_secs(2);
+        cached.source = SampledRevision::before_reading(std::fs::metadata(file.path()).unwrap());
+        tokio::time::advance(std::time::Duration::from_secs(2)).await;
         assert_eq!(
             cache.boundary(file.path(), project).unwrap().unwrap().state,
             ActivityState::Working

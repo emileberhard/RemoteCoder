@@ -22,7 +22,7 @@ use crate::providers::claude::timeline::{
     find_session_path, is_abort_marker, is_injected_user_text, is_turn_end_stop_reason,
     resolve_session_path, session_file_name,
 };
-use crate::storage::file_revision::FileRevision;
+use crate::storage::file_revision::{FileRevision, SampledRevision};
 use crate::time::parse_rfc3339_seconds;
 
 mod list;
@@ -205,8 +205,7 @@ const MAX_HEADER_CACHE_BYTES: usize = 32 << 20;
 const MAX_HEADER_CACHE_ENTRIES: usize = 8_192;
 
 struct CachedHeader {
-    revision: FileRevision,
-    sampled: tokio::time::Instant,
+    source: SampledRevision,
     header: Option<Value>,
     bytes: usize,
 }
@@ -383,15 +382,15 @@ impl HistoryIndex {
         };
         let entry = self.entries.get(path)?;
         entry
-            .revision
-            .can_reuse(&FileRevision::from(metadata), entry.sampled)
+            .source
+            .still_describes(&FileRevision::from(metadata))
             .then(|| Ok(Indexed::Cached(entry.header.clone())))
     }
 
     fn cache_header(
         &mut self,
         path: &Path,
-        revision: FileRevision,
+        source: SampledRevision,
         header: Option<Value>,
         admission: CacheAdmission,
     ) {
@@ -404,8 +403,7 @@ impl HistoryIndex {
         self.store(
             path.to_path_buf(),
             Some(Arc::new(CachedHeader {
-                revision,
-                sampled: tokio::time::Instant::now(),
+                source,
                 header,
                 bytes,
             })),
@@ -426,13 +424,13 @@ impl HistoryIndex {
                 header
             }
             Indexed::Read {
-                revision,
+                source,
                 header,
                 unchanged,
             } => {
                 self.header_scans = self.header_scans.wrapping_add(1);
                 if unchanged {
-                    self.cache_header(path, revision, header.clone(), admission);
+                    self.cache_header(path, source, header.clone(), admission);
                 } else {
                     // A writer advanced during this bounded read. The next request must
                     // scan it again rather than reuse this complete-record prefix.
@@ -454,15 +452,15 @@ fn read_session(path: &Path) -> Result<Indexed> {
             return Err(error).with_context(|| format!("Could not open {}", path.display()));
         }
     };
-    let revision = FileRevision::from(file.metadata()?);
+    let source = SampledRevision::before_reading(file.metadata()?);
     // Rebuild changed files, including in-place rewrites and truncations.
     // An append-only cursor cannot safely represent Claude's mutable logs.
-    let header = read_header(&file, revision.length)
+    let header = read_header(&file, source.revision().length)
         .with_context(|| format!("Could not index {}", path.display()))?
         .thread(path);
-    let unchanged = FileRevision::from(file.metadata()?) == revision;
+    let unchanged = FileRevision::from(file.metadata()?) == *source.revision();
     Ok(Indexed::Read {
-        revision,
+        source,
         header,
         unchanged,
     })
@@ -472,7 +470,7 @@ enum Indexed {
     Missing,
     Cached(Option<Value>),
     Read {
-        revision: FileRevision,
+        source: SampledRevision,
         header: Option<Value>,
         unchanged: bool,
     },

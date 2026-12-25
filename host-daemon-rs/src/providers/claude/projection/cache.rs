@@ -1,5 +1,5 @@
 use super::{HistoryError, Projection};
-use crate::storage::file_revision::FileRevision;
+use crate::storage::file_revision::SampledRevision;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::fs::File;
@@ -23,16 +23,26 @@ impl CacheOutcome {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 struct CacheKey {
-    session: FileRevision,
-    index: Option<FileRevision>,
+    session: SampledRevision,
+    index: Option<SampledRevision>,
     active_turn: Option<String>,
+}
+
+impl CacheKey {
+    fn still_describes(&self, current: &Self) -> bool {
+        self.active_turn == current.active_turn
+            && self.session.still_describes(current.session.revision())
+            && match (&self.index, &current.index) {
+                (Some(index), Some(current)) => index.still_describes(current.revision()),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 struct CacheEntry {
     key: CacheKey,
-    sampled: tokio::time::Instant,
     projection: Arc<Projection>,
     bytes: usize,
     used: u64,
@@ -103,7 +113,7 @@ impl ProjectionCache {
         check()?;
         let file =
             File::open(path).with_context(|| format!("failed opening {}", path.display()))?;
-        let session = FileRevision::from(
+        let session = SampledRevision::before_reading(
             file.metadata()
                 .with_context(|| format!("failed reading {}", path.display()))?,
         );
@@ -122,7 +132,7 @@ impl ProjectionCache {
                         crate::providers::claude::conversation_index::read(home, thread_id)?;
                     let projection = Arc::new(Projection::build_checked(
                         &file,
-                        key.session.length,
+                        key.session.revision().length,
                         &index,
                         active_turn,
                         check,
@@ -157,9 +167,10 @@ impl ProjectionCache {
         let mut state = self.state();
         state.clock += 1;
         let clock = state.clock;
-        let entry = state.entries.get_mut(path).filter(|entry| {
-            entry.key == *key && entry.key.session.can_reuse(&key.session, entry.sampled)
-        })?;
+        let entry = state
+            .entries
+            .get_mut(path)
+            .filter(|entry| entry.key.still_describes(key))?;
         entry.used = clock;
         Some(Arc::clone(&entry.projection))
     }
@@ -193,7 +204,6 @@ impl ProjectionCache {
             path.to_path_buf(),
             CacheEntry {
                 key,
-                sampled: tokio::time::Instant::now(),
                 projection,
                 bytes,
                 used,
