@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
+import { utimes, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Sessions, sameOrigin, validateBrowserAccess } from "../server/security";
+import { Bridge } from "./fixtures/bridge";
 
 type ClientSocket = globalThis.WebSocket & Pick<Bun.WebSocket, "pause" | "resume" | "terminate">;
 declare const WebSocket: {
@@ -80,16 +80,23 @@ describe("browser session connection ownership", () => {
     }
   });
 
-  test("expiry closes an idle attached connection without another request", async () => {
+  test("expiry closes an idle attached connection without another request", () => {
+    jest.useFakeTimers();
     const sessions = new Sessions(50);
-    const id = sessions.create();
     try {
-      await new Promise<void>((resolve) => {
-        sessions.attach(id, resolve);
+      const id = sessions.create();
+      let closed = false;
+      sessions.attach(id, () => {
+        closed = true;
       });
+      jest.advanceTimersByTime(49);
+      expect(closed).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(closed).toBe(true);
       expect(sessions.valid(id)).toBe(false);
     } finally {
       sessions.dispose();
+      jest.useRealTimers();
     }
   });
 
@@ -111,13 +118,13 @@ describe("browser session connection ownership", () => {
 });
 
 describe("live browser bridge socket transport", () => {
-  let directory: string;
   let upstream: Bun.Server<{ path: string }>;
-  let bridge: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  let bridge: Bridge;
   let origin: string;
   let closedUpstream = 0;
   let onUpstreamClosed: (() => void) | undefined;
   let onStreamCancelled: (() => void) | undefined;
+  let onHistorySent: (() => void) | undefined;
   const upstreamRequests: {
     method: string;
     path: string;
@@ -128,7 +135,6 @@ describe("live browser bridge socket transport", () => {
   }[] = [];
 
   beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), "remotecoder-web-sockets-"));
     upstream = Bun.serve<{ path: string }>({
       hostname: "127.0.0.1",
       port: 0,
@@ -192,9 +198,13 @@ describe("live browser bridge socket transport", () => {
                 params: { threadId: "thread-1", turn: { id: "turn-1" } },
               }),
             );
+            if (!socket.getBufferedAmount()) onHistorySent?.();
           } else if (message === "relay-info") socket.send(JSON.stringify({ path: socket.data.path }));
           else if (message === "speech-rejection") socket.close(4429, "speech-relay-rejection:capacity");
           else socket.send(message);
+        },
+        drain(socket) {
+          if (!socket.getBufferedAmount()) onHistorySent?.();
         },
         close() {
           closedUpstream += 1;
@@ -203,66 +213,20 @@ describe("live browser bridge socket transport", () => {
         },
       },
     });
-    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    const port = probe.port;
-    await probe.stop(true);
-    origin = `http://127.0.0.1:${port}`;
-    const tokenFile = join(directory, "gateway-token");
-    const configFile = join(directory, "hosts.json");
-    await writeFile(tokenFile, "isolated-test-gateway-token", { mode: 0o600 });
-    const staticDirectory = join(directory, "assets");
-    await mkdir(staticDirectory);
-    await writeFile(join(staticDirectory, "index.html"), "<html>Isolated Swift assets</html>");
-    await writeFile(
-      configFile,
-      JSON.stringify([
-        { id: "test-host", name: "Test", url: `http://127.0.0.1:${upstream.port}`, tokenFile, cwd: "/tmp" },
-      ]),
+    bridge = await Bridge.start(
+      { id: "test-host", port: upstream.port, token: "isolated-test-gateway-token" },
+      { RC_WEB_ALLOW_WASM: "1", RC_WEB_ALLOW_JSDELIVR: "1" },
     );
-    await startBridge();
+    origin = bridge.origin;
   });
-
-  async function startBridge(accessKeyFile = "") {
-    bridge = Bun.spawn([process.execPath, resolve(import.meta.dir, "../server/index.ts")], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        ...process.env,
-        RC_WEB_PORT: new URL(origin).port,
-        RC_WEB_BIND: "127.0.0.1",
-        RC_WEB_ORIGIN: origin,
-        RC_WEB_CONFIG: join(directory, "hosts.json"),
-        RC_WEB_FIXTURE: "0",
-        RC_WEB_ACCESS_KEY_FILE: accessKeyFile,
-        RC_WEB_STATIC_DIR: join(directory, "assets"),
-        RC_WEB_ALLOW_WASM: "1",
-        RC_WEB_ALLOW_JSDELIVR: "1",
-      },
-    });
-    const reader = bridge.stdout.getReader();
-    const ready = await reader.read();
-    reader.releaseLock();
-    if (ready.done) throw new Error(await new Response(bridge.stderr).text());
-    expect(new TextDecoder().decode(ready.value)).toContain("RemoteCoder browser client");
-  }
 
   afterAll(async () => {
-    bridge?.kill("SIGTERM");
-    if (bridge) await bridge.exited;
-    if (upstream) await upstream.stop(true);
-    if (directory) await rm(directory, { recursive: true, force: true });
+    await bridge?.dispose();
+    await upstream?.stop(true);
   });
 
-  async function createSession() {
-    const response = await fetch(`${origin}/api/session`, { method: "POST", headers: { Origin: origin } });
-    const cookie = response.headers.get("set-cookie")?.split(";")[0];
-    if (!cookie) throw new Error("Browser session was not created");
-    return cookie;
-  }
-
   async function connect(path = "ws") {
-    const cookie = await createSession();
+    const cookie = await bridge.createSession();
     const socket = new WebSocket(`${origin.replace("http:", "ws:")}/api/hosts/test-host/${path}`, {
       headers: { Origin: origin, Cookie: cookie },
     });
@@ -308,7 +272,7 @@ describe("live browser bridge socket transport", () => {
   });
 
   test("leaving a page closes the live command behind it", async () => {
-    const cookie = await createSession();
+    const cookie = await bridge.createSession();
     const closed = new Promise<void>((resolve) => {
       onStreamCancelled = resolve;
     });
@@ -327,10 +291,8 @@ describe("live browser bridge socket transport", () => {
   });
 
   test("a no-key session recovers after a real bridge restart and reuses the recovered cookie", async () => {
-    const oldCookie = await createSession();
-    bridge.kill("SIGTERM");
-    await bridge.exited;
-    await startBridge();
+    const oldCookie = await bridge.createSession();
+    await bridge.restart();
     expect((await fetch(`${origin}/api/hosts`, { headers: { Cookie: oldCookie } })).status).toBe(401);
     const recovered = await fetch(`${origin}/api/session`, { headers: { Cookie: oldCookie } });
     expect(await recovered.json()).toMatchObject({ authenticated: true, loginRequired: false });
@@ -344,11 +306,9 @@ describe("live browser bridge socket transport", () => {
   });
 
   test("access-key session recovery remains unavailable until a valid explicit login", async () => {
-    const keyFile = join(directory, "browser-access-key");
+    const keyFile = join(bridge.directory, "browser-access-key");
     await writeFile(keyFile, "isolated-browser-access-key", { mode: 0o600 });
-    bridge.kill("SIGTERM");
-    await bridge.exited;
-    await startBridge(keyFile);
+    await bridge.restart(keyFile);
     try {
       const unread = await fetch(`${origin}/api/session`);
       expect(await unread.json()).toMatchObject({ authenticated: false, loginRequired: true });
@@ -370,9 +330,7 @@ describe("live browser bridge socket transport", () => {
       expect(await authenticated.json()).toMatchObject({ authenticated: true, loginRequired: true });
       expect(authenticated.headers.get("Set-Cookie")).toBeNull();
     } finally {
-      bridge.kill("SIGTERM");
-      await bridge.exited;
-      await startBridge();
+      await bridge.restart();
     }
   });
 
@@ -410,9 +368,12 @@ describe("live browser bridge socket transport", () => {
           { once: true },
         );
       });
+      const sent = new Promise<void>((resolve) => {
+        onHistorySent = resolve;
+      });
       socket.pause();
       socket.send("large-history");
-      await Bun.sleep(250);
+      await sent;
       socket.resume();
       await delivered;
       const first = messages[0];
@@ -427,7 +388,7 @@ describe("live browser bridge socket transport", () => {
   }, 15000);
 
   test("a rebuilt static asset ignores its older gzip sibling and admits a fresh compressed representation", async () => {
-    const original = join(directory, "assets", "fixture.wasm");
+    const original = join(bridge.directory, "assets", "fixture.wasm");
     const compressed = `${original}.gz`;
     await writeFile(original, "new-original");
     await writeFile(compressed, Bun.gzipSync(new TextEncoder().encode("stale-compressed")));
@@ -461,7 +422,7 @@ describe("live browser bridge socket transport", () => {
   });
 
   test("account routes preserve refresh, verbs, and bodies and reject unlisted routes", async () => {
-    const cookie = await createSession();
+    const cookie = await bridge.createSession();
     const id = "12345678-1234-1234-1234-123456789abc";
     const cases = [
       { path: "accounts?refresh=true", method: "GET" },
@@ -496,7 +457,7 @@ describe("live browser bridge socket transport", () => {
   });
 
   test("speech HTTP preserves multipart, query, rejection, and status using only the server credential", async () => {
-    const cookie = await createSession();
+    const cookie = await bridge.createSession();
     const form = new FormData();
     form.set("definition", JSON.stringify({ locales: ["en"] }));
     form.set("audio", new Blob(["isolated-audio"], { type: "audio/wav" }), "recording.wav");
@@ -564,7 +525,7 @@ describe("live browser bridge socket transport", () => {
   });
 
   test("logout cancels an active speech response and its gateway request", async () => {
-    const cookie = await createSession();
+    const cookie = await bridge.createSession();
     const cancelled = new Promise<void>((resolve) => {
       onStreamCancelled = resolve;
     });
@@ -602,7 +563,7 @@ describe("live browser bridge socket transport", () => {
         connection.socket.send("relay-info");
         await ready;
       }
-      const cookie = await createSession();
+      const cookie = await bridge.createSession();
       const request = () =>
         fetch(`${origin}/api/hosts/test-host/speech/azure/speechtotext/transcriptions:transcribe`, {
           method: "POST",
