@@ -66,7 +66,6 @@ final class TurnDispatcher {
         let conversationID: UUID
         let userMessageID: UUID
         let input: ConversationInput
-        let interactionMode: CodexInteractionMode
         let settings: Settings
     }
 
@@ -96,6 +95,11 @@ final class TurnDispatcher {
         var completed = false
         var continuing = false
     }
+
+    private static let textContext: [String: CodexAppServerV2.AdditionalContextEntry] = [
+        "remote_coder_interaction_mode": .init(kind: .application, value:
+            "The user is currently using RemoteCoder's standard text mode. Use the normal response style rather than voice-only response styling.")
+    ]
 
     private enum QueueSelection { case receipt(UUID), first }
 
@@ -229,8 +233,7 @@ final class TurnDispatcher {
                     return
                 }
                 startTurn(Submission(draft: followUp.draft, conversationID: followUp.conversationID,
-                    userMessageID: steers.message.id, input: steers.input, interactionMode: .text,
-                    settings: followUp.settings), in: .existing(key.threadID))
+                    userMessageID: steers.message.id, input: steers.input, settings: followUp.settings), in: .existing(key.threadID))
             } else if await host?.queueSupport(threadID: key.threadID) == true {
                 guard !isClosed, !Task.isCancelled, stoppedTurns[key]?.id == stopped.id else { return }
                 startQueued(.first, conversationID: followUp.conversationID, threadID: key.threadID, settings: followUp.settings)
@@ -284,7 +287,7 @@ final class TurnDispatcher {
             do {
                 try Task.checkCancellation()
                 guard !isClosed else { throw CancellationError() }
-                var additionalContext = submission.interactionMode.additionalContext
+                var additionalContext = Self.textContext
                 additionalContext[SteerContext.additionalContextKey] = .init(kind: .application, value: context)
                 if switched {
                     let receipt = try await submitToSwitchedChat(threadID: activeTurn.threadID, submission: submission,
@@ -570,7 +573,7 @@ final class TurnDispatcher {
                 if switched != nil {
                     let receipt = try await submitToSwitchedChat(threadID: threadID, submission: submission, ifActive: .queue,
                         expectedRevision: thread.rcConversation?.revision, expectedTurnID: nil,
-                        additionalContext: submission.interactionMode.additionalContext)
+                        additionalContext: Self.textContext)
                     await settle(receipt, submission: submission, session: session, registersTurn: true)
                     host.readHistory(ofCreatedThread: threadID)
                     return
@@ -584,7 +587,7 @@ final class TurnDispatcher {
                     effort: settings.reasoning.effort?.rawValue,
                     cwd: cwd,
                     serviceTier: settings.serviceTier,
-                    additionalContext: submission.interactionMode.additionalContext
+                    additionalContext: Self.textContext
                 )
 
                 register(.init(threadID: threadID, turnID: turnID), conversationID: conversationID, host: host)
@@ -643,7 +646,7 @@ final class TurnDispatcher {
                 dispatchAttempted = true
                 let receipt = try await submitToSwitchedChat(threadID: threadID, submission: submission, ifActive: .queue,
                     expectedRevision: revision, expectedTurnID: nil,
-                    additionalContext: submission.interactionMode.additionalContext)
+                    additionalContext: Self.textContext)
                 await settle(receipt, submission: submission, session: session, registersTurn: true)
             } catch is CancellationError {
                 await session.submissionFailed(submission.userMessageID,

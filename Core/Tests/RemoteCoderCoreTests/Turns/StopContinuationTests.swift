@@ -80,13 +80,18 @@ struct StopContinuationTests {
         let message = ChatMessage(role: .user, text: "Hello")
         _ = try await session.submitDurably(message, input: "Hello")
         fixture.dispatcher.startTurn(.init(draft: draft, conversationID: conversationID,
-            userMessageID: message.id, input: "Hello", interactionMode: .text, settings: settings), in: .start)
+            userMessageID: message.id, input: "Hello", settings: settings), in: .start)
         await fixture.dispatcher.drain()
         let start = try await fixture.socket.request("thread/start")
         #expect(start.params?.objectValue?["acceptProviderFallback"] == .bool(true))
         #expect(start.params?.objectValue?["config"]?.objectValue?["model_reasoning_effort"]?.stringValue == reasoning.effort?.rawValue)
         let turn = try await fixture.socket.request("turn/start")
         #expect(turn.params?.objectValue?["threadId"]?.stringValue == threadID)
+        let context = try #require(turn.params?.objectValue?["additionalContext"]?.objectValue)
+        #expect(context["remote_coder_interaction_mode"] == .object([
+            "kind": .string("application"),
+            "value": .string("The user is currently using RemoteCoder's standard text mode. Use the normal response style rather than voice-only response styling.")
+        ]))
         #expect(turn.params?.objectValue?["model"]?.stringValue == model)
         let effectiveEffort: String? = fallback || reasoning != .automatic ? "high" : nil
         #expect(turn.params?.objectValue?["effort"]?.stringValue == effectiveEffort)
@@ -480,7 +485,7 @@ final class StopFixture: TurnDispatchHost {
 
     func steer(_ message: ChatMessage, input: String, outgoing: ComposerDraftStore.OutgoingMessage? = nil) {
         dispatcher.steer(.init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: ConversationInput(input),
-            interactionMode: .text, settings: settings), outgoing: outgoing, activeTurn: turn, context: SteerContext.note(shownText: nil))
+            settings: settings), outgoing: outgoing, activeTurn: turn, context: SteerContext.note(shownText: nil))
     }
 
     func stop() {
