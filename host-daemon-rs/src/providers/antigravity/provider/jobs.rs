@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, StepKind, ThreadRecord, TurnStatus};
 use super::super::{THREAD_PREFIX, bounded_prefix, valid_thread_id};
-use super::{Antigravity, Refusal, SessionContext, TurnRequest, validate_text};
+use super::{Antigravity, Refusal, SessionContext, Slot, TurnRequest, validate_text};
 use crate::agents::jobs::model::DeliveryState;
 use crate::providers::queued_messages::{QueueAddError, QueueWriteUncertain};
 use crate::rpc::RpcError;
@@ -317,10 +317,8 @@ impl Antigravity {
     }
 
     pub(crate) async fn stop_job(&self, thread_id: &str, input_id: &str) -> Result<(), RpcError> {
-        let JobTurn::Running { turn_id } = self.inspect_job(thread_id, input_id).await? else {
-            return Ok(());
-        };
-        if let Err(error) = self.interrupt(thread_id, &turn_id).await
+        if let JobTurn::Running { turn_id } = self.inspect_job(thread_id, input_id).await?
+            && let Err(error) = self.interrupt(thread_id, &turn_id).await
             && matches!(
                 self.inspect_job(thread_id, input_id).await?,
                 JobTurn::Running { .. }
@@ -328,7 +326,31 @@ impl Antigravity {
         {
             return Err(error);
         }
-        Ok(())
+        self.settle_stopped_job(thread_id, input_id).await
+    }
+
+    async fn settle_stopped_job(&self, thread_id: &str, input_id: &str) -> Result<(), RpcError> {
+        let _admission = self.admission.lock().await;
+        let mut record = self.load(thread_id).await?;
+        let Some(turn) = record.turns.iter_mut().find(|turn| {
+            turn.client_id.as_deref() == Some(input_id) && turn.status == TurnStatus::InProgress
+        }) else {
+            return Ok(());
+        };
+        let running = matches!(
+            self.active.lock().expect("Antigravity turns poisoned").get(thread_id),
+            Some(Slot::Running(active)) if active.turn_id == turn.id
+        );
+        if running {
+            return Err(RpcError::new(
+                RpcCode::Unavailable,
+                "Antigravity has not ended the stopped response yet",
+            ));
+        }
+        turn.restart = None;
+        turn.status = TurnStatus::Interrupted;
+        turn.completed_at_ms = Some(crate::time::unix_millis());
+        self.persist(record).await.map(|_| ())
     }
 }
 
@@ -385,7 +407,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_job_whose_ending_cannot_be_saved_reads_failed() {
+    async fn a_job_whose_ending_cannot_be_saved_reads_failed_and_stays_unstopped() {
         let mut harness = Harness::start("normal").await;
         let provider = Arc::clone(&harness.provider);
         let thread = Antigravity::job_thread_id("agent-antigravity-unsaved");
@@ -428,6 +450,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read["thread"]["turns"][0]["status"], "failed");
+        assert!(provider.stop_job(&thread, "input-1").await.is_err());
+
+        provider.store.fill_for_test(0, 0);
+        provider.stop_job(&thread, "input-1").await.unwrap();
+        let saved = provider.load(&thread).await.unwrap();
+        assert_eq!(saved.turns[0].status, TurnStatus::Interrupted);
+        assert!(saved.turns[0].completed_at_ms.is_some());
         provider.shutdown().await;
     }
 

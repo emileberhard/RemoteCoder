@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,6 +11,19 @@ use super::store::fingerprint;
 use crate::gateway::Gateway;
 use crate::providers::claude::ClaudeJobInspection;
 use crate::providers::claude::conversation_index::job::JobHandle;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UnappliedStop {
+    pub thread_id: String,
+    pub turn_id: Option<String>,
+    pub reason: String,
+}
+
+impl UnappliedStop {
+    pub(crate) fn blocks_turn(&self, thread_id: &str, turn_id: &str) -> bool {
+        self.thread_id == thread_id && self.turn_id.as_deref().is_none_or(|bound| bound == turn_id)
+    }
+}
 
 impl JobOwner {
     pub(crate) fn coordination_socket(&self) -> Result<PathBuf> {
@@ -600,8 +612,8 @@ impl JobOwner {
     pub(crate) async fn apply_pending_stops(
         &self,
         provider: Provider,
-    ) -> Result<HashMap<String, String>> {
-        let mut unapplied = HashMap::new();
+    ) -> Result<Vec<UnappliedStop>> {
+        let mut unapplied = Vec::new();
         if self.root.is_none() {
             return Ok(unapplied);
         }
@@ -626,9 +638,16 @@ impl JobOwner {
                     job_id = job.job_id.as_str(),
                     thread_id = %identity.thread_id,
                     error = %reason,
-                    "recorded Stop could not be applied before recovery; its conversation will not resume"
+                    "recorded Stop could not be applied before recovery; the stopped work will not resume"
                 );
-                unapplied.insert(identity.thread_id.clone(), reason);
+                unapplied.push(UnappliedStop {
+                    thread_id: identity.thread_id.clone(),
+                    turn_id: match &job.execution {
+                        ExecutionState::Running { binding } => Some(binding.turn_id.clone()),
+                        _ => None,
+                    },
+                    reason,
+                });
             }
         }
         Ok(unapplied)

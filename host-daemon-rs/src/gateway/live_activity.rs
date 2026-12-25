@@ -1144,11 +1144,7 @@ mod startup_tests {
         gateway.mark_listening();
         gateway
             .claude_restart
-            .recover(
-                Some(agent.clone()),
-                gateway.listening.subscribe(),
-                &HashMap::new(),
-            )
+            .recover(Some(agent.clone()), gateway.listening.subscribe(), &[])
             .await;
         assert!(!gateway.claude_restart.has_pending().await.unwrap());
         agent.stop_all().await;
@@ -1163,7 +1159,7 @@ mod startup_tests {
             )
             .await
             .unwrap();
-        gateway.spawn_claude_restart_recovery(HashMap::new()).await;
+        gateway.spawn_claude_restart_recovery(Vec::new()).await;
         let initial = active_tasks_live_activity_snapshot(&*gateway.core.lock().await);
         let unavailable = gateway
             .live_activity_content(&initial, &mut HashMap::new())

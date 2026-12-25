@@ -4572,8 +4572,9 @@ async fn one_retryable_recovery_does_not_starve_an_unrelated_thread() {
     assert!(gateway.core.lock().await.recovered_turn_keys.is_empty());
 }
 
-#[tokio::test]
-async fn an_unapplied_job_stop_fails_only_its_own_recovery_task() {
+async fn recover_beside_an_unapplied_job_stop(
+    captured_turn: &'static str,
+) -> (RecoveryJournal, String, Vec<(String, String)>) {
     let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let directory = tempfile::tempdir().expect("recovery directory");
     let recovery_path = directory.path().join("recovery.json");
@@ -4604,18 +4605,23 @@ async fn an_unapplied_job_stop_fails_only_its_own_recovery_task() {
     let mut journal = RecoveryJournal::new(
         "generation-1".to_string(),
         "0123456789abcdef0123456789abcdef".to_string(),
-        [stopped_thread.as_str(), "thread-runs"]
-            .into_iter()
-            .map(|thread_id| crate::runtime::recovery::RecoveryTask {
+        [
+            (stopped_thread.as_str(), captured_turn),
+            ("thread-runs", "turn-runs"),
+        ]
+        .into_iter()
+        .map(
+            |(thread_id, turn_id)| crate::runtime::recovery::RecoveryTask {
                 thread_id: thread_id.to_string(),
-                turn_id: format!("turn-{thread_id}"),
+                turn_id: turn_id.to_string(),
                 parent_thread_id: None,
                 depth: 0,
                 recovery_attempts: 0,
                 status: RecoveryTaskStatus::Suspended,
                 error: None,
-            })
-            .collect(),
+            },
+        )
+        .collect(),
     )
     .expect("recovery journal");
     journal.phase = RecoveryPhase::DaemonStarted;
@@ -4636,10 +4642,14 @@ async fn an_unapplied_job_stop_fails_only_its_own_recovery_task() {
                     .as_str()
                     .expect("thread id")
                     .to_string();
+                let turn_id = match thread_id.as_str() {
+                    "thread-runs" => "turn-runs",
+                    _ => captured_turn,
+                };
                 let result = if method == "thread/restart/recover" {
                     json!({
                         "generationId": "generation-1",
-                        "turn": {"id": format!("turn-{thread_id}"), "status": "inProgress"},
+                        "turn": {"id": turn_id, "status": "inProgress"},
                     })
                 } else {
                     json!({})
@@ -4667,6 +4677,14 @@ async fn an_unapplied_job_stop_fails_only_its_own_recovery_task() {
         .load()
         .expect("load recovery journal")
         .expect("journal exists");
+    let requests = requests.lock().await.clone();
+    (journal, stopped_thread, requests)
+}
+
+#[tokio::test]
+async fn an_unapplied_job_stop_fails_only_the_turn_it_names() {
+    let (journal, stopped_thread, requests) =
+        recover_beside_an_unapplied_job_stop("failed-0").await;
     assert_eq!(journal.phase, RecoveryPhase::Completed);
     assert_eq!(journal.tasks[0].status, RecoveryTaskStatus::Failed);
     assert!(
@@ -4678,7 +4696,7 @@ async fn an_unapplied_job_stop_fails_only_its_own_recovery_task() {
     );
     assert_eq!(journal.tasks[1].status, RecoveryTaskStatus::Running);
     assert_eq!(
-        requests.lock().await.as_slice(),
+        requests,
         [
             ("thread/unsubscribe".to_string(), stopped_thread),
             (
@@ -4687,6 +4705,15 @@ async fn an_unapplied_job_stop_fails_only_its_own_recovery_task() {
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn an_unapplied_job_stop_lets_a_newer_turn_in_its_conversation_resume() {
+    let (journal, stopped_thread, requests) =
+        recover_beside_an_unapplied_job_stop("a-newer-turn").await;
+    assert_eq!(journal.tasks[0].status, RecoveryTaskStatus::Running);
+    assert_eq!(journal.tasks[1].status, RecoveryTaskStatus::Running);
+    assert!(requests.contains(&("thread/restart/recover".to_string(), stopped_thread)));
 }
 
 #[tokio::test]

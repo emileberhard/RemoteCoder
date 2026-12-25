@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use super::super::model::*;
 use super::super::store::fingerprint;
 use super::super::store_tests::running_retry_fixture;
@@ -63,7 +61,7 @@ async fn a_finished_job_with_an_unsettled_completion_never_reaches_the_provider_
         .await
         .unwrap();
 
-    assert_eq!(unapplied, HashMap::new());
+    assert_eq!(unapplied, []);
 }
 
 #[tokio::test]
@@ -79,14 +77,18 @@ async fn a_stop_the_provider_refuses_is_reported_for_its_conversation_instead_of
         .await
         .unwrap();
 
-    assert_eq!(unapplied.keys().collect::<Vec<_>>(), [&thread]);
-    assert!(unapplied[&thread].contains("not hosted by this gateway"));
+    let [stop] = unapplied.as_slice() else {
+        panic!("expected one unapplied Stop: {unapplied:?}");
+    };
+    assert!(stop.blocks_turn(&thread, "failed-0"));
+    assert!(!stop.blocks_turn(&thread, "a-newer-turn"));
+    assert!(stop.reason.contains("not hosted by this gateway"));
     assert_eq!(
         gateway
             .jobs
             .apply_pending_stops(Provider::Claude)
             .await
             .unwrap(),
-        HashMap::new()
+        []
     );
 }

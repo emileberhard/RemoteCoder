@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +12,7 @@ use super::restart::{
     self, Cause, Item, ItemStatus, MAX_DISPATCH_ATTEMPTS, RecoveryAccount, Store,
 };
 use super::{ClaudeSupervisor, ResumeDelivery};
+use crate::agents::jobs::execution::UnappliedStop;
 use crate::gateway::admission::{ConversationAdmission, ConversationBusy};
 use crate::observability::journal::Journal;
 use crate::rpc::error::RpcCode;
@@ -206,7 +206,7 @@ impl ClaudeRestartDriver {
         &self,
         agent: Option<Arc<ClaudeSupervisor>>,
         listening: watch::Receiver<bool>,
-        unstopped: &HashMap<String, String>,
+        unstopped: &[UnappliedStop],
     ) {
         if self.store.is_none() {
             return;
@@ -243,8 +243,11 @@ impl ClaudeRestartDriver {
                 let agent = &agent;
                 let generation_id = journal.generation_id.as_str();
                 futures_util::future::join_all(pending.into_iter().map(|item| async move {
-                    match unstopped.get(&item.thread_id) {
-                        Some(reason) => {
+                    match unstopped
+                        .iter()
+                        .find(|stop| stop.thread_id == item.thread_id)
+                    {
+                        Some(UnappliedStop { reason, .. }) => {
                             let message =
                                 format!("its recorded Stop could not be applied: {reason}");
                             self.fail_item(Some(agent), generation_id, &item, message)
@@ -592,7 +595,7 @@ mod tests {
         stub: &StubClaude,
         driver: &ClaudeRestartDriver,
         replacement: Arc<ClaudeSupervisor>,
-        unstopped: &HashMap<String, String>,
+        unstopped: &[UnappliedStop],
     ) {
         let (_listening, ready) = watch::channel(true);
         driver.recover(Some(replacement), ready, unstopped).await;
@@ -646,7 +649,7 @@ mod tests {
             let replacement = replacement(&stub);
             // A second restart carries the unacknowledged dispatch into a new journal.
             driver.capture_and_suspend(&replacement).await.unwrap();
-            recover_without_launching(&stub, &driver, replacement.clone(), &HashMap::new()).await;
+            recover_without_launching(&stub, &driver, replacement.clone(), &[]).await;
             let retained = replacement
                 .turn_record(THREAD, "claude-turn-1")
                 .await
@@ -670,7 +673,11 @@ mod tests {
                 Box::pin(async {})
             }),
         );
-        let unstopped = HashMap::from([(THREAD.to_owned(), "provider refused".to_owned())]);
+        let unstopped = [UnappliedStop {
+            thread_id: THREAD.to_owned(),
+            turn_id: None,
+            reason: "provider refused".to_owned(),
+        }];
         recover_without_launching(&stub, &driver, replacement(&stub), &unstopped).await;
         let alerts = alerts.lock().unwrap();
         assert_eq!(alerts.len(), 1);
@@ -705,7 +712,7 @@ mod tests {
             journal_with(&stub, item),
             Arc::new(|_, _| Box::pin(async {})),
         );
-        recover_without_launching(&stub, &driver, replacement(&stub), &HashMap::new()).await;
+        recover_without_launching(&stub, &driver, replacement(&stub), &[]).await;
     }
 
     #[test]
