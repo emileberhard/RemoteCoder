@@ -1,4 +1,4 @@
-use super::{CacheAdmission, HistoryIndex, MAX_HEADER_CACHE_ENTRIES};
+use super::{CacheAdmission, HeaderList, HistoryIndex, MAX_HEADER_CACHE_ENTRIES};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Semaphore, watch};
 
-type Outcome = std::result::Result<Arc<Vec<Value>>, Arc<str>>;
+type Outcome = std::result::Result<Arc<HeaderList>, Arc<str>>;
 type Pending = Arc<watch::Sender<Option<Outcome>>>;
 const SCAN_WAITER_LIMIT: usize = 64;
 
@@ -114,7 +114,7 @@ impl Headers {
         .context("Claude history worker failed")?
     }
 
-    pub(super) async fn list(self: &Arc<Self>, home: PathBuf) -> Result<Arc<Vec<Value>>> {
+    pub(super) async fn list(self: &Arc<Self>, home: PathBuf) -> Result<Arc<HeaderList>> {
         let snapshot = self.snapshot.clone();
         self.scan(move |index| {
             if let Some(path) = &snapshot {
@@ -131,8 +131,8 @@ impl Headers {
 
     async fn scan(
         self: &Arc<Self>,
-        read: impl FnOnce(&mut HistoryIndex) -> Result<Vec<Value>> + Send + 'static,
-    ) -> Result<Arc<Vec<Value>>> {
+        read: impl FnOnce(&mut HistoryIndex) -> Result<HeaderList> + Send + 'static,
+    ) -> Result<Arc<HeaderList>> {
         let mut receiver = {
             let mut state = self.state.lock().expect("Claude headers poisoned");
             if let Some(pending) = &state.pending {
@@ -176,7 +176,7 @@ impl Headers {
 }
 
 impl Scan {
-    fn complete(&mut self, result: Result<Vec<Value>>, index: HistoryIndex, scans_before: u64) {
+    fn complete(&mut self, result: Result<HeaderList>, index: HistoryIndex, scans_before: u64) {
         let mut state = self.owner.state.lock().expect("Claude headers poisoned");
         if state
             .pending

@@ -43,7 +43,7 @@ impl HistoryIndex {
                         self.cache_header(
                             &path,
                             SampledRevision::settled(revision),
-                            header,
+                            header.map(std::sync::Arc::new),
                             CacheAdmission::Scan,
                         );
                     }
@@ -71,7 +71,7 @@ impl HistoryIndex {
             .entries
             .iter()
             .filter(|(path, entry)| path.to_str().is_some() && entry.source.is_settled())
-            .map(|(path, entry)| (path, entry.source.revision(), &entry.header))
+            .map(|(path, entry)| (path, entry.source.revision(), entry.header.as_deref()))
             .collect();
         let mut bytes = vec![0; blake3::OUT_LEN];
         serde_json::to_writer(&mut bytes, &(FORMAT, entries))?;
