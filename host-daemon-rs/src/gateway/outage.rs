@@ -380,7 +380,7 @@ impl Gateway {
         }
         let provider = match self.job_claude() {
             Ok(provider) => provider,
-            Err(error) => return Resume::Later(error.message),
+            Err(error) => return Resume::Later(format!("{error:#}")),
         };
         let message = ParentMessage {
             thread_id: thread.to_owned(),
