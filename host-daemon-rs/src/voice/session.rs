@@ -80,6 +80,13 @@ pub(crate) struct VoiceSession {
 }
 
 impl VoiceSession {
+    fn owner(&self) -> VoiceSessionOwner {
+        VoiceSessionOwner {
+            client_id: self.owner_client_id,
+            realtime_session_id: self.realtime_session_id.clone(),
+        }
+    }
+
     pub(crate) fn log_event(&self, event: &str, fields: Value) {
         if let Some(log) = self.log.as_ref() {
             log.event(event, fields);
@@ -157,10 +164,7 @@ pub(crate) struct Hangup {
 
 fn session_hangup(session: &VoiceSession) -> Hangup {
     Hangup {
-        owner: VoiceSessionOwner {
-            client_id: session.owner_client_id,
-            realtime_session_id: session.realtime_session_id.clone(),
-        },
+        owner: session.owner(),
         realtime_thread_id: session.realtime_thread_id.clone(),
     }
 }
@@ -185,10 +189,7 @@ struct VoicePredecessor {
 impl VoicePredecessor {
     fn retiring(session: &VoiceSession) -> Self {
         Self {
-            owner: VoiceSessionOwner {
-                client_id: session.owner_client_id,
-                realtime_session_id: session.realtime_session_id.clone(),
-            },
+            owner: session.owner(),
             realtime_thread_id: session.realtime_thread_id.clone(),
             automatic_reclaim: false,
             closed: None,
@@ -414,13 +415,9 @@ impl VoiceCoordinator {
                 transport_closed: true,
                 ..
             } => None,
-            VoicePhase::Active { session, .. } | VoicePhase::Draining { session, .. } => Some((
-                VoiceSessionOwner {
-                    client_id: session.owner_client_id,
-                    realtime_session_id: session.realtime_session_id.clone(),
-                },
-                session.realtime_thread_id.clone(),
-            )),
+            VoicePhase::Active { session, .. } | VoicePhase::Draining { session, .. } => {
+                Some((session.owner(), session.realtime_thread_id.clone()))
+            }
             VoicePhase::Retiring(previous)
             | VoicePhase::Starting {
                 predecessor: Some(previous),
@@ -619,10 +616,7 @@ impl VoiceCoordinator {
             VoicePhase::Active { session, .. } | VoicePhase::Draining { session, .. }
                 if session.realtime_thread_id == realtime_thread_id =>
             {
-                VoiceSessionOwner {
-                    client_id: session.owner_client_id,
-                    realtime_session_id: session.realtime_session_id.clone(),
-                }
+                session.owner()
             }
             _ => return None,
         };
@@ -885,10 +879,7 @@ impl VoiceCoordinator {
                 predecessor: None,
             },
             (owner, Some(session)) => VoicePhase::Active {
-                owner: owner.unwrap_or_else(|| VoiceSessionOwner {
-                    client_id: session.owner_client_id,
-                    realtime_session_id: session.realtime_session_id.clone(),
-                }),
+                owner: owner.unwrap_or_else(|| session.owner()),
                 session,
             },
         };
