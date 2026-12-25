@@ -29,7 +29,7 @@ impl Gateway {
         ensure!(!self.is_draining(), "gateway draining");
         ensure!(
             self.jobs.agent_for_conversation(&owner).await?.is_none(),
-            "Delegated jobs must stay active until their command completes"
+            "agent wait is for top-level chats. A delegated job ends with its turn, so run the command in this turn and wait for it here"
         );
         let chat = self.wait_chat(&owner.thread_id);
         let _guard = self.jobs.claim_message(&format!("{PREFIX}{chat}")).await?;

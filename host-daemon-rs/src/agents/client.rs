@@ -33,7 +33,8 @@ const SERVICE_TIERS: [&str; 4] = ["standard", "fast", "flex", "ultrafast"];
 #[derive(Clone, Debug, Subcommand)]
 pub(crate) enum AgentCommand {
     #[command(
-        about = "Start a command and return immediately. End your turn to resume on completion"
+        about = "Start a command and return immediately. End your turn to resume on completion",
+        after_help = "For a top-level RemoteCoder chat. The receipt names the log. The wake lasts up to 24 hours and Stop cancels it.\nA delegated job has no later turn to wake: run the command in its own turn and wait for it there."
     )]
     Wait {
         #[arg(last = true, required = true)]
