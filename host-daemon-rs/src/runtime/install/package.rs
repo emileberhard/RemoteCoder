@@ -439,18 +439,42 @@ pub(in crate::runtime) fn commit_runtime_swap(store: &RecoveryStore) -> Result<(
     if journal.phase != RecoveryPhase::Completed {
         bail!("cannot commit an unfinished runtime transaction");
     }
-    if journal.runtime_swap.is_none() {
+    let Some(swap) = &journal.runtime_swap else {
         return Ok(());
-    }
+    };
     let paths = RuntimePaths::load()?;
     remove_path(&paths.previous_release)?;
     remove_path(&paths.previous_current)?;
+    if let Some(previous) = &swap.previous_current_target {
+        prune_releases(&paths.release, previous)?;
+    }
     let _ = std::fs::remove_file(&paths.previous_gateway_env);
     fsync_runtime_paths(&paths)?;
     store.update(&journal.generation_id, |journal| {
         journal.runtime_swap = None;
         Ok(())
     })?;
+    Ok(())
+}
+
+fn prune_releases(installed: &Path, previous: &Path) -> Result<()> {
+    if installed.file_name() == previous.file_name() {
+        return Ok(());
+    }
+    let releases = installed
+        .parent()
+        .context("runtime release has no parent")?;
+    let target = format!("-{REQUIRED_CODEX_TARGET}");
+    for entry in std::fs::read_dir(releases)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().ends_with(&target)
+            && Some(name.as_os_str()) != installed.file_name()
+            && Some(name.as_os_str()) != previous.file_name()
+        {
+            remove_path(&entry.path())?;
+        }
+    }
     Ok(())
 }
 
@@ -607,6 +631,28 @@ mod tests {
             std::fs::read(path).expect("previous approval retained"),
             b"{}"
         );
+    }
+
+    #[test]
+    fn pruning_keeps_the_installed_and_previous_releases() {
+        let root = tempfile::tempdir().expect("releases");
+        let release = |version: &str| {
+            root.path()
+                .join(format!("{version}-{REQUIRED_CODEX_TARGET}"))
+        };
+        for version in ["0.1.0", "0.2.0", "0.3.0"] {
+            std::fs::create_dir(release(version)).expect("release");
+        }
+        std::fs::create_dir(root.path().join("approvals")).expect("approvals");
+
+        prune_releases(&release("0.3.0"), &release("0.3.0")).expect("same version reinstalled");
+        assert!(release("0.1.0").exists());
+
+        prune_releases(&release("0.3.0"), &release("0.2.0")).expect("new version installed");
+        assert!(!release("0.1.0").exists());
+        assert!(release("0.2.0").exists());
+        assert!(release("0.3.0").exists());
+        assert!(root.path().join("approvals").exists());
     }
 
     fn fixture(

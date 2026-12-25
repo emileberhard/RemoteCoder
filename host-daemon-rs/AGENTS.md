@@ -1325,6 +1325,9 @@ web and already installed native builds.
   └── current -> releases/<version>-<approved-target>
   ```
 
+  Committing a new version keeps that release and the one it replaced, and
+  removes older ones.
+
   `current/bin/codex` is the daemon-managed executable, and the package's
   `bin/codex-code-mode-host` and `bin/codex-exec-server` must match it. The builder derives the manifest
   source commit from a clean Git checkout. Activation is atomic and requires
