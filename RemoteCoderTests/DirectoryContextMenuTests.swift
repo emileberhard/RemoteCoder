@@ -92,10 +92,15 @@ struct DirectoryContextMenuTests {
             }
         }
 
+        private var hasRendered: Bool {
+            controller.view.window?.resizableSnapshotView(from: controller.view.bounds, afterScreenUpdates: false,
+                                                          withCapInsets: .zero) != nil
+        }
+
         func waitForAnchors() async throws {
             try #require(await waitUntil {
                 controller.view.layoutIfNeeded()
-                return visibleFavorites.count >= 4
+                return visibleFavorites.count >= 4 && hasRendered
             })
         }
 
