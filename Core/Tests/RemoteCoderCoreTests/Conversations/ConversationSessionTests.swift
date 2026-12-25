@@ -357,31 +357,27 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         let session = await ConversationSession.make(conversationID: UUID(), threadID: "thread",
             checkpoints: ConversationCheckpointStore(hostID: UUID(), directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024))
         await session.ingest(try event("item/started", item: .agentMessage(id: "answer", text: ""), ordinal: 1), replay: false)
-        let stream = await session.snapshots()
-        let published = Task {
-            var count = 0
-            var partial = 0
-            for await snapshot in stream {
-                count += 1
-                guard let answer = snapshot.messages.last else { continue }
-                if !answer.isStreaming { return (count, partial, answer.text) }
-                if !answer.text.isEmpty { partial += 1 }
-            }
-            return (count, partial, "")
+        let words = (0..<40).map { "word\($0) " }
+        let deltas = try words.map(agentDelta)
+        let text = words.joined()
+        let start = ContinuousClock.now
+        var snapshots = await session.snapshots().makeAsyncIterator()
+        try #require(await snapshots.next() != nil)
+        async let sending: Void = {
+            for delta in deltas { await session.ingest(delta, replay: false) }
+        }()
+        var publications = 0
+        while true {
+            let partial = try #require(await snapshots.next()?.messages.last)
+            #expect(partial.isStreaming)
+            publications += 1
+            if partial.text == text { break }
         }
-        let clock = ContinuousClock()
-        let start = clock.now
-        var text = ""
-        for index in 0..<40 {
-            text += "word\(index) "
-            await session.ingest(try agentDelta("word\(index) "), replay: false)
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        let streamed = start.duration(to: clock.now)
+        await sending
+        #expect(start.duration(to: .now) >= ConversationSession.streamingPublicationInterval * publications)
         await session.ingest(try event("item/completed", item: .agentMessage(id: "answer", text: text), ordinal: 1), replay: false)
-        let (publications, partial, final) = await published.value
-        #expect(final == text)
-        #expect(partial > 0)
-        #expect(publications <= 4 + Int(streamed / ConversationSession.streamingPublicationInterval))
+        let final = try #require(await snapshots.next()?.messages.last)
+        #expect(!final.isStreaming)
+        #expect(final.text == text)
     }
 }
