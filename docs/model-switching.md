@@ -90,7 +90,7 @@ Thread lists show a switched chat once, under its public ID. A secondary member 
 
 ## Queue and replay ownership
 
-A native queue mutation and the first switch take the same chat lock. Recheck membership after acquiring it. A switch requires proof the old queue is empty and released. For a switched queue, select the head and claim it under that lock. Deletion can win before the claim. An ambiguous send cannot be removed as an unsent message. Waiting scheduler events stay in the scheduler.
+A native queue mutation and the first switch take the same chat lock. Recheck membership after acquiring it. A switch requires proof the old queue is empty and released. Under that lock the switched queue rejects an input ID already claimed by any producer unless all its receipts prove `notStarted`. It also selects and claims the head under the lock. Deletion can win before the claim. An ambiguous send cannot be removed as an unsent message. Waiting scheduler events stay in the scheduler.
 
 A generation of the Codex control connection owns live events for its observed members. Auxiliary observers still track recovery. Only a new history record can generate a second-order status change. One accepted turn produces one public start and one public completion.
 

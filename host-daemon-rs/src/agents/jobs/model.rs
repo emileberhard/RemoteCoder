@@ -654,7 +654,6 @@ pub(crate) struct ImportedUncertainty {
 }
 
 pub(crate) enum Inspection {
-    Prepared,
     PreparedRecovery {
         recovery_input_id: String,
     },

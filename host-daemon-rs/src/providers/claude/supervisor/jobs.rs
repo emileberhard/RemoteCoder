@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use super::{ClaudeSupervisor, TurnOrigin, TurnStartError, process::ReapState};
 use crate::agents::jobs::model::{
-    ConversationIdentity, EffectEvidence, ExecutionBinding, ExecutionSettings, JobOutcome, JobSpec,
-    Provider, ProviderHome, ToolScope,
+    ConversationIdentity, EffectEvidence, ExecutionBinding, ExecutionSettings, JobId, JobOutcome,
+    JobSpec, Provider, ProviderHome, ToolScope,
 };
 use crate::providers::claude::conversation_index::job::{
     Candidate, JobEvidence, JobHandle, JobInput, JobPhase, ProcessOwner, RecoveryInput,
@@ -92,7 +92,9 @@ impl LaunchPolicy {
 }
 
 pub(crate) enum ClaudeJobInspection {
-    Prepared,
+    Prepared {
+        input_id: String,
+    },
     PreparedRecovery {
         recovery_input_id: String,
     },
@@ -385,12 +387,37 @@ impl ClaudeSupervisor {
             JobPhase::Prepared if evidence.owner.is_none() && !evidence.input_recorded && !evidence.input_consumed => {
                 match evidence.recovery_input {
                     Some(recovery) => ClaudeJobInspection::PreparedRecovery { recovery_input_id: recovery.input.id },
-                    None if evidence.turn_id.is_none() => ClaudeJobInspection::Prepared,
+                    None if evidence.turn_id.is_none() => ClaudeJobInspection::Prepared { input_id: evidence.input.id },
                     None => ClaudeJobInspection::Unknown { reason:"Claude initial preparation unexpectedly retains a prior turn binding".into() },
                 }
             }
             _ => ClaudeJobInspection::Unknown { reason: "Claude execution ended without final EOF and reap evidence; exact recovery must inspect history and state".into() },
         })
+    }
+
+    pub(crate) async fn retry_superseded(
+        &self,
+        id: &JobId,
+        previous: &ExecutionBinding,
+        next: &str,
+    ) -> Result<bool> {
+        self.validate_job_conversation(&previous.conversation)?;
+        let thread = &previous.conversation.thread_id;
+        let parent = self.conversation_index.parent(thread).await?;
+        let Some(handle) = parent
+            .active_job
+            .filter(|handle| &handle.job_id == id && parent.stop_generation > 0)
+        else {
+            return Ok(false);
+        };
+        let saved = self
+            .conversation_index
+            .job(thread, &handle)
+            .await?
+            .context("Claude retry evidence is missing")?;
+        Ok(parent.stop_generation > saved.stop_generation
+            && (binding(&saved).as_ref() == Some(previous)
+                || (saved.input.id == next && !saved.launched())))
     }
 
     pub(crate) async fn prepare_job_retry(
@@ -417,10 +444,6 @@ impl ClaudeSupervisor {
         let generation = self.stop_generation(&thread).await?;
         self.conversation_index
             .update_job(&thread, handle, move |saved| {
-                ensure!(
-                    saved.stop_generation == generation,
-                    "Claude Stop superseded provider retry"
-                );
                 if saved.input == next {
                     ensure!(
                         !matches!(saved.phase, JobPhase::Stopping),
@@ -428,6 +451,10 @@ impl ClaudeSupervisor {
                     );
                     return Ok(());
                 }
+                ensure!(
+                    saved.stop_generation == generation,
+                    "Claude Stop superseded provider retry"
+                );
                 ensure!(
                     binding(saved).as_ref() == Some(&previous),
                     "Claude retry predecessor changed"
@@ -1143,8 +1170,8 @@ impl ClaudeSupervisor {
             current_generation == evidence.stop_generation,
             "Claude Stop superseded job finalization"
         );
-        let outcome = match exit {
-            ReapState::Exited(status) if status.success() => match evidence.candidate.as_ref() {
+        let outcome = match (&exit, &evidence.candidate, evidence.turn_id.as_deref()) {
+            (ReapState::Exited(status), candidate, _) if status.success() => match candidate {
                 Some(candidate) if candidate.failed => JobOutcome::Failed {
                     reason: candidate
                         .failure
@@ -1153,13 +1180,26 @@ impl ClaudeSupervisor {
                 },
                 _ => JobOutcome::Completed,
             },
-            ReapState::Exited(status) => JobOutcome::Failed {
+            (ReapState::Exited(status), Some(candidate), Some(turn))
+                if status.code() == Some(143)
+                    && !candidate.failed
+                    && candidate.text.is_some()
+                    && candidate.api_error_status.is_none()
+                    && self
+                        .turn_record(thread, turn)
+                        .await?
+                        .is_some_and(|record| record.status == "completed") =>
+            {
+                tracing::warn!(thread, group, %status, "Claude exited after a completed job result");
+                JobOutcome::Completed
+            }
+            (ReapState::Exited(status), _, _) => JobOutcome::Failed {
                 reason: format!("Claude process exited with {status}"),
             },
-            ReapState::Failed(reason) => {
+            (ReapState::Failed(reason), _, _) => {
                 anyhow::bail!("Claude process could not be reaped: {reason}")
             }
-            ReapState::Running => anyhow::bail!("Claude process still runs after EOF"),
+            (ReapState::Running, _, _) => anyhow::bail!("Claude process still runs after EOF"),
         };
         self.conversation_index
             .update_job(thread, &handle, move |saved| {

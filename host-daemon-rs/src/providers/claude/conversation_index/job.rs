@@ -91,6 +91,8 @@ pub(crate) struct Candidate {
     pub text: Option<String>,
     pub truncated: bool,
     pub failed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    notification: bool,
     pub failure: Option<String>,
     #[serde(default)]
     pub api_error_status: Option<u16>,
@@ -138,6 +140,7 @@ impl Candidate {
                 .is_some_and(|(original, saved)| original.len() != saved.len()),
             text,
             failed,
+            notification: frame["origin"]["kind"] == "task-notification",
             api_error_status: frame
                 .get("api_error_status")
                 .and_then(Value::as_u64)
@@ -233,18 +236,14 @@ impl JobEvidence {
         if frame.get("type").and_then(Value::as_str) == Some("result")
             && frame.get("parent_tool_use_id").is_none_or(Value::is_null)
         {
-            let notification =
-                frame.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification");
-            let awaits_retry = self.ordinary_result_seen
-                && self
-                    .candidate
-                    .as_ref()
-                    .is_some_and(Candidate::transient_failure);
-            if !(notification && awaits_retry) {
-                next.candidate = Some(Candidate::from_result(frame));
-            }
-            if next.input_consumed && !notification {
-                next.ordinary_result_seen = true;
+            let result = Candidate::from_result(frame);
+            let prompt_failed = self.ordinary_result_seen
+                && self.candidate.as_ref().is_some_and(|candidate| {
+                    !candidate.notification && candidate.transient_failure()
+                });
+            if !result.notification || !prompt_failed {
+                next.ordinary_result_seen |= next.input_consumed && !result.notification;
+                next.candidate = Some(result);
             }
         }
         ensure!(
@@ -335,15 +334,27 @@ impl Store {
             }
         };
         if let Some(handle) = handle {
+            let home = self.home.clone();
             self.transact_job(thread, handle, move |saved| {
-                let saved = saved.as_ref().context("Claude job evidence is missing")?;
+                let saved = saved.as_mut().context("Claude job evidence is missing")?;
                 ensure!(
                     matches!(saved.phase, JobPhase::Executing),
                     "Claude job no longer admits input"
                 );
-                submit()
+                if super::read_parent(&home, &saved.conversation.thread_id)?.stop_generation
+                    != saved.stop_generation
+                {
+                    saved.phase = JobPhase::Finished {
+                        outcome: JobOutcome::Stopped {
+                            effects: crate::agents::jobs::model::EffectEvidence::MayHaveRun,
+                        },
+                    };
+                    return Ok(None);
+                }
+                submit().map(Some)
             })
-            .await
+            .await?
+            .context("the conversation was stopped before Claude accepted the job input")
         } else if pending {
             let guard = self.thread(thread).await.lock_owned().await;
             super::under_guards(guard, move |_| submit()).await?
@@ -470,6 +481,22 @@ mod tests {
             "api_error_status":530,"terminal_reason":"api_error","result":"API Error: 530"});
         let command_ended = json!({"type":"result","subtype":"success","is_error":false,
             "origin":{"kind":"task-notification"},"result":"The command ended"});
+        let mut answered = evidence.clone();
+        let success = json!({"type":"result","is_error":false,"result":"working"});
+        let mut failed_task = cut_off.clone();
+        failed_task["origin"] = command_ended["origin"].clone();
+        answered
+            .observe(&success, &["prompt".into()], vec!["a".into(), "b".into()])
+            .unwrap();
+        answered
+            .observe(&failed_task, &[], vec!["b".into()])
+            .unwrap();
+        answered.observe(&command_ended, &[], vec![]).unwrap();
+        assert_eq!(
+            answered.candidate.unwrap().text.as_deref(),
+            Some("The command ended")
+        );
+
         evidence
             .observe(&cut_off, &["prompt".to_owned()], vec!["command".to_owned()])
             .unwrap();

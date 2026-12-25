@@ -11,7 +11,7 @@ use super::submit::{Retry, Submission, SubmitRequest};
 use crate::chats::{Disposition, IfActive};
 use crate::gateway::Gateway;
 use crate::gateway::thread_queue::{
-    id_conflict, queue_error, queue_page, started_turn, submission,
+    already_started, id_conflict, queue_error, queue_page, started_turn, submission,
 };
 use crate::providers::queued_messages::{
     MAX_START_FAILURES, Queue, QueueDrains, QueueHold, QueuedMessage, QueuedMessages, check_entry,
@@ -167,18 +167,8 @@ impl Gateway {
                     .cloned()
                     .ok_or_else(|| RpcError::new(RpcCode::InvalidParams, "input is required"))?;
                 check_entry(&input)?;
-                if let Some(existing) = self
-                    .chats
-                    .store
-                    .input(chat, PRODUCER, &id)
-                    .await
-                    .map_err(RpcError::from)?
-                    && existing.disposition != Disposition::NotStarted
-                {
-                    return Err(RpcError::new(
-                        RpcCode::InvalidRequest,
-                        "This message has already started",
-                    ));
+                if self.chats.store.input_blocks_queueing(chat, &id).await? {
+                    return Err(already_started());
                 }
                 let added = self
                     .update_chat_queue(chat, move |queue| Ok(queue.add(id, input)))
@@ -277,12 +267,7 @@ impl Gateway {
         retry: Retry,
     ) -> Result<Submission, RpcError> {
         let mut request = SubmitRequest::new(chat, &entry.id, entry.input.clone(), IfActive::Queue);
-        if let Some(previous) = self
-            .chats
-            .store
-            .input(chat, PRODUCER, &entry.id)
-            .await
-            .map_err(RpcError::from)?
+        if let Some(previous) = self.chats.store.input(chat, PRODUCER, &entry.id).await?
             && previous.disposition == Disposition::NotStarted
         {
             request.retry_attempt = Some(previous.attempt);

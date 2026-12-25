@@ -40,7 +40,10 @@ async fn a_stopped_job_before_provider_preparation_does_not_interrupt_the_conver
 
 impl Fixture {
     fn new() -> Self {
-        let stub = StubClaude::new();
+        Self::with_stub(StubClaude::new())
+    }
+
+    fn with_stub(stub: StubClaude) -> Self {
         let (sender, mut events) = mpsc::channel(256);
         tokio::spawn(async move { while events.recv().await.is_some() {} });
         let agent = ClaudeSupervisor::new(
@@ -88,39 +91,25 @@ impl Fixture {
 
     async fn wait_for_consumed_input(&self) {
         let handle = self.handle();
-        for _ in 0..1000 {
+        let mut changes = self.agent.subscribe_job_changes();
+        loop {
             let saved = self
                 .agent
                 .conversation_index
                 .job(THREAD, &handle)
                 .await
                 .unwrap();
-            if saved.is_some_and(|saved| saved.input_consumed) {
+            if saved.is_some_and(|job| job.input_consumed) {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            changes.changed().await.unwrap();
         }
-        panic!("the gateway never recorded the job input as consumed");
     }
 
     async fn wait_for_turn(&self, running: bool) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let active = self
-                    .agent
-                    .runtimes
-                    .lock()
-                    .await
-                    .get(THREAD)
-                    .is_some_and(|runtime| runtime.active_turn.is_some());
-                if active == running {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        while self.agent.active_turn_id(THREAD).await.is_some() != running {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     async fn start(&self) -> ExecutionBinding {
@@ -149,6 +138,27 @@ impl Fixture {
             .inspect_job(&self.handle(), &self.conversation)
             .await
             .unwrap()
+    }
+
+    async fn final_result(&self) -> (ExecutionBinding, JobOutcome, Candidate) {
+        let mut changes = self.agent.subscribe_job_changes();
+        loop {
+            if let ClaudeJobInspection::Finished {
+                binding,
+                outcome,
+                candidate,
+            } = self.inspect().await
+            {
+                return (binding.unwrap(), outcome, candidate.unwrap());
+            }
+            changes.changed().await.unwrap();
+        }
+    }
+
+    async fn completed(&self) -> Candidate {
+        let (_, outcome, candidate) = self.final_result().await;
+        assert_eq!(outcome, JobOutcome::Completed);
+        candidate
     }
 
     async fn start_conversation_turn(&self) {
@@ -293,7 +303,6 @@ async fn final_result_waits_for_background_work_eof_and_reap_and_survives_replac
         fixture.socket.to_string_lossy().as_ref()
     );
     assert_eq!(launches[0]["jobId"], fixture.job_id.as_str());
-    let mut changes = fixture.agent.subscribe_job_changes();
     fs::write(fixture.stub.state.join("release"), "ready").unwrap();
     fixture.stub.wait_for_log("child-answer.jsonl", 1).await;
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -324,26 +333,7 @@ async fn final_result_waits_for_background_work_eof_and_reap_and_survives_replac
     assert!(matches!(evidence.phase, JobPhase::Executing));
     assert!(fixture.stub.log("eof.jsonl").is_empty());
     fs::write(fixture.stub.state.join("child-result"), "ready").unwrap();
-    let candidate = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let ClaudeJobInspection::Finished {
-                outcome, candidate, ..
-            } = fixture.inspect().await
-            {
-                assert_eq!(outcome, JobOutcome::Completed);
-                break candidate.unwrap();
-            }
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "Claude did not finalize: {}. EOF log: {:?}",
-            fs::read_to_string(&fixture.evidence).unwrap(),
-            fixture.stub.log("eof.jsonl")
-        )
-    });
+    let candidate = fixture.completed().await;
     assert_eq!(candidate.text.as_deref(), Some("latest child finish"));
     assert!(!fixture.agent.has_runtime(THREAD).await);
     assert!(fixture.stub.log("unexpected-input.jsonl").is_empty());
@@ -430,17 +420,7 @@ async fn a_callback_for_a_closing_job_waits_for_its_end_instead_of_killing_it() 
     }
 
     fs::remove_file(&hold_exit).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let ClaudeJobInspection::Finished { outcome, .. } = fixture.inspect().await {
-                assert_eq!(outcome, JobOutcome::Completed);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    fixture.completed().await;
     fs::remove_file(fixture.stub.state.join("release")).unwrap();
     fixture
         .agent
@@ -485,20 +465,7 @@ async fn a_resume_with_new_effort_reaches_a_conversation_waiting_on_a_background
     ));
 
     fs::write(fixture.stub.state.join("release"), "ready").unwrap();
-    let candidate = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let ClaudeJobInspection::Finished {
-                outcome, candidate, ..
-            } = fixture.inspect().await
-            {
-                assert_eq!(outcome, JobOutcome::Completed);
-                break candidate.unwrap();
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let candidate = fixture.completed().await;
     assert_eq!(candidate.text.as_deref(), Some("command finished"));
 }
 
@@ -512,7 +479,7 @@ async fn a_job_that_never_launched_does_not_block_or_stop_its_conversation() {
     assert!(refused.to_string().contains("already has turn"));
     assert!(matches!(
         fixture.inspect().await,
-        ClaudeJobInspection::Prepared
+        ClaudeJobInspection::Prepared { .. }
     ));
 
     assert!(fixture.agent.suspend(THREAD).await);
@@ -569,7 +536,7 @@ async fn a_waiting_job_starts_once_unless_the_conversation_was_stopped() {
         }
         assert!(matches!(
             fixture.inspect().await,
-            ClaudeJobInspection::Prepared
+            ClaudeJobInspection::Prepared { .. }
         ));
 
         let started = fixture.try_start().await.unwrap();
@@ -591,6 +558,31 @@ async fn a_waiting_job_starts_once_unless_the_conversation_was_stopped() {
         assert_eq!(fixture.stub.log("launches.jsonl").len(), runs);
         assert_eq!(fixture.stub.log("received.jsonl").len(), runs);
     }
+}
+
+#[tokio::test]
+async fn a_stop_after_job_preparation_fences_the_first_input() {
+    let mut fixture = Fixture::new();
+    fixture.spec.tool_scope = ToolScope::Full;
+    fixture.start_conversation_turn().await;
+    fixture.stub.wait_for_log("received.jsonl", 1).await;
+    fixture.try_start().await.unwrap_err();
+    assert!(fixture.agent.suspend(THREAD).await);
+    let runtimes = fixture.agent.runtimes.lock().await;
+    let mut stop = std::pin::pin!(fixture.agent.stop_parent(THREAD));
+    let mut dispatch = std::pin::pin!(fixture.try_start());
+    assert!(futures_util::poll!(&mut stop).is_pending());
+    assert!(futures_util::poll!(&mut dispatch).is_pending());
+    drop(runtimes);
+    stop.await.unwrap();
+    let result = dispatch.await;
+    fixture.agent.stop_all().await;
+    assert!(!matches!(result, Ok(Some(_))), "{result:?}");
+    assert_eq!(fixture.stub.log("received.jsonl").len(), 1);
+    assert!(matches!(
+        fixture.inspect().await,
+        ClaudeJobInspection::Finished { .. }
+    ));
 }
 
 #[tokio::test]
@@ -683,6 +675,7 @@ async fn canonical_input_identity_recovers_a_missing_receipt_without_claiming_co
     let binding = fixture.start().await;
     fixture.stub.wait_for_log("received.jsonl", 1).await;
     assert!(fixture.agent.suspend(THREAD).await);
+    fixture.stub.write_history(SESSION, "");
     let handle = fixture.handle();
     fixture
         .agent
@@ -874,52 +867,13 @@ async fn prepared_recovery_retries_only_its_frozen_input_and_never_the_original_
 #[tokio::test]
 async fn transient_terminal_failure_retries_same_session_once_and_reconciles_duplicate_preparation()
 {
-    let fixture = Fixture::new();
-    let state = serde_json::to_string(&fixture.stub.state.to_string_lossy()).unwrap();
-    fs::write(&fixture.stub.settings.claude_path, format!(r#"#!/usr/bin/python3
-import json, sys
-from pathlib import Path
-state = Path({state})
-def emit(value):
-    print(json.dumps(value), flush=True)
-def save(name, value):
-    with (state / name).open('a') as output:
-        output.write(json.dumps(value) + '\n')
-args = sys.argv[1:]
-session = args[args.index('--resume') + 1]
-save('launches.jsonl', {{'session':session}})
-emit({{'type':'system','subtype':'init','session_id':session,'apiKeySource':'none','fast_mode_state':'off','permissionMode':'bypassPermissions'}})
-frame = json.loads(sys.stdin.readline())
-save('received.jsonl', frame)
-emit(frame)
-retry = (state / 'failed-once').exists()
-(state / 'failed-once').touch()
-emit({{'type':'result','session_id':session,'is_error':not retry,
-    'subtype':'success',
-    'api_error_status':None if retry else 503, 'terminal_reason':'completed' if retry else 'api_error',
-    'num_turns':1,'result':'done' if retry else 'temporary provider failure'}})
-for line in sys.stdin:
-    save('unexpected-input.jsonl', json.loads(line))
-"#)).unwrap();
+    let fixture = Fixture::with_stub(StubClaude::with_mode(
+        crate::test_support::ClaudeCliMode::Outage,
+    ));
     let original = fixture.start().await;
-    let mut changes = fixture.agent.subscribe_job_changes();
-    let failed = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let ClaudeJobInspection::Finished {
-                binding,
-                outcome,
-                candidate,
-            } = fixture.inspect().await
-            {
-                assert!(matches!(outcome, JobOutcome::Failed { .. }));
-                assert!(candidate.unwrap().transient_failure());
-                break binding.unwrap();
-            }
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    let (failed, outcome, candidate) = fixture.final_result().await;
+    assert!(matches!(outcome, JobOutcome::Failed { .. }));
+    assert!(candidate.transient_failure());
     assert_eq!(failed, original);
     let mut spec = fixture.spec.clone();
     spec.prompt = "Continue from existing history; inspect prior effects before acting.".into();
@@ -960,27 +914,12 @@ for line in sys.stdin:
         .prepare_job_retry(&fixture.handle(), &failed, &spec, successor)
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let ClaudeJobInspection::Finished {
-                outcome, candidate, ..
-            } = fixture.inspect().await
-            {
-                assert_eq!(outcome, JobOutcome::Completed);
-                assert_eq!(candidate.unwrap().text.as_deref(), Some("done"));
-                break;
-            }
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    assert_eq!(fixture.completed().await.text.as_deref(), Some("done"));
     let received = fixture.stub.log("received.jsonl");
     assert_eq!(received.len(), 2);
     assert_eq!(received[1]["uuid"], successor);
     assert_eq!(received[1]["message"]["content"], spec.prompt);
     assert_ne!(received[1]["message"]["content"], fixture.spec.prompt);
-    assert!(fixture.stub.log("unexpected-input.jsonl").is_empty());
     assert!(
         fixture
             .agent

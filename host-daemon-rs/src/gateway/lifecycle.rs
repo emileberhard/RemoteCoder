@@ -531,10 +531,9 @@ mod tests {
     use std::path::PathBuf;
 
     use serde_json::json;
-    use tokio::sync::mpsc;
 
     use super::*;
-    use crate::agents::mcp::McpTokens;
+    use crate::gateway::tests::claude_gateway;
     use crate::observability::journal::Journal;
     use crate::providers::claude::ClaudeSupervisor;
     use crate::providers::claude::restart::test_support::{SESSION, StubClaude, THREAD};
@@ -662,41 +661,6 @@ mod tests {
         let started = claude_gateway(stub);
         started.0.mark_listening();
         started
-    }
-
-    fn claude_gateway(
-        stub: &StubClaude,
-    ) -> (
-        Arc<Gateway>,
-        Arc<ClaudeSupervisor>,
-        tokio_util::task::AbortOnDropHandle<()>,
-    ) {
-        let gateway = Gateway::with_state_paths(
-            Arc::new(CodexAppServer::new(
-                PathBuf::from("/bin/true"),
-                HashMap::new(),
-            )),
-            stub.settings.clone(),
-            Journal::disabled(),
-            Some(stub.turn_state_path()),
-            None,
-            None,
-        );
-        let (sender, events) = mpsc::channel(256);
-        let agent = ClaudeSupervisor::new(
-            gateway.claude_settings.clone(),
-            sender,
-            Journal::disabled(),
-            McpTokens::default(),
-        );
-        gateway.set_claude_agent(Arc::clone(&agent));
-        let owner = gateway.clone();
-        let ingress = tokio::spawn(async move { owner.claude_notification_loop(events).await });
-        (
-            gateway,
-            agent,
-            tokio_util::task::AbortOnDropHandle::new(ingress),
-        )
     }
 
     #[tokio::test]

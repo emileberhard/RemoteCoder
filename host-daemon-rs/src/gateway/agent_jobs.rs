@@ -652,7 +652,7 @@ impl Gateway {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests;
 
 #[cfg(all(test, target_os = "linux"))]

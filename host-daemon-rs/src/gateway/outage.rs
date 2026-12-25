@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, Notify};
 
 use super::Gateway;
 use crate::agents::jobs::retry::{MAX_PROVIDER_RETRIES, retry_at_ms};
-use crate::conversation_marks::Change;
+use crate::conversation_marks::{Change, Marks, SettlementState};
 use crate::providers::claude::ParentMessage;
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
@@ -43,6 +43,18 @@ struct CutOff {
     failed_at_ms: i64,
     attempts: usize,
     phase: Phase,
+}
+
+impl CutOff {
+    fn settled(&self, marks: &Marks, chat: &str) -> bool {
+        marks
+            .threads
+            .get(chat)
+            .and_then(|row| row.settlement)
+            .is_some_and(|mark| {
+                mark.state == SettlementState::Settled && self.failed_at_ms / 1000 <= mark.through
+            })
+    }
 }
 
 type Chats = HashMap<String, CutOff>;
@@ -115,34 +127,20 @@ impl OutageResumes {
         .await
     }
 
-    async fn completed(&self, turn: &TurnKey) -> Result<()> {
+    pub(super) async fn cancel(&self, turn: &TurnKey) -> Result<bool> {
         self.access(|chats| {
-            if chats.get(turn.thread_id()).is_some_and(|cut_off| {
-                matches!(&cut_off.phase, Phase::Resumed { turn_id } if turn_id == turn.turn_id())
-            }) {
+            let pending = chats
+                .get(turn.thread_id())
+                .is_some_and(|cut_off| match &cut_off.phase {
+                    Phase::Resumed { turn_id } => turn_id == turn.turn_id(),
+                    _ => cut_off.failed_turn_id == turn.turn_id(),
+                });
+            if pending {
                 chats.remove(turn.thread_id());
             }
+            pending
         })
         .await
-    }
-
-    async fn cancel(&self, turn: &TurnKey) -> Result<bool> {
-        self.access(|chats| {
-            let waiting = chats.get(turn.thread_id()).is_some_and(|cut_off| {
-                cut_off.failed_turn_id == turn.turn_id()
-                    && matches!(cut_off.phase, Phase::Waiting { .. })
-            });
-            if waiting {
-                chats.remove(turn.thread_id());
-            }
-            waiting
-        })
-        .await
-    }
-
-    async fn abandon(&self, threads: &[&str]) -> Result<()> {
-        self.access(|chats| chats.retain(|thread, _| !threads.contains(&thread.as_str())))
-            .await
     }
 
     async fn started(&self, thread_id: &str, turn_id: &str) -> Result<()> {
@@ -205,18 +203,6 @@ impl OutageResumes {
         })
         .await
     }
-
-    async fn forget(&self, turn: &TurnKey) -> Result<()> {
-        self.access(|chats| {
-            if chats
-                .get(turn.thread_id())
-                .is_some_and(|cut_off| cut_off.failed_turn_id == turn.turn_id())
-            {
-                chats.remove(turn.thread_id());
-            }
-        })
-        .await
-    }
 }
 
 fn schedule(
@@ -255,14 +241,14 @@ fn jitter() -> u64 {
 }
 
 impl Gateway {
-    pub(super) async fn note_cut_off_turn(&self, turn: &TurnKey) {
+    pub(super) async fn note_cut_off_turn(&self, turn: &TurnKey, failed_at_ms: i64) {
         self.journal.runtime(
             "outage_cut_off",
             json!({"threadId":turn.thread_id(),"turnId":turn.turn_id()}),
         );
         if let Err(error) = self
             .outage_resumes
-            .failed(turn, crate::time::unix_millis(), jitter())
+            .failed(turn, failed_at_ms, jitter())
             .await
         {
             tracing::warn!(thread_id = turn.thread_id(), error = %format!("{error:#}"), "a chat cut off by an outage will not resume by itself");
@@ -278,11 +264,11 @@ impl Gateway {
         };
         let noted = match notification["method"].as_str() {
             Some("turn/started") => self.outage_resumes.started(thread, turn).await,
-            Some("turn/completed") if notification["params"]["turn"]["status"] != "failed" => {
-                self.outage_resumes
-                    .completed(&TurnKey::new(thread, turn))
-                    .await
-            }
+            Some("turn/completed") if notification["params"]["turn"]["status"] != "failed" => self
+                .outage_resumes
+                .cancel(&TurnKey::new(thread, turn))
+                .await
+                .map(|_| ()),
             _ => Ok(()),
         };
         if let Err(error) = noted {
@@ -290,27 +276,35 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn note_settled_chats(&self, changes: &[Change]) {
-        let settled: Vec<&str> = changes
+    pub(super) async fn update_marks(
+        &self,
+        changes: Vec<Change>,
+        now: i64,
+    ) -> Result<Option<Marks>> {
+        let mut guards = Vec::new();
+        let settled = changes
             .iter()
             .filter_map(|change| match change {
-                Change::Settle { thread_id, .. } => Some(thread_id.as_str()),
+                Change::Settle { thread_id, .. } => Some(thread_id),
                 _ => None,
             })
-            .collect();
-        if settled.is_empty() {
-            return;
+            .collect::<std::collections::BTreeSet<_>>();
+        for chat in settled {
+            guards.push(self.chats.lock(chat).await);
         }
-        if let Err(error) = self.outage_resumes.abandon(&settled).await {
-            tracing::warn!(error = %format!("{error:#}"), "settled chats may still resume after an outage");
+        let delta = self.marks.update(changes, now).await?;
+        if !guards.is_empty()
+            && let Some(marks) = &delta
+        {
+            self.outage_resumes
+                .access(|chats| {
+                    chats.retain(|thread, cut_off| {
+                        !cut_off.settled(marks, &self.public_thread(thread))
+                    });
+                })
+                .await?;
         }
-    }
-
-    pub(super) async fn cancel_outage_resume(&self, turn: &TurnKey) -> Result<bool, RpcError> {
-        self.outage_resumes
-            .cancel(turn)
-            .await
-            .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))
+        Ok(delta)
     }
 
     pub(crate) fn start_outage_driver(self: &Arc<Self>) -> Result<()> {
@@ -370,16 +364,44 @@ impl Gateway {
                     .refused(&turn, crate::time::unix_millis(), jitter())
                     .await?;
             }
-            Resume::Ended(_) => self.outage_resumes.forget(&turn).await?,
+            Resume::Ended(_) => {
+                self.outage_resumes.cancel(&turn).await?;
+            }
+        }
+        Ok(true)
+    }
+
+    async fn may_continue(&self, chat: &str, turn: &TurnKey) -> Result<bool> {
+        let marks = self.marks.read(crate::time::unix_seconds() as i64).await?;
+        let pending = self
+            .outage_resumes
+            .access(|chats| {
+                chats.get(turn.thread_id()).is_some_and(|cut_off| {
+                    cut_off.failed_turn_id == turn.turn_id()
+                        && cut_off.phase == Phase::Dispatched
+                        && !cut_off.settled(&marks, chat)
+                })
+            })
+            .await?;
+        if !pending || self.switched_chat(turn.thread_id()).is_none() {
+            return Ok(pending);
+        }
+        let store = &self.chats.store;
+        if store.holds_order(chat, None).await? || !store.can_resume_turn(turn).await? {
+            return Ok(false);
+        }
+        for member in store.members(chat).await? {
+            match self.member_activity(&member).await {
+                super::chats::Activity::Idle => {}
+                super::chats::Activity::Background if member.native == turn.thread_id() => {}
+                _ => return Ok(false),
+            }
         }
         Ok(true)
     }
 
     async fn resume_chat(self: &Arc<Self>, turn: &TurnKey, failed_at_ms: i64) -> Resume {
         let thread = turn.thread_id();
-        if self.switched_chat(thread).is_some() {
-            return Resume::Ended("the chat moved to another provider".into());
-        }
         self.external_activity.invalidate().await;
         match self
             .external_snapshot()
@@ -400,6 +422,13 @@ impl Gateway {
             Ok((false, _)) => {}
             Ok((true, _)) => return Resume::Ended("the chat has a newer prompt".into()),
             Err(error) => return Resume::Later(format!("{error:?}")),
+        }
+        let chat = self.public_thread(thread);
+        let _guard = self.chats.lock(&chat).await;
+        match self.may_continue(&chat, turn).await {
+            Ok(true) => {}
+            Ok(false) => return Resume::Ended("the retry was cancelled or superseded".into()),
+            Err(error) => return Resume::Later(format!("{error:#}")),
         }
         let provider = match self.job_claude() {
             Ok(provider) => provider,
@@ -441,10 +470,20 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
+    use crate::gateway::tests::claude_gateway;
     use crate::providers::claude::restart::test_support::{SESSION, StubClaude, THREAD};
-    use crate::providers::claude::{
-        ClaudeSelection, ClaudeSupervisor, ClaudeTurnRequest, ClaudeUserInput,
-    };
+    use crate::providers::claude::{ClaudeSelection, ClaudeTurnRequest, ClaudeUserInput};
+    use crate::test_support::{ClaudeCliMode, TestGateway};
+
+    impl StubClaude {
+        pub(in crate::gateway) async fn wait_for_outage_to_end(&self) {
+            let saved = self.state.join(FILE_NAME);
+            crate::test_support::wait_until("the retry settled", move || {
+                std::fs::read_to_string(&saved).is_ok_and(|value| value.trim() == "{}")
+            })
+            .await;
+        }
+    }
 
     fn turn(id: &str) -> TurnKey {
         TurnKey::new(THREAD, id)
@@ -507,24 +546,18 @@ mod tests {
 
     #[tokio::test]
     async fn settling_a_cut_off_chat_keeps_it_from_continuing() {
-        let stub = StubClaude::new();
-        let gateway = Gateway::with_turn_state(
-            Arc::new(
-                crate::providers::codex::daemon::CodexAppServer::new_for_test_socket(
-                    stub.state.join("codex"),
-                ),
-            ),
-            stub.settings.clone(),
-            crate::observability::journal::Journal::disabled(),
-            Some(stub.turn_state_path()),
-        );
+        let gateway = TestGateway::new();
         let resumes = &gateway.outage_resumes;
-        resumes.failed(&turn("failed"), 0, 0).await.unwrap();
-        for (op, waiting) in [("markRead", true), ("settle", false)] {
+        resumes.failed(&turn("failed"), 2_500, 0).await.unwrap();
+        for (op, through, waiting) in [
+            ("markRead", 2, true),
+            ("settle", 1, true),
+            ("settle", 2, false),
+        ] {
             gateway
                 .marks_rpc(
                     "conversation/marks/update",
-                    json!({"changes":[{"op":op,"threadId":THREAD,"through":1}]}),
+                    json!({"changes":[{"op":op,"threadId":THREAD,"through":through}]}),
                     false,
                 )
                 .await
@@ -534,62 +567,47 @@ mod tests {
         gateway.stop().await.unwrap();
     }
 
-    async fn inputs_after_an_outage(newer_record: Option<Value>) -> Vec<Value> {
-        let stub = StubClaude::new();
+    #[tokio::test]
+    async fn stop_during_outage_checks_cancels_the_notice() {
+        let stub = StubClaude::with_mode(ClaudeCliMode::Outage);
+        let (gateway, _, _ingress) = claude_gateway(&stub);
+        let failed = cut_off(&gateway, &stub).await;
+        let resumes = &gateway.outage_resumes;
+        let at = resumes.dispatch(&failed).await.unwrap().unwrap();
+        let stopped = gateway.stop_claude_turn(THREAD, failed.turn_id()).await;
+        let outcome = gateway.resume_chat(&failed, at).await;
+        gateway.stop().await.unwrap();
+        stopped.unwrap();
+        assert!(matches!(outcome, Resume::Ended(_)));
+        assert_eq!(stub.log("received.jsonl").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn settle_during_outage_checks_cancels_the_notice() {
+        let stub = StubClaude::with_mode(ClaudeCliMode::Outage);
+        let (gateway, _, _ingress) = claude_gateway(&stub);
+        let failed = cut_off(&gateway, &stub).await;
+        let resumes = &gateway.outage_resumes;
+        let at = resumes.dispatch(&failed).await.unwrap().unwrap();
+        gateway
+            .marks_rpc(
+                "conversation/marks/update",
+                json!({"changes":[{"op":"settle","threadId":THREAD,"through":at / 1000}]}),
+                false,
+            )
+            .await
+            .unwrap();
+        let outcome = gateway.resume_chat(&failed, at).await;
+        gateway.stop().await.unwrap();
+        assert!(matches!(outcome, Resume::Ended(_)));
+        assert_eq!(stub.log("received.jsonl").len(), 1);
+    }
+
+    async fn cut_off(gateway: &Arc<Gateway>, stub: &StubClaude) -> TurnKey {
         let asked = json!({"type":"user","uuid":ASKED,"sessionId":SESSION,
             "timestamp":"2026-09-28T10:00:00Z","message":{"role":"user","content":"Deploy the site"}});
         stub.write_history(SESSION, &format!("{asked}\n"));
-        let state = serde_json::to_string(&stub.state.to_string_lossy()).unwrap();
-        std::fs::write(
-            &stub.settings.claude_path,
-            format!(
-                r#"#!/usr/bin/python3
-import json, sys
-from pathlib import Path
-state = Path({state})
-def emit(value):
-    print(json.dumps(value), flush=True)
-args = sys.argv[1:]
-session = args[args.index('--resume') + 1]
-emit({{'type':'system','subtype':'init','session_id':session,'apiKeySource':'none','fast_mode_state':'off','permissionMode':'bypassPermissions'}})
-for line in sys.stdin:
-    frame = json.loads(line)
-    if frame.get('type') != 'user':
-        continue
-    with (state / 'received.jsonl').open('a') as output:
-        output.write(line)
-    emit(frame)
-    up = (state / 'cut-off').exists()
-    (state / 'cut-off').touch()
-    emit({{'type':'result','session_id':session,'is_error':not up,'subtype':'success','num_turns':1,
-        'api_error_status':None if up else 530,'terminal_reason':'completed' if up else 'api_error',
-        'result':'done' if up else 'API Error: 530'}})
-"#
-            ),
-        )
-        .unwrap();
-        let gateway = Gateway::with_turn_state(
-            Arc::new(
-                crate::providers::codex::daemon::CodexAppServer::new_for_test_socket(
-                    stub.state.join("codex"),
-                ),
-            ),
-            stub.settings.clone(),
-            crate::observability::journal::Journal::disabled(),
-            Some(stub.turn_state_path()),
-        );
-        let (sender, events) = tokio::sync::mpsc::channel(256);
-        let agent = ClaudeSupervisor::new(
-            stub.settings.clone(),
-            sender,
-            crate::observability::journal::Journal::disabled(),
-            crate::agents::mcp::McpTokens::default(),
-        );
-        gateway.set_claude_agent(Arc::clone(&agent));
-        gateway.claude_recovery_ready.store(true, Ordering::Release);
-        let owner = Arc::clone(&gateway);
-        let ingress = tokio::spawn(async move { owner.claude_notification_loop(events).await });
-        gateway.start_outage_driver().unwrap();
+        let agent = gateway.job_claude().unwrap();
         let mut input = ClaudeUserInput::text("Deploy the site");
         input.client_id = Some(ASKED.into());
         let turn_id = agent
@@ -608,29 +626,23 @@ for line in sys.stdin:
             })
             .await
             .unwrap();
-        stub.wait_for_log("received.jsonl", 1).await;
-        let saved = stub.turn_state_path().with_file_name(FILE_NAME);
-        crate::test_support::wait_until("the cut-off chat was saved", move || {
-            std::fs::read_to_string(&saved).is_ok_and(|saved| saved.contains("waiting"))
-        })
-        .await;
+        gateway.outage_resumes.changed.notified().await;
+        turn(&turn_id)
+    }
+
+    async fn inputs_after_an_outage(newer_record: Option<Value>) -> Vec<Value> {
+        let stub = StubClaude::with_mode(ClaudeCliMode::Outage);
+        let (gateway, _, ingress) = claude_gateway(&stub);
+        gateway.claude_recovery_ready.store(true, Ordering::Release);
+        let failed = cut_off(&gateway, &stub).await;
+        gateway.start_outage_driver().unwrap();
         if let Some(record) = newer_record {
-            stub.write_history(SESSION, &format!("{asked}\n{record}\n"));
+            let asked = std::fs::read_to_string(stub.history(SESSION)).unwrap();
+            stub.write_history(SESSION, &format!("{asked}{record}\n"));
         } else {
             stub.wait_for_log("received.jsonl", 2).await;
         }
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while gateway
-                .outage_resumes
-                .access(|chats| !chats.is_empty())
-                .await
-                .unwrap()
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the cut-off chat never settled");
+        stub.wait_for_outage_to_end().await;
         let (turns, _) = gateway
             .claude_history
             .read_projection(THREAD, None, |projection, file, _| {
@@ -638,13 +650,15 @@ for line in sys.stdin:
             })
             .await
             .unwrap();
-        let failed = turns.iter().find(|turn| turn["id"] == turn_id).unwrap();
+        let failed = turns
+            .iter()
+            .find(|turn| turn["id"] == failed.turn_id())
+            .unwrap();
         let error = failed["error"]["message"].as_str().unwrap();
         assert!(error.contains("API Error: 530"), "{error}");
         assert!(error.contains("continue this chat by itself"), "{error}");
         let received = stub.log("received.jsonl");
         gateway.stop().await.unwrap();
-        drop(agent);
         ingress.await.unwrap();
         received
     }

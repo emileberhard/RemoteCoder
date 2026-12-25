@@ -844,8 +844,8 @@ impl Gateway {
                     self.note_turn_boundary(&value).await;
                     self.ingest_agent_notification(value).await
                 }
-                crate::providers::claude::ClaudeNotification::CutOff(turn) => {
-                    self.note_cut_off_turn(&turn).await;
+                crate::providers::claude::ClaudeNotification::CutOff(turn, at) => {
+                    self.note_cut_off_turn(&turn, at).await;
                 }
                 crate::providers::claude::ClaudeNotification::IngressBarrier(acknowledged) => {
                     let _ = acknowledged.send(());

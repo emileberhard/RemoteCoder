@@ -55,6 +55,7 @@ pub(crate) enum ClaudeCliMode {
     SuspendLogsInterrupt,
     MessagesAcknowledgeInterrupt(PathBuf),
     HoldsFollowUp,
+    Outage,
 }
 
 pub(crate) fn write_claude_cli_stub(path: &Path, mode: ClaudeCliMode) {
@@ -65,6 +66,7 @@ pub(crate) fn write_claude_cli_stub(path: &Path, mode: ClaudeCliMode) {
         ClaudeCliMode::SuspendLogsInterrupt => ("suspend", None),
         ClaudeCliMode::MessagesAcknowledgeInterrupt(history) => ("messages", Some(history)),
         ClaudeCliMode::HoldsFollowUp => ("follow", None),
+        ClaudeCliMode::Outage => ("outage", None),
     };
     let history = history.map_or_else(
         || "None".to_owned(),
@@ -104,7 +106,7 @@ if MODE == 'suspend':
     if '--version' in args:
         print('2.1.282 (Claude Code)')
         sys.exit(0)
-session = sys.argv[-1]
+session = args[args.index('--resume' if '--resume' in args else '--session-id') + 1]
 cwd = os.environ.get('RC_TEST_CWD', os.getcwd())
 slug = ''.join(c if c.isascii() and c.isalnum() else '-' for c in cwd)
 settings = {}
@@ -138,6 +140,20 @@ tasks = []
 def announce():
     emit({'type': 'system', 'subtype': 'background_tasks_changed', 'session_id': session, 'tasks': tasks})
 emit({'type': 'system', 'subtype': 'init', 'session_id': session, 'apiKeySource': 'none', 'fast_mode_state': 'on' if settings.get('fastMode') else 'off', 'permissionMode': 'bypassPermissions'})
+if MODE == 'outage':
+    append(state / 'launches.jsonl', {'session': session})
+    for line in sys.stdin:
+        frame = json.loads(line)
+        if frame.get('type') != 'user':
+            continue
+        append(state / 'received.jsonl', frame)
+        emit(frame)
+        up = (state / 'cut-off').exists()
+        (state / 'cut-off').touch()
+        emit({'type':'result', 'session_id':session, 'is_error':not up, 'subtype':'success', 'num_turns':1,
+              'api_error_status':None if up else 530, 'terminal_reason':'completed' if up else 'api_error',
+              'result':'done' if up else 'API Error: 530'})
+    sys.exit(143)
 if MODE == 'messages' and '--resume' in args and orphaned.exists():
     orphaned.unlink()
     emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': session, 'result': '', 'num_turns': 0, 'origin': {'kind': 'task-notification'}})
@@ -697,7 +713,7 @@ pub(crate) fn claude_event(
             serde_json::Value::Null
         }
         crate::providers::claude::ClaudeNotification::IngressBarrier(_)
-        | crate::providers::claude::ClaudeNotification::CutOff(_)
+        | crate::providers::claude::ClaudeNotification::CutOff(..)
         | crate::providers::claude::ClaudeNotification::CompactionRequested(_) => {
             panic!("Provider fixture expected a Claude event")
         }
