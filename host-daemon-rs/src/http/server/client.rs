@@ -1,7 +1,7 @@
 use anyhow::Result;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::ws::Message;
 use axum::extract::{FromRequestParts, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
@@ -10,10 +10,12 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::{info, warn};
 
+use futures_util::SinkExt;
+
 use crate::accounts::GatewayStopping;
+use crate::gateway::client_socket::ClientSocketUpgrade;
 use crate::navigation::EncryptedNavigationEventRequest;
 use crate::observability::app_logs::{AppLogError, warn_rejected};
-use crate::providers::codex::daemon::MAX_WEBSOCKET_BYTES;
 
 use super::HttpState;
 use super::auth::{Authorized, bearer_token, header_value};
@@ -116,11 +118,11 @@ pub(super) async fn diagnostics(State(state): State<HttpState>, _: Authorized) -
 }
 
 pub(super) async fn ws(
-    ws: WebSocketUpgrade,
     State(state): State<HttpState>,
     Authorized(grant): Authorized,
     Query(query): Query<RuntimeQuery>,
     headers: axum::http::HeaderMap,
+    ws: ClientSocketUpgrade,
 ) -> Response {
     let providers = headers
         .get(crate::providers::antigravity::CLIENT_PROVIDERS_HEADER)
@@ -146,12 +148,10 @@ pub(super) async fn ws(
                     gateway
                 }
                 Err(error) if error.is::<GatewayStopping>() => {
-                    return ws
-                        .on_upgrade(|mut socket| async move {
-                            let close = crate::gateway::restarting_close();
-                            let _ = socket.send(Message::Close(Some(close))).await;
-                        })
-                        .into_response();
+                    return ws.on_upgrade(|mut socket| async move {
+                        let close = crate::gateway::restarting_close();
+                        let _ = socket.send(Message::Close(Some(close))).await;
+                    });
                 }
                 Err(error) => {
                     return (
@@ -163,26 +163,23 @@ pub(super) async fn ws(
             }
         }
     };
-    ws.max_message_size(MAX_WEBSOCKET_BYTES)
-        .max_frame_size(MAX_WEBSOCKET_BYTES)
-        .on_upgrade(move |socket| async move {
-            let cancelled = tokio_util::sync::CancellationToken::new();
-            let connection = gateway.handle_ws(
-                socket,
-                cancelled.clone(),
-                grant.clone(),
-                antigravity,
-                antigravity_routes,
-            );
-            tokio::pin!(connection);
-            tokio::select! {
-                _ = &mut connection => return,
-                () = state.installation_credentials.revoked(&grant) => {}
-            }
-            cancelled.cancel();
-            connection.await;
-        })
-        .into_response()
+    ws.on_upgrade(move |socket| async move {
+        let cancelled = tokio_util::sync::CancellationToken::new();
+        let connection = gateway.handle_ws(
+            socket,
+            cancelled.clone(),
+            grant.clone(),
+            antigravity,
+            antigravity_routes,
+        );
+        tokio::pin!(connection);
+        tokio::select! {
+            _ = &mut connection => return,
+            () = state.installation_credentials.revoked(&grant) => {}
+        }
+        cancelled.cancel();
+        connection.await;
+    })
 }
 
 /// Receives one gzipped JSONL log segment from an app client and stores it

@@ -41,6 +41,7 @@ extension CodexAppServerV2.JSONRPC {
         let id: RequestId
         let method: String
         let params: JSONValue?
+        var rcBase: String?
     }
 
     struct Notification: Codable, Sendable {

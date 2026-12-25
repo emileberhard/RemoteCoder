@@ -100,7 +100,7 @@ enum GatewayFrameDecoder {
         do { header = try JSONDecoder().decode(Header.self, from: data) }
         catch let error as DecodingError { throw Failure(error, data: data, decodePath: .header) }
         if header.method == nil, header.error == nil, case .integer(let id) = header.id,
-           rawResponseIDs.contains(id) {
+           rawResponseIDs.contains(id) || data.starts(with: ReplyDelta.opening) {
             return .rawResponse(id: id, data: data)
         }
         let message: CodexAppServerV2.JSONRPC.Message

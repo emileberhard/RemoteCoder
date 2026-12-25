@@ -290,8 +290,9 @@ async fn outbound_rpc_response_survives_a_full_claude_queue() {
 
 #[tokio::test]
 async fn outbound_overflow_sends_a_close_without_waiting_for_client_input() {
+    use crate::gateway::client_socket::ClientSocketUpgrade;
     use crate::providers::codex::daemon::CodexAppServer;
-    use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
+    use axum::{Router, routing::get};
     use tokio::net::UnixListener;
     use tokio_tungstenite::{accept_async, connect_async};
 
@@ -312,7 +313,7 @@ async fn outbound_overflow_sends_a_close_without_waiting_for_client_input() {
     let owner = Arc::clone(&gateway);
     let app = Router::new().route(
         "/ws",
-        get(move |ws: WebSocketUpgrade| {
+        get(move |ws: ClientSocketUpgrade| {
             let owner = Arc::clone(&owner);
             async move {
                 ws.on_upgrade(move |socket| {
@@ -750,7 +751,8 @@ async fn writer_connection(
     gateway: &Arc<Gateway>,
     client_id: u64,
 ) -> (ClientTx, TestSocket, tokio::task::JoinHandle<()>) {
-    use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
+    use crate::gateway::client_socket::ClientSocketUpgrade;
+    use axum::{Router, routing::get};
     let (tx, rx) = mpsc::channel(8);
     let client = super::super::tests::test_client(client_id, tx);
     gateway.clients.insert(client_id, client.clone());
@@ -759,7 +761,7 @@ async fn writer_connection(
     let closed = client.closed.clone();
     let app = Router::new().route(
         "/ws",
-        get(move |ws: WebSocketUpgrade| {
+        get(move |ws: ClientSocketUpgrade| {
             let owner = Arc::clone(&owner);
             let receiver = Arc::clone(&receiver);
             let closed = closed.clone();
@@ -771,6 +773,7 @@ async fn writer_connection(
                             client_id,
                             sink,
                             receiver.lock().await.take().unwrap(),
+                            Arc::default(),
                             closed,
                         )
                         .await;

@@ -820,7 +820,9 @@ before dropping a client. Claude stream fanout uses immediate queue admission
 to independent per-client writers; a full queue disconnects only that client.
 Claude lifecycle/activity is global, while content is sent to each connection's
 `conversation/subscriptions/set` threads (up to 64). A successful first set,
-including an empty set, opts into filtering. Older clients that never set retain
+including an empty set, opts into filtering, and a replay without a `threadId`
+then leaves out the same Claude content, which the reconciling history read
+covers when the conversation is opened. Older clients that never set retain
 legacy full fanout under `docs/compatibility-register.md`. Guarded control/voice fanout and voice transition notifications use
 immediate bounded enqueue/drop. The sole socket writer has 750 ms to flush a
 Close with code 1013, or 4012 during a planned restart. `GatewayClient` owns
@@ -2243,6 +2245,25 @@ reads as missing.
 A failed admission is logged and leaves the item's paths, which the app then
 reports as missing files. A gateway without a state directory (tests) strips
 media without keeping it.
+
+#### Bytes on the wire
+
+The client leg offers `permessage-deflate` with context takeover
+(`gateway/client_socket.rs`), so every client that asks for it, shipped apps
+included, gets compressed frames. The loopback legs to Codex and the browser
+bridge stay uncompressed; the bridge compresses towards the browser.
+
+A repeated read costs what changed. The app names the reads that repeat
+(`ReplyKey`), keeps the last result of each with its chunk table in memory, at
+most 8 MB per host, and sends that table back as `rcBase`. The gateway
+(`gateway/transport/replies.rs`) keeps no result: it cuts the new result into
+content-defined chunks of about 4 KB, and where the table already names a chunk
+the reply says which bytes to copy instead of carrying them. `rcChunks` is the
+opaque table for the next read. Results under 2 KB, errors and clients without
+`rcBase` are untouched, and a table from any older result stays valid because
+chunks match by content. `daemon/ready` advertises `replyDeltas`. The simpler
+answer, "unchanged" for an identical result, would resend a whole list for one
+changed row.
 
 Both WebSocket legs explicitly permit 32 MiB frames and assembled messages.
 A decoded native page over 24 MiB returns request-local RPC error `-32003`,

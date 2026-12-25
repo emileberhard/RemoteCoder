@@ -179,7 +179,9 @@ blocks startup or provider journal retirement.
   before the client speaks. The app's route handshake waits for that first
   frame, so a `/ws` path that sends nothing first never connects. Its
   `capabilities.cancelRequest: true` advertises connection-scoped query
-  cancellation, `capabilities.dictationEveryone: true` that a
+  cancellation, `capabilities.replyDeltas: true` that a request may carry
+  `rcBase`, `capabilities.filePreviews: true` that `POST /files/preview` exists,
+  `capabilities.dictationEveryone: true` that a
   `dictation/host/result` may carry `everyone`, and its `providers` carries the gateway-owned provider health
   ([Provider health](../docs/provider-health.md)).
 - Only draining refuses a client. While Codex control is not ready (including
@@ -193,7 +195,9 @@ blocks startup or provider journal retirement.
 - Every authenticated remote WebSocket gets its own Unix WebSocket. The
   client's own `initialize`/`initialized`, request ids, capabilities,
   subscriptions, notifications and server requests pass through that exact
-  connection unchanged, with no global fan-out. The notification annotation is
+  connection unchanged, with no global fan-out. A request's `rcBase` is the one
+  exception: the reader takes it off, and the writer answers with what changed
+  (*Bytes on the wire* in `docs/system-architecture.md`). The notification annotation is
   a top-level `rcSequence` on stored notifications, naming their
   notification-history sequence without touching `params`. Client fork responses
   are also held until the control connection's best-effort fork-note injection
@@ -228,7 +232,8 @@ blocks startup or provider journal retirement.
   favorites and preferences remain global. Item deltas, plans, diffs, usage, scoped errors and stderr go only to
   subscribed clients. Unknown methods and content without thread identity are
   journalled and fail closed for every client. Ingest still records replay,
-  push, Live Activity and voice once before routing. Subscription replacement and
+  push, Live Activity and voice once before routing. A replay without a `threadId`
+  leaves out Claude content the connection has not subscribed to. Subscription replacement and
   content queue admission share the connection state lock; a removed subscription
   cannot admit content after replacement. Claude fanout uses nonblocking admission
   to each client's independent bounded writer; a full queue disconnects only that

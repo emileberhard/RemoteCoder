@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
+use crate::gateway::client_socket::ClientSocketUpgrade;
 use axum::Router;
-use axum::extract::ws::WebSocketUpgrade;
 use axum::routing::get;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -104,7 +104,7 @@ pub(super) async fn serve_clients(gateway: &Arc<Gateway>) -> (String, tokio::tas
     let gateway = Arc::clone(gateway);
     let app = Router::new().route(
         "/ws",
-        get(move |ws: WebSocketUpgrade| {
+        get(move |ws: ClientSocketUpgrade| {
             let gateway = Arc::clone(&gateway);
             async move {
                 ws.on_upgrade(move |socket| {

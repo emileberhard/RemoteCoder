@@ -162,6 +162,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     }
     var supportsConversationRoutes: Bool { daemonReady?.conversationRoutes == true }
     var supportsConversationSwitching: Bool { daemonReady?.conversationSwitching == true }
+    var supportsFilePreviews: Bool { daemonReady?.filePreviews == true }
 
     static let providerOptIn = "antigravity, antigravity-routes"
 
@@ -181,6 +182,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     private var resumableContentThreads: Set<String> = []
 
     private var pending = RequestTable()
+    private var replyBases = ReplyBases()
     private var observationCleanupTasks: [String: Task<Void, Never>] = [:]
     private var failedObservationCleanup: [String: UUID] = [:]
     private var hub = NotificationHub()
@@ -698,6 +700,10 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         sendPing(socket: socket, generation: connectionGeneration)
     }
 
+    func releaseReplyBases() {
+        replyBases = ReplyBases()
+    }
+
     func takePendingReplayFloor() -> UInt64? {
         hub.takeReplayFloor()
     }
@@ -937,10 +943,12 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     private func allocateRequestID() -> Int64 { pending.allocateID() }
 
     private func enqueueRequest(id: Int64, method: String, params: JSONValue?, timeout: Duration, completion: PendingGatewayRequest.Completion) {
-        let request = PendingGatewayRequest(completion: completion, timeoutTask: makeTimeoutTask(id: id, method: method, timeout: timeout, generation: connectionGeneration), method: method, startedAt: .now)
+        let repeated = daemonReady?.replyDeltas == true && completion.wantsRaw
+            ? ReplyKey(method: method, params: params).map { (key: $0, base: replyBases[$0]) } : nil
+        let request = PendingGatewayRequest(completion: completion, timeoutTask: makeTimeoutTask(id: id, method: method, timeout: timeout, generation: connectionGeneration), method: method, startedAt: .now, repeated: repeated)
         do {
             guard let webSocket else { throw ClientError.notConnected }
-            let message = CodexAppServerV2.JSONRPC.Request(id: .integer(id), method: method, params: params)
+            let message = CodexAppServerV2.JSONRPC.Request(id: .integer(id), method: method, params: params, rcBase: repeated?.base.chunks)
             let payload = try JSONEncoder().encode(message)
             guard let string = String(data: payload, encoding: .utf8) else { throw ClientError.invalidMessage }
             logWebSocketFrame(direction: "client->gateway", metadata: "request id=\(id) method=\(method)", payload: string)
@@ -1257,7 +1265,16 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
                     if let request = pending.remove(id: id) {
                         request.timeoutTask.cancel()
                         logger.notice("rpc method=\(request.method) bytes=\(raw.count) elapsed=\(String(describing: request.startedAt.duration(to: .now))) outcome=success")
-                        request.succeed(raw: raw, receipt: receipt)
+                        do {
+                            let resolved = if let repeated = request.repeated {
+                                try await ReplyDelta.resolve(raw, id: id, from: repeated.base)
+                            } else { nil as ReplyDelta.Resolved? }
+                            if let resolved, let key = request.repeated?.key { replyBases.store(resolved.base, for: key) }
+                            request.succeed(raw: resolved?.frame ?? raw, receipt: receipt)
+                        } catch {
+                            if let key = request.repeated?.key { replyBases.remove(key) }
+                            request.fail(ClientError.invalidResponse)
+                        }
                     } else if let handle = await GatewayFrameDecoder.subscriptionHandle(from: raw) {
                         scheduleLateObservationCleanup(handle: handle, connection: receipt.connection)
                     }
