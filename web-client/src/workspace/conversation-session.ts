@@ -240,7 +240,7 @@ export class ConversationSession {
   }
   removeSubmission(id: string) {
     const row = this.state.rows.find((row) => row.entry.item.id === id);
-    if (!row) return;
+    if (!row?.delivery) return;
     this.state.rows = this.state.rows.filter((candidate) => candidate !== row);
     this.state.bytes -= row.bytes;
     this.renderer?.remove(renderKey(this.state.address, id));

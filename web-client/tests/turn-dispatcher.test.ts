@@ -801,17 +801,22 @@ test("recovery leaves steers pending for unknown activity and unconfirms them on
   expect(workspace.selectedConversation?.rows.at(-1)?.delivery).toBe("uncertain");
 });
 
-test("a canonical user echo arriving before its send acknowledgment stays canonical", async () => {
+test.each(["send", "queue"] as const)("a canonical echo survives a late %s acknowledgment", async (mode) => {
   const { workspace, harness } = await setupClaude();
   const previous = harness.handler;
   const address = { hostId: "mini", threadId: "claude_owned" };
   harness.handler = (method, params) => {
     if (method === "daemon/activeTurns")
       return { ...activity(), activeTurns: [{ threadId: address.threadId, turnId: "active" }] };
-    if (method === "turn/steer") {
+    if (method === (mode === "queue" ? "thread/queue/add" : "turn/steer")) {
+      if (mode === "queue")
+        harness.emit("turn/completed", {
+          threadId: address.threadId,
+          turn: { id: "active", status: "completed" },
+        });
       harness.emit("item/completed", {
         threadId: address.threadId,
-        turnId: "active",
+        turnId: mode === "queue" ? "next" : "active",
         item: {
           type: "userMessage",
           id: params.clientUserMessageId,
@@ -819,7 +824,9 @@ test("a canonical user echo arriving before its send acknowledgment stays canoni
           content: params.input,
         },
       });
-      return { turnId: "active" };
+      return mode === "queue"
+        ? { queuedSubmission: { id: params.clientUserMessageId, ...params } }
+        : { turnId: "active" };
     }
     return previous?.(method, params);
   };
@@ -827,8 +834,10 @@ test("a canonical user echo arriving before its send acknowledgment stays canoni
   const choice = workspace.choices().find((choice) => choice.provider === "claude");
   if (!choice) throw new Error("Missing Claude fixture model");
   workspace.updateDraft({ model: choice.id, text: "Canonical before acknowledgment" });
-  await workspace.send();
-  expect(workspace.selectedConversation?.rows[0]?.delivery).toBeUndefined();
+  await workspace.send(mode);
+  const rows = workspace.selectedConversation?.rows;
+  expect(rows).toHaveLength(1);
+  expect(rows?.[0]?.delivery).toBeUndefined();
 });
 
 test("restoring an unconfirmed steer preserves draft input and attachment identities while freeing exhausted receipts", async () => {
