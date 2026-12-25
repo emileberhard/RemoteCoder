@@ -367,7 +367,7 @@ class MeasurementTests(unittest.TestCase):
                     + repr(str(child))
                     + "); t=p.with_suffix('.tmp'); t.write_text(str(os.getpid())); t.replace(p); signal.pause()"
                 )
-                worker = self.reservation(60, code)
+                worker = self.reservation(600, code)
                 self.wait_file(child, worker)
                 owner, guard = self.holder()
                 try:
@@ -397,7 +397,7 @@ class MeasurementTests(unittest.TestCase):
             + repr(str(child))
             + "); t=p.with_suffix('.tmp'); t.write_text(str(os.getpid())); t.replace(p); signal.pause()"
         )
-        worker = self.reservation(60, code)
+        worker = self.reservation(600, code)
         self.wait_file(child, worker)
         owner, guard = self.holder()
         record_path = next((self.cache / "capacity").glob("measurement-*.json"))
