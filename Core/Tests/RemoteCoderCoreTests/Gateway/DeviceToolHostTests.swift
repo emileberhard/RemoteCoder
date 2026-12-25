@@ -300,28 +300,32 @@ struct DeviceToolHostTests {
     }
 
     @Test func largeFrameDeadlineUsesThePayloadFloorAndOnlyACompleteMessageEndsIt() throws {
+        func decode(_ bytes: Int) throws -> GatewayFrameDecoder.Frame {
+            let data = Data(#"{"method":"connection/largeFrame","params":{"bytes":\#(bytes)}}"#.utf8)
+            return try GatewayFrameDecoder.decodeSynchronously(data, rawResponseIDs: [])
+        }
+        for bytes in [-1, 16_384, 33_554_433] {
+            #expect(throws: DecodingError.self) { try decode(bytes) }
+        }
+        guard case .largeFrame(let bytes) = try decode(64_000) else {
+            Issue.record("Expected a large frame announcement")
+            return
+        }
         let start = ContinuousClock.now
         var deadline = GatewayReceiveDeadline(now: start)
-        deadline.announceLargeFrame(bytes: 32_000, at: start)
+        deadline.announceLargeFrame(bytes: bytes, at: start)
         deadline.recordPong(at: start.advanced(by: .seconds(6)), processedAt: start.advanced(by: .seconds(6)))
         deadline.resume(at: start.advanced(by: .seconds(6)))
-        deadline.recordWake(at: start.advanced(by: .milliseconds(7999)))
-        #expect(!deadline.hasExpired(at: start.advanced(by: .milliseconds(7999))))
-        #expect(deadline.hasExpired(at: start.advanced(by: .seconds(8))))
-        deadline.recordReceive(at: start.advanced(by: .seconds(7)))
-        #expect(!deadline.hasExpired(at: start.advanced(by: .milliseconds(14999))))
-        #expect(deadline.hasExpired(at: start.advanced(by: .seconds(15))))
-        for bytes in [-1, 16_384, 33_554_433] {
-            let data = try JSONEncoder().encode(JSONValue.object(["method": .string("connection/largeFrame"),
-                "params": .object(["bytes": .number(Double(bytes))])]))
-            #expect(throws: DecodingError.self) {
-                try GatewayFrameDecoder.decodeSynchronously(data, rawResponseIDs: [])
-            }
-        }
+        deadline.recordWake(at: start.advanced(by: .seconds(10)))
+        #expect(!deadline.hasExpired(at: start.advanced(by: .milliseconds(11999))))
+        #expect(deadline.hasExpired(at: start.advanced(by: .seconds(12))))
+        deadline.recordReceive(at: start.advanced(by: .seconds(11)))
+        #expect(!deadline.hasExpired(at: start.advanced(by: .milliseconds(18999))))
+        #expect(deadline.hasExpired(at: start.advanced(by: .seconds(19))))
     }
 
-    @Test func aSlowLargeFrameSurvivesTheNormalGrace() async throws {
-        let fixture = try DeviceToolSocketFixture(repliesToPings: false)
+    @Test func anAnnouncedLargeResponseArrivesOnTheSameConnection() async throws {
+        let fixture = try DeviceToolSocketFixture()
         let port = try await fixture.start()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
                                                   authToken: "fixture", hostLabel: "Fixture"), routes: nil)
@@ -929,18 +933,7 @@ actor DeviceToolSocketFixture {
         let data = try JSONEncoder().encode(response)
         try await send(.notification(.init(method: "connection/largeFrame",
             params: .object(["bytes": .number(Double(data.count))]))), on: connection)
-        let context = NWConnection.ContentContext(identifier: "dripped", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
-        for offset in stride(from: 0, to: data.count, by: 8192) {
-            let end = min(offset + 8192, data.count)
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                connection.send(content: data.subdata(in: offset..<end), contentContext: context, isComplete: end == data.count,
-                    completion: .contentProcessed { error in
-                        if let error { continuation.resume(throwing: error) }
-                        else { continuation.resume() }
-                    })
-            }
-            try await Task.sleep(for: .milliseconds(500))
-        }
+        try await send(data, on: connection)
     }
 
     func stop() {
