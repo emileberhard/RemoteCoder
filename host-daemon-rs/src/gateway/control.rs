@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 use tracing::{debug, info, warn};
 
+const RECOVERY_ALERT_AFTER: Duration = Duration::from_secs(60);
 const INVENTORY_BOOTSTRAP_FIRST_RETRY: Duration = Duration::from_secs(1);
 const INVENTORY_BOOTSTRAP_MAX_RETRY: Duration = Duration::from_secs(60);
 
@@ -50,12 +51,48 @@ impl ControlGeneration {
     }
 }
 
+struct FailingRecovery {
+    since: tokio::time::Instant,
+    alerted: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ControlConnection {
     current: std::sync::Mutex<Option<Arc<ControlGeneration>>>,
+    failing_recovery: std::sync::Mutex<Option<FailingRecovery>>,
 }
 
 impl ControlConnection {
+    pub(super) fn recovery_is_failing(&self) -> bool {
+        self.failing_recovery
+            .lock()
+            .expect("recovery state poisoned")
+            .is_some()
+    }
+
+    fn end_failing_recovery(&self) -> bool {
+        self.failing_recovery
+            .lock()
+            .expect("recovery state poisoned")
+            .take()
+            .is_some()
+    }
+
+    fn recovery_failed(&self) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut state = self
+            .failing_recovery
+            .lock()
+            .expect("recovery state poisoned");
+        let failing = state.get_or_insert(FailingRecovery {
+            since: now,
+            alerted: false,
+        });
+        let alert = !failing.alerted && now - failing.since >= RECOVERY_ALERT_AFTER;
+        failing.alerted |= alert;
+        alert
+    }
+
     pub(super) fn publish(&self, out_tx: mpsc::Sender<String>) -> Arc<ControlGeneration> {
         let generation = Arc::new(ControlGeneration {
             observed_chats: std::sync::Mutex::default(),
@@ -243,6 +280,9 @@ impl Gateway {
                         connect_failures,
                         "failed to connect to codex websocket: {err:?}"
                     );
+                    if self.control.end_failing_recovery() {
+                        self.refresh_provider_health().await;
+                    }
                     tokio::time::sleep(Duration::from_secs_f64(backoff)).await;
                     backoff = (backoff * 2.0).min(5.0);
                     continue;
@@ -308,6 +348,7 @@ impl Gateway {
                         recovery_pending = false;
                         match recovery {
                             Ok(Ok(())) => {
+                                self.control.end_failing_recovery();
                                 *self.control_init_result.lock().await = Some(init.clone());
                                 control_ready = true;
                                 self.refresh_provider_health().await;
@@ -331,10 +372,12 @@ impl Gateway {
                             }
                             Ok(Err(error)) => {
                                 warn!(%error, "Codex restart recovery failed");
+                                self.note_failed_recovery().await;
                                 break;
                             }
                             Err(error) => {
                                 warn!(%error, "Codex restart recovery task failed");
+                                self.note_failed_recovery().await;
                                 break;
                             }
                         }
@@ -401,6 +444,24 @@ impl Gateway {
             }
             tokio::time::sleep(Duration::from_secs_f64(backoff)).await;
             backoff = (backoff * 2.0).min(5.0);
+        }
+    }
+
+    async fn note_failed_recovery(&self) {
+        if !self.control.recovery_failed() {
+            return;
+        }
+        let host = super::rpc_methods::short_hostname().unwrap_or_else(|| "this host".into());
+        if let Err(error) = self
+            .apns
+            .send_user_alert(
+                &format!("Codex on {host} is not resuming its work"),
+                "It restarted but could not resume what was interrupted. RemoteCoder keeps trying.",
+                None,
+            )
+            .await
+        {
+            warn!(%error, "failing recovery alert was not delivered");
         }
     }
 
@@ -1124,6 +1185,19 @@ impl Gateway {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_recovery_alerts_once_after_it_persists() {
+        let control = ControlConnection::default();
+        assert!(!control.recovery_failed());
+        assert!(control.recovery_is_failing());
+        tokio::time::advance(RECOVERY_ALERT_AFTER).await;
+        assert!(control.recovery_failed());
+        assert!(!control.recovery_failed());
+        assert!(control.end_failing_recovery());
+        assert!(!control.recovery_is_failing());
+        assert!(!control.recovery_failed());
+    }
 
     #[tokio::test]
     async fn retiring_a_generation_stops_its_work_before_the_next_one_is_published() {
