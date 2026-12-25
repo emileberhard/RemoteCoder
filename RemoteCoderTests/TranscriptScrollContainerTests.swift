@@ -189,6 +189,7 @@ extension TranscriptScrollRenderingTests {
         #expect(abs(try list.top(of: turn[1]) - before) < 1)
 
         list.container.reveal(ChatStreamItem.message(turn[1]).id, anchor: .top, animated: false)
+        try #require(await waitUntil { list.container.mountedRowIDs.contains(ChatStreamItem.message(step).id) })
         list.container.layoutIfNeeded()
         before = try list.top(of: turn[1])
         let tall = try list.top(of: step)
