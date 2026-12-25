@@ -138,7 +138,12 @@ impl JobOwner {
                     binding,
                     retry_at_ms,
                 } => {
-                    if now_ms() < *retry_at_ms {
+                    if now_ms() < *retry_at_ms
+                        || !self
+                            .retry_release
+                            .admit(gateway.inference_reachable())
+                            .await
+                    {
                         return Ok(true);
                     }
                     store

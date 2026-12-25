@@ -83,6 +83,8 @@ impl ProcessOwner {
     }
 }
 
+const UNREACHABLE_STATUS: u16 = 503;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Candidate {
@@ -139,7 +141,11 @@ impl Candidate {
             api_error_status: frame
                 .get("api_error_status")
                 .and_then(Value::as_u64)
-                .and_then(|status| u16::try_from(status).ok()),
+                .and_then(|status| u16::try_from(status).ok())
+                .or_else(|| {
+                    (frame.get("api_error").and_then(Value::as_str) == Some("connection_failed"))
+                        .then_some(UNREACHABLE_STATUS)
+                }),
             terminal_reason: frame
                 .get("terminal_reason")
                 .and_then(Value::as_str)
@@ -224,11 +230,17 @@ impl JobEvidence {
         if frame.get("type").and_then(Value::as_str) == Some("result")
             && frame.get("parent_tool_use_id").is_none_or(Value::is_null)
         {
-            next.candidate = Some(Candidate::from_result(frame));
-            if next.input_consumed
-                && frame.pointer("/origin/kind").and_then(Value::as_str)
-                    != Some("task-notification")
-            {
+            let notification =
+                frame.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification");
+            let awaits_retry = self.ordinary_result_seen
+                && self
+                    .candidate
+                    .as_ref()
+                    .is_some_and(Candidate::transient_failure);
+            if !(notification && awaits_retry) {
+                next.candidate = Some(Candidate::from_result(frame));
+            }
+            if next.input_consumed && !notification {
                 next.ordinary_result_seen = true;
             }
         }
@@ -430,9 +442,38 @@ mod tests {
                 "subtype":subtype,"api_error_status":status,"terminal_reason":reason}));
             assert!(!candidate.transient_failure());
         }
+        let refused = json!({"type":"result","is_error":true,"subtype":"success",
+            "api_error_status":null,"api_error":"connection_failed","terminal_reason":"api_error",
+            "result":"API Error: Connection refused"});
+        let refused = Candidate::from_result(&refused);
+        assert!(refused.transient_failure());
+        assert_eq!(refused.terminal_reason.as_deref(), Some("api_error"));
         let untyped = Candidate::from_result(&json!({"type":"result","is_error":true,
             "subtype":"error_during_execution","result":"overloaded, retry later"}));
         assert!(!untyped.transient_failure());
+    }
+
+    #[test]
+    fn a_background_command_ending_after_an_outage_leaves_the_failed_prompt_to_its_retry() {
+        let mut evidence: JobEvidence = serde_json::from_value(json!({
+            "jobId":"agent-claude-1798179550692207992-b542b950","conversation":{"provider":"claude","providerHome":{"kind":"unknown","reason":"test"},"threadId":"claude_outage"},
+            "input":{"id":"prompt","fingerprint":"f"},"recoveryInput":null,"toolScope":{"kind":"full"},
+            "coordinationSocket":"/tmp/s","stopGeneration":0,"turnId":null,"owner":null,
+            "inputConsumed":false,"inputRecorded":true,"ordinaryResultSeen":false,
+            "nonambientTasks":[],"candidate":null,"phase":{"kind":"executing"}
+        }))
+        .unwrap();
+        let cut_off = json!({"type":"result","subtype":"success","is_error":true,
+            "api_error_status":530,"terminal_reason":"api_error","result":"API Error: 530"});
+        let command_ended = json!({"type":"result","subtype":"success","is_error":false,
+            "origin":{"kind":"task-notification"},"result":"The command ended"});
+        evidence
+            .observe(&cut_off, &["prompt".to_owned()], vec!["command".to_owned()])
+            .unwrap();
+        assert!(!evidence.eligible());
+        evidence.observe(&command_ended, &[], Vec::new()).unwrap();
+        assert!(evidence.eligible());
+        assert!(evidence.candidate.as_ref().unwrap().transient_failure());
     }
 
     #[test]

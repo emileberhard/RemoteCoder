@@ -8,6 +8,7 @@ use std::time::Duration;
 pub(crate) const DECISIONS: &str = "/vendors/openrouter/alpha/decisions";
 pub(crate) const JEV: &str = "typesafe/jev-1.13";
 pub(crate) const ROUTER_BUDGET: Duration = Duration::from_secs(8);
+const HEALTH_BUDGET: Duration = Duration::from_secs(3);
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -195,6 +196,22 @@ impl Router {
     }
     pub(crate) fn configured(&self) -> bool {
         self.config.is_some()
+    }
+    pub(crate) async fn reachable(&self) -> bool {
+        let Ok(url) = self
+            .config()
+            .and_then(|config| Ok(config.url.join("health")?))
+        else {
+            return false;
+        };
+        let Ok(response) = self.client.get(url).timeout(HEALTH_BUDGET).send().await else {
+            return false;
+        };
+        !response.status().is_server_error()
+            || response
+                .json::<Value>()
+                .await
+                .is_ok_and(|health| health["service"] == "llm-router")
     }
     pub(crate) fn config(&self) -> Result<&RouterConfig> {
         self.config
@@ -415,6 +432,29 @@ mod tests {
         })
         .collect();
         RouterConfig::load(&ConfigSources::from_file_vars(vars))
+    }
+
+    #[tokio::test]
+    async fn a_degraded_router_is_reachable_and_an_error_page_in_front_of_it_is_not() {
+        for (reply, reachable) in [
+            ("{\"service\":\"llm-router\",\"status\":\"degraded\"}", true),
+            ("error code: 1033", false),
+        ] {
+            let app = axum::Router::new().route(
+                "/health",
+                axum::routing::get(move || async move {
+                    (axum::http::StatusCode::SERVICE_UNAVAILABLE, reply)
+                }),
+            );
+            let (address, server) = crate::test_support::serve(app).await;
+            let router = Router::new(Some(RouterConfig::local_for_test(
+                address,
+                "/tmp/key".into(),
+            )))
+            .unwrap();
+            assert_eq!(router.reachable().await, reachable);
+            server.abort();
+        }
     }
 
     #[test]
