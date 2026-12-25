@@ -209,6 +209,15 @@ impl ClaudeSupervisor {
             );
             return Ok(Some(bound));
         }
+        if evidence.stop_generation != generation {
+            self.refuse_job(
+                &conversation.thread_id,
+                &handle,
+                "the conversation was stopped before this job started".into(),
+            )
+            .await?;
+            return Ok(None);
+        }
         let first_turn = self
             .session_history(&spec.cwd.to_string_lossy(), &session_uuid)
             .is_none();
@@ -282,19 +291,7 @@ impl ClaudeSupervisor {
             .await
         {
             ensure!(error.code == RpcCode::InvalidParams, error.message);
-            self.conversation_index
-                .update_job(&conversation.thread_id, &handle, move |saved| {
-                    ensure!(
-                        matches!(saved.phase, JobPhase::Prepared) && saved.owner.is_none(),
-                        error.message
-                    );
-                    saved.phase = JobPhase::Finished {
-                        outcome: JobOutcome::Failed {
-                            reason: error.message,
-                        },
-                    };
-                    Ok(())
-                })
+            self.refuse_job(&conversation.thread_id, &handle, error.message)
                 .await?;
             return Ok(None);
         }
@@ -306,6 +303,21 @@ impl ClaudeSupervisor {
         binding(&evidence)
             .context("Claude job has no exact turn binding after dispatch")
             .map(Some)
+    }
+
+    async fn refuse_job(&self, thread: &str, handle: &JobHandle, reason: String) -> Result<()> {
+        self.conversation_index
+            .update_job(thread, handle, move |saved| {
+                ensure!(
+                    matches!(saved.phase, JobPhase::Prepared) && saved.owner.is_none(),
+                    reason
+                );
+                saved.phase = JobPhase::Finished {
+                    outcome: JobOutcome::Failed { reason },
+                };
+                Ok(())
+            })
+            .await
     }
 
     pub(crate) async fn inspect_job(

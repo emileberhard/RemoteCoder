@@ -123,6 +123,10 @@ impl Fixture {
             .record_job_session(THREAD, &self.job_id)
             .await
             .unwrap();
+        self.try_start().await.unwrap().unwrap()
+    }
+
+    async fn try_start(&self) -> Result<Option<ExecutionBinding>> {
         self.agent
             .start_job(
                 JobHandle {
@@ -136,8 +140,6 @@ impl Fixture {
                 &self.socket,
             )
             .await
-            .unwrap()
-            .unwrap()
     }
 
     async fn inspect(&self) -> ClaudeJobInspection {
@@ -504,21 +506,7 @@ async fn a_job_that_never_launched_does_not_block_or_stop_its_conversation() {
     fixture.spec.tool_scope = ToolScope::Full;
     fixture.start_conversation_turn().await;
     fixture.stub.wait_for_log("received.jsonl", 1).await;
-    let refused = fixture
-        .agent
-        .start_job(
-            JobHandle {
-                job_id: fixture.job_id.clone(),
-                evidence_path: fixture.evidence.clone(),
-            },
-            &fixture.conversation,
-            &fixture.spec,
-            false,
-            "11111111-2222-4333-8444-666666666666",
-            &fixture.socket,
-        )
-        .await
-        .unwrap_err();
+    let refused = fixture.try_start().await.unwrap_err();
     assert!(refused.to_string().contains("already has turn"));
     assert!(matches!(
         fixture.inspect().await,
@@ -563,6 +551,44 @@ async fn a_job_that_never_launched_does_not_block_or_stop_its_conversation() {
         .await
         .unwrap();
     fixture.stub.wait_for_log("received.jsonl", 3).await;
+}
+
+#[tokio::test]
+async fn a_waiting_job_starts_once_unless_the_conversation_was_stopped() {
+    for stopped in [false, true] {
+        let mut fixture = Fixture::new();
+        fixture.spec.tool_scope = ToolScope::Full;
+        fixture.start_conversation_turn().await;
+        fixture.stub.wait_for_log("received.jsonl", 1).await;
+        fixture.try_start().await.unwrap_err();
+        assert!(fixture.agent.suspend(THREAD).await);
+        if stopped {
+            fixture.agent.stop_parent(THREAD).await.unwrap();
+        }
+        assert!(matches!(
+            fixture.inspect().await,
+            ClaudeJobInspection::Prepared
+        ));
+
+        let started = fixture.try_start().await.unwrap();
+
+        if stopped {
+            assert_eq!(started, None);
+            assert!(matches!(
+                fixture.inspect().await,
+                ClaudeJobInspection::Finished {
+                    outcome: JobOutcome::Failed { reason },
+                    ..
+                } if reason.contains("stopped before this job started")
+            ));
+        } else {
+            fixture.stub.wait_for_log("received.jsonl", 2).await;
+            assert_eq!(fixture.try_start().await.unwrap(), started);
+        }
+        let runs = if stopped { 1 } else { 2 };
+        assert_eq!(fixture.stub.log("launches.jsonl").len(), runs);
+        assert_eq!(fixture.stub.log("received.jsonl").len(), runs);
+    }
 }
 
 #[tokio::test]
