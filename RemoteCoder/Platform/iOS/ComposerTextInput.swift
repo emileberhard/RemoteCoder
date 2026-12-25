@@ -261,22 +261,29 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
     }
 
     func replaceComposerCharacters(in range: NSRange, with text: NSAttributedString, resetsUndo: Bool) {
-        let previous = textStorage.attributedSubstring(from: range)
-        let replacementRange = NSRange(location: range.location, length: text.length)
-        if !resetsUndo {
-            undoManager?.beginUndoGrouping()
-            undoManager?.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated {
-                    target.replaceComposerCharacters(in: replacementRange, with: previous, resetsUndo: false)
-                }
+        if !resetsUndo { registerUndoToCurrentContent() }
+        replaceStorage(in: range, with: text, selecting: NSRange(location: range.location + text.length, length: 0))
+        if resetsUndo { undoManager?.removeAllActions() }
+    }
+
+    private func registerUndoToCurrentContent() {
+        let content = NSAttributedString(attributedString: textStorage)
+        let selection = selectedRange
+        undoManager?.beginUndoGrouping()
+        undoManager?.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                target.registerUndoToCurrentContent()
+                target.replaceStorage(in: NSRange(location: 0, length: target.textStorage.length), with: content, selecting: selection)
             }
         }
+        undoManager?.endUndoGrouping()
+    }
+
+    private func replaceStorage(in range: NSRange, with text: NSAttributedString, selecting selection: NSRange) {
         textStorage.beginEditing()
         textStorage.replaceCharacters(in: range, with: text)
         textStorage.endEditing()
-        selectedRange = NSRange(location: range.location + text.length, length: 0)
-        if resetsUndo { undoManager?.removeAllActions() }
-        else { undoManager?.endUndoGrouping() }
+        selectedRange = selection
         scrollRangeToVisible(selectedRange)
         invalidateIntrinsicContentSize()
     }

@@ -222,6 +222,26 @@ struct ComposerEditingTests {
         #expect(await waitUntil { screen.composerDocument?.content.pasted.first?.text == text })
     }
 
+    @Test func undoAfterDeletingPartOfAnInsertionRestoresTheDraft() async throws {
+        let document = ComposerDocument(content: .init(runs: []), onChange: {})
+        try await withComposer(document) { view in
+            document.edit(.replaceAll(.init(runs: [.text("start")])))
+            await layout(view)
+            document.edit(.insert(.init(runs: [.text("XYZ")])))
+            await layout(view)
+            view.deleteBackward()
+            await layout(view)
+            #expect(document.content.expandedText == "startXY")
+            view.undoManager?.undo()
+            await layout(view)
+            #expect(document.content.expandedText == "start")
+            #expect(view.selectedRange == NSRange(location: 5, length: 0))
+            view.undoManager?.redo()
+            await layout(view)
+            #expect(document.content.expandedText == "startXY")
+        }
+    }
+
     @Test func inlinePasteSelectionCopyDeleteAndViewerEditShareNativeUndo() async throws {
         let document = ComposerDocument(content: .init(runs: [.text("before after")]), onChange: {})
         try await withComposer(document) { view in
