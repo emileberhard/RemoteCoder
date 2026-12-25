@@ -38,7 +38,7 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <h1>Web client parity</h1>
 <p class="lead">Every known gap between the browser client (<code>web-client/</code>) and the native iOS/macOS app, ranked by usefulness to a daily user of rc.esmadil.se: how often you hit it, then how badly it breaks the task (wrong or broken before missing), then smaller first.</p>
 <div class="links"><span>2026-12-01</span><a href="https://github.com/emileberhard/tracker/issues/1393">tracker #1393</a><a href="https://github.com/emileberhard/RemoteCoder/blob/main/AGENTS.md">AGENTS.md “Client parity” rule</a></div>
-<p><span class="badge open" data-count="open">open 2</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 70</span> <span class="lead">of 72</span></p>
+<p><span class="badge open" data-count="open">open 3</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 70</span> <span class="lead">of 73</span></p>
 <section class="agents"><h2>For agents</h2><ol>
 <li>Take the first <code>open</code> item in the list that nobody has claimed. List order is the rank; WP numbers are stable IDs, not ranks.</li>
 <li>Implement it in <code>web-client/</code>, mirroring the named native owner and contract; keep the AGENTS.md invariants.</li>
@@ -58,6 +58,12 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <p class="meta"><span>transcript</span><span>small</span><span class="gw ready">Gateway ready</span></p>
 <p class="impact">The browser follows growth near the bottom. Sending from farther up should invoke the same smooth action as Latest.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Chat/Transcript/ChatTranscriptView.swift">ChatTranscriptView</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/chat/transcript/transcript.tsx">Transcript</a></dd></dl>
+</article>
+<article id="WP-073" data-status="open" data-area="transport" data-size="medium" data-gateway="ready">
+<header><span class="id"><a href="#WP-073">WP-073</a></span><h3>Fetch only what changed in repeated reads, and small thumbnails</h3><span class="badge open">open</span></header>
+<p class="meta"><span>transport</span><span>medium</span><span class="gw ready">Gateway ready</span></p>
+<p class="impact">The bridge compresses frames to the browser, but every reopen still downloads whole lists and pages, and every thumbnail its original file. Native sends <code>rcBase</code> with a repeated read and asks <code>/files/preview</code> for thumbnails.</p>
+<dl><dt>Native</dt><dd><a href="../Core/Sources/RemoteCoderCore/Gateway/ReplyDeltas.swift">ReplyDeltas</a><a href="../RemoteCoder/Services/Files/GatewayImagePreviewClient.swift">GatewayImagePreviewClient</a></dd><dt>Contract</dt><dd><a href="system-architecture.md#bytes-on-the-wire">Bytes on the wire</a></dd></dl>
 </article>
 <h2 class="tier" id="later">Later</h2>
 <h2 class="tier" id="shipped">Shipped</h2>

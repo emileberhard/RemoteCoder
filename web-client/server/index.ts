@@ -306,7 +306,7 @@ function forwardToBrowser(
     closeBridge(socket, 1013, "Browser receive buffer is full; reconnect to refresh state");
     return;
   }
-  const sent = socket.send(message);
+  const sent = socket.send(message, true);
   if (sent === 0) {
     closeBridge(socket, 1011, "Browser transport dropped a gateway message; reconnect to refresh state");
   } else if (sent === -1) {
@@ -772,6 +772,7 @@ const server = Bun.serve<BridgeData>({
     });
   },
   websocket: {
+    perMessageDeflate: true,
     maxPayloadLength: maximumFrameBytes,
     backpressureLimit: maximumBufferedBytes,
     closeOnBackpressureLimit: true,
@@ -798,6 +799,7 @@ const server = Bun.serve<BridgeData>({
         const url = new URL(data.upstreamPath ?? "/ws", host.url);
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
         const upstream = new WebSocket(url, {
+          perMessageDeflate: false,
           headers: data.speech
             ? { Authorization: `Bearer ${token}` }
             : {
