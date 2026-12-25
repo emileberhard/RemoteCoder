@@ -3,7 +3,8 @@ use anyhow::Result;
 use std::sync::atomic::Ordering;
 
 use crate::providers::queued_messages::{
-    Delivery, Queue, QueueAddError, QueueHold, QueuedMessage, QueuedOutcome, check_entry,
+    MAX_START_FAILURES, Queue, QueueAddError, QueueDrains, QueuedMessage, QueuedOutcome,
+    check_entry,
 };
 
 impl Antigravity {
@@ -22,14 +23,8 @@ impl Antigravity {
     }
 
     pub(crate) async fn queue_has_pending_work(&self, thread: &str) -> Result<bool> {
-        let queue = self.queue_read(thread).await?;
+        let queue = self.queued_messages(thread).await?;
         Ok(queue.hold.is_none() && !queue.entries.is_empty())
-    }
-
-    async fn queue_read(&self, thread: &str) -> Result<Queue> {
-        let store = Arc::clone(&self.queued_messages);
-        let thread = thread.to_owned();
-        tokio::task::spawn_blocking(move || store.load(&thread)).await?
     }
 
     async fn queue_edit<T: Send + 'static>(
@@ -37,24 +32,15 @@ impl Antigravity {
         thread: &str,
         edit: impl FnOnce(&mut Queue) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let store = Arc::clone(&self.queued_messages);
-        let id = thread.to_owned();
-        let (result, changed) = tokio::task::spawn_blocking(move || {
-            store.update(&id, |queue| {
-                let previous = queue.clone();
-                let result = edit(queue)?;
-                Ok((result, !queue.lists_like(&previous)))
-            })
-        })
-        .await??;
-        if changed {
+        let edit = self.queued_messages.edit(thread, edit).await?;
+        if edit.listing_changed {
             self.emit(wire::notification(
                 "thread/queue/changed",
                 json!({"threadId":thread}),
             ))
             .await;
         }
-        Ok(result)
+        Ok(edit.result)
     }
 
     fn queue_idle(&self, thread: &str) -> bool {
@@ -131,18 +117,9 @@ impl Antigravity {
         };
         let id = entry.id.clone();
         self.queue_edit(thread, move |queue| {
-            let Some(head) = queue.entries.first_mut().filter(|head| head.id == id) else {
-                return Ok(None);
-            };
-            head.failures = head.failures.saturating_add(1);
-            let message = match persistent {
-                Some(message) => message,
-                None if head.failures >= 3 => "The queued Gemini message failed to start 3 times in a row. Retry, or check the gateway log.",
-                None => return Ok(None),
-            };
-            head.failures = 0;
-            queue.hold = Some(QueueHold { message: message.to_owned() });
-            Ok(Some(message.to_owned()))
+            Ok(queue.count_start_failure(&id, persistent, || {
+                format!("The queued Gemini message failed to start {MAX_START_FAILURES} times in a row. Retry, or check the gateway log.")
+            }))
         }).await.unwrap_or_else(|error| {
             tracing::warn!(thread, %error, "A Gemini queued start failure could not be counted");
             None
@@ -193,49 +170,33 @@ impl Antigravity {
         {
             return Err(QueueAddError::Started);
         }
-        let entry = QueuedMessage {
-            id: id.to_owned(),
-            input,
-            delivery: Delivery::Queued,
-            failures: 0,
-        };
-        let (result, added) = self
-            .queue_edit(thread, move |queue| {
-                if let Some(existing) = queue.entry(&entry.id) {
-                    return Ok((existing.input == entry.input).then(|| (existing.clone(), false)));
-                }
-                queue.entries.push(entry.clone());
-                Ok(Some((entry, true)))
-            })
+        let message_id = id.to_owned();
+        let added = self
+            .queue_edit(thread, move |queue| Ok(queue.add(message_id, input)))
             .await
             .map_err(QueueAddError::Failed)?
             .ok_or(QueueAddError::Conflict)?;
-        if added && let (Some(uploads), Some(dictations)) = (&self.uploads, request.dictations) {
+        if added.new
+            && let (Some(uploads), Some(dictations)) = (&self.uploads, request.dictations)
+        {
             uploads
                 .playback()
                 .record(uploads, dictations.playback_binding(thread, id))
                 .await;
         }
         self.request_queue_drain(thread);
-        Ok(result)
+        Ok(added.message)
     }
 
     pub(crate) async fn queued_messages(&self, thread: &str) -> Result<Queue> {
-        self.queue_read(thread).await
+        self.queued_messages.read(thread).await
     }
 
     pub(crate) async fn queue_delete(&self, thread: &str, id: &str) -> Result<bool> {
         let _mutation = self.queue_mutation.lock().await;
         let id = id.to_owned();
         let deleted = self
-            .queue_edit(thread, move |queue| {
-                let previous = queue.entries.len();
-                queue.entries.retain(|entry| entry.id != id);
-                if queue.entries.is_empty() {
-                    queue.hold = None;
-                }
-                Ok(queue.entries.len() != previous)
-            })
+            .queue_edit(thread, move |queue| Ok(queue.remove(&id)))
             .await?;
         self.request_queue_drain(thread);
         Ok(deleted)
@@ -245,7 +206,7 @@ impl Antigravity {
         if !self.queue_idle(thread) {
             return Ok(None);
         }
-        let queue = self.queue_read(thread).await?;
+        let queue = self.queued_messages(thread).await?;
         if queue.hold.is_some() || queue.entries.is_empty() || self.queue_paused(thread).await? {
             return Ok(None);
         }
@@ -283,7 +244,7 @@ impl Antigravity {
             .await
         {
             Ok(turn) => {
-                self.queue_drains.deferrals().remove(thread);
+                self.queue_drains.forget_deferral(thread);
                 QueuedOutcome::Started(turn)
             }
             Err(error) if matches!(error.code, RpcCode::Conflict) => QueuedOutcome::Waiting,
@@ -307,7 +268,7 @@ impl Antigravity {
                 "thread already has an active or pending turn",
             ));
         }
-        let queue = self.queue_read(thread).await?;
+        let queue = self.queued_messages(thread).await?;
         let id = &entry.id;
         let entry = queue.entry(id).ok_or_else(|| {
             RpcError::new(
@@ -318,30 +279,11 @@ impl Antigravity {
         self.start_queue_entry(thread, entry, session_context).await
     }
 
-    pub(crate) async fn queue_drain_requests(&self) -> Vec<String> {
-        self.queue_drains.next().await
-    }
-
-    pub(crate) fn finish_queue_drain(&self, thread: &str) -> bool {
-        self.queue_drains.finish(thread)
+    pub(crate) fn queue_drains(&self) -> &QueueDrains {
+        &self.queue_drains
     }
 
     pub(crate) fn sweep_queue_drains(&self) {
-        let threads = self.queued_messages.threads();
-        self.queue_drains
-            .deferrals()
-            .retain(|thread, _| threads.contains(thread));
-        for thread in threads {
-            self.queue_drains.request(&thread);
-        }
-    }
-
-    pub(crate) fn defer_queue(&self, thread: &str, reason: &str) -> bool {
-        let mut deferrals = self.queue_drains.deferrals();
-        if deferrals.get(thread).is_some_and(|last| last == reason) {
-            return false;
-        }
-        deferrals.insert(thread.to_owned(), reason.to_owned());
-        true
+        self.queue_drains.request_all(&self.queued_messages);
     }
 }

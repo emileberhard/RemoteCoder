@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ pub(crate) const MAX_THREAD_ENTRIES: usize = 100;
 pub(crate) const MAX_THREAD_BYTES: usize = 8 << 20;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 32 << 20;
 pub(crate) const MAX_THREADS: usize = 256;
+pub(crate) const MAX_START_FAILURES: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -66,7 +67,59 @@ impl Queue {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    pub(crate) fn lists_like(&self, other: &Queue) -> bool {
+    pub(crate) fn add(&mut self, id: String, input: Value) -> Option<Addition> {
+        if let Some(existing) = self.entry(&id) {
+            return (existing.input == input).then(|| Addition {
+                message: existing.clone(),
+                new: false,
+            });
+        }
+        let message = QueuedMessage {
+            id,
+            input,
+            delivery: Delivery::Queued,
+            failures: 0,
+        };
+        self.entries.push(message.clone());
+        Some(Addition { message, new: true })
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) -> bool {
+        let previous = self.entries.len();
+        self.entries.retain(|entry| entry.id != id);
+        if self.entries.is_empty() {
+            self.hold = None;
+        }
+        self.entries.len() != previous
+    }
+
+    pub(crate) fn count_start_failure(
+        &mut self,
+        id: &str,
+        persistent: Option<&str>,
+        exhausted: impl FnOnce() -> String,
+    ) -> Option<String> {
+        let head = self
+            .entries
+            .first_mut()
+            .filter(|head| head.id == id && head.delivery == Delivery::Queued)?;
+        head.failures = head.failures.saturating_add(1);
+        let message = match persistent {
+            Some(message) => message.to_owned(),
+            None if head.failures >= MAX_START_FAILURES => exhausted(),
+            None => return None,
+        };
+        head.failures = 0;
+        if self.hold.is_some() {
+            return None;
+        }
+        self.hold = Some(QueueHold {
+            message: message.clone(),
+        });
+        Some(message)
+    }
+
+    fn lists_like(&self, other: &Queue) -> bool {
         self.hold == other.hold
             && self.entries.len() == other.entries.len()
             && self
@@ -79,6 +132,16 @@ impl Queue {
     fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.hold.is_none()
     }
+}
+
+pub(crate) struct Addition {
+    pub message: QueuedMessage,
+    pub new: bool,
+}
+
+pub(crate) struct Edit<T> {
+    pub result: T,
+    pub listing_changed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,6 +258,35 @@ impl QueuedMessages {
     pub(crate) fn load(&self, thread_id: &str) -> Result<Queue> {
         let file = queue_path(&self.directory, thread_id);
         Ok(read_queue(&file, thread_id)?.unwrap_or_default())
+    }
+
+    pub(crate) async fn read(self: &Arc<Self>, thread_id: &str) -> Result<Queue> {
+        let store = Arc::clone(self);
+        let thread = thread_id.to_owned();
+        tokio::task::spawn_blocking(move || store.load(&thread))
+            .await
+            .context("queue worker failed")?
+    }
+
+    pub(crate) async fn edit<T: Send + 'static>(
+        self: &Arc<Self>,
+        thread_id: &str,
+        operation: impl FnOnce(&mut Queue) -> Result<T> + Send + 'static,
+    ) -> Result<Edit<T>> {
+        let store = Arc::clone(self);
+        let thread = thread_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            store.update(&thread, |queue| {
+                let previous = queue.clone();
+                let result = operation(queue)?;
+                Ok(Edit {
+                    result,
+                    listing_changed: !queue.lists_like(&previous),
+                })
+            })
+        })
+        .await
+        .map_err(|error| anyhow::Error::from(error).context(QueueWriteUncertain))?
     }
 
     pub(crate) fn update<T>(
@@ -564,7 +656,7 @@ impl QueueDrains {
         self.threads.lock().expect("queue drains poisoned")
     }
 
-    pub(crate) fn deferrals(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+    fn deferrals(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
         self.deferrals.lock().expect("queue deferrals poisoned")
     }
 
@@ -578,6 +670,30 @@ impl QueueDrains {
                 self.ready.notify_one();
             }
         }
+    }
+
+    pub(crate) fn request_all(&self, messages: &QueuedMessages) {
+        let threads = messages.threads();
+        self.deferrals()
+            .retain(|thread, _| threads.contains(thread));
+        for thread in &threads {
+            self.request(thread);
+        }
+    }
+
+    pub(crate) fn defer(&self, thread_id: &str, reason: &str) -> bool {
+        self.deferrals()
+            .insert(thread_id.to_owned(), reason.to_owned())
+            .is_none_or(|last| last != reason)
+    }
+
+    pub(crate) fn forget_deferral(&self, thread_id: &str) {
+        self.deferrals().remove(thread_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deferral(&self, thread_id: &str) -> Option<String> {
+        self.deferrals().get(thread_id).cloned()
     }
 
     pub(crate) async fn next(&self) -> Vec<String> {
