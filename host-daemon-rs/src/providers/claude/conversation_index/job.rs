@@ -334,15 +334,27 @@ impl Store {
             }
         };
         if let Some(handle) = handle {
+            let home = self.home.clone();
             self.transact_job(thread, handle, move |saved| {
-                let saved = saved.as_ref().context("Claude job evidence is missing")?;
+                let saved = saved.as_mut().context("Claude job evidence is missing")?;
                 ensure!(
                     matches!(saved.phase, JobPhase::Executing),
                     "Claude job no longer admits input"
                 );
-                submit()
+                if super::read_parent(&home, &saved.conversation.thread_id)?.stop_generation
+                    != saved.stop_generation
+                {
+                    saved.phase = JobPhase::Finished {
+                        outcome: JobOutcome::Stopped {
+                            effects: crate::agents::jobs::model::EffectEvidence::MayHaveRun,
+                        },
+                    };
+                    return Ok(None);
+                }
+                submit().map(Some)
             })
-            .await
+            .await?
+            .context("the conversation was stopped before Claude accepted the job input")
         } else if pending {
             let guard = self.thread(thread).await.lock_owned().await;
             super::under_guards(guard, move |_| submit()).await?

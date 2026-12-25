@@ -91,39 +91,25 @@ impl Fixture {
 
     async fn wait_for_consumed_input(&self) {
         let handle = self.handle();
-        for _ in 0..1000 {
+        let mut changes = self.agent.subscribe_job_changes();
+        loop {
             let saved = self
                 .agent
                 .conversation_index
                 .job(THREAD, &handle)
                 .await
                 .unwrap();
-            if saved.is_some_and(|saved| saved.input_consumed) {
+            if saved.is_some_and(|job| job.input_consumed) {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            changes.changed().await.unwrap();
         }
-        panic!("the gateway never recorded the job input as consumed");
     }
 
     async fn wait_for_turn(&self, running: bool) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let active = self
-                    .agent
-                    .runtimes
-                    .lock()
-                    .await
-                    .get(THREAD)
-                    .is_some_and(|runtime| runtime.active_turn.is_some());
-                if active == running {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        while self.agent.active_turn_id(THREAD).await.is_some() != running {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     async fn start(&self) -> ExecutionBinding {
@@ -493,7 +479,7 @@ async fn a_job_that_never_launched_does_not_block_or_stop_its_conversation() {
     assert!(refused.to_string().contains("already has turn"));
     assert!(matches!(
         fixture.inspect().await,
-        ClaudeJobInspection::Prepared
+        ClaudeJobInspection::Prepared { .. }
     ));
 
     assert!(fixture.agent.suspend(THREAD).await);
@@ -550,7 +536,7 @@ async fn a_waiting_job_starts_once_unless_the_conversation_was_stopped() {
         }
         assert!(matches!(
             fixture.inspect().await,
-            ClaudeJobInspection::Prepared
+            ClaudeJobInspection::Prepared { .. }
         ));
 
         let started = fixture.try_start().await.unwrap();
