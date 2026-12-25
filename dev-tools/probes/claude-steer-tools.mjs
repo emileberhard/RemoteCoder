@@ -54,12 +54,14 @@ const selected = Object.entries(cases).filter(([name, spec]) => !spec.internal &
 const requestLog = new Map();
 const requestsOf = name => requestLog.get(name) ?? requestLog.set(name, []).get(name);
 const aborted = [];
+const toolLog = new Map();
 
 const caseOf = messages => /case=([\w.-]+);/.exec(JSON.stringify(messages[0].content))?.[1];
 const blocksFor = (name, step) => cases[name]?.steps[step] ?? [say(`reply${step}w`)];
 
-function reply(body, name, step) {
-    const blocks = blocksFor(name, step);
+function reply(body, name, step, answered) {
+    const blocks = blocksFor(name, step).map(block => block.type === "tool_use" ? { ...block, id: `toolu_${crypto.randomUUID().replaceAll("-", "")}` } : block);
+    toolLog.set(name, [...toolLog.get(name) ?? [], ...blocks.filter(block => block.type === "tool_use")]);
     const usage = { input_tokens: 32, output_tokens: 2, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
     const encoder = new TextEncoder();
     let closed = false;
@@ -71,7 +73,7 @@ function reply(body, name, step) {
             for (const [index, block] of blocks.entries()) {
                 const delta = value => send({ type: "content_block_delta", index, delta: value });
                 if (block.type === "tool_use") {
-                    send({ type: "content_block_start", index, content_block: { type: "tool_use", id: `toolu_${crypto.randomUUID().replaceAll("-", "")}`, name: block.name, input: {} } });
+                    send({ type: "content_block_start", index, content_block: { type: "tool_use", id: block.id, name: block.name, input: {} } });
                     delta({ type: "input_json_delta", partial_json: JSON.stringify(block.input) });
                 } else {
                     const thinking = block.type === "thinking";
@@ -88,6 +90,7 @@ function reply(body, name, step) {
             send({ type: "message_delta", delta: { stop_reason: blocks.at(-1).type === "tool_use" ? "tool_use" : "end_turn", stop_sequence: null }, usage });
             send({ type: "message_stop" });
             if (!closed) controller.close();
+            answered();
         },
         cancel() { closed = true; aborted.push({ name, step }); },
     }), { headers: { "content-type": "text/event-stream" } });
@@ -107,8 +110,9 @@ const model = Bun.serve({
         const step = body.messages.filter(message => message.role === "assistant").length;
         if (!body.stream || !name || !body.tools?.length) return Response.json({ type: "message", id: `msg_${crypto.randomUUID()}`, role: "assistant",
             model: body.model, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
-        requestsOf(name).push({ step, at: Date.now(), body: JSON.stringify(body.messages) });
-        return reply(body, name, step);
+        const logged = { step, at: Date.now(), body: JSON.stringify(body.messages), answeredAt: null };
+        requestsOf(name).push(logged);
+        return reply(body, name, step, () => { logged.answeredAt = Date.now(); });
     },
 });
 
@@ -152,6 +156,18 @@ async function until(condition, limit, what) {
     throw new Error(`Timed out waiting for ${what}`);
 }
 
+async function delivery(tool, body) {
+    const results = JSON.parse(body).flatMap(message => Array.isArray(message.content) ? message.content : [])
+        .filter(block => block.type === "tool_result" && block.tool_use_id === tool.id).map(block => JSON.stringify(block.content));
+    if (results.length !== 1) return null;
+    if (!/backgrounded by user|Async agent launched/.test(results[0])) return /-finished|reply1w39/.test(results[0]) ? "result" : null;
+    const notice = new RegExp(`<tool-use-id>${tool.id}</tool-use-id>(.*?)</task-notification>`).exec(body)?.[1];
+    if (!notice?.includes("<status>completed</status>")) return null;
+    if (tool.name === "Agent") return notice.includes("reply1w39") ? "moved" : null;
+    const file = /<output-file>(.*?)<\/output-file>/.exec(notice)[1];
+    return (await readFile(file, "utf8")).includes("-finished") ? "moved" : null;
+}
+
 const exists = async name => (await readFile(mark(name), "utf8").catch(() => "")).trim().length > 0;
 const stamp = async name => Number(BigInt((await readFile(mark(name), "utf8")).trim()) / 1000000n);
 
@@ -181,10 +197,17 @@ async function run(client, name, spec) {
     const taken = Math.max(...steers.map(steer => shown(steer).at));
     const seen = await until(() => requests.find(request => steers.every(steer => request.body.includes(steer.text))), 30, `${name} model to read the message`);
     const next = await until(() => events().find(event => event.method === "item/agentMessage/delta" && event.at >= taken), 30, `${name} next words`);
-    await until(async () => (await Promise.all(spec.commands.map(entry => exists(`${entry}.end`)))).every(Boolean), 120, `${name} commands to finish`);
+    const deliveries = await until(async () => {
+        const tools = toolLog.get(name);
+        if (tools.length < spec.steps.flat().filter(block => block.type === "tool_use").length) return null;
+        const states = await Promise.all(tools.map(tool => delivery(tool, requests.at(-1).body)));
+        return states.every(Boolean) && states;
+    }, 60, `${name} results to reach Claude`);
+    const moved = deliveries.includes("moved");
+    for (const entry of spec.commands) assert(await exists(`${entry}.end`), `${name}: ${entry} never finished`);
     await until(async () => {
-        const last = events().at(-1);
-        return Date.now() - last.at > 6000 && !(await client.call("daemon/activeTurns")).activeTurns.some(active => active.threadId === threadId);
+        const latest = Math.max(events().at(-1).at, ...requests.map(request => request.answeredAt ?? Infinity));
+        return Date.now() - latest > 2000 && !(await client.call("daemon/activeTurns")).activeTurns.some(active => active.threadId === threadId);
     }, 120, `${name} to go idle`);
     const recorded = await history(client, threadId);
     const visible = recorded.items.map(entry => ({ turnId: entry.turnId, ...entry.item }));
@@ -202,12 +225,6 @@ async function run(client, name, spec) {
     for (const item of recorded.turns) assert.equal(item.status, "completed", `${name}: turn ended ${item.status}`);
     const completions = events().filter(event => event.method === "turn/completed").map(event => event.params.turn.id);
     assert.equal(new Set(completions).size, completions.length, `${name}: a turn completed twice`);
-    const lastBody = requests.at(-1).body;
-    const moved = lastBody.includes("backgrounded by user") || lastBody.includes("Async agent launched");
-    for (const entry of spec.commands.filter(entry => entry !== "subtask")) {
-        const delivered = lastBody.includes(`${entry}-finished`) || lastBody.includes("<task-notification>");
-        assert(delivered, `${name}: the result of ${entry} never reached Claude`);
-    }
     if (spec.ordered) {
         const [end, start] = [await stamp(`${spec.ordered[0]}.end`), await stamp(`${spec.ordered[1]}.start`)];
         assert(start >= end, `${name}: the second command started before the first ended`);

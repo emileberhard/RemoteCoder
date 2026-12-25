@@ -1853,6 +1853,8 @@ Claude. The `RC_CLAUDE_*` settings are in
     open tool can move. Shell commands and subagents can move once the CLI
     emits `system/task_started` for them, about three seconds into a command
     and at once for a subagent. MCP calls, file tools and gateway tools cannot.
+    The CLI applies a command's move on its next one-second tick, so a command
+    that ends first still returns its ordinary result.
   - Moving one of several open tools gains nothing, and the CLI would start the
     next command of that reply before the moved one has ended. Keep the
     every-tool rule.
