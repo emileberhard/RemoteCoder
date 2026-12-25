@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn a_background_command_ending_after_an_outage_leaves_the_failed_prompt_to_its_retry() {
         let mut evidence: JobEvidence = serde_json::from_value(json!({
-            "jobId":"job-outage","conversation":{"provider":"claude","providerHome":{"kind":"unknown","reason":"test"},"threadId":"claude_outage"},
+            "jobId":"agent-claude-1798179550692207992-b542b950","conversation":{"provider":"claude","providerHome":{"kind":"unknown","reason":"test"},"threadId":"claude_outage"},
             "input":{"id":"prompt","fingerprint":"f"},"recoveryInput":null,"toolScope":{"kind":"full"},
             "coordinationSocket":"/tmp/s","stopGeneration":0,"turnId":null,"owner":null,
             "inputConsumed":false,"inputRecorded":true,"ordinaryResultSeen":false,
