@@ -537,7 +537,7 @@ for line in sys.stdin:
         let owner = Arc::clone(&gateway);
         let ingress = tokio::spawn(async move { owner.claude_notification_loop(events).await });
         gateway.start_outage_driver().unwrap();
-        agent
+        let turn_id = agent
             .start_turn(ClaudeTurnRequest {
                 claude_account: None,
                 thread_id: THREAD.into(),
@@ -576,6 +576,15 @@ for line in sys.stdin:
         })
         .await
         .expect("the cut-off chat never settled");
+        let failed = agent
+            .conversation_index()
+            .turn(THREAD, &turn_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let error = serde_json::to_string(&failed.error).unwrap();
+        assert!(error.contains("API Error: 530"), "{error}");
+        assert!(error.contains("continue this chat by itself"), "{error}");
         let received = stub.log("received.jsonl");
         gateway.stop().await.unwrap();
         drop(agent);

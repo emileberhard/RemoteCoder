@@ -137,8 +137,9 @@ must remain available. The matched Codex and Claude terminal protocols expose no
 Retry-After header, so the job owner cannot observe provider-specific header delays.
 
 A Claude chat turn without a job that ends in the same kind of failure is owned
-by `OutageResumes` (`gateway/outage.rs`). It saves the failed turn and, once the
-router answers, sends one visible notice whose delivery ID derives from that
+by `OutageResumes` (`gateway/outage.rs`). The turn's error says that the chat will
+try to continue by itself. The owner saves the failed turn and, once the router
+answers, sends one hidden notice whose delivery ID derives from that
 turn, through the release pacing and retry budget jobs use. It sends only while
 that turn is the chat's latest, no prompt followed it and no other client has the
 chat open; anything else, an uncertain delivery or a Stop naming the failed turn

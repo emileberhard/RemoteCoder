@@ -57,6 +57,8 @@ impl ControlFailure {
     }
 }
 
+const OUTAGE_NOTE: &str = "RemoteCoder will try to continue this chat by itself when the model service answers, up to five times.";
+
 impl ClaudeSupervisor {
     pub(super) fn prepare_runtime_control(
         request: &Value,
@@ -615,35 +617,41 @@ impl ClaudeSupervisor {
         process_group_id: i32,
         result: TurnResult,
     ) {
-        let (turn_id, completed) = {
+        let (turn_id, completed, cut_off) = {
             let mut runtimes = self.runtimes.lock().await;
-            let Some(active) = runtimes
+            let Some(runtime) = runtimes
                 .get_mut(thread_id)
                 .filter(|runtime| runtime.process_group_id == process_group_id)
-                .and_then(ClaudeRuntime::running_turn_mut)
             else {
                 return;
             };
+            let cut_off = result.transient && runtime.launch.job().is_none();
+            let Some(active) = runtime.running_turn_mut() else {
+                return;
+            };
+            let error_message = result.error_message.as_ref().map(|message| {
+                if cut_off {
+                    format!("{message}\n\n{OUTAGE_NOTE}")
+                } else {
+                    message.clone()
+                }
+            });
             active.set_phase(TurnPhase::Finishing);
             active.translator.end_live_state();
             let mut completed = active.translator.turn_completed(
                 &result.status,
-                result.error_message.as_deref(),
+                error_message.as_deref(),
                 result.error_info,
             );
             if active.agent_initiated {
                 annotate_agent_initiated(&mut completed, None);
             }
-            (active.translator.turn_id().to_owned(), completed)
+            (active.translator.turn_id().to_owned(), completed, cut_off)
         };
         let completed = self.record(completed).await;
-        let (settled, compaction, cut_off) = {
+        let (settled, compaction) = {
             let mut runtimes = self.runtimes.lock().await;
             let mut compaction = None;
-            let cut_off = result.transient
-                && runtimes.get(thread_id).is_some_and(|runtime| {
-                    runtime.process_group_id == process_group_id && runtime.launch.job().is_none()
-                });
             let finished = runtimes
                 .get_mut(thread_id)
                 .filter(|runtime| runtime.process_group_id == process_group_id)
@@ -675,7 +683,7 @@ impl ClaudeSupervisor {
             if let Some((Some(_), ..)) = &finished {
                 runtimes.remove(thread_id);
             }
-            (finished, compaction, cut_off)
+            (finished, compaction)
         };
         self.turn_settled.notify_waiters();
         if let Some((Some(reported), expected, _)) = &settled {
