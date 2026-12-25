@@ -417,12 +417,7 @@ impl HistoryIndex {
                 self.remove_cached_header(path);
                 None
             }
-            Indexed::Cached(header) => {
-                if let Some(entry) = self.entries.shift_remove(path) {
-                    self.entries.insert(path.to_path_buf(), entry);
-                }
-                header
-            }
+            Indexed::Cached(header) => header,
             Indexed::Read {
                 source,
                 header,

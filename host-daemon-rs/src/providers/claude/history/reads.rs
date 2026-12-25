@@ -207,9 +207,13 @@ impl Scan {
                         .header_scans
                         .wrapping_add(index.header_scans.wrapping_sub(scans_before));
                     for (path, entry) in index.entries {
-                        if !changed.contains(&path) {
-                            state.index.store(path, Some(entry), CacheAdmission::Scan);
+                        let resident = state.index.entries.get(&path);
+                        if changed.contains(&path)
+                            || resident.is_some_and(|current| Arc::ptr_eq(current, &entry))
+                        {
+                            continue;
                         }
+                        state.index.store(path, Some(entry), CacheAdmission::Scan);
                     }
                 }
             }
