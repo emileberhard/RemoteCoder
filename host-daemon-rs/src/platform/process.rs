@@ -11,6 +11,9 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
+const GROUP_KILL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
+const GROUP_KILL_ATTEMPTS: usize = 200;
+
 #[cfg(target_os = "linux")]
 #[path = "process_linux.rs"]
 pub(crate) mod linux;
@@ -455,6 +458,23 @@ fn absent_or_error<T>(pid: i32, what: &str) -> Result<Option<T>> {
     Err(anyhow::Error::new(error).context(format!("could not read the {what} of pid {pid}")))
 }
 
+pub(crate) fn kill_group(group: nix::unistd::Pid) {
+    use nix::sys::signal::{Signal::SIGKILL, killpg};
+
+    let kill = move || killpg(group, SIGKILL) != Err(nix::errno::Errno::ESRCH);
+    let forks_can_escape_a_kill = cfg!(target_os = "macos");
+    if kill() && forks_can_escape_a_kill {
+        std::thread::spawn(move || {
+            for _ in 0..GROUP_KILL_ATTEMPTS {
+                std::thread::sleep(GROUP_KILL_INTERVAL);
+                if !kill() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
@@ -569,5 +589,28 @@ mod tests {
         let error = request_quit(i32::MAX).expect_err("no such application");
         assert!(format!("{error:#}").contains("-600"), "{error:#}");
         assert!(request_quit(0).is_err());
+    }
+
+    #[test]
+    fn a_group_kill_also_ends_helpers_that_were_being_forked() {
+        use std::os::unix::process::CommandExt;
+        use std::time::{Duration, Instant};
+
+        for round in 0..100 {
+            let mut leader = std::process::Command::new("/bin/sh")
+                .args(["-c", "/bin/sleep 30 & /bin/sleep 30 & /bin/sleep 30 & wait"])
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let group = nix::unistd::Pid::from_raw(i32::try_from(leader.id()).unwrap());
+            std::thread::sleep(Duration::from_micros(round * 60));
+            kill_group(group);
+            leader.wait().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while nix::sys::signal::killpg(group, None) != Err(nix::errno::Errno::ESRCH) {
+                assert!(Instant::now() < deadline, "round {round} left a helper");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 }

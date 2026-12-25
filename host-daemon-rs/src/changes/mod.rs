@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -784,7 +783,7 @@ struct ProcessGroup(Option<Pid>);
 impl ProcessGroup {
     fn kill(&self) {
         if let Some(group) = self.0 {
-            let _ = killpg(group, Signal::SIGKILL);
+            crate::platform::process::kill_group(group);
         }
     }
 

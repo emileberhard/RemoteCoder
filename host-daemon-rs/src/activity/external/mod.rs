@@ -394,7 +394,7 @@ async fn bounded_output(mut command: Command) -> Result<std::process::Output> {
     .context("activity command timed out")
     .and_then(|collected| collected);
     let (stdout, stderr, status) = collected.inspect_err(|_| {
-        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        crate::platform::process::kill_group(group);
     })?;
     anyhow::ensure!(
         stderr.is_empty(),
