@@ -412,7 +412,7 @@ codex-fork-run codex_source +command:
         fi
     }
     cache="Library/Caches/RemoteCoder-Build/codex-fork-check"
-    run="runs/$(uuidgen)"
+    run="runs/$(python3 -c 'import uuid; print(uuid.uuid4())')"
     destination="$host:$cache/$run/"
     sync=(python3 scripts/rsync-source.py sync)
     if [[ "$local_host" == 1 ]]; then

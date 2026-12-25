@@ -7,6 +7,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager
@@ -1592,6 +1593,11 @@ def _prune_caches(
     return removed
 
 
+def _clone_tree(source: Path, destination: Path) -> None:
+    flags = "-cR" if sys.platform == "darwin" else "-Rp"
+    subprocess.run(["cp", flags, str(source), str(destination)], check=True)
+
+
 def seed_source_packages(
     root: Path, current: str, source: Path, derived: Path
 ) -> dict | None:
@@ -1641,7 +1647,7 @@ def _seed_packages_locked(
                 prefix="packages-", dir=derived
             ) as staging:
                 clone = Path(staging) / "SourcePackages"
-                subprocess.run(["cp", "-cR", str(packages), str(clone)], check=True)
+                _clone_tree(packages, clone)
                 (clone / "workspace-state.json").unlink(missing_ok=True)
                 clone.rename(target)
             touch_usage(root, "worktrees", sibling.name)
@@ -1724,7 +1730,7 @@ def _seed_cargo_locked(
                 ) as staging:
                     clone = Path(staging) / "cargo"
                     operation = "copy"
-                    subprocess.run(["cp", "-cR", str(source), str(clone)], check=True)
+                    _clone_tree(source, clone)
                     profiles = ("dev", "release")
                     operation = "clean"
                     for profile in profiles:
