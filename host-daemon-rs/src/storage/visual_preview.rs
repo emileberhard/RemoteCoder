@@ -353,7 +353,7 @@ fn summary(report: &Report) -> String {
     }
     lines.push("Check it and republish if anything looks wrong.".into());
     let advice = if tallest <= report.inline_limit {
-        "Inline. The user sees the page itself where you put the marker. In text chat your entire final answer for this visual is exactly the single ! line below. No introduction, summary, usage tips or file link. Put any needed explanation inside the page."
+        "Inline. The user sees the page itself where you put the marker, so the ! line below is normally the whole reply. If they asked a question or need to decide something, also answer it in a sentence or two of text, because an answer that exists only inside a page is easy to miss. Leave out introductions, recaps, usage tips and file links."
     } else {
         "Opens separately. Give one useful takeaway and put the ! line below on its own line where the reader can open the details."
     };

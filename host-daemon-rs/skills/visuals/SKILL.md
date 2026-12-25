@@ -9,6 +9,8 @@ Publishing saves an HTML page in the Visuals list. Place it in the conversation 
 the exact reply marker returned by publish_visual on its own line, outside code fences.
 Do this for every visual you want to show, including updates. A marker can go between
 paragraphs. When an inline visual is the answer, normally the marker is the entire reply.
+If the user asked a question or has to decide something, also answer it in a sentence or two
+of text: an answer that exists only inside a page is easy to miss.
 For a page that opens separately, give the key takeaway and put the marker next to it.
 For a listener in voice mode, give a spoken answer too.
 
