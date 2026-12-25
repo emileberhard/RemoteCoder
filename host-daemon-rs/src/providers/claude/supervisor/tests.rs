@@ -1530,6 +1530,7 @@ async fn a_finished_turn_is_indexed_before_it_stops_being_active() {
                 error_message: None,
                 error_info: None,
                 session_id: None,
+                transient: false,
             };
             agent.finish_turn("claude_a", group, result).await;
         }
@@ -1796,6 +1797,7 @@ async fn agent_compaction_requires_a_root_tool_and_the_verified_latest_claude_tu
                             error_message: None,
                             error_info: None,
                             session_id: Some(request.session_uuid.clone()),
+                            transient: false,
                         },
                     )
                     .await;
@@ -1996,6 +1998,7 @@ async fn a_peer_wake_opens_a_first_class_turn_with_its_provenance() {
                 error_message: None,
                 error_info: None,
                 session_id: None,
+                transient: false,
             },
         )
         .await;
@@ -2337,6 +2340,7 @@ async fn dispatching_during_an_agent_initiated_turn_completes_it_before_starting
                 error_message: None,
                 error_info: None,
                 session_id: None,
+                transient: false,
             },
         )
         .await;
@@ -2386,6 +2390,7 @@ async fn dispatching_into_an_agent_initiated_turn_that_said_nothing_takes_it_ove
                 error_message: None,
                 error_info: None,
                 session_id: None,
+                transient: false,
             },
         )
         .await;
@@ -3325,6 +3330,7 @@ async fn echo_and_finish(agent: &Arc<ClaudeSupervisor>, group: i32, input: &str)
                 error_message: None,
                 error_info: None,
                 session_id: None,
+                transient: false,
             },
         )
         .await;

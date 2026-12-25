@@ -112,7 +112,7 @@ impl Candidate {
             && matches!(self.api_error_status, Some(408 | 429 | 500..=599))
     }
 
-    fn from_result(frame: &Value) -> Self {
+    pub(crate) fn from_result(frame: &Value) -> Self {
         let original = frame.get("result").and_then(Value::as_str);
         let text = original.map(|text| {
             let mut remaining = MAX_RESULT_BYTES.saturating_sub(2);
