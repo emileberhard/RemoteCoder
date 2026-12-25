@@ -18,7 +18,8 @@ holds the detailed history, recovery, voice and persistence contracts.
   shared glass and haptic entry points and the platform-import boundary below.
 - `just mac-test` hosts `RemoteCoderMacTests` in the Mac app. `-hosting-tests` keeps
   it from opening windows, taking focus or starting `RemoteCoderAppModel`, and
-  `CFFIXED_USER_HOME` gives it its own preferences and Application Support.
+  `CFFIXED_USER_HOME` gives it its own Application Support. Preferences and app group
+  containers are still the installed app's, so a test passes in its own.
   `just ios-simulator-test` runs `RemoteCoderTests`, which need UIKit or iOS services,
   only when the root policy calls for them. Its scheme skips the startup notification
   permission request in Debug. Both targets compile `RemoteCoderTestSupport/`.
