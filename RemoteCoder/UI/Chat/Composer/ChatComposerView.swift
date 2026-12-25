@@ -452,6 +452,7 @@ struct ChatComposerView: View {
             }
 
             micButton
+                .disabled(screen.target.realtimeVoice.callOwner != nil && !screen.target.voice.isRecording)
                 .composerControlHitRegion()
             ComposerSendControl(screen: screen, send: sendMessage, queue: queueMessage)
                 .composerControlHitRegion()
@@ -891,16 +892,14 @@ struct ChatComposerView: View {
     }
 
     private func startDictation() {
-        screen.micTapStart()
+        Task.immediate { await screen.micTapStart() }
         dismissSoftwareKeyboard()
-        Task { await screen.micTapStartAsync() }
     }
 
     private func startQuickDictation() {
-        screen.micTapStart()
+        Task.immediate { await screen.micTapStart() }
         guard screen.target.voice.isRecording else { return }
         quickDictation = QuickDictation(conversation: screen.currentConversationID)
-        Task { await screen.micTapStartAsync() }
     }
 
     private func moveQuickDictation(_ release: QuickDictationRelease) {

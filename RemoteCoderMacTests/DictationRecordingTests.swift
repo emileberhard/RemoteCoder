@@ -58,7 +58,6 @@ struct DictationRecordingTests {
         defer { recorder.release() }
         let controller = VoiceInputController(access: .fixture, owner: owner, transcriber: StubTranscriber(text: "unused"),
             recorder: recorder, recordings: recordings.store, voices: recordings.voiceProfiles)
-        controller.markRecordingRequested()
         try await controller.startAsync()
         let stop = Task { try await controller.stopRecording() }
         try #require(await waitUntil { recorder.isHeld })
@@ -107,7 +106,6 @@ struct DictationRecordingTests {
         let controller = VoiceInputController(access: .fixture, owner: owner, transcriber: transcriber,
                                               recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
 
-        controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
         #expect(try await controller.savedRecordings().isEmpty)
@@ -132,7 +130,6 @@ struct DictationRecordingTests {
         let controller = VoiceInputController(access: .fixture, owner: owner, transcriber: transcriber,
                                               recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
 
-        controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
         let dictation = try await controller.transcribe()
@@ -150,7 +147,6 @@ struct DictationRecordingTests {
         let controller = VoiceInputController(access: .fixture, owner: owner, transcriber: transcriber,
                                               recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
 
-        controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
         let transcription = Task { try await controller.transcribe() }
@@ -230,8 +226,7 @@ struct DictationRecordingTests {
             transcriber: StubTranscriber(text: "editable words"), recorder: StubVoiceRecorder(),
             recordings: recordings.store, voices: recordings.voiceProfiles)
 
-        screen.micTapStart()
-        await screen.micTapStartAsync()
+        await screen.micTapStart()
         screen.micTapStopImmediate()
         #expect(!screen.isPreparingComposerRecording)
         await screen.micTapStopAsync()
@@ -259,8 +254,7 @@ struct DictationRecordingTests {
         model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget, transcriber: transcriber,
                                            recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
 
-        model.micTapStart()
-        await model.micTapStartAsync()
+        await model.micTapStart()
         #expect(model.target.voice.recordingStartTime != nil)
         model.micTapStopImmediate()
         #expect(model.isPreparingComposerRecording == (mode == .direct))
@@ -301,8 +295,7 @@ struct DictationRecordingTests {
         let delays = Mutex<[Duration]>([])
         model.dictation.sleep = { delay in delays.withLock { $0.append(delay) } }
 
-        model.micTapStart()
-        await model.micTapStartAsync()
+        await model.micTapStart()
         model.micTapStopImmediate()
         await model.micTapStopAsync()
 
@@ -342,8 +335,7 @@ struct DictationRecordingTests {
         let (wakes, wake) = AsyncStream<Void>.makeStream()
         model.dictation.sleep = { _ in for await _ in wakes { return } }
 
-        model.micTapStart()
-        await model.micTapStartAsync()
+        await model.micTapStart()
         model.micTapStopImmediate()
         await model.micTapStopAsync()
         #expect(await waitUntil {
@@ -397,7 +389,6 @@ struct DictationRecordingTests {
                                               transcriber: ScriptedTranscriber(realtime: nil, batchText: "unused"),
                                               recorder: recorder, recordings: recordings.store, voices: recordings.voiceProfiles)
 
-        controller.markRecordingRequested()
         let start = Task { try await controller.startAsync() }
         #expect(await waitUntil { recorder.isHeld })
         let stop = Task { try await controller.stopRecording() }
@@ -419,7 +410,6 @@ struct DictationRecordingTests {
         let controller = VoiceInputController(access: .fixture, owner: owner, transcriber: transcriber,
                                               recorder: recorder, recordings: recordings.store, voices: recordings.voiceProfiles)
 
-        controller.markRecordingRequested()
         let start = Task { try await controller.startAsync() }
         #expect(await waitUntil { recorder.isHeld })
         let stop = Task { try await controller.stopRecording() }
@@ -443,7 +433,6 @@ struct DictationRecordingTests {
         let transcriber = ScriptedTranscriber(realtime: nil, batchText: "said before release")
         let controller = VoiceInputController(access: .fixture, owner: owner, transcriber: transcriber,
                                               recorder: recorder, recordings: recordings.store, voices: recordings.voiceProfiles)
-        controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
         var wasHeldAtDelivery: Bool?
@@ -452,7 +441,6 @@ struct DictationRecordingTests {
             wasHeldAtDelivery = recorder.isHeld
             return text
         }
-        controller.markRecordingRequested()
         let next = Task { try await controller.startAsync() }
         try #require(await waitUntil { recorder.isHeld && !transcriber.batchRecordingIDs.isEmpty })
         recorder.release()
@@ -470,7 +458,6 @@ struct DictationRecordingTests {
                                           transcriber: ScriptedTranscriber(realtime: nil, batchText: "unused"),
                                           recorder: FailingCaptureRecorder(capturedByteCount: 0),
                                           recordings: recordings.store, voices: recordings.voiceProfiles)
-        silent.markRecordingRequested()
         await #expect(throws: FailingCaptureRecorder.Failure.self) { try await silent.startAsync() }
         #expect(try FileManager.default.contentsOfDirectory(atPath: recordings.directory.path).isEmpty)
 
@@ -478,7 +465,6 @@ struct DictationRecordingTests {
                                          transcriber: ScriptedTranscriber(realtime: nil, batchText: "unused"),
                                          recorder: FailingCaptureRecorder(capturedByteCount: 3_200),
                                          recordings: recordings.store, voices: recordings.voiceProfiles)
-        heard.markRecordingRequested()
         await #expect(throws: FailingCaptureRecorder.Failure.self) { try await heard.startAsync() }
         let kept = try await heard.savedRecordings()
         #expect(kept.map(\.duration) == [.milliseconds(100)])
@@ -637,7 +623,7 @@ private final class ScriptedTranscriber: TranscriptionService {
 }
 
 @MainActor
-private final class GatedVoiceRecorder: VoiceInputRecording {
+final class GatedVoiceRecorder: VoiceInputRecording {
     enum Gate {
         case activation
         case captureStart
@@ -647,6 +633,7 @@ private final class GatedVoiceRecorder: VoiceInputRecording {
     private let gate: Gate
     private let cancelled = Mutex(false)
     private var held: CheckedContinuation<Void, Never>?
+    private(set) var didDeactivate = false
     private(set) var activations = 0
     private(set) var activationsWhileHeld = 0
     private(set) var didStart = false
@@ -674,6 +661,7 @@ private final class GatedVoiceRecorder: VoiceInputRecording {
 
     func deactivateSession() async throws {
         if gate == .sessionRelease { await hold() }
+        didDeactivate = true
     }
 
     func start(output: PCM16CaptureOutput) async throws {

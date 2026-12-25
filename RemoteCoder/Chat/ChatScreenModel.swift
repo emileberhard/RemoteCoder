@@ -1753,14 +1753,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         return "conversation=\(currentConversationID.uuidString) activeSession=\(activeSession) activeConversation=\(activeConversationID) loading=\(loading) messages=\(messages.count) jobs=\(target.turns.jobs.count) activeTurns=[\(activeTurns)] dispatchedTurns=\(target.turns.dispatchedTurns.count)"
     }
 
-    func micTapStart() {
-        dictation.beginCapture(into: currentDraft, mode: selectedModel?.dictationInput)
-    }
-
-    func micTapStartAsync() async {
+    func micTapStart() async {
+        guard target.realtimeVoice.callOwner == nil, let currentDraft else { return }
         let feedback = target.feedbackForCurrentConversation()
         do {
-            try await target.voice.startAsync()
+            try await dictation.beginCapture(into: currentDraft, mode: selectedModel?.dictationInput)
         } catch {
             guard !(error is CancellationError) else { return }
             target.voiceError = error.localizedDescription

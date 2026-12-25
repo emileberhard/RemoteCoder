@@ -27,8 +27,7 @@ struct OriginalDictationCaptureTests {
         let transcriber = ArchiveFixtureTranscriber()
         screen.target.voice = VoiceInputController(access: .fixture, owner: screen.executionTarget,
             transcriber: transcriber, recorder: NativeFixtureVoiceRecorder(), recordings: recordings.store, library: library, voices: recordings.voiceProfiles)
-        screen.micTapStart()
-        await screen.micTapStartAsync()
+        await screen.micTapStart()
         screen.micTapStopImmediate()
         await screen.micTapStopAsync()
         #expect(screen.target.voiceError == nil)

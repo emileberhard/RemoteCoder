@@ -444,9 +444,6 @@ final class VoiceCall {
     }
 
     private func begin(_ callID: UUID, using model: any VoiceCallHost, resuming context: RealtimeVoiceConversationContext?) async {
-        await VoiceMessagePlayback.interrupt()
-        await CaptureRelease.shared.wait()
-        guard lifecycle.isCurrentCall(callID) else { return }
         diagnostic("start requested call=\(callID)")
         self.model = model
         callOwner = ExecutionTarget(hostID: model.hostID)
@@ -466,7 +463,9 @@ final class VoiceCall {
 
         // Startup belongs to the call, so minimizing the SwiftUI cover cannot cancel it.
         let task = Task<Void, Never> { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.lifecycle.isCurrentCall(callID) else { return }
+            await CaptureRelease.shared.handOffToCall()
+            guard self.lifecycle.isCurrentCall(callID) else { return }
             await self.startSystemConversation(callID: callID)
         }
         systemStartTask = task
@@ -571,12 +570,20 @@ final class VoiceCall {
             if lifecycle.isCurrentCall(action.conversationUUID) { await failSession(AgentIncomingCallError.unavailable) }
             return
         }
-        guard !incomingCall.answered else { action.fulfill(dateConnected: .now); return }
-        self.incomingCall?.answered = true
         incomingExpiryTask?.cancel()
         incomingExpiryTask = nil
-        await CaptureRelease.shared.wait()
+        await CaptureRelease.shared.handOffToCall()
         guard lifecycle.isCurrentCall(action.conversationUUID) else { action.fail(); return }
+        guard self.incomingCall?.answered == false else { action.fulfill(dateConnected: .now); return }
+        if AVAudioSession.sharedInstance().category != .playAndRecord {
+            do { try configureWebRTCAudioSession() }
+            catch {
+                action.fail()
+                await failSession(error)
+                return
+            }
+        }
+        self.incomingCall?.answered = true
         // Fulfilling lets the system activate audio; media readiness is acknowledged separately.
         action.fulfill(dateConnected: .now)
         scheduleAudioActivationDeadline(callID: action.conversationUUID)

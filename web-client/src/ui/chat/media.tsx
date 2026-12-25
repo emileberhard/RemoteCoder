@@ -87,16 +87,19 @@ export function DictationProvider({ children }: { children: ReactNode }) {
   const selectedTarget = workspace.selectedHost?.target;
   const playback = useRecordingPlayback();
   const recentAudio = useRef(new Map<string, LocalDictationAudio>());
-  const service = useRef<BrowserDictation | undefined>(undefined);
+  const service = useVoiceCall().dictation;
   const owner = useRef<{ key?: string }>({});
   const [state, setState] = useState<DictationState>({ status: "idle" });
   const [saved, setSaved] = useState<SavedRecording[]>([]);
   const [retrying, setRetrying] = useState<string>();
   const [failures, setFailures] = useState<ReadonlyMap<string, string>>(new Map());
-  const refresh = useCallback(async (dictation: BrowserDictation) => {
-    const recordings = await dictation.recoveries();
-    if (service.current === dictation) setSaved(recordings);
-  }, []);
+  const refresh = useCallback(
+    async (dictation: BrowserDictation) => {
+      const recordings = await dictation.recoveries();
+      if (service.current === dictation) setSaved(recordings);
+    },
+    [service],
+  );
   useEffect(() => {
     setState({ status: "idle" });
     setSaved([]);
@@ -160,7 +163,7 @@ export function DictationProvider({ children }: { children: ReactNode }) {
           .finally(() => dictation.dispose());
       else dictation.dispose();
     };
-  }, [hostId, selectedTarget, workspace, refresh]);
+  }, [hostId, selectedTarget, workspace, refresh, service]);
   const execute = (operation: (dictation: BrowserDictation) => Promise<unknown>) => {
     const dictation = service.current;
     if (!dictation) return;
@@ -201,7 +204,6 @@ export function DictationProvider({ children }: { children: ReactNode }) {
     <DictationContext.Provider
       value={{
         hostId,
-        service,
         owner,
         state,
         saved,
@@ -221,7 +223,6 @@ export function DictationProvider({ children }: { children: ReactNode }) {
 
 type DictationValue = {
   hostId?: string;
-  service: { current: BrowserDictation | undefined };
   owner: { current: { key?: string } };
   state: DictationState;
   saved: SavedRecording[];
@@ -242,7 +243,9 @@ export function useDictation() {
 
 export function DictationControl() {
   const workspace = useWorkspace();
-  const { hostId, service, owner, state, execute, captureOwner, refresh } = useDictation();
+  const { hostId, owner, state, execute, captureOwner, refresh } = useDictation();
+  const { dictation: service, preparing, call } = useVoiceCall();
+  const inCall = preparing || !!call;
   const busy = state.status === "starting" || state.status === "transcribing";
   const [quick, setQuick] = useState<QuickPhase>();
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; held: boolean; zone: DOMRect } | undefined>(
@@ -250,13 +253,14 @@ export function DictationControl() {
   );
   const suppressClick = useRef(false);
   const linger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    if (inCall) setQuick(undefined);
+    return () => {
       clearTimeout(press.current?.timer);
+      press.current = undefined;
       clearTimeout(linger.current);
-    },
-    [],
-  );
+    };
+  }, [inCall]);
   const settle = (phase: "sending" | "unsent" | undefined) => {
     clearTimeout(linger.current);
     setQuick(phase);
@@ -301,7 +305,7 @@ export function DictationControl() {
         type="button"
         className={`icon-button ${state.status === "recording" ? "recording" : ""} ${held ? "held" : ""}`}
         onPointerDown={(event) => {
-          if (!hostId || busy || state.status === "recording" || event.button !== 0) return;
+          if (inCall || !hostId || busy || state.status === "recording" || event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           const rect = event.currentTarget.getBoundingClientRect();
           const reach = 48;
@@ -365,7 +369,7 @@ export function DictationControl() {
           state.error ??
           (state.status === "recording" ? "Finish dictation" : "Dictate message, or hold to dictate and send")
         }
-        disabled={!hostId || (busy && !quick)}
+        disabled={inCall || !hostId || (busy && !quick)}
         onClick={() => {
           if (suppressClick.current) {
             suppressClick.current = false;
@@ -526,6 +530,7 @@ function DictationWaveform({ stream }: { stream: MediaStream }) {
 
 type VoiceCall = { session: BrowserVoiceSession; address: Address; provisional: boolean; connected: boolean };
 type VoiceCallValue = {
+  dictation: { current: BrowserDictation | undefined };
   call?: Address;
   state: VoiceState;
   preparing: boolean;
@@ -573,6 +578,7 @@ function voiceHistory(conversation: Conversation) {
 export function VoiceCallProvider({ children }: { children: ReactNode }) {
   const workspace = useWorkspace();
   const playback = useRecordingPlayback();
+  const dictation = useRef<BrowserDictation | undefined>(undefined);
   const call = useRef<VoiceCall | undefined>(undefined);
   const attempt = useRef<object | undefined>(undefined);
   const [address, setAddress] = useState<Address>();
@@ -613,6 +619,10 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
     void (async () => {
       let started: VoiceCall | undefined;
       try {
+        const key = workspace.draftKey;
+        await dictation.current?.interrupt();
+        if (attempt.current !== current) return;
+        if (workspace.draftKey !== key) return setPresented(false);
         const conversation = await workspace.prepareVoiceConversation();
         if (attempt.current !== current) {
           if (provisional) workspace.discardProvisionalVoiceConversation(conversation.address);
@@ -655,6 +665,7 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
     })();
   };
   const value: VoiceCallValue = {
+    dictation,
     call: address,
     state,
     preparing,

@@ -48,11 +48,11 @@ final class DictationSession {
         self.drafts = drafts
     }
 
-    func beginCapture(into draft: ComposerDraft?, mode: DictationInputMode?) {
-        guard drafts.acceptsInput, !isRetired else { return }
+    func beginCapture(into draft: ComposerDraft, mode: DictationInputMode?) async throws {
+        guard drafts.acceptsInput, !isRetired, let voice = host?.voice else { return }
         captureDraft = draft
         captureMode = mode
-        host?.voice.markRecordingRequested()
+        try await voice.startAsync { [weak self] in self?.finishForHandOff() }
     }
 
     func markStopRequested(in draft: ComposerDraft?, mode: DictationInputMode?) {
@@ -117,7 +117,7 @@ final class DictationSession {
     /// dictation instead of discarding it or leaving the recorder running for the
     /// next host to fight over.
     func finishForHandOff() {
-        guard let voice = host?.voice, voice.isRecording else { return }
+        guard captureDraft != nil, let voice = host?.voice, voice.isRecording else { return }
         voice.markStopRequested()
         ownedTasks.start(.handOff) { [weak self] in
             guard let self, !self.isRetired else { return await voice.stopKeepingRecording() }
