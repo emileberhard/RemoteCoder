@@ -3,12 +3,18 @@ import Foundation
 @MainActor
 final class CaptureRelease {
     static let shared = CaptureRelease()
+    private var holding: Set<UUID> = []
     private var releasing: Set<UUID> = []
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-    func begin(owner: UUID) { releasing.insert(owner) }
+    func hold(owner: UUID) { holding.insert(owner) }
+
+    func begin(owner: UUID) {
+        if holding.contains(owner) { releasing.insert(owner) }
+    }
 
     func finish(owner: UUID) {
+        holding.remove(owner)
         releasing.remove(owner)
         guard releasing.isEmpty else { return }
         for id in Array(waiters.keys) { resume(id) }

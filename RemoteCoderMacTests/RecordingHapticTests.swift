@@ -79,6 +79,7 @@ struct RecordingHapticTests {
         }
         controllers[0].markRecordingRequested()
         try await controllers[0].startAsync()
+        controllers[0].markStopRequested()
         try await controllers[0].stopRecording()
         try #require(await waitUntil { held.isReleasing })
         #expect(!controllers[0].isRecording)
@@ -95,7 +96,12 @@ struct RecordingHapticTests {
         held.release()
         try await start.value
         #expect(next.didActivate)
+        controllers[1].markStopRequested()
         try await controllers[1].stopRecording()
+        await release.wait()
+
+        controllers[1].markStopRequested()
+        await release.wait()
     }
 
     @Test func failedAudioActivationReleasesSuppressionWithoutFalseReadiness() async throws {

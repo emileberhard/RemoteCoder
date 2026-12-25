@@ -125,6 +125,7 @@ final class VoiceInputController {
     }
 
     func markStopRequested() {
+        captureRelease.begin(owner: captureOwner)
         isRecording = false
         isTranscribing = true
     }
@@ -150,6 +151,7 @@ final class VoiceInputController {
             await VoiceMessagePlayback.interrupt()
             try await recorder.ensurePermission()
             try Task.checkCancellation()
+            captureRelease.hold(owner: captureOwner)
             haptics.beginCapture(owner: captureOwner)
             try await recorder.activateSession()
             try Task.checkCancellation()
