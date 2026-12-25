@@ -188,10 +188,7 @@ struct HostFileStoreTests {
         let digest = VisualManifest.digest(bytes)
         let loaded = try await fixture.store.visualData(digest) { bytes }
         #expect(loaded == bytes)
-        let fresh = HostFileDiskBudget(root: fixture.root, workingSetBytes: 1024, diskHeadroomBytes: 0,
-                                       availableCapacity: { _ in 10_000 })
-        let store = HostFileStore(hostID: fixture.hostID, connectionID: String(repeating: "a", count: 64),
-                                  downloader: Downloader(steps: []), budget: fresh, cacheBytes: 32)
+        let store = fixture.relaunched()
         let cached = try await store.visualData(digest) { throw HostFileError.unavailable }
         #expect(cached == bytes)
         #expect(try await store.cachedRange(2..<5, digest: digest) == Data("vid".utf8))
@@ -207,18 +204,14 @@ struct HostFileStoreTests {
             .appending(path: UUID().uuidString).appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
         try Data("partial".utf8).write(to: partial.appending(path: "unfinished"))
-        let relaunched = HostFileDiskBudget(root: fixture.root, workingSetBytes: 1024, diskHeadroomBytes: 0,
-                                           availableCapacity: { _ in 10_000 })
-        let store = HostFileStore(hostID: fixture.hostID, connectionID: String(repeating: "a", count: 64),
-                                  downloader: Downloader(steps: [.unchanged(Data("saved".utf8), "v1")]),
-                                  budget: relaunched, cacheBytes: 32)
+        let store = fixture.relaunched(steps: [.unchanged(Data("saved".utf8), "v1")])
         let cached = try #require(await store.cachedCopy(for: reference))
-        #expect(cached.url == first.url)
+        #expect(cached.url.resolvingSymlinksInPath() == first.url.resolvingSymlinksInPath())
         #expect(cached.downloadedAt == first.downloadedAt)
         #expect(try Data(contentsOf: cached.url) == Data("saved".utf8))
         #expect(!FileManager.default.fileExists(atPath: partial.path))
         let checked = try await store.open(reference: reference, containingDirectory: nil, progress: { _ in })
-        #expect(checked.url == first.url)
+        #expect(checked.url.resolvingSymlinksInPath() == first.url.resolvingSymlinksInPath())
         await store.release(cached)
         await store.release(checked)
         await store.retire()
@@ -242,10 +235,7 @@ struct HostFileStoreTests {
         let reference = try fixture.reference("same.txt")
         let first = try await fixture.store.open(reference: reference, containingDirectory: nil, progress: { _ in })
         await fixture.store.release(first)
-        let relaunched = HostFileDiskBudget(root: fixture.root, workingSetBytes: 1024, diskHeadroomBytes: 0,
-                                           availableCapacity: { _ in 10_000 })
-        let store = HostFileStore(hostID: fixture.hostID, connectionID: String(repeating: "b", count: 64),
-                                  downloader: Downloader(steps: []), budget: relaunched, cacheBytes: 32)
+        let store = fixture.relaunched(connection: "b")
         #expect(try await store.cachedCopy(for: reference) == nil)
         #expect(!FileManager.default.fileExists(atPath: first.url.path))
         await store.retire()
@@ -315,9 +305,18 @@ struct HostFileStoreTests {
             root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             hostID = UUID()
             downloader = Downloader(steps: steps)
-            let budget = HostFileDiskBudget(root: root, workingSetBytes: 1024, diskHeadroomBytes: 0,
-                                           availableCapacity: { _ in 10_000 })
-            store = HostFileStore(hostID: hostID, connectionID: String(repeating: "a", count: 64), downloader: downloader, budget: budget, cacheBytes: cacheBytes)
+            store = Self.store(root: root, hostID: hostID, connection: "a", downloader: downloader, cacheBytes: cacheBytes)
+        }
+
+        func relaunched(connection: Character = "a", steps: [Downloader.Step] = []) -> HostFileStore {
+            Self.store(root: root, hostID: hostID, connection: connection, downloader: Downloader(steps: steps), cacheBytes: 32)
+        }
+
+        private static func store(root: URL, hostID: UUID, connection: Character, downloader: Downloader,
+                                  cacheBytes: Int64) -> HostFileStore {
+            HostFileStore(hostID: hostID, connectionID: String(repeating: connection, count: 64), downloader: downloader,
+                budget: HostFileDiskBudget(root: root, workingSetBytes: 1024, diskHeadroomBytes: 0, availableCapacity: { _ in 10_000 }),
+                cacheBytes: cacheBytes)
         }
 
         func reference(_ name: String) throws -> HostFileReference {
@@ -382,8 +381,8 @@ struct HostFileStoreTests {
             case .suspended(let started):
                 try Data("partial".utf8).write(to: directory.appending(path: "partial"))
                 await started.signal()
-                try await Task.sleep(for: .seconds(86_400))
-                throw HostFileError.interrupted
+                for await _ in AsyncStream<Void>.makeStream().stream {}
+                throw CancellationError()
             case .late(let started, let finish):
                 let result = try write(Data("late".utf8), revision: "late", path: path, directory: directory, admit: admit)
                 await started.signal()

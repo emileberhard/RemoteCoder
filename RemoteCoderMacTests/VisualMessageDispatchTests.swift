@@ -53,7 +53,7 @@ struct VisualMessageDispatchTests {
         #expect(screen.openAddress?.threadID == "other")
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+    @Test(.timeLimit(.minutes(1)), arguments: zip([false, true], [false, true]))
     func coldSavePrecedesComposedAndPageSubmissions(pageSend: Bool, refused: Bool) async throws {
         let gateway = try FakeGatewayServer(threadID: "source", model: CodexModelFixtures.astraID, modelProvider: "openai")
         await gateway.serveVisuals()

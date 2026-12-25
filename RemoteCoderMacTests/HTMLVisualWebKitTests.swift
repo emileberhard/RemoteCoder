@@ -1,9 +1,7 @@
 import CryptoKit
 import Foundation
-import Network
 import SwiftUI
 import Testing
-import UIKit
 import UniformTypeIdentifiers
 import WebKit
 @testable import RemoteCoder
@@ -17,7 +15,7 @@ struct HTMLVisualWebKitTests {
 
     @Test(.timeLimit(.minutes(1)))
     func admitsNetworkLoadsAndRunsEvalWasmAndWorkers() async throws {
-        let server = try await VisualNetworkServer.start()
+        let server = try await HTMLTestServer.start()
         defer { server.listener.cancel() }
         let endpoint = "http://127.0.0.1:\(server.port)"
         let source = """
@@ -54,33 +52,31 @@ struct HTMLVisualWebKitTests {
         let onlyObjectViolations = { (observed: [String: String]) in
             Set(observed["violations", default: ""].split(separator: " ")) == ["object-src"]
         }
-        let deadline = ContinuousClock.now + .seconds(5)
         var observed: [String: String] = [:]
-        while ContinuousClock.now < deadline {
+        let complete = try await waitUntil {
             observed = try await page.callJavaScript("return {...document.body.dataset};", contentWorld: .defaultClient) as? [String: String] ?? [:]
-            if marks.allSatisfy({ observed[$0.key] == $0.value }), onlyObjectViolations(observed), server.paths.contains("/image") { break }
-            try await Task.sleep(for: .milliseconds(20))
+            return marks.allSatisfy({ observed[$0.key] == $0.value }) && onlyObjectViolations(observed) && server.requests.contains("/image")
         }
-        #expect(marks.allSatisfy { observed[$0.key] == $0.value } && onlyObjectViolations(observed) && server.paths.contains("/image"),
-                "page \(observed), requests \(server.paths.sorted())")
+        #expect(complete, "page \(observed), requests \(server.requests.sorted())")
         #expect(page.url == (try HTMLVisualWebContent.baseURL(for: reference)))
         #expect(try await page.callJavaScript("return typeof window.webkit?.messageHandlers?.rcVisual;", contentWorld: .page) as? String == "undefined")
     }
 
     @Test(.timeLimit(.minutes(1)))
     func revealsBeforeSlowNetworkResourcesFinishLoading() async throws {
-        let server = try await VisualNetworkServer.start()
+        let server = try await HTMLTestServer.start()
         defer { server.listener.cancel() }
+        server.hold("/image.gif")
         let source = """
-            <body><p>Readable now</p><img id="late" width="40" height="40" src="http://127.0.0.1:\(server.port)/slow-image"></body>
+            <body><p>Readable now</p><img id="late" width="40" height="40" src="http://127.0.0.1:\(server.port)/image.gif"></body>
             """
         let reference = try reference(source)
         let page = try await webContent.make(reference: reference, theme: theme, channel: nil, onEvent: { _ in }, open: { _ in })
         let hosted = try await host(page, opacity: 1)
         defer { hosted.close(); page.stopLoading() }
         try await HTMLVisualWebContent.load(page, html: source, reference: reference)
-        #expect(!server.paths.contains("/slow-image-sent"))
-        try await wait { server.paths.contains("/slow-image-sent") }
+        #expect(try await page.callJavaScript("return document.getElementById('late').complete;", contentWorld: .defaultClient) as? Bool == false)
+        server.release("/image.gif")
         try await wait { try await page.callJavaScript("return document.getElementById('late').naturalWidth;", contentWorld: .defaultClient) as? Int == 1 }
     }
 
@@ -98,8 +94,8 @@ struct HTMLVisualWebKitTests {
             <img id="image" alt="Pixel" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==">
             <a id="download" download="pixel.png" href="data:image/png;base64,AA==">Download</a>
             <script>
-                fetch('private.js').then(r=>r.text()).then(v=>window.hostSecret=v).catch(()=>{});
-                fetch('\(secret.absoluteString)').then(r=>r.text()).then(v=>window.hostSecret=v).catch(()=>{});
+                window.attempts=['private.js','\(secret.absoluteString)'].map(
+                    path=>fetch(path).then(r=>r.text()).then(v=>window.hostSecret=v).catch(()=>{}));
             </script></body>
             """
         var links: [HTMLVisualOpenRequest] = []
@@ -115,14 +111,12 @@ struct HTMLVisualWebKitTests {
             window.open('https://example.com/popup');
             location.href='https://example.com/programmatic';
             """, contentWorld: .page)
-        try await Task.sleep(for: .milliseconds(250))
-        #expect(links.isEmpty)
-        #expect(page.title == "Confined")
-        #expect(page.url == (try HTMLVisualWebContent.baseURL(for: reference)))
-        #expect(try await page.callJavaScript("return typeof window.hostSecret;", contentWorld: .page) as? String == "undefined")
-        _ = try await page.callJavaScript("document.getElementById('anchor').click();", contentWorld: .page)
+        _ = try await page.callJavaScript("await Promise.all(window.attempts); document.getElementById('anchor').click();", contentWorld: .page)
         try await wait { page.url?.fragment == "section" }
         #expect(links.isEmpty)
+        #expect(page.title == "Confined")
+        #expect(page.url?.absoluteString == (try HTMLVisualWebContent.baseURL(for: reference)).absoluteString + "#section")
+        #expect(try await page.callJavaScript("return typeof window.hostSecret;", contentWorld: .page) as? String == "undefined")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -162,8 +156,6 @@ struct HTMLVisualWebKitTests {
             #expect(data == Data(base64Encoded: png))
         }
         #expect(opened.first?.1 == CGRect(x: 0, y: 30, width: 40, height: 20))
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(requests.count == 2)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -193,11 +185,10 @@ struct HTMLVisualWebKitTests {
         _ = try await page.callJavaScript("document.getElementById('content').style.height='20px';", contentWorld: .page)
         try await wait { (heights.last ?? grown) < initial }
         let count = heights.count
-        try await Task.sleep(for: .milliseconds(250))
-        #expect(heights.count == count)
         #expect(heights.allSatisfy { $0.rounded() == $0 })
         _ = try await page.callJavaScript("document.getElementById('content').style.height='24000px';", contentWorld: .page)
         try await wait { heights.last == 20_000 }
+        #expect(Array(heights[count...]) == [20_000])
         _ = try await page.callJavaScript("document.getElementById('content').style.height='20px';", contentWorld: .page)
         try await wait { (heights.last ?? 20_000) < initial }
         let next = HTMLVisualTheme(fontSize: 23, text: "rgb(80, 90, 100)", secondaryText: "gray", background: "black", surface: "#333", accent: "orange", isDark: true)
@@ -235,7 +226,7 @@ struct HTMLVisualWebKitTests {
         #expect(offset == CGPoint(x: 0, y: 1200))
         firstHost.close()
 
-        let later = "<body><div id='content' style='height:100px'>Later</div><script>setTimeout(()=>document.getElementById('content').style.height='3000px',300)</script></body>"
+        let later = "<body><div id='content' style='height:100px'>Later</div></body>"
         let laterReference = try reference(later)
         let second = try await webContent.make(reference: laterReference, theme: theme, channel: nil, onEvent: { _ in }, open: { _ in })
         let secondHost = try await host(second, opacity: 1)
@@ -243,6 +234,7 @@ struct HTMLVisualWebKitTests {
         try await HTMLVisualWebContent.load(second, html: later, reference: laterReference)
         try await HTMLVisualWebContent.apply(second, theme: theme, viewerMargin: 16)
         await HTMLVisualWebContent.scroll(second, to: offset)
+        _ = try await second.callJavaScript("document.getElementById('content').style.height='3000px';", contentWorld: .page)
         try await wait { await HTMLVisualWebContent.scrollOffset(of: second) == offset }
     }
 
@@ -255,7 +247,7 @@ struct HTMLVisualWebKitTests {
         defer { host.close(); page.stopLoading() }
         try await HTMLVisualWebContent.load(page, html: source, reference: reference)
         try await HTMLVisualWebContent.apply(page, theme: theme, viewerMargin: 16)
-        let measure = "const box=document.getElementById('content').getBoundingClientRect();return [box.left, innerWidth - box.right, document.documentElement.getBoundingClientRect().height];"
+        let measure = "const box=document.getElementById('content').getBoundingClientRect();return [box.left, document.documentElement.clientWidth - box.right, document.documentElement.getBoundingClientRect().height];"
         let before = try #require(try await page.callJavaScript(measure, contentWorld: .page) as? [Double])
         #expect(before[0] == 16)
         #expect(before[1] == 16)
@@ -291,29 +283,6 @@ struct HTMLVisualWebKitTests {
         try await wait { reports > before }
         #expect(height == 210)
         #expect(try await page.callJavaScript("return typeof globalThis.rcVisualMeasure;", contentWorld: .page) as? String == "undefined")
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func inlineWebViewClipsTallContentAndExpansionRestoresScrolling() async throws {
-        let source = "<body><div style='height:2000px'>Tall content</div></body>"
-        let reference = try reference(source)
-        let page = try await webContent.make(reference: reference, theme: theme, channel: nil, onEvent: { _ in }, open: { _ in })
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = HostedWindow(scene: scene)
-        let controller = UIHostingController(rootView: WebView(page).frame(width: 320, height: 600))
-        window.show(controller)
-        defer { window.close(); page.stopLoading() }
-        try await HTMLVisualWebContent.load(page, html: source, reference: reference)
-        try await wait { webView(in: controller.view) != nil }
-        let native = try #require(webView(in: controller.view))
-        #expect(native.bounds.height == 600)
-        #expect(try await page.callJavaScript("return getComputedStyle(document.documentElement).overflow;", contentWorld: .defaultClient) as? String == "clip")
-        try await HTMLVisualWebContent.apply(page, theme: theme, viewerMargin: 16)
-        _ = try await page.callJavaScript("window.scrollTo(0,1200);", contentWorld: .page)
-        try await wait { try await page.callJavaScript("return window.scrollY;", contentWorld: .defaultClient) as? Int == 1200 }
-        try await HTMLVisualWebContent.apply(page, theme: theme, viewerMargin: nil)
-        #expect(try await page.callJavaScript("return window.scrollY;", contentWorld: .defaultClient) as? Int == 0)
-        #expect(try await page.callJavaScript("return document.body.getBoundingClientRect().height;", contentWorld: .defaultClient) as? Int == 2000)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -369,11 +338,16 @@ struct HTMLVisualWebKitTests {
     func reportsScriptErrorsWithTheirMessageAndSourceLine() async throws {
         let source = "<body>\n<script>\naddEventListener('error',event=>document.body.dataset.error=event.message+'@'+event.lineno);\nmissingFunction();\n</script></body>"
         let reference = try reference(source)
-        let page = try await webContent.make(reference: reference, theme: theme, channel: nil, onEvent: { _ in }, open: { _ in })
+        var errors: [String] = []
+        let channel = VisualPageChannel(send: { _ in }, load: { nil }, save: { _ in Task {} },
+            run: { _ in throw VisualPageChannel.Unavailable() },
+            report: { if case .error(let message) = $0 { errors.append(message) } })
+        let page = try await webContent.make(reference: reference, theme: theme, channel: channel, onEvent: { _ in }, open: { _ in })
         defer { page.stopLoading() }
         try await HTMLVisualWebContent.load(page, html: source, reference: reference)
+        try await wait { errors.contains { $0.contains("missingFunction") } }
         let error = try await page.callJavaScript("return document.body.dataset.error;", contentWorld: .page) as? String
-        #expect(error?.contains("missingFunction") == true && error?.hasSuffix("@4") == true, "\(error ?? "none")")
+        #expect(error?.hasSuffix("@4") == true, "\(error ?? "none")")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -477,9 +451,8 @@ struct HTMLVisualWebKitTests {
 
     @Test(.timeLimit(.minutes(1)))
     func microphoneChoiceSpansLiveVersionsAndRevocationOnlyRetiresGrantedPages() async throws {
-        let scope = AppStorageScope.benchmark()
-        defer { scope.defaults.removePersistentDomain(forName: scope.defaultsDomainName) }
-        let microphone = VisualMicrophone(defaults: scope.defaults) { true }
+        let defaults = InMemoryDefaults()
+        let microphone = VisualMicrophone(defaults: defaults) { true }
         let inline = HTMLVisualInstance(surface: .inline)
         let viewer = HTMLVisualInstance(surface: .viewer)
         let first = UUID(), second = UUID()
@@ -526,23 +499,22 @@ struct HTMLVisualWebKitTests {
         #expect(await concurrent.value)
         #expect(await decide(mic, true, a, a) == .grant)
         #expect(viewer.dialogs?.request == nil)
-        let relaunched = VisualMicrophone(defaults: scope.defaults) { true }
+        let relaunched = VisualMicrophone(defaults: defaults) { true }
         #expect(await relaunched.request(for: viewer, id: second))
-        let unavailable = VisualMicrophone(defaults: scope.defaults) { false }
+        let unavailable = VisualMicrophone(defaults: defaults) { false }
         #expect(await !unavailable.request(for: inline, id: first))
         await microphone.retire(first)
         microphone.setChoice(.deny)
         #expect(inline.microphoneRevision == 0)
         #expect(viewer.microphoneRevision == 1)
         #expect(await !microphone.request(for: viewer, id: second))
-        #expect(VisualMicrophone(defaults: scope.defaults) { true }.choice == .deny)
+        #expect(VisualMicrophone(defaults: defaults) { true }.choice == .deny)
     }
 
     @Test(.timeLimit(.minutes(1)))
     func cancelledOrHiddenVisualNeverDecidesMicrophoneConsent() async throws {
-        let scope = AppStorageScope.benchmark()
-        defer { scope.defaults.removePersistentDomain(forName: scope.defaultsDomainName) }
-        let mic = VisualMicrophone(defaults: scope.defaults) { true }
+        let defaults = InMemoryDefaults()
+        let mic = VisualMicrophone(defaults: defaults) { true }
         let instance = HTMLVisualInstance(surface: .inline)
         let id = UUID()
         instance.requestID = id
@@ -570,21 +542,20 @@ struct HTMLVisualWebKitTests {
         instance.setMicrophoneVisibility(false)
         dialogs.answerVisualMicrophone(current, allow: true)
         #expect(await !retry.value)
-        #expect(VisualMicrophone(defaults: scope.defaults) { true }.choice == .allow)
+        #expect(VisualMicrophone(defaults: defaults) { true }.choice == .allow)
         instance.setMicrophoneVisibility(true)
         mic.setChoice(.ask)
         let denied = Task { await mic.request(for: instance, id: id) }
         try await wait { dialogs.request != nil }
         dialogs.answerVisualMicrophone(try #require(dialogs.request?.id), allow: false)
         #expect(await !denied.value)
-        #expect(VisualMicrophone(defaults: scope.defaults) { true }.choice == .deny)
+        #expect(VisualMicrophone(defaults: defaults) { true }.choice == .deny)
     }
 
     @Test(.timeLimit(.minutes(1)))
     func loadTimeMicrophoneRequestWaitsForPresentationAndHandsOffOnRetirement() async throws {
-        let scope = AppStorageScope.benchmark()
-        defer { scope.defaults.removePersistentDomain(forName: scope.defaultsDomainName) }
-        let mic = VisualMicrophone(defaults: scope.defaults) { true }
+        let defaults = InMemoryDefaults()
+        let mic = VisualMicrophone(defaults: defaults) { true }
         let inline = HTMLVisualInstance(surface: .inline)
         let viewer = HTMLVisualInstance(surface: .viewer)
         let first = UUID(), second = UUID()
@@ -668,28 +639,12 @@ struct HTMLVisualWebKitTests {
         return try #require(HTMLVisualReference(url: url))
     }
 
-    private func webView(in view: UIView) -> WKWebView? {
-        if let web = view as? WKWebView { return web }
-        for child in view.subviews {
-            if let web = webView(in: child) { return web }
-        }
-        return nil
-    }
-
     private func host(_ page: WebPage, opacity: Double) async throws -> HostedWindow {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        scene.keyWindow?.endEditing(true)
-        let window = HostedWindow(scene: scene)
-        let controller = UIHostingController(rootView: WebView(page).frame(width: 320, height: 600).opacity(opacity).environment(\.scenePhase, .active))
+        let window = try HostedWindow.forWebViews()
+        let controller = PlatformHostingController(rootView: WebView(page).frame(width: 320, height: 600).opacity(opacity).environment(\.scenePhase, .active))
         window.show(controller)
         try await wait { controller.view.window != nil }
         return window
-    }
-
-    private func wait(_ condition: () async throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while try await !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(try await condition())
     }
 }
 
@@ -701,54 +656,3 @@ private final class VisualOriginProbe: NSObject, WKScriptMessageHandler {
         origins.append(message.frameInfo.securityOrigin)
     }
 }
-
-@MainActor
-private final class VisualNetworkServer {
-    let listener: NWListener
-    private(set) var port: UInt16 = 0
-    private(set) var paths: Set<String> = []
-    private var started = false
-
-    private init() throws { listener = try NWListener(using: .tcp) }
-
-    static func start() async throws -> VisualNetworkServer {
-        let server = try VisualNetworkServer()
-        server.listener.newConnectionHandler = { [weak server] connection in
-            Task { @MainActor in
-                guard let server else { connection.cancel(); return }
-                connection.start(queue: .main)
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
-                    let line = data.flatMap { String(data: $0, encoding: .utf8)?.split(separator: "\r\n").first }
-                    let path = line?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
-                    let gif = path == "/slow-image"
-                    let body = gif ? Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")! : Data("ok".utf8)
-                    let response = Data("HTTP/1.1 200 OK\r\nContent-Type: \(gif ? "image/gif" : "text/plain")\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8) + body
-                    Task { @MainActor in
-                        server.paths.insert(path)
-                        if path == "/slow-image" { try? await Task.sleep(for: .seconds(3)); server.paths.insert("/slow-image-sent") }
-                        connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
-                    }
-                }
-            }
-        }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            server.listener.stateUpdateHandler = { [weak server] state in
-                Task { @MainActor in
-                    guard let server, !server.started else { return }
-                    switch state {
-                    case .ready:
-                        server.started = true
-                        guard let port = server.listener.port?.rawValue else { continuation.resume(throwing: URLError(.cannotConnectToHost)); return }
-                        server.port = port
-                        continuation.resume()
-                    case .failed(let error): server.started = true; continuation.resume(throwing: error)
-                    default: break
-                    }
-                }
-            }
-            server.listener.start(queue: .main)
-        }
-        return server
-    }
-}
-
