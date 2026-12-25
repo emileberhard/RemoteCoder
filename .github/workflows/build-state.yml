@@ -34,6 +34,10 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=build-&ref=$GITHUB_REF&per_page=100" \
             --jq '.actions_caches[].key' > "$RUNNER_TEMP/saved"
           scripts/ci-lane-inputs | while read -r lane inputs; do
+            case $lane in
+              gateway*) inputs=$(git rev-parse HEAD:host-daemon-rs/Cargo.toml) ;;
+              swift) inputs=$(git rev-parse HEAD:Core) ;;
+            esac
             grep -q "^build-$lane-[0-9a-f]*-$inputs$" "$RUNNER_TEMP/saved" ||
               jq -nc --arg lane "$lane" --arg inputs "$inputs" '{lane:$lane,inputs:$inputs}'
           done | jq -sc . | sed 's/^/lanes=/' >> "$GITHUB_OUTPUT"
@@ -52,7 +56,7 @@ jobs:
     cache-mode: write
     env:
       CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '1'
+      CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       RUSTFLAGS: ${{ matrix.lane == 'gateway' && '-D warnings -A linker-messages' || '' }}
     steps:
@@ -83,16 +87,21 @@ jobs:
             jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{sourceCommit:$commit,buildId:$run}' > "$RC_BUILD_PROVENANCE"
           fi
           manifest=(--manifest-path host-daemon-rs/Cargo.toml --locked)
+          if [[ $LANE == gateway* ]]; then
+            echo 'fn main() {}' > host-daemon-rs/src/main.rs
+            rm host-daemon-rs/tests/*.rs
+          fi
           case $LANE in
             gateway) cargo nextest run "${manifest[@]}" --no-run ;;
             gateway-linux)
               cargo nextest run "${manifest[@]}" --no-run
-              cargo clippy "${manifest[@]}" --all-targets --all-features -- -D warnings ;;
+              cargo clippy "${manifest[@]}" --all-targets --all-features ;;
             swift) xcrun swift build --build-tests --package-path Core --scratch-path build/swift-core ;;
             apps-ios) just ios-build-local ;;
             apps-mac) just mac-build-local build-for-testing ;;
             apps-mac-harness) just mac-harness-build-local ;;
           esac
+          [[ $LANE != gateway* ]] || cargo clean --manifest-path host-daemon-rs/Cargo.toml --package remote-coder-codex-gateway
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.state.outputs.path }}

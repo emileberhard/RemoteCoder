@@ -246,11 +246,12 @@ marker. Reuse requires a successful producing job. The `passed` job remains
 the single verdict for the exact main commit, required by the store track and
 maintainer delivery.
 `scripts/ci-lane-inputs` owns which files each lane checks. A lane that runs
-continues from main's last build: the `Build state` workflow compiles the lanes
-whose inputs changed on main and saves one build per lane, and pull requests only
-read it. `restore-build` owns the saved folders. It derives file modification times
-from committed content for the Xcode and Swift lanes, because their build systems
-compare times; Cargo needs the checkout's own newer times, so never apply it there.
+continues from main's last build: `Build state` compiles the lanes whose inputs
+changed on main and saves one build per lane, and pull requests only read it. The
+gateway lanes save only the compiled dependencies, because continuing the gateway
+crate itself takes more memory and time than compiling it again. `restore-build`
+owns the saved folders and derives file modification times from committed content
+for the Xcode and Swift lanes, whose build systems compare times.
 Release builds start clean and restore nothing.
 `scripts/select-xcode` selects `.xcode-version`
 without changing the host's default Xcode.
