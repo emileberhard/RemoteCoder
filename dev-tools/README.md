@@ -75,6 +75,16 @@ Authentication, pin, and initialize failures are not retried. Application sendin
 and response waits stay outside the retry scope. Failed setup connections are
 aborted without waiting for a closing handshake. Exit codes are preserved.
 
+### iPhone chat taps
+
+Run `dev-tools/probes/ios-chat-taps.sh <simulator-udid> <bundle-id> Alpha 'UUID-A|thread-a' Beta 'UUID-B|thread-b'`
+with `agent-device` and `jq`. Use a booted iPhone simulator with its software
+keyboard enabled and two test gateways. Supply their display names and the
+actual host UUID and thread ID of a visible top-level row on each. Set the
+first chat to High reasoning. The probe taps both rows and returns to the
+first, checks the rendered host each time, then opens and cancels the reasoning
+picker with the keyboard up. It sends nothing.
+
 ### Mac benchmark spans
 
 `mac-bench run` and `analyze` write `summary.json` with `spans` sorted by
