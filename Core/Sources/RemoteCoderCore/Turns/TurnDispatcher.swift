@@ -85,15 +85,26 @@ final class TurnDispatcher {
         let settings: Settings
     }
 
-    private struct StoppedTurn {
-        enum Outcome { case pending, succeeded, failed }
+    private final class StoppedTurn {
+        enum Reply { case pending, succeeded, failed }
+        enum Phase { case running(Reply), completed(Reply), continuing }
 
-        let id = UUID()
         let turn: RunningTurn
         let followUp: FollowUp?
-        var outcome = Outcome.pending
-        var completed = false
-        var continuing = false
+        var phase = Phase.running(.pending)
+
+        init(turn: RunningTurn, followUp: FollowUp?) {
+            self.turn = turn
+            self.followUp = followUp
+        }
+
+        var completed: Bool {
+            if case .running = phase { false } else { true }
+        }
+
+        func resolve(_ reply: Reply) {
+            phase = completed ? .completed(reply) : .running(reply)
+        }
     }
 
     private static let textContext: [String: CodexAppServerV2.AdditionalContextEntry] = [
@@ -137,22 +148,18 @@ final class TurnDispatcher {
 
     @discardableResult
     func cancelAll() -> [Task<Void, Never>] {
-        clearStoppedTurns()
-        historyAwaitingFirstTurns.removeAll()
+        clearContinuations()
         return tasks.cancelAll() + queueReads.cancelAll()
     }
 
-    private func clearStoppedTurns() {
-        for stopped in stoppedTurns.values {
-            if let followUp = stopped.followUp { unlock(conversationID: followUp.conversationID, sessionID: stopped.turn.threadID) }
-        }
-        stoppedTurns.removeAll()
+    private func clearContinuations() {
+        for (key, stopped) in stoppedTurns { finishStoppedTurn(key, stopped) }
+        historyAwaitingFirstTurns.removeAll()
     }
 
     func quiesce() {
         acceptsWork = false
-        clearStoppedTurns()
-        historyAwaitingFirstTurns.removeAll()
+        clearContinuations()
         tasks.quiesce()
         queueReads.quiesce()
     }
@@ -172,8 +179,10 @@ final class TurnDispatcher {
         guard !isClosed, !stops.isStopping(turn) else { return }
         let key = turn.normalized
         if let previous = stoppedTurns[key] {
-            guard previous.outcome != .pending, !previous.continuing else { return }
-            finishStoppedTurn(key, id: previous.id)
+            switch previous.phase {
+            case .running(.pending), .completed(.pending), .continuing: return
+            case .running, .completed: finishStoppedTurn(key, previous)
+            }
         }
         logger.notice("stop requested thread=\(turn.threadID) turn=\(turn.turnID)")
         let stopped = StoppedTurn(turn: turn, followUp: followUp)
@@ -185,22 +194,22 @@ final class TurnDispatcher {
                 guard !isClosed else { return }
                 try await stops.stop(turn)
                 try Task.checkCancellation()
-                guard !isClosed else { return }
-                if stoppedTurns[key]?.id == stopped.id { stoppedTurns[key]?.outcome = .succeeded }
+                guard !isClosed, stoppedTurns[key] === stopped else { return }
+                stopped.resolve(.succeeded)
                 host?.startActivityRefresh()
-            } catch is CancellationError {
-                if stoppedTurns[key]?.id == stopped.id { stoppedTurns[key]?.outcome = .failed }
             } catch {
-                logger.error("stop refused thread=\(turn.threadID) turn=\(turn.turnID) error=\(error.localizedDescription)")
-                if stoppedTurns[key]?.id == stopped.id { stoppedTurns[key]?.outcome = .failed }
+                guard stoppedTurns[key] === stopped else { return }
+                stopped.resolve(.failed)
                 continueStoppedTurn(key)
-                guard !isClosed else { return }
+                guard !(error is CancellationError), !isClosed else { return }
+                logger.error("stop refused thread=\(turn.threadID) turn=\(turn.turnID) error=\(error.localizedDescription)")
                 if case .turnNotRunning = (error as? GatewayRPCFailure)?.kind {
                     host?.startActivityRefresh()
                     return
                 }
                 feedback(.error)
                 stops.fail(turn, message: Self.stopFailureMessage(error))
+                return
             }
             continueStoppedTurn(key)
         }
@@ -209,40 +218,45 @@ final class TurnDispatcher {
     func turnCompleted(threadID: String, turnID: String) {
         let key = RunningTurn(threadID: threadID, turnID: turnID).normalized
         if historyAwaitingFirstTurns.remove(key) != nil { host?.readHistory(ofCreatedThread: threadID) }
-        stoppedTurns[key]?.completed = true
+        guard let stopped = stoppedTurns[key], case .running(let reply) = stopped.phase else { return }
+        stopped.phase = .completed(reply)
         continueStoppedTurn(key)
     }
 
     private func continueStoppedTurn(_ key: RunningTurn) {
-        guard let stopped = stoppedTurns[key], !stopped.continuing, inflightSteers[key] == nil else { return }
-        if stopped.outcome == .failed {
-            finishStoppedTurn(key, id: stopped.id)
+        guard let stopped = stoppedTurns[key], inflightSteers[key] == nil else { return }
+        switch stopped.phase {
+        case .running(.failed), .completed(.failed):
+            finishStoppedTurn(key, stopped)
+            return
+        case .completed(.succeeded):
+            guard !isClosed else { return }
+        case .running, .completed(.pending), .continuing:
             return
         }
-        guard stopped.completed, stopped.outcome == .succeeded, !isClosed else { return }
-        stoppedTurns[key]?.continuing = true
-        guard let followUp = stopped.followUp else { finishStoppedTurn(key, id: stopped.id); return }
+        guard let followUp = stopped.followUp else { finishStoppedTurn(key, stopped); return }
+        stopped.phase = .continuing
         tasks.start(UUID()) { [self] in
-            defer { finishStoppedTurn(key, id: stopped.id) }
+            defer { finishStoppedTurn(key, stopped) }
+            @MainActor func isCurrent() -> Bool { !isClosed && !Task.isCancelled && stoppedTurns[key] === stopped }
             let session = await conversations.session(conversationID: followUp.conversationID, threadID: key.threadID)
-            guard !isClosed, !Task.isCancelled, stoppedTurns[key]?.id == stopped.id,
-                  turns.turn(forThread: key.threadID) == nil else { return }
+            guard isCurrent(), turns.turn(forThread: key.threadID) == nil else { return }
             if let steers = await session.takeDiscardedSteers(of: stopped.turn.turnID) {
-                guard !isClosed, !Task.isCancelled, stoppedTurns[key]?.id == stopped.id else {
+                guard isCurrent() else {
                     await session.submissionFailed(steers.message.id, failure: .notDispatched)
                     return
                 }
                 startTurn(Submission(draft: followUp.draft, conversationID: followUp.conversationID,
                     userMessageID: steers.message.id, input: steers.input, settings: followUp.settings), in: .existing(key.threadID))
             } else if await host?.queueSupport(threadID: key.threadID) == true {
-                guard !isClosed, !Task.isCancelled, stoppedTurns[key]?.id == stopped.id else { return }
+                guard isCurrent() else { return }
                 startQueued(.first, conversationID: followUp.conversationID, threadID: key.threadID, settings: followUp.settings)
             }
         }
     }
 
-    private func finishStoppedTurn(_ key: RunningTurn, id: UUID) {
-        guard let stopped = stoppedTurns[key], stopped.id == id else { return }
+    private func finishStoppedTurn(_ key: RunningTurn, _ stopped: StoppedTurn) {
+        guard stoppedTurns[key] === stopped else { return }
         stoppedTurns[key] = nil
         if let followUp = stopped.followUp { unlock(conversationID: followUp.conversationID, sessionID: stopped.turn.threadID) }
     }
