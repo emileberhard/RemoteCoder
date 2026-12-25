@@ -78,7 +78,7 @@ class GatewayEvidenceTests(unittest.TestCase):
                 self.assertNotEqual(original["tooling"], replaced["tooling"])
                 self.assertNotEqual(original["cargo"], replaced["cargo"])
 
-    def test_prose_reuses_rust_evidence_on_workers_and_hosted_ci(self):
+    def test_prose_and_tooling_tests_reuse_rust_evidence_on_workers_and_hosted_ci(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "source"
@@ -140,6 +140,7 @@ class GatewayEvidenceTests(unittest.TestCase):
             write("README.md", "updated")
             write("docs/codex/runtime.md", "updated")
             write("docs/new-guide.md", "new")
+            write("scripts/tests/test_new.py", "new")
             prose = keys()
             self.assertNotEqual(prose["tooling"], original["tooling"])
             self.assertEqual(prose["cargo"], original["cargo"])

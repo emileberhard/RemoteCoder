@@ -232,7 +232,9 @@ the cause, using a narrowly scoped `@diagnose(..., as: ignored, reason: "...")`
 only when a justified exception cannot be removed.
 
 Public hosted CI compiles both apps, their extensions, the simulator tests and the Mac
-performance harness and runs the Core, Mac-hosted, tooling and gateway checks. It never
+performance harness and runs the Core, Mac-hosted, tooling and gateway checks. The Python
+suites run on Ubuntu in `tooling`, where the relay tests must find their sandbox and network
+tools; `swift` runs only the files listed in `mac-tooling-test-local`, which need macOS. It never
 boots a simulator, which hung or lost hosted runners. A lane can skip when a main push or
 same-repository pull request already passed its exact inputs. The `reuse` job
 uses the shared Rust selector for `gateway` and `gateway-linux`; Clippy runs on

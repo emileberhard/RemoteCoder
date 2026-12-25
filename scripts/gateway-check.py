@@ -31,6 +31,7 @@ APP_SOURCES = (
     "Config",
     "web-client",
 )
+TOOLING_TESTS = ("agent-calls/tests/", "dev-tools/tests/", "scripts/tests/")
 RUST_PROSE = frozenset(
     {
         "AGENTS.md",
@@ -75,7 +76,7 @@ CARGO = (
 
 
 def rust_input(name: str, plain_file: bool) -> bool:
-    if name.partition("/")[0] in APP_SOURCES:
+    if name.partition("/")[0] in APP_SOURCES or name.startswith(TOOLING_TESTS):
         return False
     return not (
         plain_file

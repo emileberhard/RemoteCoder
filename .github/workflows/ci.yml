@@ -157,22 +157,7 @@ jobs:
       - name: Install native test tools
         run: |
           sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
-          sudo apt-get install --yes bubblewrap conntrack iproute2 lsof nftables zsh
-          test ! -e /usr/sbin/policy-rc.d && test ! -L /usr/sbin/policy-rc.d
-          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
-          sudo chmod 755 /usr/sbin/policy-rc.d
-          trap 'sudo rm -f /usr/sbin/policy-rc.d' EXIT
-          sudo apt-get install --yes haproxy
-      - name: Test relay provisioning in a disposable filesystem
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          RC_RELAY_REQUIRE_SANDBOX=1 python3 -m unittest scripts.tests.test_relay_installer scripts.tests.test_relay_transaction -v
-      - name: Test relay firewall in a network namespace
-        run: RC_RELAY_REQUIRE_INGRESS=1 python3 -m unittest scripts.tests.test_relay_maintenance_firewall scripts.tests.test_relay_conntrack -v
-      - name: Test relay drain and HAProxy in a network namespace
-        run: RC_RELAY_REQUIRE_HAPROXY=1 python3 -m unittest scripts.tests.test_relay_drain scripts.tests.test_relay_haproxy_drain scripts.tests.test_relay_recovery scripts.tests.test_relay_updates -v
-      - name: Verify relay systemd unit
-        run: RC_RELAY_REQUIRE_SYSTEMD=1 python3 -m unittest scripts.tests.test_relay_systemd -v
+          sudo apt-get install --yes lsof zsh
       - run: rustup show
       - *nextest
       - run: python3 scripts/gateway-check.py cargo
@@ -208,15 +193,36 @@ jobs:
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
           just-version: '1.59.0'
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - &setup-uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.6'
       - run: python3 scripts/core-test.py
-      - run: just scripts-test-local
       - run: just gateway-script-check
-      - run: just dev-tools-test-local
+      - run: just mac-tooling-test-local
       - *write-pass
       - *publish-pass
+
+  tooling:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-just
+      - *setup-uv
+      - name: Install native test tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+          sudo apt-get install --yes bubblewrap conntrack iproute2 lsof nftables zsh
+          test ! -e /usr/sbin/policy-rc.d && test ! -L /usr/sbin/policy-rc.d
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod 755 /usr/sbin/policy-rc.d
+          trap 'sudo rm -f /usr/sbin/policy-rc.d' EXIT
+          sudo apt-get install --yes haproxy
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: rustup show
+      - run: RC_RELAY_REQUIRE_LAB=1 just scripts-test-local
+      - run: just dev-tools-test-local
 
   apps-ios:
     needs: reuse
@@ -292,7 +298,7 @@ jobs:
         working-directory: web-client
 
   passed:
-    needs: [reuse, agent-calls, gateway, gateway-linux, relay-debian, swift, apps-ios, apps-mac, apps-mac-harness, web]
+    needs: [reuse, agent-calls, gateway, gateway-linux, relay-debian, swift, tooling, apps-ios, apps-mac, apps-mac-harness, web]
     if: ${{ always() && !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -118,10 +118,21 @@ agent-calls-test-local:
 scripts-test-local:
     #!/usr/bin/env bash
     set -euo pipefail
-    unset $(compgen -e | grep '^RC_' || true)
+    unset $(compgen -e | grep '^RC_' | grep -vx RC_RELAY_REQUIRE_LAB || true)
     printf '%s\n' scripts/tests/test_*.py | xargs -n 1 basename |
         uv run --project dev-tools --locked --quiet xargs -P "$(getconf _NPROCESSORS_ONLN)" -n 1 \
             python -m unittest discover -s scripts/tests -p
+
+[private]
+mac-tooling-test-local:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    unset $(compgen -e | grep '^RC_' || true)
+    printf 'test_%s.py\n' build_resources job_sleep_assertion measurement process_group source_freshness source_identity |
+        uv run --project dev-tools --locked --quiet xargs -P 4 -n 1 \
+            python -m unittest discover -s scripts/tests -p
+    uv run --project dev-tools --locked --quiet --with numpy==2.5.4 --with pillow==13.0.0 \
+        python -m pytest -q dev-tools/tests/test_external_auth_probe.py dev-tools/tests/test_voice_probe_assertions.py
 
 [private]
 tools-test-local: dev-tools-test-local agent-calls-test-local scripts-test-local
