@@ -86,7 +86,7 @@ Window (scene) ─ ChatRootView ─ ChatWindowModel ─ ChatScreenModel   one sc
 the chat root (`ChatRootView`) owns bootstrap and teardown and forwards scene
 phase, notification taps and token updates to it. `ChatTargetModel` owns one
 target's gateway connection, activity, turns, questions, model catalog and
-lifecycle, delegating to `TurnRegistry`/`ActiveJob`, `TurnDispatcher`,
+lifecycle, delegating to `TurnRegistry`/`RunningTurn`, `TurnDispatcher`,
 `TargetLifecycle`, `GatewayEventPump`, `TranscriptRecovery`, `QuestionReplica`
 and `ConversationWarmer`. `ChatScreenModel` owns what one window presents: the
 conversation, its transcript subscription, the composer, the drawer and alerts,

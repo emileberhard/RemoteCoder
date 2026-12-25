@@ -33,10 +33,14 @@ owner.
 | `Conversations` | `ConversationAddress`, `ConversationSession`/`ConversationState`, projection, checkpoints, drafts, `TranscriptRecovery`, `ConversationWarmer`, `RecentConversationCache` |
 | `Conversations/{History,Metadata,Activity,Agents,Sidebar,Search}` | History window, cache and scheduler, conversation index and header store; metadata DTOs and store; busy reconciliation; agents model; sidebar projection, pin and attention stores, drawer placement; conversation search session, query and merge |
 | `Workspace` | `TargetLifecycle`, `TargetPresentation`, owned-task tracking |
-| `Turns`, `Questions` | `TurnRegistry`, `ActiveJob`, `TurnDispatcher`, `TurnStops`; `QuestionReplica`, question flow and editor logic |
+| `Turns`, `Questions` | `TurnRegistry`, `RunningTurn`, `TurnDispatcher`, `TurnStops`; `QuestionReplica`, question flow and editor logic |
 | `Accounts`, `Models`, `Usage` | Account models and names; `AgentProvider`, model and reasoning catalogs, `NewChatDefaults`, `ModelPickerPreferences`; usage rows |
 | `Files`, `Directories`, `Images`, `Voice`, `Notifications` | Host file references, uploads and staging; `DirectoryTree`; image preparation; realtime wire, voice history and call values; completion payloads, routing and `DeviceRegistration` |
 | `Feedback`, `Energy`, `Diagnostics`, `Concurrency` | The pure haptic event catalog; `AppEnergyPolicy`; `AppLogger`, `DiagnosticsOutbox` and performance records; `BoundedFanOut` |
+
+`TurnRegistry` keeps the exact running turn for steering and Stop. A local
+dispatch can displace an unfinished turn. Keep it busy until completion or
+confirmed inactivity, without making it a target for input.
 
 A type that needs UIKit, SpeechKit, WebRTC or another platform framework stays
 in the app. That includes the SpeechKit recording writer, the platform

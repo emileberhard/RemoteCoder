@@ -6,14 +6,6 @@ import Testing
 struct GatewayBusyRulesTests {
     private typealias Fixture = ActiveTurnsFixture
 
-    @Test func jobIDsRoundTripBackToTheirTurn() {
-        let thread = Fixture.codexThread
-        let job = GatewayNotificationRouting.jobID(threadID: thread, turnID: "turn-4")
-        #expect(GatewayNotificationRouting.normalizedTurnID(fromJobID: job, threadID: thread) == "4")
-        #expect(GatewayNotificationRouting.normalizedTurnID(fromJobID: job, threadID: "other") == nil)
-        #expect(GatewayNotificationRouting.normalizedTurnID(fromJobID: "gw-\(thread)-", threadID: thread) == nil)
-    }
-
     @Test func aPushedSnapshotRoutesWithItsExactRevision() throws {
         let note = GatewayEventFixture.notification(
             method: "daemon/activeTurns/changed",

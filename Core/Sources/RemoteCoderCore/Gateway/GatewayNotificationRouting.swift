@@ -90,15 +90,6 @@ enum GatewayNotificationRouting {
         "gw-\(threadID)-\(normalizeTurnID(turnID))"
     }
 
-    /// Exact inverse of `jobID(threadID:turnID:)` for a known thread, so state
-    /// that only kept a job id (processing rows) can still name its turn.
-    static func normalizedTurnID(fromJobID jobID: String, threadID: String) -> String? {
-        let prefix = "gw-\(threadID)-"
-        guard jobID.hasPrefix(prefix) else { return nil }
-        let turnID = String(jobID.dropFirst(prefix.count))
-        return turnID.isEmpty ? nil : turnID
-    }
-
     static func route(_ note: CodexGatewayNotification) -> RoutedGatewayEvent? {
         switch note.server {
         case .agentMessageDelta(let delta), .reasoningSummaryDelta(let delta), .reasoningTextDelta(let delta),

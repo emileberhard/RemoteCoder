@@ -1103,7 +1103,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     // MARK: - Background
 
     private func liveActivityDebugSummary() -> String {
-        "bg=\(isInBackground) activeTaskCount=\(turns.liveActivityTaskCount) jobs=\(turns.jobs.count) activeTurns=\(turns.trackedThreadIDs.count) pendingRefresh=\(transcriptRecovery.markCount)"
+        "bg=\(isInBackground) activeTaskCount=\(turns.liveActivityTaskCount) jobs=\(turns.jobCount) activeTurns=\(turns.trackedTurnCount) pendingRefresh=\(transcriptRecovery.markCount)"
     }
 
 
@@ -1508,25 +1508,18 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         // tracked active turn: a job that lost its turn (missed completion, a stream
         // that finished after a newer turn replaced the tracked one) would otherwise
         // keep the history row on "Working" until relaunch.
-        for sessionDecision in outcome.decisions {
-            let threadID = sessionDecision.threadID
-            switch sessionDecision.decision {
-            case .keepActive, .unknown:
-                continue
-            case .pending:
-                scheduleActivityRead(after: TurnRegistry.confirmationWindow)
-            case .retire(let jobIDs, let clearsActiveTurn):
-                logger.notice(
-                    "retiring gateway jobs confirmed inactive session=\(threadID) jobs=\(jobIDs.sorted().joined(separator: ",")) clearsActiveTurn=\(clearsActiveTurn)"
-                )
-                if isShown(threadID) { reconcileTranscriptAfterRetirement(sessionID: threadID) }
-            }
+        if outcome.needsConfirmation { scheduleActivityRead(after: TurnRegistry.confirmationWindow) }
+        for retired in outcome.retired {
+            logger.notice(
+                "retiring gateway jobs confirmed inactive session=\(retired.threadID) jobs=\(retired.jobIDs.joined(separator: ",")) clearsActiveTurn=\(retired.clearsActiveTurn)"
+            )
+            if isShown(retired.threadID) { reconcileTranscriptAfterRetirement(sessionID: retired.threadID) }
         }
 
         synchronizeConversationActivity()
     }
 
-    private func replayActiveGatewayTurnNotificationsIfNeeded(_ active: TrackedTurn, afterSequence: UInt64, epoch: String) {
+    private func replayActiveGatewayTurnNotificationsIfNeeded(_ active: RunningTurn, afterSequence: UInt64, epoch: String) {
         guard !isDispatchedTurnVisible(active.jobID) else { return }
         guard turns.claimReplay(jobID: active.jobID) else { return }
 
@@ -1927,11 +1920,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         }
 
         if method == "turn/completed" {
-            turns.finishDispatched(jobID: jobID)
-            handleGatewayTurnCompleted(
-                threadID: threadID,
-                turnID: turnID
-            )
+            handleGatewayTurnCompleted(event)
             return
         }
 
@@ -1979,30 +1968,24 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         }
     }
 
-    private func handleGatewayTurnCompleted(
-        threadID: String,
-        turnID: String
-    ) {
-        guard let completed = turns.complete(threadID: threadID, turnID: turnID) else {
-            debugLogger.debug(
-                "ignoring repeated gateway turn completion thread=\(threadID, privacy: .public) turn=\(self.normalizeGatewayTurnID(turnID), privacy: .public)"
-            )
-            return
-        }
-        turnsChanged(completed.change)
+    private func handleGatewayTurnCompleted(_ event: TurnScopedGatewayEvent) {
+        let threadID = event.threadID
+        let turnID = event.turnID
+        guard let change = turns.complete(threadID: threadID, turnID: turnID) else { return }
+        turnsChanged(change)
         dispatcher.turnCompleted(threadID: threadID, turnID: turnID)
 
         logger.info(
-            "gateway turn completed thread=\(completed.threadID) turn=\(completed.normalizedTurnID) job=\(completed.jobID) active=\((self.primaryScreen?.activeSessionID ?? "nil")) summary=\(self.primaryScreen?.debugChatStateSummary() ?? "none")"
+            "gateway turn completed thread=\(threadID) turn=\(event.normalizedTurnID) job=\(event.jobID) active=\((self.primaryScreen?.activeSessionID ?? "nil")) summary=\(self.primaryScreen?.debugChatStateSummary() ?? "none")"
         )
 
         synchronizeConversationActivity()
-        refreshChangeSummaries(showing: completed.threadID)
+        refreshChangeSummaries(showing: threadID)
 
-        if isShown(completed.threadID),
-           transcriptRecovery.awaitsCompletion(ofNormalizedTurn: completed.normalizedTurnID, sessionID: completed.threadID) {
+        if isShown(threadID),
+           transcriptRecovery.awaitsCompletion(ofNormalizedTurn: event.normalizedTurnID, sessionID: threadID) {
             Task { [weak self] in
-                await self?.refreshTranscriptAfterDisconnectIfNeeded(sessionID: completed.threadID)
+                await self?.refreshTranscriptAfterDisconnectIfNeeded(sessionID: threadID)
             }
         }
 
@@ -2095,12 +2078,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     /// *different* turn's runtime authority. The active-turn entry is cleared
     /// only while it still is this job, and the turn is tombstoned so a replayed
     /// or late notification cannot re-register what we just retired.
-    func retireGatewayJob(
-        threadID: String,
-        turnID: String?,
-        jobID: String
-    ) {
-        turnsChanged(turns.retire(jobID: jobID, threadID: threadID, turnID: turnID))
+    func retireGatewayJob(_ turn: RunningTurn) {
+        turnsChanged(turns.retire(turn))
         // Clears the busy row and stops any timeline segment showing "running".
         // Draining the queued-message backlog stays with the callers that own a
         // dispatch point, so retirement cannot race a caller's own send.

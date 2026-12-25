@@ -480,7 +480,7 @@ final class StopFixture: TurnDispatchHost {
 
     func steer(_ message: ChatMessage, input: String, outgoing: ComposerDraftStore.OutgoingMessage? = nil) {
         dispatcher.steer(.init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: ConversationInput(input),
-            interactionMode: .text, settings: settings), outgoing: outgoing, activeTurn: .init(threadID: turn.threadID, turnID: turn.turnID, jobID: "thread|turn"), context: SteerContext.note(shownText: nil))
+            interactionMode: .text, settings: settings), outgoing: outgoing, activeTurn: turn, context: SteerContext.note(shownText: nil))
     }
 
     func stop() {
@@ -526,7 +526,7 @@ final class StopFixture: TurnDispatchHost {
     func presentFailure(_ message: String, conversationID: UUID) {}
     func turnsChanged(_ change: TurnRegistryChange) {}
     func synchronizeConversationActivity() {}
-    func retireGatewayJob(threadID: String, turnID: String?, jobID: String) {}
+    func retireGatewayJob(_ turn: RunningTurn) {}
     func startActivityRefresh() { refreshed = true; refreshWaiter?.resume(); refreshWaiter = nil }
     func reconcileInputDelivery(threadID: String) async {}
     func readHistory(ofCreatedThread threadID: String) { createdThreadReads.append(threadID) }

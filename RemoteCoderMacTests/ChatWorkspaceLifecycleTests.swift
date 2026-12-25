@@ -439,7 +439,7 @@ struct ChatWorkspaceLifecycleTests {
         original.input = "too late"
         #expect(await original.send() == false)
         #expect(original.messages.count == messagesBefore)
-        #expect(original.target.turns.jobs.isEmpty)
+        #expect(original.target.turns.jobCount == 0)
         #expect(await gateway.requests("turn/start").isEmpty)
         #expect(replacement.messages.isEmpty)
     }

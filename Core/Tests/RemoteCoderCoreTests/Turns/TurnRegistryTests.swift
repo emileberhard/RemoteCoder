@@ -23,7 +23,10 @@ struct TurnRegistryTests {
     @Test func anOrphanJobRetiresOnlyAfterStayingMissingForTheConfirmationWindow() {
         let thread = Fixture.codexThread
         let registry = TurnRegistry()
-        _ = registry.register(Fixture.job(thread: thread, turn: "1"))
+        _ = registry.adopt(threadID: thread, turnID: "turn-1")
+        _ = registry.acceptDispatch(.init(threadID: thread, turnID: "2"), conversationID: Self.conversation)
+        _ = registry.complete(threadID: thread, turnID: "turn-2")
+        #expect(registry.runningTurns.isEmpty)
         #expect(registry.busyThreadIDs == [thread])
 
         _ = apply(registry, Fixture.snapshot(), at: Fixture.observed)
@@ -33,10 +36,11 @@ struct TurnRegistryTests {
         let outcome = apply(registry, Fixture.snapshot(), at: Fixture.confirmed)
 
         #expect(registry.busyThreadIDs.isEmpty)
-        #expect(registry.jobs.isEmpty)
-        #expect(outcome.decisions == [
-            SessionDecision(threadID: thread, decision: .retire(jobIDs: [jobID(thread, "1")], clearsActiveTurn: false)),
+        #expect(registry.jobCount == 0)
+        #expect(outcome.retired == [
+            RetiredThread(threadID: thread, jobIDs: ["gw-\(thread)-1"], clearsActiveTurn: false),
         ])
+        #expect(registry.adopt(threadID: thread, turnID: "turn_1") == .ignored)
         #expect(outcome.change == TurnRegistryChange(countBefore: 1, countAfter: 0))
     }
 
@@ -44,8 +48,8 @@ struct TurnRegistryTests {
         let codex = Fixture.codexThread
         let claude = Fixture.claudeThread
         let registry = TurnRegistry()
-        _ = registry.register(Fixture.job(thread: codex, turn: "1"))
-        _ = registry.register(Fixture.job(thread: claude, turn: "1"))
+        _ = registry.adopt(threadID: codex, turnID: "1")
+        _ = registry.adopt(threadID: claude, turnID: "1")
 
         let blind = Fixture.snapshot(codexCovered: false)
         _ = apply(registry, blind, at: Fixture.observed)
@@ -69,35 +73,35 @@ struct TurnRegistryTests {
         }
 
         #expect(registry.busyThreadIDs == [thread])
-        #expect(registry.jobs == [ActiveJob(id: jobID(thread, "1"), threadID: thread)])
+        #expect(registry.jobCount == 1)
+        #expect(registry.turn(forThread: thread)?.jobID == jobID(thread, "1"))
     }
 
     @Test func retiringAnOlderTurnLeavesTheNewerActiveTurnTracked() {
         let thread = Fixture.codexThread
         let other = Fixture.claudeThread
-        let jobs = [jobID(thread, "2"), jobID(other, "9")]
         let registry = TurnRegistry()
         _ = apply(registry, Fixture.snapshot(active: [Fixture.turn(thread: thread, id: "1")]), at: Fixture.observed)
         _ = apply(registry, Fixture.snapshot(active: [
             Fixture.turn(thread: thread, id: "turn-2"), Fixture.turn(thread: other, id: "9"),
         ]), at: Fixture.observed)
-        #expect(registry.jobs.map(\.id) == jobs)
+        #expect(registry.jobCount == 2)
 
-        _ = registry.retire(jobID: jobID(thread, "1"), threadID: thread, turnID: "1")
+        _ = registry.retire(.init(threadID: thread, turnID: "1"))
 
         #expect(registry.runningTurns == [
             RunningTurn(threadID: thread, turnID: "turn-2"), RunningTurn(threadID: other, turnID: "9"),
         ])
         #expect(registry.trackedThreadIDs == [thread, other])
         #expect(registry.busyThreadIDs == [thread, other])
-        #expect(registry.jobs.map(\.id) == jobs)
+        #expect(registry.jobCount == 2)
     }
 
     @Test func aLateNotificationCannotReviveARetiredTurnButANewTurnStillOpens() {
         let thread = Fixture.codexThread
         let registry = TurnRegistry()
         _ = apply(registry, Fixture.snapshot(active: [Fixture.turn(thread: thread, id: "1")]), at: Fixture.observed)
-        #expect(registry.retire(jobID: jobID(thread, "1"), threadID: thread, turnID: "1")
+        #expect(registry.retire(.init(threadID: thread, turnID: "1"))
             == TurnRegistryChange(countBefore: 1, countAfter: 0))
         #expect(registry.turn(forThread: thread) == nil)
         #expect(registry.busyThreadIDs.isEmpty)
@@ -111,7 +115,8 @@ struct TurnRegistryTests {
         let adoption = registry.adopt(threadID: thread, turnID: "turn-2")
         #expect(adoption == .adopted(TurnRegistryChange(countBefore: 0, countAfter: 1)))
         #expect(registry.busyThreadIDs == [thread])
-        #expect(registry.jobs == [ActiveJob(id: jobID(thread, "2"), threadID: thread)])
+        #expect(registry.jobCount == 1)
+        #expect(registry.turn(forThread: thread)?.jobID == jobID(thread, "2"))
     }
 
     @Test func adoptingTheTrackedTurnAgainChangesNothingButForgetsAMissingObservation() {
@@ -119,11 +124,11 @@ struct TurnRegistryTests {
         let registry = TurnRegistry()
         #expect(registry.adopt(threadID: thread, turnID: "turn-3")
             == .adopted(TurnRegistryChange(countBefore: 0, countAfter: 1)))
-        #expect(apply(registry, Fixture.snapshot(), at: Fixture.observed).decisions.map(\.decision) == [.pending(since: Fixture.observed)])
+        #expect(apply(registry, Fixture.snapshot(), at: Fixture.observed).needsConfirmation)
 
         #expect(registry.adopt(threadID: thread, turnID: "3") == .unchanged)
 
-        #expect(apply(registry, Fixture.snapshot(), at: Fixture.confirmed).decisions.map(\.decision) == [.pending(since: Fixture.confirmed)])
+        #expect(apply(registry, Fixture.snapshot(), at: Fixture.confirmed).needsConfirmation)
     }
 
     @Test func aReplayBatchOfSixtyFourCompletionsKeepsEveryTurnTombstoned() {
@@ -140,7 +145,7 @@ struct TurnRegistryTests {
             #expect(registry.adopt(threadID: thread, turnID: "turn-\(turn)") == .ignored)
         }
 
-        #expect(registry.jobs.isEmpty)
+        #expect(registry.jobCount == 0)
         #expect(registry.busyThreadIDs.isEmpty)
 
         _ = registry.complete(threadID: thread, turnID: "turn-65")
@@ -157,68 +162,61 @@ struct TurnRegistryTests {
 
         let completion = registry.complete(threadID: thread, turnID: "turn-1")
 
-        #expect(completion?.jobID == jobID(thread, "1"))
+        #expect(completion == TurnRegistryChange(countBefore: 1, countAfter: 1))
         #expect(registry.turn(forThread: thread)?.turnID == "2")
         #expect(registry.busyThreadIDs == [thread])
 
-        #expect(registry.complete(threadID: thread, turnID: "turn-2") == CompletedTurn(
-            threadID: thread, normalizedTurnID: "2", jobID: jobID(thread, "2"),
-            change: TurnRegistryChange(countBefore: 1, countAfter: 0)))
+        #expect(registry.complete(threadID: thread, turnID: "turn-2") == TurnRegistryChange(countBefore: 1, countAfter: 0))
         #expect(registry.isIdle)
     }
 
     @Test func aDispatchIsPendingUntilItsLockIsReleasedThenTheAcceptedTurnRetires() {
         let thread = Fixture.codexThread
         let registry = TurnRegistry()
-        let job = Fixture.job(thread: thread, turn: "1")
+        let turn = RunningTurn(threadID: thread, turnID: "1")
         _ = registry.lock(conversationID: Self.conversation, threadID: thread)
-        _ = registry.acceptDispatch(
-            job,
-            turn: TrackedTurn(threadID: thread, turnID: "1", jobID: job.id),
-            conversationID: Self.conversation
-        )
+        _ = registry.acceptDispatch(turn, conversationID: Self.conversation)
 
-        #expect(apply(registry, Fixture.snapshot(), at: Fixture.confirmed).decisions.map(\.decision) == [.unknown])
+        let locked = apply(registry, Fixture.snapshot(), at: Fixture.observed)
+        #expect(!locked.needsConfirmation && locked.retired.isEmpty)
 
         _ = registry.unlock(conversationID: Self.conversation, threadID: thread)
         _ = apply(registry, Fixture.snapshot(), at: Fixture.observed)
         let outcome = apply(registry, Fixture.snapshot(), at: Fixture.confirmed)
 
-        #expect(outcome.decisions.map(\.decision) == [.retire(jobIDs: [job.id], clearsActiveTurn: true)])
-        #expect(registry.dispatchedTurn(id: job.id) == nil)
+        #expect(outcome.retired == [RetiredThread(threadID: thread, jobIDs: [turn.jobID], clearsActiveTurn: true)])
+        #expect(registry.dispatchedTurn(id: turn.jobID) == nil)
     }
 
-    @Test func finishingADispatchedTurnForgetsOnlyThatTurn() {
+    @Test func finishingADispatchedTurnForgetsOnlyThatTurnAndIgnoresALateAcknowledgement() {
         let thread = Fixture.codexThread
         let registry = TurnRegistry()
-        let job = Fixture.job(thread: thread, turn: "1")
-        _ = registry.acceptDispatch(
-            job,
-            turn: TrackedTurn(threadID: thread, turnID: "1", jobID: job.id),
-            conversationID: Self.conversation
-        )
+        let turn = RunningTurn(threadID: thread, turnID: "turn-1")
+        _ = registry.acceptDispatch(turn, conversationID: Self.conversation)
+        _ = registry.complete(threadID: thread, turnID: "other")
+        #expect(registry.dispatchedTurn(id: turn.jobID)
+            == DispatchedTurn(conversationID: Self.conversation, threadID: thread))
 
-        registry.finishDispatched(jobID: "unknown")
-        #expect(registry.dispatchedTurn(id: job.id)
-            == DispatchedTurn(conversationID: Self.conversation, threadID: thread, turnID: "1"))
-
-        registry.finishDispatched(jobID: job.id)
+        _ = registry.complete(threadID: thread, turnID: "1")
+        #expect(registry.acceptDispatch(turn, conversationID: Self.conversation) == nil)
         #expect(registry.dispatchedTurns.isEmpty)
+        #expect(registry.isIdle)
     }
 
     @Test func theOpenConversationWithATrackedTurnIsRetiredAfterTheWindow() {
         let thread = Fixture.codexThread
         let registry = TurnRegistry()
         _ = apply(registry, Fixture.snapshot(active: [Fixture.turn(thread: thread, id: "1")]), at: Fixture.observed)
-        _ = registry.register(Fixture.job(thread: thread, turn: "2"))
+        _ = registry.acceptDispatch(.init(threadID: thread, turnID: "2"), conversationID: Self.conversation)
 
-        #expect(apply(registry, Fixture.snapshot(), at: Fixture.observed).decisions.map(\.decision) == [.pending(since: Fixture.observed)])
+        #expect(apply(registry, Fixture.snapshot(), at: Fixture.observed).needsConfirmation)
         let outcome = apply(registry, Fixture.snapshot(), at: Fixture.confirmed)
 
-        #expect(outcome.decisions.map(\.decision)
-            == [.retire(jobIDs: [jobID(thread, "1"), jobID(thread, "2")], clearsActiveTurn: true)])
+        #expect(outcome.retired == [
+            RetiredThread(threadID: thread, jobIDs: [jobID(thread, "1"), jobID(thread, "2")], clearsActiveTurn: true)
+        ])
         #expect(registry.turn(forThread: thread) == nil)
-        #expect(registry.jobs.isEmpty)
+        #expect(registry.jobCount == 0)
         #expect(registry.busyThreadIDs.isEmpty)
     }
 
@@ -287,15 +285,15 @@ struct TurnRegistryTests {
         #expect(registry.liveActivityTaskCount == 2)
     }
 
-    @Test func theTaskCountIsTheLargestOfTheFourBusySources() {
+    @Test func theTaskCountIsTheLargestOfBusyThreadsAndInflightDispatches() {
         let registry = TurnRegistry()
         _ = registry.lock(conversationID: UUID(), threadID: nil)
         _ = registry.lock(conversationID: UUID(), threadID: nil)
-        _ = registry.register(Fixture.job(thread: Fixture.codexThread, turn: "1"))
+        _ = registry.adopt(threadID: Fixture.codexThread, turnID: "1")
         #expect(registry.liveActivityTaskCount == 2)
 
-        _ = registry.register(Fixture.job(thread: Fixture.claudeThread, turn: "1"))
-        _ = registry.register(ActiveJob(id: "gw-third", threadID: "third"))
+        _ = registry.adopt(threadID: Fixture.claudeThread, turnID: "1")
+        _ = registry.adopt(threadID: "third", turnID: "1")
         #expect(registry.liveActivityTaskCount == 3)
     }
 
@@ -380,7 +378,7 @@ struct TurnRegistryTests {
         let change = registry.removeAll()
 
         #expect(registry.turn(forThread: thread) == nil)
-        #expect(registry.jobs.isEmpty)
+        #expect(registry.jobCount == 0)
         #expect(registry.hasCompleted(threadID: thread, turnID: "turn-1"))
         #expect(registry.busyThreadIDs == [thread])
         #expect(change == TurnRegistryChange(countBefore: 1, countAfter: 1))

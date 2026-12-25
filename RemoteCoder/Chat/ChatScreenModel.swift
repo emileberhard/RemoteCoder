@@ -1750,7 +1750,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let activeConversationID = activeConversation?.id ?? "nil"
         let loading = loadingTranscriptID ?? "nil"
         let activeTurns = target.turns.trackedThreadIDs.sorted().joined(separator: ",")
-        return "conversation=\(currentConversationID.uuidString) activeSession=\(activeSession) activeConversation=\(activeConversationID) loading=\(loading) messages=\(messages.count) jobs=\(target.turns.jobs.count) activeTurns=[\(activeTurns)] dispatchedTurns=\(target.turns.dispatchedTurns.count)"
+        return "conversation=\(currentConversationID.uuidString) activeSession=\(activeSession) activeConversation=\(activeConversationID) loading=\(loading) messages=\(messages.count) jobs=\(target.turns.jobCount) activeTurns=[\(activeTurns)] dispatchedTurns=\(target.turns.dispatchedTurns.count)"
     }
 
     func micTapStart() async {
@@ -2123,7 +2123,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var runningTurn: RunningTurn? {
         activeSessionID.flatMap { threadID in
-            target.turns.turn(forThread: threadID).map { RunningTurn(threadID: $0.threadID, turnID: $0.turnID) }
+            target.turns.turn(forThread: threadID)
                 ?? (compaction?.isActive == true ? compaction?.turnID.map { RunningTurn(threadID: threadID, turnID: $0) } : nil)
         }
     }

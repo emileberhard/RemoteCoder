@@ -1,11 +1,6 @@
 import Foundation
 import Observation
 
-struct RunningTurn: Hashable, Sendable {
-    let threadID: String
-    let turnID: String
-}
-
 struct StopFailure: Equatable, Sendable {
     let threadID: String
     let message: String
