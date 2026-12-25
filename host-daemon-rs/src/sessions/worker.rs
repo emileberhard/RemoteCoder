@@ -437,14 +437,6 @@ impl Worker {
                 let mut hot = Hot::default();
                 let mut parent_projection = ParentProjection::default();
                 let mut next_hot = Instant::now();
-                #[cfg(target_os = "macos")]
-                if unsafe {
-                    libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0)
-                } != 0
-                {
-                    tracing::warn!("Session worker cannot enter utility QoS; ingestion stopped");
-                    return;
-                }
                 if let Err(error) = store.writer().and_then(|db| ingest::catalog(&db, &skills)) {
                     tracing::warn!(%error,"Session skill catalog unavailable");
                 }
