@@ -342,7 +342,6 @@ struct HTMLVisualWebKitTests {
         let reference = try reference(source)
         var errors: [String] = []
         let channel = VisualPageChannel(send: { _ in }, load: { nil }, save: { _ in Task {} },
-            run: { _ in throw VisualPageChannel.Unavailable() },
             commands: VisualLiveCommands { _ in throw VisualPageChannel.Unavailable() },
             report: { if case .error(let message) = $0 { errors.append(message) } })
         let page = try await webContent.make(reference: reference, theme: theme, channel: channel, onEvent: { _ in }, open: { _ in })
@@ -359,18 +358,15 @@ struct HTMLVisualWebKitTests {
         let reference = try reference(html)
         var saves: [String] = []
         var loads = 0
-        var timeouts: [Duration?] = []
+        let server = try await HTMLTestServer.start()
+        defer { server.listener.cancel() }
+        let endpoint = try #require(URL(string: "http://127.0.0.1:\(server.port)/commands/live"))
         var live: [VisualCommand] = []
         let channel = VisualPageChannel(send: { _ in Issue.record("A programmatic send escaped the trusted gesture guard") },
             load: { loads += 1; return #"{"done":[2]}"# }, save: { json in Task { saves.append(json) } },
-            run: { command in
-                #expect(command.argv == ["git", "status"])
-                #expect(command.cwd == nil)
-                timeouts.append(command.timeout)
-                return VisualCommandResult(exitCode: 0, stdout: "clean", stderr: "")
-            }, commands: VisualLiveCommands { command in
+            commands: VisualLiveCommands { command in
                 live.append(command)
-                return LiveCommand(connect: { throw LiveCommandFailure(errorDescription: "No host.") }) { _ in }
+                return LiveCommand(connect: { try await URLSession.shared.bytes(from: endpoint) }) { _ in }
             }, report: { _ in })
         let page = try await webContent.make(reference: reference, theme: theme, channel: channel,
             onEvent: { _ in }, open: { _ in })
@@ -393,21 +389,27 @@ struct HTMLVisualWebKitTests {
             ];
             """, contentWorld: .page) as? [String]
         #expect(optionCases == ["clean", "clean", "run timeoutMs must be a finite number."])
-        #expect(timeouts == [.seconds(200), nil, .milliseconds(21.5)])
+        #expect(live.allSatisfy { $0.argv == ["git", "status"] && $0.cwd == nil && $0.finishOnDisconnect })
+        #expect(live.map(\.timeout) == [.seconds(120), .seconds(120), .milliseconds(21.5)])
+        live.removeAll()
         let liveCases = try await page.callJavaScript("""
             const failure = options => remotecoder.run(['tail','-f','log'], options).catch(error => error.message);
-            return [await failure({onText() {}}), await failure({onText() {}, onBytes() {}}),
+            let output = '';
+            await remotecoder.run(['tail','-f','log'], {onText(text) { output += text; }});
+            await remotecoder.run(['log'], {signal: new AbortController().signal});
+            return [output, await failure({onText() {}, onBytes() {}}),
                     await failure({signal: AbortSignal.abort(new Error('left'))})];
             """, contentWorld: .page) as? [String]
-        #expect(liveCases == ["No host.", "run takes onText or onBytes, not both.", "left"])
-        #expect(live.map(\.argv) == [["tail", "-f", "log"]])
+        #expect(liveCases == ["clean", "run takes onText or onBytes, not both.", "left"])
+        #expect(live.map(\.argv) == [["tail", "-f", "log"], ["log"]])
+        #expect(live.allSatisfy { !$0.finishOnDisconnect })
         #expect(live.first?.timeout == nil)
         channel.commands.isPaused = true
         let whileHidden = try await page.callJavaScript(
             "return await remotecoder.run(['tail','-f','log'], {onText() {}}).catch(error => error.name);",
             contentWorld: .page) as? String
         #expect(whileHidden == "AbortError")
-        #expect(live.count == 1)
+        #expect(live.count == 2)
         #expect(channel.commands.count == 0)
         let blocked = try await page.callJavaScript(
             "return await remotecoder.send('blocked').catch(error => error.message);", contentWorld: .page) as? String
@@ -455,7 +457,6 @@ struct HTMLVisualWebKitTests {
         let reference = try reference(html)
         let channel = VisualPageChannel(send: { _ in Issue.record("Missing gesture") }, load: { nil },
             save: { _ in Task { try await Task.sleep(for: .seconds(1)) } },
-            run: { _ in throw VisualPageChannel.Unavailable() },
             commands: VisualLiveCommands { _ in throw VisualPageChannel.Unavailable() }, report: { _ in })
         let page = try await webContent.make(reference: reference, theme: theme, channel: channel,
             onEvent: { _ in }, open: { _ in })

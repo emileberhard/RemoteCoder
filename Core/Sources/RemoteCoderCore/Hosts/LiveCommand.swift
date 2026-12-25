@@ -1,9 +1,17 @@
 import Foundation
 
 struct LiveCommandRequest: Encodable, Sendable {
+    struct Visual: Encodable, Sendable {
+        let threadId: String
+        let title: String
+        let digest: String
+    }
+
+    let visual: Visual?
     let command: [String]
     let cwd: String
     let timeoutMs: Int?
+    let finishOnDisconnect: Bool
 }
 
 enum LiveCommandEvent: Equatable, Sendable {

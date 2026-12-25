@@ -2,18 +2,16 @@ import { conversationAddress, type ExecutionTarget, sameBinding } from "../execu
 import { RpcError } from "../gateway";
 import { LiveCommand } from "../platform/live-command";
 import type { VisualCommand } from "../platform/visual-requests";
-import { type Address, addressKey, object, string } from "../protocol/boundary";
+import { type Address, addressKey, object } from "../protocol/boundary";
 import type { HostState } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
 import { encodeVisualContext, pinContexts, type VisualFacts, type VisualPin } from "./visual-context";
 
 export type VisualIdentity = Readonly<{ address: Address; title: string; digest: string; viewing: boolean }>;
-export type VisualCommandResult = Readonly<{ exitCode: number; stdout: string; stderr: string }>;
 export type VisualPage = Readonly<{
   send(text: string): Promise<void>;
   load(): Promise<string | null>;
   save(json: string): Promise<void>;
-  run(command: VisualCommand): Promise<VisualCommandResult>;
   start(command: VisualCommand): LiveCommand;
   reportError(message: string): void;
   fix(): Promise<void>;
@@ -48,8 +46,6 @@ type Entry = {
 const cacheLimit = 64;
 const pendingSaveLimit = 64;
 const maximumErrors = 5;
-const maximumTimeout = 120_000;
-const outputBytesCap = 1024 * 1024;
 const unavailable = "Saved visual state is unavailable.";
 
 export class VisualPages {
@@ -66,12 +62,13 @@ export class VisualPages {
       fix: () => this.send(visual, entry, `Fix the error in “${visual.title}”.`, true),
       load: () => this.load(entry),
       save: (json) => this.save(entry, json, token),
-      run: (command) => this.run(visual.address, command),
-      start: ({ argv, cwd, timeoutMs }) =>
+      start: ({ argv, cwd, timeoutMs, finishOnDisconnect }) =>
         new LiveCommand(visual.address.hostId, {
+          visual: { threadId: visual.address.threadId, title: visual.title, digest: visual.digest },
           command: argv,
           cwd: this.directory(visual.address, cwd),
           timeoutMs,
+          finishOnDisconnect,
         }),
       reportError: (message) => {
         if (entry.errors.length >= maximumErrors || entry.errors.includes(message)) return;
@@ -313,22 +310,6 @@ export class VisualPages {
     const folder = this.owner.cwd(address);
     if (!folder) throw new Error("The conversation has no working directory.");
     return cwd === undefined ? folder : resolvedPath(folder, cwd);
-  }
-
-  private async run(address: Address, command: VisualCommand): Promise<VisualCommandResult> {
-    const cwd = this.directory(address, command.cwd);
-    const timeoutMs = Math.min(command.timeoutMs ?? maximumTimeout, maximumTimeout);
-    const host = this.owner.host(address);
-    const result = object(
-      await host.rpc.call(
-        "command/exec",
-        { command: [...command.argv], cwd, timeoutMs, outputBytesCap },
-        { signal: host.controller.signal, timeout: timeoutMs + 5000 },
-      ),
-    );
-    if (typeof result.exitCode !== "number" || !Number.isInteger(result.exitCode))
-      throw new Error("The command result is malformed.");
-    return { exitCode: result.exitCode, stdout: string(result.stdout), stderr: string(result.stderr) };
   }
 }
 

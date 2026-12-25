@@ -18,12 +18,7 @@ struct VisualCommand: Sendable {
     let argv: [String]
     let cwd: String?
     let timeout: Duration?
-}
-
-struct VisualCommandResult: Sendable {
-    let exitCode: Int
-    let stdout: String
-    let stderr: String
+    let finishOnDisconnect: Bool
 }
 
 enum VisualPageReport: Sendable {
@@ -36,7 +31,6 @@ struct VisualPageChannel {
     let send: @MainActor (String) async throws -> Void
     let load: @MainActor () async throws -> String?
     let save: @MainActor (String) -> Task<Void, any Error>
-    let run: @MainActor (VisualCommand) async throws -> VisualCommandResult
     let commands: VisualLiveCommands
     let report: @MainActor (VisualPageReport) -> Void
 
@@ -301,7 +295,7 @@ final class HTMLVisualWebContent {
             for (const [type,counts] of Object.entries(activates))
                 addEventListener(type,event => { if (event.isTrusted && counts(event)) gesture = performance.now(); },true);
 
-            const pageKinds = new Set(['send','load','save','run','start','read','stop','error','pin','unpin']);
+            const pageKinds = new Set(['send','load','save','start','read','stop','error','pin','unpin']);
             document.addEventListener('rcvisualrequest', async event => {
                 let request;
                 try { request = JSON.parse(event.detail); } catch { return; }
@@ -364,9 +358,12 @@ final class HTMLVisualWebContent {
                     saveTimer = setTimeout(() => post(), Math.max(0, 50 - (performance.now() - lastPost)));
                 });
             };
-            let running = 0, commands = 0;
+            let commands = 0;
             const expected = new WeakSet();
-            const live = async (argv, {cwd, timeoutMs, onText, onBytes, signal}) => {
+            const run = async (argv, options) => {
+                const {cwd, timeoutMs, onText, onBytes, signal} = options ?? {};
+                if (timeoutMs != null && !Number.isFinite(timeoutMs))
+                    throw new TypeError('run timeoutMs must be a finite number.');
                 for (const callback of [onText, onBytes])
                     if (callback != null && typeof callback !== 'function') throw new TypeError('onText and onBytes must be functions.');
                 if (onText && onBytes) throw new TypeError('run takes onText or onBytes, not both.');
@@ -378,7 +375,8 @@ final class HTMLVisualWebContent {
                 const decoders = {stdout:new TextDecoder(),stderr:new TextDecoder()};
                 const deliver = onText ?? ((text,stream) => { collected[stream] += text; });
                 const follow = async () => {
-                    await request('start',{live:id,argv,cwd,timeoutMs:collecting ? Math.min(timeoutMs ?? 120000,120000) : timeoutMs});
+                    await request('start',{live:id,argv,cwd,finishOnDisconnect:collecting && !signal,
+                        timeoutMs:collecting ? Math.min(timeoutMs ?? 120000,120000) : timeoutMs});
                     for (;;) {
                         signal?.throwIfAborted();
                         const event = await request('read',{live:id});
@@ -428,18 +426,7 @@ final class HTMLVisualWebContent {
                     .then(json => json === null ? null : JSON.parse(json))
                     .finally(() => { loading = undefined; }),
                 save,
-                async run(argv, options = {}) {
-                    if (running >= 4) throw new Error('This page already has four commands running.');
-                    running++;
-                    try {
-                        const timeoutMs = options?.timeoutMs;
-                        if (timeoutMs != null && !Number.isFinite(timeoutMs))
-                            throw new TypeError('run timeoutMs must be a finite number.');
-                        if (options?.onText != null || options?.onBytes != null || options?.signal != null)
-                            return await live(argv,options);
-                        return await request('run',{argv,cwd:options?.cwd,timeoutMs});
-                    } finally { running--; }
-                },
+                run,
                 live: true,
                 sent: null
             })});
@@ -652,7 +639,6 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
     private let onEvent: @MainActor (HTMLVisualEvent) -> Void
     private let open: @MainActor (HTMLVisualOpenRequest) -> Void
     private let channel: VisualPageChannel?
-    private var running = 0
     private var lastInteraction = false
 
     init(origin: URL, onEvent: @escaping @MainActor (HTMLVisualEvent) -> Void,
@@ -716,18 +702,14 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
             }
             return
         }
-        if op == "run" || op == "start" {
-            guard running + channel.commands.count < 4 else {
-                return replyHandler(nil, "This page already has four commands running.")
-            }
+        if op == "start", channel.commands.count >= 4 {
+            return replyHandler(nil, "This page already has four commands running.")
         }
         if ["start", "read", "stop"].contains(op) {
             guard let id = value["live"] as? Int else { return replyHandler(nil, "Unauthorized visual message.") }
             return receive(op, live: id, value, channel.commands, replyHandler)
         }
-        if op == "run" { running += 1 }
         Task {
-            defer { if op == "run" { running -= 1 } }
             do {
                 switch op {
                 case "send":
@@ -739,9 +721,6 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
                     replyHandler(nil, nil)
                 case "load":
                     replyHandler(try await channel.load() as Any? ?? NSNull(), nil)
-                case "run":
-                    let result = try await channel.run(Self.command(value))
-                    replyHandler(["exitCode": result.exitCode, "stdout": result.stdout, "stderr": result.stderr], nil)
                 default: throw VisualPageChannel.Unavailable()
                 }
             } catch {
@@ -793,14 +772,14 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
             }
             timeout = .milliseconds(min(max(1, number.doubleValue), 1e12))
         }
-        return VisualCommand(argv: argv, cwd: cwd, timeout: timeout)
+        return VisualCommand(argv: argv, cwd: cwd, timeout: timeout, finishOnDisconnect: value["finishOnDisconnect"] as? Bool == true)
     }
 
     private static let keys: [String: Set<String>] = [
         "layout": ["kind","height"], "interaction": ["kind","active"], "typing": ["kind","active"], "settled": ["kind"],
         "link": ["kind","url"], "open": ["kind","url","name","frame"],
-        "send": ["kind","text"], "load": ["kind"], "save": ["kind","json"], "run": ["kind","argv","cwd","timeoutMs"],
-        "start": ["kind","live","argv","cwd","timeoutMs"], "read": ["kind","live"], "stop": ["kind","live"],
+        "send": ["kind","text"], "load": ["kind"], "save": ["kind","json"],
+        "start": ["kind","live","argv","cwd","timeoutMs","finishOnDisconnect"], "read": ["kind","live"], "stop": ["kind","live"],
         "error": ["kind","message"], "pin": ["kind","label","selector"], "unpin": ["kind","n"],
     ]
 

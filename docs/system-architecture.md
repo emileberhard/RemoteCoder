@@ -1257,23 +1257,18 @@ lifetime, preview and failure contract is in [Remote files](remote-files.md).
 ### Inline HTML visuals
 
 The shared agent-tool registry exposes `publish_visual` to Codex through
-`dynamicTools` on new threads and to Claude through MCP discovery. The host
-publisher validates an HTML source of at most 2 MiB without host-file references and stores
-an immutable read-only document under its SHA-256 digest. Outbound projection
+`dynamicTools` on new threads and to Claude through MCP discovery. The gateway
+stores verified blobs and an immutable manifest under its SHA-256 digest.
+Outbound projection
 adds `rcVisual: {digest, title, marker}` to successful canonical publications.
 Clients keep versions in the catalog and place the visual at the matching
 standalone marker in the assistant reply. Older publications without a marker
 keep their tool position. Tool media remains available as tappable thumbnails.
 
 `ChatWorkspaceModel.htmlVisuals` owns the renderer and shared document cache.
-`HostServices.htmlVisualDocuments` is a per-physical-host actor using
-`HostFileAccess.openVisual`. The existing file download endpoint resolves the
-opaque digest and enforces its fixed 2 MiB cap before any body or unchanged
-response; the client never constructs the gateway's storage path.
-`HTMLVisualDocumentCache` verifies UTF-8 and SHA-256
-on its actor, atomically retains a read-only copy and owns one bounded
-persistent cache across hosts. Verified copies reopen offline; the renderer
-receives only their HTML string.
+`HostServices.htmlVisualDocuments` is a per-physical-host actor that loads
+the manifest and its named files through the host's verified cache.
+Legacy HTML versions can still reopen by digest.
 
 `HTMLVisualRenderer` owns app-wide live-page admission, encoded layout snapshots
 and memory-only height lookups. `HTMLVisualPresentationCache` owns bounded,

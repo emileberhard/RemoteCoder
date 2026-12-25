@@ -80,8 +80,6 @@ struct CodexRequestShapeFixtureTests {
         try expectShape(CodexAppServerV2.ModelListParams(cursor: nil), #"{"includeHidden":true}"#)
         try expectShape(CodexAppServerV2.FsReadDirectoryParams(path: "/repo"),
             #"{"path":"/repo"}"#)
-        try expectShape(CodexAppServerV2.CommandExecParams(command: ["pwd"], cwd: "/repo"),
-            #"{"command":["pwd"],"cwd":"/repo"}"#)
         try expectShape(CodexAppServerV2.ThreadListParams(cursor: nil, limit: 50, useStateDbOnly: false),
             #"{"limit":50,"sortKey":"updated_at","useStateDbOnly":false,"includeCompletionTimes":true,"boundedPreview":true}"#)
         try expectShape(CodexAppServerV2.ThreadListParams(cursor: "c", limit: 200, useStateDbOnly: true),

@@ -3132,26 +3132,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 touches.recordSave(visual, version: version, registration: registration)
                 return Task { _ = try await registration.value.value() }
             },
-            run: { [weak self] command in
-                guard let self else { throw VisualStateError.unavailable }
-                let cwd = try directory(for: command, in: visual)
-                let started = ContinuousClock.now
-                let logger = AppLogger(category: "Visual")
-                let identity = "title=\(visual.title) version=\(version.reference.digest) program=\(command.argv.first ?? "")"
-                do {
-                    let result = try await gateway.execCommand(command.argv, cwd: cwd,
-                        timeout: min(command.timeout ?? .seconds(120), .seconds(120)))
-                    logger.notice("run \(identity) exit=\(result.exitCode) duration=\(String(describing: started.duration(to: .now)))")
-                    return VisualCommandResult(exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr)
-                } catch {
-                    logger.notice("run \(identity) exit=unknown duration=\(String(describing: started.duration(to: .now)))")
-                    throw error
-                }
-            },
             commands: VisualLiveCommands { [weak self] command in
                 guard let self else { throw VisualStateError.unavailable }
-                let request = LiveCommandRequest(command: command.argv, cwd: try directory(for: command, in: visual),
-                    timeoutMs: command.timeout.map { max(1, Int($0 / .milliseconds(1))) })
+                let request = try visualCommandRequest(command, for: visual, version: version)
                 let identity = "title=\(visual.title) version=\(version.reference.digest) program=\(command.argv.first ?? "")"
                 return LiveCommand(connect: { try await gateway.openLiveCommand(request) }) { end in
                     AppLogger(category: "Visual").notice("live run \(identity) exit=\(end.exitCode.map(String.init) ?? "stopped") duration=\(String(describing: end.duration))")
@@ -3163,14 +3146,20 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             })
     }
 
-    private func directory(for command: VisualCommand, in visual: VisualID) throws -> String {
+    func visualCommandRequest(_ command: VisualCommand, for visual: VisualID, version: VisualVersion) throws -> LiveCommandRequest {
         guard openAddress == visual.conversation else { throw VisualStateError.unavailable }
-        if let path = command.cwd, path.hasPrefix("/") { return path }
-        guard let folder = visualCommandDirectory else {
+        let cwd: String
+        if let path = command.cwd, path.hasPrefix("/") {
+            cwd = path
+        } else if let folder = visualCommandDirectory {
+            cwd = command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
+                ?? folder
+        } else {
             throw VisualStateError.refused("The conversation has no working directory.")
         }
-        return command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
-            ?? folder
+        return LiveCommandRequest(visual: .init(threadId: visual.conversation.threadID, title: visual.title, digest: version.reference.digest),
+            command: command.argv, cwd: cwd, timeoutMs: command.timeout.map { max(1, Int($0 / .milliseconds(1))) },
+            finishOnDisconnect: command.finishOnDisconnect)
     }
 
     private var visualCommandDirectory: String? {

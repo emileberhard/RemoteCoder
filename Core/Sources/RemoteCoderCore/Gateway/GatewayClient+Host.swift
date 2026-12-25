@@ -53,14 +53,6 @@ extension GatewayClient {
             timeout: timeouts.request)
     }
 
-    func execCommand(_ argv: [String], cwd: String, timeout: Duration) async throws -> CodexAppServerV2.CommandExecResponse {
-        let parts = timeout.components
-        let milliseconds = min(120_000, max(1, parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000))
-        let params = CodexAppServerV2.CommandExecParams(command: argv, cwd: cwd, timeoutMs: milliseconds,
-            outputBytesCap: 1024 * 1024)
-        return try await execCommand(params, deadline: .milliseconds(milliseconds) + .seconds(5))
-    }
-
     func openLiveCommand(_ command: LiveCommandRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
         guard let routes else { throw ClientError.invalidURL }
         return try await routes.openCommand(command)
@@ -101,11 +93,6 @@ extension GatewayClient {
             params: encodeToJSONValue(GatewayRequestParams.ThreadReference(threadId: threadID)),
             timeout: timeouts.threadSetup
         )
-    }
-
-    private func execCommand(_ params: CodexAppServerV2.CommandExecParams,
-                             deadline: Duration) async throws -> CodexAppServerV2.CommandExecResponse {
-        try await callDecodable(method: "command/exec", params: encodeToJSONValue(params), timeout: deadline)
     }
 
     func readDirectory(path: String) async throws -> CodexAppServerV2.FsReadDirectoryResponse {

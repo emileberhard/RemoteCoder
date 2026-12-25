@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use super::visual_bundle::LocalMedia;
 use super::visual_images::{Admission, ImageError, Preparation};
-use super::visual_store::{Bundle, ENTRY_LIMIT, mime, read_stable};
+use super::visual_store::{Bundle, ENTRY_LIMIT, command_scope, mime, read_stable};
 use crate::config::HostPaths;
 
 pub(crate) const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
@@ -101,13 +101,20 @@ impl PublishVisual {
         self.script.as_deref()
     }
 
-    pub(crate) async fn publish(self) -> Result<Published, PublishError> {
+    pub(crate) async fn publish(
+        self,
+        command_thread: Option<String>,
+    ) -> Result<Published, PublishError> {
         let paths = HostPaths::from_env()
             .map_err(|error| PublishError::new("host", format!("{error:#}")))?;
-        self.publish_to(paths).await
+        self.publish_to(paths, command_thread).await
     }
 
-    async fn publish_to(self, paths: HostPaths) -> Result<Published, PublishError> {
+    async fn publish_to(
+        self,
+        paths: HostPaths,
+        command_thread: Option<String>,
+    ) -> Result<Published, PublishError> {
         let deadline = Instant::now() + PUBLISH_DEADLINE;
         self.validate()
             .map_err(|error| PublishError::new("arguments", format!("{error:#}")))?;
@@ -144,12 +151,12 @@ impl PublishVisual {
             }
         };
         let directory = paths.state("visuals");
-        let extension = if bundle.is_plain() { "html" } else { "json" };
-        let (hash, bytes, total) = blocking(move || bundle.commit(&paths)).await?;
+        let scope = command_thread.map(|thread| command_scope(&thread, &title));
+        let (hash, bytes, total) = blocking(move || bundle.commit(&paths, scope)).await?;
         audit["visualBytes"] = json!(total);
         Ok(Published {
             embed: embed(&title, &hash),
-            path: directory.join(format!("{hash}.{extension}")),
+            path: directory.join(format!("{hash}.json")),
             title,
             audit,
             hash,
@@ -413,7 +420,7 @@ mod tests {
             source: Source::Path(path.into()),
             script: None,
         }
-        .publish_to(paths.clone())
+        .publish_to(paths.clone(), None)
         .await
     }
     #[tokio::test]

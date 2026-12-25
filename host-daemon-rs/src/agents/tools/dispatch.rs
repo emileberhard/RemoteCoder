@@ -329,8 +329,11 @@ impl ToolCall {
         caller: &Caller,
     ) -> ToolOutcome {
         let script = visual.script().map(str::to_owned);
-        let turn_end = gateway.turn_end(caller);
-        let published = match visual.publish().await {
+        let directory = gateway.visual_command_directory(caller).await;
+        let commands = gateway
+            .visual_conversation(caller)
+            .filter(|_| directory.is_ok());
+        let published = match visual.publish(commands).await {
             Ok(published) => published,
             Err(error) => {
                 return ToolOutcome::error(format!("Could not publish visual: {error}"))
@@ -341,9 +344,13 @@ impl ToolCall {
             return Self::previewed(published, gateway, caller).await;
         };
         let started = Instant::now();
-        let attempt = gateway
-            .try_visual(caller, &published, &script, turn_end)
-            .await;
+        let mut attempt = crate::storage::visual_preview::Attempt::default();
+        if let Err(failure) = gateway
+            .try_visual(caller, &published, &script, directory, &mut attempt)
+            .await
+        {
+            attempt.failure = Some(failure);
+        }
         let audit = json!({
             "passed": attempt.failure.is_none(),
             "ms": started.elapsed().as_millis() as u64,
@@ -382,7 +389,11 @@ impl ToolCall {
     async fn run(self, gateway: &Arc<Gateway>, caller: &Caller) -> ToolOutcome {
         match self {
             ToolCall::CompactContext => gateway.request_context_compaction(caller).await,
-            ToolCall::PublishVisual(visual) => Self::publish(visual, gateway, caller).await,
+            ToolCall::PublishVisual(visual) => tokio::select! {
+                biased;
+                reason = gateway.visual_cancelled(caller) => ToolOutcome::error(reason),
+                outcome = Self::publish(visual, gateway, caller) => outcome,
+            },
             ToolCall::TakePhoto(photo) => gateway.invoke_device_photo(caller, photo).await,
             ToolCall::RequestCall(request) => {
                 Self::status(gateway.request_agent_call(caller, request).await)

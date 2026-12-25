@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { visualDocument } from "../server/visuals";
 import { RpcError } from "../src/gateway";
 import { visualRequest } from "../src/platform/visual-requests";
@@ -15,7 +15,7 @@ const visual = { address, title: "Plan", digest, viewing: false };
 function harness(
   options: { supported?: boolean; cwd?: string; accepts?: boolean; readGate?: Promise<void> } = {},
 ) {
-  const calls: { method: string; params: Record<string, unknown>; timeout?: number }[] = [];
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
   const sent: string[] = [];
   const state = { revision: 0, json: null as string | null };
   const reading = deferred<void>();
@@ -23,8 +23,8 @@ function harness(
   const host = {
     controller: new AbortController(),
     rpc: {
-      async call(method: string, params: Record<string, unknown>, request?: { timeout?: number }) {
-        calls.push({ method, params, timeout: request?.timeout });
+      async call(method: string, params: Record<string, unknown>) {
+        calls.push({ method, params });
         if (method === "visual/state/read") {
           reading.resolve();
           await options.readGate;
@@ -36,7 +36,6 @@ function harness(
           state.json = params.json as string;
           return { title: params.title, ...state, path: "/state/plan.json" };
         }
-        if (method === "command/exec") return { exitCode: 0, stdout: "out", stderr: "" };
         throw new Error(`unexpected ${method}`);
       },
     },
@@ -162,30 +161,39 @@ describe("visual page send", () => {
 });
 
 describe("visual page commands", () => {
-  test("resolve relative directories against the thread and cap the output", async () => {
-    const { pages, calls } = harness({ cwd: "/work/repo" });
+  test("commands use the mounted visual and its conversation directory", async () => {
+    const { pages } = harness({ cwd: "/work/repo" });
     const page = pages.open(visual, () => {});
-    expect(await page.run({ argv: ["ls"], cwd: "../other/./x", timeoutMs: 999_999 })).toEqual({
-      exitCode: 0,
-      stdout: "out",
-      stderr: "",
-    });
-    expect(calls[0]).toEqual({
-      method: "command/exec",
-      params: { command: ["ls"], cwd: "/work/other/x", timeoutMs: 120_000, outputBytesCap: 1048576 },
-      timeout: 125_000,
-    });
+    const send = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(new Uint8Array([3, 0, 0, 0, 4, 0, 0, 0, 0])),
+    );
+    try {
+      const command = page.start({
+        argv: ["ls"],
+        cwd: "../other/./x",
+        timeoutMs: 120_000,
+        finishOnDisconnect: true,
+      });
+      expect(await command.next()).toEqual({ exitCode: 0 });
+      expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toEqual({
+        visual: { threadId: "thread", title: "Plan", digest },
+        command: ["ls"],
+        cwd: "/work/other/x",
+        timeoutMs: 120_000,
+        finishOnDisconnect: true,
+      });
+    } finally {
+      send.mockRestore();
+    }
   });
 
-  test("require an absolute directory when the thread's is unknown", async () => {
+  test("require an absolute directory when the thread's is unknown", () => {
     const { pages } = harness();
     const page = pages.open(visual, () => {});
-    await expect(page.run({ argv: ["ls"], timeoutMs: 1000 })).rejects.toThrow(
+    expect(() => page.start({ argv: ["ls"], finishOnDisconnect: false })).toThrow(
       "The conversation has no working directory.",
     );
-    await expect(page.run({ argv: ["ls"], cwd: "/tmp", timeoutMs: 1000 })).resolves.toMatchObject({
-      exitCode: 0,
-    });
+    page.start({ argv: ["ls"], cwd: "/tmp", finishOnDisconnect: false }).stop();
   });
 });
 
@@ -195,11 +203,13 @@ describe("visual page requests", () => {
       id: 1,
       error: "send requires non-empty text of at most 16 KiB.",
     });
-    expect(visualRequest({ id: 2, kind: "run", argv: ["ls"], timeoutMs: 999_999 })).toEqual({
+    expect(
+      visualRequest({ id: 2, kind: "start", live: 1, argv: ["ls"], timeoutMs: 999_999, visual: { digest } }),
+    ).toEqual({
       id: 2,
-      request: { kind: "run", argv: ["ls"], timeoutMs: 999_999 },
+      request: { kind: "start", live: 1, argv: ["ls"], timeoutMs: 999_999, finishOnDisconnect: false },
     });
-    expect(visualRequest({ id: 3, kind: "run", argv: [""] })).toEqual({
+    expect(visualRequest({ id: 3, kind: "start", live: 1, argv: [""] })).toEqual({
       id: 3,
       error: "run requires an array of strings with a non-empty command.",
     });

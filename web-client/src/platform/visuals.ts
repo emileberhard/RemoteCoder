@@ -6,7 +6,6 @@ export type VisualPageHandler = Readonly<{
   send(text: string): Promise<void>;
   load(): Promise<string | null>;
   save(json: string): Promise<void>;
-  run(command: VisualCommand): Promise<unknown>;
   start(command: VisualCommand): LiveCommand;
   reportError(message: string): void;
   pin?(label: string, selector: string): void;
@@ -16,7 +15,7 @@ export type VisualPageHandler = Readonly<{
 export type VisualScroll = Readonly<{ x: number; y: number }>;
 export type VisualPlace = VisualScroll & Readonly<{ typing: boolean }>;
 export type VisualPointState = Readonly<{ point: boolean; pins: readonly { n: number; selector: string }[] }>;
-type Bridge = { port: MessagePort; running: number; sending: boolean; live: Map<number, LiveCommand> };
+type Bridge = { port: MessagePort; sending: boolean; live: Map<number, LiveCommand> };
 type Visual = {
   block: HTMLElement;
   root: Element | null;
@@ -248,7 +247,7 @@ export class BrowserVisualFrames {
     if (visual.handshake !== "awaiting" || !frame.contentWindow) return;
     visual.handshake = "done";
     const channel = new MessageChannel();
-    const bridge: Bridge = { port: channel.port1, running: 0, sending: false, live: new Map() };
+    const bridge: Bridge = { port: channel.port1, sending: false, live: new Map() };
     visual.bridge = bridge;
     bridge.port.onmessage = (event) => {
       const parsed = visualRequest(event.data);
@@ -266,11 +265,6 @@ export class BrowserVisualFrames {
     if (visual.scroll) bridge.port.postMessage({ scroll: [visual.scroll.x, visual.scroll.y] });
   }
 
-  private requireCapacity(bridge: Bridge): void {
-    if (bridge.running + bridge.live.size >= 4)
-      throw new Error("This page already has four commands running.");
-  }
-
   private async answer(page: VisualPageHandler, bridge: Bridge, request: VisualRequest): Promise<unknown> {
     switch (request.kind) {
       case "send":
@@ -286,16 +280,8 @@ export class BrowserVisualFrames {
         return page.load();
       case "save":
         return page.save(request.json);
-      case "run":
-        this.requireCapacity(bridge);
-        bridge.running++;
-        try {
-          return await page.run(request);
-        } finally {
-          bridge.running--;
-        }
       case "start":
-        this.requireCapacity(bridge);
+        if (bridge.live.size >= 4) throw new Error("This page already has four commands running.");
         if (!document.hidden) bridge.live.set(request.live, page.start(request));
         return;
       case "read":

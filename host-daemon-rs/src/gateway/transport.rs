@@ -1011,6 +1011,20 @@ impl Gateway {
         let mut params = object.remove("params").unwrap_or(Value::Null);
         let mut selected = false;
         let mut bounded_preview = false;
+        if method == "command/exec" {
+            let source = params
+                .as_object_mut()
+                .and_then(|fields| fields.remove("source"));
+            if source.as_ref().and_then(Value::as_str) != Some("direct") {
+                let error = RpcError::new(
+                    RpcCode::InvalidParams,
+                    "Update RemoteCoder to run commands.",
+                );
+                let _ = self.send_error_to(out_tx, id.as_ref(), &error).await;
+                return Ok(());
+            }
+            selected = true;
+        }
         if method == "thread/list"
             && let Some(value) = params
                 .as_object_mut()

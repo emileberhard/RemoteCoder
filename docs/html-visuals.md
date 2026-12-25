@@ -38,11 +38,13 @@ references. On macOS it also downsizes large images and converts HEIC.
 Direct input is 2 MiB, file entry HTML 16 MiB and the entire source up to
 256 MiB and 2,048 files. Budget for the manifest within that byte limit.
 
-Standalone pages up to 2 MiB retain the HTML digest so installed readers keep working.
-Larger pages and multi-file markers hash the UTF-8 manifest. Its version, entry and sorted files map
-describe each relative path by SHA-256, byte length and MIME type. Blobs are
-shared across publications. The gateway commits a manifest after writing the
-blobs. Under the store lock it retires oldest versions above 4 GiB or 65,536
+Every new marker hashes the UTF-8 manifest, including for a single page.
+The sorted files map lists each relative path by SHA-256, byte length and MIME type.
+When the publishing turn allows commands, the manifest includes `commandScope`,
+a hash of the public conversation ID and exact title. This keeps command access
+with the version across history reads without a separate grant store. Identical
+files still share blobs, even when their versions have different access.
+The gateway commits a manifest after writing the blobs. Under the store lock it retires oldest versions above 4 GiB or 65,536
 versions and sweeps unreferenced blobs. An open file survives unlink.
 
 Authenticated GET/HEAD /visuals/{digest}/manifest returns that document. For
@@ -88,10 +90,10 @@ Two tries run at once per host, a script has 60 seconds, and it can add three
 screenshots to the final one. `send` is recorded, and `save` changes only the
 try's copy of the state. Linux hosts have no helper and refuse a try.
 
-Commands in a try really run, through the same path as a live page. The gateway
-refuses them, naming the reason in the log, unless the calling conversation and
-turn are known, the conversation is not read-only and, on Codex, has full access
-without approvals. The helper reaches them on a loopback port with a random key
+The gateway checks command access once for both the try and the published page.
+It needs a known conversation and turn with full access and, on Codex, no approvals.
+A restricted page can still display, send and save. Commands in a try really run.
+The helper reaches them on a loopback port with a random key
 that both last for that try. It never receives the gateway bearer.
 
 ## Native viewer
@@ -188,8 +190,8 @@ origin and main frame.
   pending saves before conversation dispatch and when the app backgrounds.
   Saves require a known read. A refused save rejects its promise. The message
   still sends with any previously confirmed state.
-- `run(argv, {cwd, timeoutMs})` without a callback or signal calls `command/exec` with the user's configured
-  permissions. When the command runs, its default directory and relative
+- `run(argv, {cwd, timeoutMs})` collects the output of a [live command](#live-commands).
+  When the command runs, its default directory and relative
   paths use the resumed thread's reported directory, or the selected
   directory for a chat started in this session. An unknown directory requires
   an absolute `cwd`. A live page
@@ -204,38 +206,37 @@ origin and main frame.
 
 ### Live commands
 
-A live command is one authenticated `POST /commands/live` on the gateway with
-`{command, cwd, timeoutMs?}`. The response body is a sequence of frames: one kind
-byte, a big-endian 32-bit length and the payload. Kind 0 is an empty keepalive
-every five seconds, 1 stdout, 2 stderr, 3 the exit code as a big-endian 32-bit
-integer and 4 an error message. The stream ends after 3 or 4. A refusal before
-the stream starts is JSON, `{error}`, with status 400, 502 or 503. A 404 means the gateway
-predates live commands.
+Every page command uses an authenticated `POST /commands/live` with
+`{visual: {threadId, title, digest}, command, cwd, timeoutMs?, finishOnDisconnect?}`.
+The client supplies the mounted version. The gateway verifies its manifest and
+scope on every run. Older pages need republication for commands. Older clients
+need an update. Direct WebSocket `command/exec` callers set `source` to `"direct"`
+in params. `rc-gateway rpc` supplies it automatically.
 
-The connection is the command's lifetime. Closing it kills the process group.
-Each command has its own Codex connection, so a page that reads slowly holds back
-its own command and nothing else; no layer buffers without a bound or drops
-output. A reader that waits 30 seconds without even a keepalive has lost the host
-and fails; a page that pauses reading does not. A client that vanishes without
-closing, such as a phone that leaves the Wi-Fi, ends its command when TCP gives
-up on it. Codex discards output still queued two seconds after a process exits, so
-the gateway runs the command under a small shell wrapper that ends both streams
-with a random marker and waits for the gateway to have read it. A host runs at
-most 32 live commands and journals each as `live_command` with its program,
-directory, duration, bytes and outcome. A planned restart ends them, and so does
-revoking the installation that started them. `timeoutMs` includes the time the page
-takes to read the output, so exit code 124 can mean that the page got only part of it.
+The response frames have one kind byte, a big-endian 32-bit length and a payload.
+Kind 0 is an empty keepalive every five seconds, 1 stdout, 2 stderr, 3 a big-endian
+32-bit exit code and 4 an error message. The stream ends after 3 or 4.
+A refusal before streaming is JSON `{error}` with status 400, 403, 500, 502 or 503.
+A 404 means the gateway predates live commands.
 
-The native app reads the stream on a `GatewayRoutes` command session over any
-route and never resends a command that may have reached the gateway. The browser
-uses the bridge's `commands/live` route and allows four per tab, which leaves
-connections for the rest of the client. A page can have four commands of either
-kind. The host stops live commands when the page is released, when the viewer's
-app goes to the background and when the browser tab is hidden. `run` then rejects
-with an `AbortError`, as does a live command started while hidden. The bridge
-marks its own cancellations, so only they are left out of the reported script
-errors. A `run` with a signal but no callback collects its output and keeps the
-limits of a plain `run`.
+Plain runs set `finishOnDisconnect`. The host collects up to 1 MiB per stream
+and keeps running for up to 120 seconds even if the viewer disconnects.
+A callback or signal ties the command to the connection. Closing it stops
+the process group. A signal alone keeps the plain output and time limits.
+A planned restart or installation revocation stops both kinds.
+
+Each command owns a private Codex connection. A slow reader slows only its
+own stream. Codex discards queued output two seconds after exit, so a shell
+wrapper sends a random marker on each stream and waits for both to be read.
+A timeout includes that wait. Exit code 124 can mean partial output. A host runs
+up to 32 commands and journals each as `live_command` with its program,
+directory, duration, bytes and outcome.
+
+Native apps use the `GatewayRoutes` command session without resending. The web
+bridge allows four commands per tab. Both clients fail after 30 seconds without
+even a keepalive and close streams when a page retires, the viewer goes into the
+background or a tab hides. Live calls reject with `AbortError` on cancellation or
+when started while hidden. Only bridge cancellations stay out of script errors.
 
 ### Microphone consent
 

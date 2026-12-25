@@ -367,8 +367,7 @@ entrypoint linked above.
 ## Gateway client and history (Core `Gateway/`, `Conversations/History/`, `Wire/`)
 
 - `GatewayClient` is the actor that owns the WebSocket JSON-RPC connection.
-  It uses `CodexAppServerV2.JSONRPC.*` envelopes and v2 models for `thread/*`,
-  `turn/*` and `command/exec`.
+  It uses `CodexAppServerV2.JSONRPC.*` envelopes and v2 models for `thread/*` and `turn/*`.
   - Each host's `GatewayRoutes` orders the gateway's published `lanEndpoint`
     first on Wi-Fi or Ethernet, then the configured address, then the relay.
     `GatewayNetworkMonitor` shares one path monitor across route owners and stops

@@ -60,7 +60,7 @@ async fn serve(state: HttpState, id: String, key: Option<String>, headers: Heade
         tokio::task::spawn_blocking(move || resolve(&HostPaths::from_env()?, &id, key.as_deref()))
             .await;
     let (file, len, mime) = match resource {
-        Ok(Ok(Some(Resource::Manifest(bytes)))) => {
+        Ok(Ok(Some(Resource::Manifest(bytes, _)))) => {
             return (
                 [
                     (header::CONTENT_TYPE, "application/json"),

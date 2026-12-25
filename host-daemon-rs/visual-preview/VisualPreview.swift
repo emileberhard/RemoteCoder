@@ -284,16 +284,14 @@ private struct PreviewRun {
     private func render(_ theme: (value: HTMLVisualTheme, backdrop: CGColor)) async throws -> Render {
         var problems: [Problem] = []
         var runCalls = 0
-        func refuse<Outcome>() throws -> Outcome {
-            runCalls += 1
-            throw PreviewError("preview")
-        }
         let preview = try await PreviewPage(subject, theme: theme.value, height: 800, channel: VisualPageChannel(
             send: { _ in throw PreviewError("preview") },
             load: { try state.value() },
             save: { _ in Task { throw PreviewError("preview") } },
-            run: { _ in try refuse() },
-            commands: VisualLiveCommands { _ in try refuse() },
+            commands: VisualLiveCommands { _ in
+                runCalls += 1
+                throw PreviewError("preview")
+            },
             report: { _ in }
         ), onProblem: { if problems.count < 40 { problems.append($0) } })
         defer { preview.close() }

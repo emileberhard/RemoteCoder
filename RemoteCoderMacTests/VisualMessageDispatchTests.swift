@@ -177,30 +177,32 @@ struct VisualMessageDispatchTests {
         let screen = try await prepare(fixture)
         let row = try await present("source", title: "Repository", digit: "d", on: screen)
         screen.workingDirectory = nil
-        let channel = screen.pageChannel(for: .init(conversation: try #require(screen.openAddress), title: row.title),
-            version: row.version, surface: UUID(), report: { _ in })
-        screen.updateWorkingDirectory("/repo/source")
-        _ = try await channel.run(.init(argv: ["git", "status"], cwd: nil, timeout: .seconds(2)))
-        _ = try await channel.run(.init(argv: ["git", "status"], cwd: "src", timeout: .seconds(2)))
-        screen.setActiveSessionID("other")
-        await #expect(throws: VisualStateError.self) {
-            _ = try await channel.run(.init(argv: ["git", "status"], cwd: nil, timeout: .seconds(2)))
+        let visual = VisualID(conversation: try #require(screen.openAddress), title: row.title)
+        let channel = screen.pageChannel(for: visual, version: row.version, surface: UUID(), report: { _ in })
+        func request(_ id: VisualID, _ cwd: String?) throws -> LiveCommandRequest {
+            try screen.visualCommandRequest(.init(argv: ["git", "status"], cwd: cwd, timeout: .seconds(2), finishOnDisconnect: true),
+                                            for: id, version: row.version)
         }
-        await #expect(throws: VisualStateError.self) {
-            _ = try await channel.run(.init(argv: ["git", "status"], cwd: "/explicit", timeout: .seconds(2)))
+        screen.updateWorkingDirectory("/repo/source")
+        let current = try request(visual, nil)
+        #expect(current.cwd == "/repo/source" && current.finishOnDisconnect)
+        #expect(current.visual?.threadId == "source")
+        #expect(current.visual?.title == "Repository")
+        #expect(current.visual?.digest == row.version.reference.digest)
+        #expect(try request(visual, "src").cwd == "/repo/source/src")
+        screen.setActiveSessionID("other")
+        for cwd in [nil, "/explicit"] {
+            #expect(throws: VisualStateError.self) {
+                try channel.commands.start(1, .init(argv: ["git", "status"], cwd: cwd, timeout: nil, finishOnDisconnect: false))
+            }
         }
         await #expect(throws: VisualStateError.self) { _ = try await channel.load() }
         await #expect(throws: VisualStateError.self) { try await channel.save("{}").value }
         let missing = try ThreadFixture.basic("other", updatedAt: 100, fields: ["cwd": ""])
         screen.resumeConversation(missing)
-        let other = screen.pageChannel(for: .init(conversation: try #require(screen.openAddress), title: row.title),
-            version: row.version, surface: UUID(), report: { _ in })
-        await #expect(throws: VisualStateError.self) {
-            _ = try await other.run(.init(argv: ["git", "status"], cwd: "src", timeout: .seconds(2)))
-        }
-        _ = try await other.run(.init(argv: ["git", "status"], cwd: "/explicit", timeout: .seconds(2)))
-        #expect(await gateway.requests("command/exec").compactMap { $0.objectValue?["cwd"]?.stringValue }
-            == ["/repo/source", "/repo/source/src", "/explicit"])
+        let other = VisualID(conversation: try #require(screen.openAddress), title: row.title)
+        #expect(throws: VisualStateError.self) { try request(other, "src") }
+        #expect(try request(other, "/explicit").cwd == "/explicit")
     }
 
     private func prepare(_ fixture: WorkspaceFixture) async throws -> ChatScreenModel {

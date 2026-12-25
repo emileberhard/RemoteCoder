@@ -38,12 +38,35 @@ struct Manifest {
     version: u8,
     entry: String,
     files: BTreeMap<String, Asset>,
+    #[serde(rename = "commandScope", skip_serializing_if = "Option::is_none")]
+    command_scope: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct Asset {
     sha256: String,
     bytes: u64,
     mime: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CommandSource {
+    thread_id: String,
+    title: String,
+    digest: String,
+}
+
+pub(super) fn command_scope(thread: &str, title: &str) -> String {
+    sha256_hex(format!("{thread}\0{title}"))
+}
+
+impl CommandSource {
+    pub(crate) fn allowed(&self, paths: &HostPaths) -> Result<bool> {
+        let Some(Resource::Manifest(_, Some(scope))) = resolve(paths, &self.digest, None)? else {
+            return Ok(false);
+        };
+        Ok(scope == command_scope(&self.thread_id, &self.title))
+    }
 }
 
 pub(super) fn mime(name: &str) -> &'static str {
@@ -177,36 +200,29 @@ impl Bundle {
         Ok(bundle)
     }
 
-    pub(super) fn is_plain(&self) -> bool {
-        self.files.len() == 1 && self.size <= super::visuals::MAX_HTML_BYTES
-    }
-
-    pub(super) fn commit(mut self, paths: &HostPaths) -> Result<(String, Vec<u8>, usize)> {
+    pub(super) fn commit(
+        self,
+        paths: &HostPaths,
+        command_scope: Option<String>,
+    ) -> Result<(String, Vec<u8>, usize)> {
         ensure!(
             self.files.contains_key("index.html"),
             "Publish a static output folder containing index.html"
         );
-        let plain = self.is_plain();
         let manifest = Manifest {
-            version: if plain { 0 } else { 1 },
+            version: 1,
             entry: "index.html".into(),
             files: self.files,
+            command_scope,
         };
-        let bytes = serde_json::to_vec(&manifest)?;
-        let total = self.size + bytes.len();
+        let body = serde_json::to_vec(&manifest)?;
+        let total = self.size + body.len();
         ensure!(
-            bytes.len() <= MANIFEST_LIMIT && total <= VERSION_LIMIT,
+            body.len() <= MANIFEST_LIMIT && total <= VERSION_LIMIT,
             "Version is {total} bytes including {} manifest bytes, limit {VERSION_LIMIT}",
-            bytes.len()
+            body.len()
         );
-        let (hash, extension, body) = if plain {
-            let digest = manifest.files["index.html"].sha256.clone();
-            let html = self.blobs.remove(&digest).context("Missing HTML")?;
-            (digest, "html", html)
-        } else {
-            (sha256_hex(&bytes), "json", bytes)
-        };
-        let total = if plain { body.len() } else { total };
+        let hash = sha256_hex(&body);
         let mut inventory = TRANSACTION
             .lock()
             .map_err(|_| anyhow::anyhow!("visual transaction failed"))?;
@@ -215,7 +231,7 @@ impl Bundle {
         let blobs = dir.join("blobs");
         root.ensure_directory(&blobs)?;
         let _lock = root.lock_file(&dir.join("store.lock"))?;
-        let target = dir.join(format!("{hash}.{extension}"));
+        let target = dir.join(format!("{hash}.json"));
         let existing = verify_existing(&root, &target, &body)?;
         let mut missing = Vec::new();
         for (digest, data) in &self.blobs {
@@ -415,7 +431,7 @@ fn reclaim(
 }
 
 pub(crate) enum Resource {
-    Manifest(Vec<u8>),
+    Manifest(Vec<u8>, Option<String>),
     File(File, u64, String),
 }
 
@@ -432,7 +448,7 @@ pub(crate) fn resolve(paths: &HostPaths, id: &str, name: Option<&str>) -> Result
         let bytes = read_stable(file, MANIFEST_LIMIT)?;
         let manifest = decode(&bytes, id)?;
         let Some(key) = name else {
-            return Ok(Some(Resource::Manifest(bytes)));
+            return Ok(Some(Resource::Manifest(bytes, manifest.command_scope)));
         };
         let Some(asset) = manifest.files.get(key) else {
             return Ok(None);
@@ -457,9 +473,12 @@ pub(crate) fn resolve(paths: &HostPaths, id: &str, name: Option<&str>) -> Result
     match name {
         Some("index.html") => Ok(Some(Resource::File(file, bytes, "text/html".into()))),
         Some(_) => Ok(None),
-        None => Ok(Some(Resource::Manifest(serde_json::to_vec(
-            &serde_json::json!({"version":0,"entry":"index.html","files":{"index.html":{"sha256":id,"bytes":bytes,"mime":"text/html"}}}),
-        )?))),
+        None => Ok(Some(Resource::Manifest(
+            serde_json::to_vec(
+                &serde_json::json!({"version":0,"entry":"index.html","files":{"index.html":{"sha256":id,"bytes":bytes,"mime":"text/html"}}}),
+            )?,
+            None,
+        ))),
     }
 }
 
@@ -479,7 +498,7 @@ mod tests {
             bundle
                 .insert("media/video.mp4".into(), vec![1, 2, 3])
                 .unwrap();
-            bundle.commit(&paths).unwrap()
+            bundle.commit(&paths, None).unwrap()
         };
         let (id, _, _) = commit("old");
         let Some(Resource::File(handle, _, _)) = resolve(&paths, &id, Some("index.html")).unwrap()
@@ -515,25 +534,34 @@ mod tests {
     }
 
     #[test]
-    fn a_single_page_is_one_html_file_for_installed_clients_and_resolves() {
+    fn command_access_stays_with_the_published_version() {
         let home = tempfile::tempdir().unwrap();
         let paths = HostPaths::from_home(home.path().canonicalize().unwrap()).unwrap();
-        let mut bundle = Bundle::new();
-        bundle
-            .insert("index.html".into(), b"<p>old</p>".to_vec())
-            .unwrap();
-        let (id, body, _) = bundle.commit(&paths).unwrap();
-        assert_eq!(id, sha256_hex(&body));
-        assert_eq!(
-            std::fs::read(paths.state(&format!("visuals/{id}.html"))).unwrap(),
-            body
-        );
-        let Some(Resource::Manifest(data)) = resolve(&paths, &id, None).unwrap() else {
-            panic!()
+        let html = b"<p>same</p>";
+        let publish = |commands| {
+            let mut bundle = Bundle::new();
+            bundle.insert("index.html".into(), html.to_vec()).unwrap();
+            bundle.commit(&paths, commands).unwrap().0
         };
-        let version: Manifest = serde_json::from_slice(&data).unwrap();
-        assert_eq!(version.version, 0);
-        assert_eq!(version.files["index.html"].sha256, id);
-        assert!(resolve(&paths, &id, Some("other")).unwrap().is_none());
+        let limited = publish(None);
+        let full = publish(Some(command_scope("chat", "Plan")));
+        let allowed = |digest: &str, thread: &str, title: &str| {
+            CommandSource {
+                thread_id: thread.into(),
+                title: title.into(),
+                digest: digest.into(),
+            }
+            .allowed(&paths)
+            .unwrap()
+        };
+        assert!(!allowed(&limited, "chat", "Plan"));
+        assert!(allowed(&full, "chat", "Plan"));
+        assert!(!allowed(&full, "fork", "Plan"));
+        assert!(!allowed(&full, "chat", "Other"));
+        let old = sha256_hex(html);
+        std::fs::write(paths.state(&format!("visuals/{old}.html")), html).unwrap();
+        assert!(!allowed(&old, "chat", "Plan"));
+        assert!(resolve(&paths, &old, Some("index.html")).unwrap().is_some());
+        assert!(resolve(&paths, &old, Some("other")).unwrap().is_none());
     }
 }

@@ -242,6 +242,20 @@ pub(super) async fn exchange(
 }
 
 #[tokio::test]
+async fn visual_commands_require_a_publication() {
+    let harness = LanHarness::start().await;
+    let body = br#"{"command":["true"],"cwd":"/"}"#;
+    let head = format!(
+        "POST /commands/live HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer {OPERATOR}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut stream = harness.connect(&harness.pin).await.unwrap();
+    let (status, _) = exchange(&mut stream, &head, body).await;
+    harness.stop().await;
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
 async fn claude_accounts_routes_require_authorization_without_codex_availability() {
     let harness = LanHarness::start().await;
     for (method, path, body, failure) in [

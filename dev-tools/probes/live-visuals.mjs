@@ -63,7 +63,8 @@ class Live {
         this.opened = fetch(`${lab.base}/commands/live`, {
             method: "POST", signal: this.controller.signal,
             headers: { Authorization: `Bearer ${options.token ?? lab.token}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ command, cwd: options.cwd ?? lab.root, timeoutMs: options.timeoutMs }),
+            body: JSON.stringify({ visual: lab.visual, command, cwd: options.cwd ?? lab.root, timeoutMs: options.timeoutMs,
+                finishOnDisconnect: options.finishOnDisconnect }),
         });
         this.buffer = Buffer.alloc(0);
     }
@@ -102,7 +103,7 @@ class Live {
 
 async function stalledReader(lab, command) {
     const { hostname, port } = new URL(lab.base);
-    const body = JSON.stringify({ command, cwd: lab.root });
+    const body = JSON.stringify({ visual: lab.visual, command, cwd: lab.root });
     const socket = connect(Number(port), hostname);
     socket.on("error", () => {});
     socket.write(`POST /commands/live HTTP/1.1\r\nHost: ${hostname}\r\nAuthorization: Bearer ${lab.token}\r\n`
@@ -209,7 +210,7 @@ await until(() => Number(document.querySelector('#value').textContent) > 60, 200
 await tap('#apply');
 await until(() => document.querySelector('#status').textContent === 'applied 0');`;
 
-async function tries(lab, model) {
+async function publications(lab, model) {
     const client = await lab.connect();
     const start = async sandbox => ok(await client.rpc("thread/start", { cwd: lab.path("work"), model: probeModel,
         modelProvider: probeProvider, sandbox, approvalPolicy: "never" }), "thread/start").thread.id;
@@ -222,8 +223,8 @@ async function tries(lab, model) {
                 { threadId, limit: 5, sortDirection: "desc", itemsView: "full" }), "thread/turns/list");
             return data.find(entry => entry.id === turn.id && entry.status !== "inProgress");
         }, 150);
-        const output = model.output(name);
-        assert(Array.isArray(output), `The tool result was ${JSON.stringify(output)?.slice(0, 300)}`);
+        const result = model.output(name);
+        const output = typeof result === "string" ? [{ text: result }] : result;
         const text = output.map(part => part.text ?? "").join("\n");
         const images = output.filter(part => part.type === "input_image").map(part => part.image_url);
         if (evidence) await Promise.all(images.map((image, index) =>
@@ -234,6 +235,34 @@ async function tries(lab, model) {
     const state = threadId => client.rpc("visual/state/read", { threadId, title: "Size" }).then(reply => ok(reply, "state"));
 
     const threadId = await start("danger-full-access");
+    const limited = await start("read-only");
+    const args = { title: "Command", html: "<p>Ready</p>" };
+    const readOnly = await publish(limited, "read-only", args);
+    const full = await publish(threadId, "full", args);
+    assert(readOnly.visual && full.visual);
+    const command = { command: ["true"], cwd: lab.root };
+    assert.equal((await client.rpc("command/exec", command)).error?.code, -32602);
+    assert.equal(ok(await client.rpc("command/exec", { ...command, source: "direct" }), "direct").exitCode, 0);
+    lab.visual = { threadId, title: args.title, digest: full.visual.digest };
+    await lab.request("/commands/live", "POST", { ...command, visual: { ...lab.visual, threadId: limited } }, [403]);
+    await lab.request("/commands/live", "POST", { ...command, visual: {
+        threadId: limited, title: args.title, digest: readOnly.visual.digest,
+    } }, [403]);
+    assert.equal((await new Live(lab, command.command).finish()).exitCode, 0);
+
+    const marker = lab.path("plain");
+    const release = lab.path("release");
+    const plain = new Live(lab, ["sh", "-c",
+        'echo started > "$0"; while ! test -e "$1"; do sleep 0.05; done; echo finished > "$0"', marker, release],
+        { finishOnDisconnect: true, timeoutMs: 15000 });
+    assert.equal((await plain.opened).status, 200);
+    await lab.waitFor(() => Bun.file(marker).exists(), 5);
+    plain.controller.abort();
+    assert.equal((await new Live(lab, ["touch", release]).finish()).exitCode, 0);
+    await lab.waitFor(async () => (await readFile(marker, "utf8")).trim() === "finished", 5);
+
+    if (!existsSync(join(dirname(binary), "rc-visual-preview"))) return;
+
     const good = await publish(threadId, "good", { html: page("oninput"), try: script });
     assert.match(good.text, /Your try passed\./, good.text);
     assert.match(good.text, /exited 0/);
@@ -255,7 +284,6 @@ async function tries(lab, model) {
     const again = await publish(threadId, "again", { html: page("oninput") + "<!-- 2 -->" });
     assert.match(again.text, /publication 2 in this conversation/, again.text);
 
-    const limited = await start("read-only");
     const refused = await publish(limited, "refused", { html: page("oninput"), try: script });
     assert.match(refused.text, /run\(\) refused/, refused.text);
     assert(!refused.visual);
@@ -276,8 +304,8 @@ try {
         const client = await lab.connect();
         try { return !(await client.rpc("thread/list", { limit: 1 })).error; } finally { client.ws.close(); }
     }, 120);
+    await publications(lab, model);
     await liveCommands(lab);
-    if (existsSync(join(dirname(binary), "rc-visual-preview"))) await tries(lab, model);
     const interrupted = new Live(lab, ["sh", "-c", "echo $$; exec sleep 300"]);
     const pid = Number((await interrupted.next()).payload.toString());
     const ended = interrupted.finish();
