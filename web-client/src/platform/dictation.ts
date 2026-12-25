@@ -172,7 +172,8 @@ export class BrowserDictation {
   }
 
   interrupt(): Promise<boolean> {
-    if (this.capture) this.capture.interrupted = true;
+    if (this.state.status === "starting") this.cancel();
+    if (this.capture && !this.capture.stopping) this.capture.interrupted = true;
     return this.finish();
   }
 
