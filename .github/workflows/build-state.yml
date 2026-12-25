@@ -55,9 +55,6 @@ jobs:
       CARGO_INCREMENTAL: '1'
       CARGO_PROFILE_DEV_DEBUG: '0'
       RUSTFLAGS: ${{ matrix.lane == 'gateway' && '-D warnings -A linker-messages' || '' }}
-      RC_COMPILATION_OWNER: '1'
-      RC_DERIVED_DATA: ${{ github.workspace }}/.local/app-build
-      RC_BUILD_PROVENANCE: ${{ github.workspace }}/.local/ci/source.json
     steps:
       - *checkout
       - if: runner.os == 'macOS'
@@ -80,8 +77,11 @@ jobs:
           LANE: ${{ matrix.lane }}
         run: |
           set -euo pipefail
-          mkdir -p "$(dirname "$RC_BUILD_PROVENANCE")"
-          jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{sourceCommit:$commit,buildId:$run}' > "$RC_BUILD_PROVENANCE"
+          if [[ $LANE == apps-* ]]; then
+            export RC_COMPILATION_OWNER=1 RC_DERIVED_DATA="$PWD/.local/app-build" RC_BUILD_PROVENANCE="$PWD/.local/ci/source.json"
+            mkdir -p "$(dirname "$RC_BUILD_PROVENANCE")"
+            jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{sourceCommit:$commit,buildId:$run}' > "$RC_BUILD_PROVENANCE"
+          fi
           manifest=(--manifest-path host-daemon-rs/Cargo.toml --locked)
           case $LANE in
             gateway) cargo nextest run "${manifest[@]}" --no-run ;;
