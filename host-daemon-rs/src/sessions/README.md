@@ -90,7 +90,9 @@ admit each chunk within headroom. Coverage reports `budget` below 64 KiB of
 headroom, and each full reconcile replaces
 `~/.local/state/disk-cap-status/remotecoder-sessions.json` for the shared
 disk-pressure owner. SQLite temporary query state stays in memory. The ingest worker is one
-utility-QoS thread, separate from the live agent runtime. Unit stores explicitly
+default-QoS thread, separate from the live agent runtime. It holds the only write
+transaction and answers inventory catch-up, so it must not enter utility QoS: macOS
+then delays each of its disk reads while other work uses the disk. Unit stores explicitly
 inject free capacity, so host disk reserves cannot fail fixtures; the same
 production reserve calculation is tested below its free-space floor.
 
@@ -288,7 +290,7 @@ raw transcript bytes have not changed.
 
 `search_schema.sql` owns independently versioned derived indexes. A search-version
 mismatch drops only those indexes and rebuilds them from catalog rows, without
-re-reading transcripts. The utility worker starts after the HTTP listener is
+re-reading transcripts. The ingest worker starts after the HTTP listener is
 bound and owns the reset. Until the current derived schema is installed, search
 returns an empty result with `truncated: true` and reads the canonical catalog
 version marker only. The worker handles newest conversations first and
@@ -344,7 +346,7 @@ of candidate lag including a full cooldown). That Linux timing began at 0.560
 load per core but ended at 0.729 and is unqualified. A p95 tree on the earlier
 corpus took 37 ms before commit and 92 ms including commit, with 333 ms cooldown
 and about 0.43 seconds of candidate lag at 0.595 load per core. Storage commit
-time varies. The utility worker's cost-based cooldown limits tokenizing duty
+time varies. The ingest worker's cost-based cooldown limits tokenizing duty
 cycle; inventory and history reads use their separate read paths.
 A 1.03 MB tree in the 438-source replay refreshed in 33 ms before commit with
 297 ms cooldown at 0.684 load per core. After a final append, the worker woke
