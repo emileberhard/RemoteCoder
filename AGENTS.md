@@ -1,17 +1,16 @@
 # RemoteCoder Agent Context
 
-RemoteCoder is an iOS 27 and macOS 27 SwiftUI app (Swift 6.4 strict
-concurrency, Xcode 27) for running coding agents on macOS and x86_64 Linux hosts you control. The app speaks JSON-RPC over an
-authenticated WebSocket to a Rust gateway (`host-daemon-rs/`) on each host. The
-gateway proxies one managed, version-matched `codex app-server` and also runs
-turns through the `claude` CLI and Gemini 4 Neon chats through
-Google's `agy` CLI, translating them into the same app-server v2
-notifications. The app's surfaces are a streamed chat with attachments,
-dictation; realtime Voice Mode; a history drawer across all
-configured hosts; and direct `command/exec`. The `RemoteCoderMac` target
-shares the chat, history, questions, attachments and dictation with the iOS app,
-uses `RemoteCoder/Platform/macOS/` for its platform arms, and omits Voice Mode,
-calls, Live Activities and Live Navigation.
+Before editing an area, read its `AGENTS.md` yourself.
+[RemoteCoder/AGENTS.md](RemoteCoder/AGENTS.md) applies to both native apps,
+`Shared/`, extensions, test targets, test support and [Core](Core/AGENTS.md).
+Every `CLAUDE.md` is a symlink to the `AGENTS.md` beside it. Edit the latter
+and give new scopes the same symlink.
+Keep these files to RemoteCoder-specific ownership, contracts and workflows.
+
+Before changing a feature, read its contract in [docs](docs/) or its area README.
+Use the [glossary](docs/glossary.md) for ownership and vocabulary. Rename code,
+docs and copy together when a meaning changes. Use `live-official-docs` for current
+Apple API contracts and `swift-development` for Swift and SwiftUI technique.
 
 ## Client parity
 
@@ -27,48 +26,22 @@ web counterpart genuinely cannot land with the change, add it to [`docs/web-pari
 and say so in the result; never leave it silent. That file ranks the known
 gaps: work from its top open item and update its status in the same change.
 
-## Instruction files
-
-This file holds the rules for all work. Each area has its own `AGENTS.md`; read
-it before editing there. Claude Code loads an area file automatically only when
-it reads a file inside that directory, and Codex loads it only when started
-there. So open it yourself, especially for the iOS targets outside
-`RemoteCoder/`.
-
-| Editing | Read first |
-|---|---|
-| iOS app and extensions: `RemoteCoder/`, `Shared/`, `RemoteCoderLiveActivities/`, `RemoteCoderNotificationService/`, `RemoteCoderLocationPushService/`, `RemoteCoderShareExtension/`, `RemoteCoderTests/`, `RemoteCoderMacTests/`, `RemoteCoderTestSupport/`, `Core/` | [`RemoteCoder/AGENTS.md`](RemoteCoder/AGENTS.md) |
-| Gateway, Codex runtime, Claude provider, agent tools, gateway voice: `host-daemon-rs/` | [`host-daemon-rs/AGENTS.md`](host-daemon-rs/AGENTS.md) |
-| Gateway debug CLIs, live probes, wire protocol notes: `dev-tools/` | [`dev-tools/AGENTS.md`](dev-tools/AGENTS.md) |
-
-Every `CLAUDE.md` is a symlink to the `AGENTS.md` beside it, so edit only
-`AGENTS.md`; a new instruction scope gets the same symlink. Keep these files to
-RemoteCoder-specific ownership, contracts and workflows. Use current Apple documentation and available Swift-development guidance for
-Swift, SwiftUI, Liquid Glass and Observation changes. Keep this file focused on
-RemoteCoder contracts rather than general language technique.
-
 ## Repository ownership
 
-RemoteCoder is the owning integration repository for the shared agent stack.
-Its `main` branch is canonical and the GitHub default. Read
-[`docs/repository-model.md`](docs/repository-model.md) before changing the
-cross-repository runtime, Git topology or release flow.
+Read [the repository model](docs/repository-model.md) before changing the
+cross-repository runtime, Git topology or release flow. Basic chat must work
+without a maintainer's dotfiles. Private plans, acceptance records and incident
+evidence stay in the private archive or deployment repository.
 
-- RemoteCoder owns the gateway, the iOS client, runtime packaging and
-  installers, both-host acceptance, and `docs/codex/compatibility.json`, including
-  the ChatGPT Chrome extension ID/version/raw CRX hash paired with `chatgptBuild`.
-  The private deployment owner renders its immutable feed and per-host managed
-  Chrome policy; extension bumps use the same matched-stack upgrade and bridge
-  acceptance as the app/runtime.
-- The operator owns user and host configuration; none is required from a personal
-  dotfiles repository for the public chat path.
-- The public Apache-2.0 fork is [`emileberhard/codex`](https://github.com/emileberhard/codex)
-  (`origin`), with [`openai/codex`](https://github.com/openai/codex) as `upstream`;
-  both use `main`. The exact approved source and artifact identity lives in
-  `docs/codex/compatibility.json`. Never substitute an unreviewed executable for
-  the matched package. Maintainer checkout locations belong to private operations.
-- Maintainers: full fleet configuration, upgrade skills and deployment authority
-  live in the private [RemoteCoder-deploy operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md).
+[The compatibility record](docs/codex/compatibility.json) pins the approved
+source and artifacts. Never substitute an unreviewed executable for the matched
+package. Chrome extension bumps use the same matched-stack upgrade and bridge
+acceptance as the app and runtime.
+
+**Protocol drift**
+
+Compare exact fork revisions in `codex-rs/app-server-protocol/`
+and inspect the candidate wire schema with `CODEX_BIN=<candidate>/bin/codex just codex-schema`.
 
 ## Delivering a request
 
@@ -591,88 +564,3 @@ did not stop and reopen ChatGPT. Never log the gateway bearer token. App
 lifecycle evidence goes through `AppLogger` at `.notice` or higher; a plain
 `os.Logger` `.debug` is for high-frequency stream noise the journal already
 captures.
-
-## Documentation map
-
-Open the focused source before changing that part of the system:
-
-- [`docs/glossary.md`](docs/glossary.md): the vocabulary, each term's owning
-  type and contract doc. Rename code, docs and copy together when a meaning
-  changes.
-- [`docs/system-architecture.md`](docs/system-architecture.md): end-to-end
-  topology, iOS ownership layers, providers, composer drafts and attachments,
-  history and live state, lifecycle and recovery, voice paths, speech relay,
-  persistence contracts.
-- [`docs/repository-model.md`](docs/repository-model.md): repository
-  boundaries, Git topology and release flow.
-- [`docs/host-observability.md`](docs/host-observability.md): logs, the journal
-  and the retrospective diagnosis workflow.
-- [`host-daemon-rs/AGENTS.md`](host-daemon-rs/AGENTS.md): the shared
-  app-server, gateway connections, runtime package, restart and recovery
-  contracts.
-- [`host-daemon-rs/README.md`](host-daemon-rs/README.md): gateway and runtime
-  configuration, installation and local operation.
-- [`docs/owned-operations.md`](docs/owned-operations.md): operation ownership,
-  build receipts, leases, installation credentials and persistence.
-- Feature contracts: [`docs/conversation-agents.md`](docs/conversation-agents.md),
-  [`docs/browser-dictation.md`](docs/browser-dictation.md),
-  [`docs/automations.md`](docs/automations.md),
-  [`docs/async-questions.md`](docs/async-questions.md),
-  [`docs/remote-files.md`](docs/remote-files.md),
-  [`docs/provider-accounts.md`](docs/provider-accounts.md),
-  [`docs/provider-health.md`](docs/provider-health.md),
-  [`docs/usage-status.md`](docs/usage-status.md),
-  [`docs/persistence-energy.md`](docs/persistence-energy.md),
-  [`docs/haptics.md`](docs/haptics.md),
-  [`docs/thinking-presentation.md`](docs/thinking-presentation.md),
-  [`docs/directory-quick-switch.md`](docs/directory-quick-switch.md),
-  [`docs/change-review.md`](docs/change-review.md),
-  [`docs/reasoning-picker-motion.md`](docs/reasoning-picker-motion.md),
-  [`docs/mermaid-rendering.md`](docs/mermaid-rendering.md),
-  [`docs/html-visuals.md`](docs/html-visuals.md),
-  [`docs/link-chips.md`](docs/link-chips.md),
-  [`docs/live-navigation.md`](docs/live-navigation.md) (LPSE wake, encrypted
-  event stream, headless Google session, tracer gate), and
-  [`agent-calls/README.md`](agent-calls/README.md) (agent-initiated calls).
-- [`docs/codex/compatibility.json`](docs/codex/compatibility.json): the exact
-  approved ChatGPT/Codex/runtime identity and public acceptance requirements;
-  host-specific evidence stays in the private operations repository.
-  [`docs/compatibility-register.md`](docs/compatibility-register.md) lists the
-  compatibility paths the app and gateway still carry and their removal
-  conditions.
-- Protocol drift: compare exact fork revisions with
-  `git -C <codex-source-checkout> diff <old> <new> -- codex-rs/app-server-protocol/`;
-  `CODEX_BIN=<candidate>/bin/codex just codex-schema` generates an ignored
-  `build/codex-schema/<version>/` for inspecting the candidate wire schema.
-- Current upstream Codex behavior: the fork's
-  `codex-rs/app-server-protocol/src/protocol/` types, the generated schema, and
-  `codex-rs/app-server/README.md` (upstream notes plus the fork's integration
-  protocol sections; upstream removed its full guide in #43421), plus
-  `live-official-docs`.
-- Private plans, acceptance records and incident evidence stay in the private
-  archive or deployment repository. Current code and these contract docs win.
-
-## References
-
-APIs and platform guidance change every release, so prefer these live sources
-over memory or copied snapshots. Use the `live-official-docs` skill
-(`official-docs apple search|fetch|symbol`) for current Apple API contracts,
-and the `swift-development` skill's performance, concurrency and scrolling
-references for technique.
-
-Codex upstream:
-- [OpenAI Codex CLI (official repo: source + docs)](https://github.com/openai/codex)
-- [Codex `app-server` source code](https://github.com/openai/codex/tree/main/codex-rs/app-server)
-- [`codex-rs/app-server-protocol` (wire types and generated schema)](https://github.com/openai/codex/tree/main/codex-rs/app-server-protocol)
-
-Performance and responsiveness:
-- [Understanding and improving SwiftUI performance](https://developer.apple.com/documentation/xcode/understanding-and-improving-swiftui-performance)
-- [Improving app responsiveness](https://developer.apple.com/documentation/xcode/improving-app-responsiveness) and [Understanding hangs in your app](https://developer.apple.com/documentation/xcode/understanding-hangs-in-your-app)
-- [Improving your app's performance](https://developer.apple.com/documentation/xcode/improving-your-app-s-performance), Apple's performance hub
-- WWDC26 [Profile, fix, and verify: Improve app responsiveness with Instruments](https://developer.apple.com/videos/play/wwdc2026/268/), WWDC25 [Optimize SwiftUI performance with Instruments](https://developer.apple.com/videos/play/wwdc2025/306/), WWDC23 [Demystify SwiftUI performance](https://developer.apple.com/videos/play/wwdc2023/10160/)
-- WWDC26 [Dive into lazy stacks and scrolling with SwiftUI](https://developer.apple.com/videos/play/wwdc2026/321/): general background; both apps own native row virtualization as described in `RemoteCoder/AGENTS.md`
-
-State and concurrency:
-- [Observation](https://developer.apple.com/documentation/observation) and [Managing model data in your app](https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app)
-- [The Swift Programming Language: Concurrency](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/), the [Swift 6 migration guide](https://www.swift.org/migration/documentation/migrationguide/), and WWDC25 [Embracing Swift concurrency](https://developer.apple.com/videos/play/wwdc2025/268/)
-- Gateway (Rust): the [Tokio tutorial](https://tokio.rs/tokio/tutorial), especially [Channels](https://tokio.rs/tokio/tutorial/channels) on bounded backpressure
