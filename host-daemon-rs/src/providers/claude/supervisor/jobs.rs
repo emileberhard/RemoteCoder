@@ -1143,8 +1143,8 @@ impl ClaudeSupervisor {
             current_generation == evidence.stop_generation,
             "Claude Stop superseded job finalization"
         );
-        let outcome = match exit {
-            ReapState::Exited(status) if status.success() => match evidence.candidate.as_ref() {
+        let outcome = match (&exit, &evidence.candidate, evidence.turn_id.as_deref()) {
+            (ReapState::Exited(status), candidate, _) if status.success() => match candidate {
                 Some(candidate) if candidate.failed => JobOutcome::Failed {
                     reason: candidate
                         .failure
@@ -1153,13 +1153,26 @@ impl ClaudeSupervisor {
                 },
                 _ => JobOutcome::Completed,
             },
-            ReapState::Exited(status) => JobOutcome::Failed {
+            (ReapState::Exited(status), Some(candidate), Some(turn))
+                if status.code() == Some(143)
+                    && !candidate.failed
+                    && candidate.text.is_some()
+                    && candidate.api_error_status.is_none()
+                    && self
+                        .turn_record(thread, turn)
+                        .await?
+                        .is_some_and(|record| record.status == "completed") =>
+            {
+                tracing::warn!(thread, group, %status, "Claude exited after a completed job result");
+                JobOutcome::Completed
+            }
+            (ReapState::Exited(status), _, _) => JobOutcome::Failed {
                 reason: format!("Claude process exited with {status}"),
             },
-            ReapState::Failed(reason) => {
+            (ReapState::Failed(reason), _, _) => {
                 anyhow::bail!("Claude process could not be reaped: {reason}")
             }
-            ReapState::Running => anyhow::bail!("Claude process still runs after EOF"),
+            (ReapState::Running, _, _) => anyhow::bail!("Claude process still runs after EOF"),
         };
         self.conversation_index
             .update_job(thread, &handle, move |saved| {

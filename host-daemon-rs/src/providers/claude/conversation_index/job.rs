@@ -91,6 +91,8 @@ pub(crate) struct Candidate {
     pub text: Option<String>,
     pub truncated: bool,
     pub failed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    notification: bool,
     pub failure: Option<String>,
     #[serde(default)]
     pub api_error_status: Option<u16>,
@@ -138,6 +140,7 @@ impl Candidate {
                 .is_some_and(|(original, saved)| original.len() != saved.len()),
             text,
             failed,
+            notification: frame["origin"]["kind"] == "task-notification",
             api_error_status: frame
                 .get("api_error_status")
                 .and_then(Value::as_u64)
@@ -233,18 +236,14 @@ impl JobEvidence {
         if frame.get("type").and_then(Value::as_str) == Some("result")
             && frame.get("parent_tool_use_id").is_none_or(Value::is_null)
         {
-            let notification =
-                frame.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification");
-            let awaits_retry = self.ordinary_result_seen
-                && self
-                    .candidate
-                    .as_ref()
-                    .is_some_and(Candidate::transient_failure);
-            if !(notification && awaits_retry) {
-                next.candidate = Some(Candidate::from_result(frame));
-            }
-            if next.input_consumed && !notification {
-                next.ordinary_result_seen = true;
+            let result = Candidate::from_result(frame);
+            let prompt_failed = self.ordinary_result_seen
+                && self.candidate.as_ref().is_some_and(|candidate| {
+                    !candidate.notification && candidate.transient_failure()
+                });
+            if !result.notification || !prompt_failed {
+                next.ordinary_result_seen |= next.input_consumed && !result.notification;
+                next.candidate = Some(result);
             }
         }
         ensure!(
