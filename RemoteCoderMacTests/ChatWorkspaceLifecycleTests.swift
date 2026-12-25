@@ -544,8 +544,7 @@ struct ChatWorkspaceLifecycleTests {
         let first = Task { await model.send() }
         await gateway.waitForRequest("initialize")
         model.input = "First and more"
-        let second = sendsAgain ? Task { await model.send() } : nil
-        await Task.yield()
+        let second = sendsAgain ? Task.immediate { await model.send() } : nil
         await gateway.releaseRequest()
 
         #expect(await first.value == false)
@@ -716,15 +715,15 @@ struct ChatWorkspaceLifecycleTests {
             fixture.workspace.selectConversation(at: ConversationAddress(hostID: fixture.book.id, threadID: "open"))
             book.startNewConversation()
 
-            let requested = TestFlag()
+            let draft = book.newChatDraftID
             let relaunched = try await fixture.relaunch { owner, id in
-                requested.value = true
+                Issue.record("New chat requested a conversation header")
                 return try await owner.conversationHeader(threadID: id)
             }
-            await relaunched.bootstrap()
+            let screen = try #require(relaunched.attachMainWindow().selectedScreen)
             #expect(relaunched.selectedHostID == fixture.book.id)
-            #expect(relaunched.selectedScreen?.activeSessionID == nil)
-            #expect(!requested.value)
+            #expect(screen.activeSessionID == nil)
+            #expect(screen.newChatDraftID == draft)
         }
 
         @Test func aRelaunchReopensTheUnsentDraftThatWasOnScreen() async throws {
@@ -743,9 +742,8 @@ struct ChatWorkspaceLifecycleTests {
             NewChatDefaults.recordReasoningSelection(.effort(.low), defaults: book.target.chatDefaults)
 
             let relaunched = try await fixture.relaunch()
-            await relaunched.bootstrap()
+            let screen = try #require(relaunched.attachMainWindow().selectedScreen)
             #expect(relaunched.selectedHostID == fixture.book.id)
-            let screen = try #require(relaunched.selectedScreen)
             #expect(screen.newChatDraftID == second)
             #expect(await screen.prepareDraft())
             #expect(screen.input == "Another idea")
@@ -795,7 +793,7 @@ struct ChatWorkspaceLifecycleTests {
                 return thread
             }
             defer { gate.release(open) }
-            await relaunched.bootstrap()
+            _ = relaunched.attachMainWindow()
             try #require(await waitUntil { gate.isWaiting })
             let mini = try #require(relaunched.screen(for: fixture.mini.id))
             await mini.target.conversationList.record(try fixture.thread("newer", updatedAt: 3))
