@@ -1,9 +1,19 @@
+//
+//  DirectoryPickerView.swift
+//  RemoteCoder
+//
+//  Directory picker for selecting Codex working directory.
+//  Browses REMOTE directories via the Codex gateway (command/exec) with expand/collapse.
+//
+
 import SwiftUI
 import Foundation
 
 extension DynamicTypeSize {
     var favoriteColumnCount: Int { self >= .xxxLarge ? 1 : 2 }
 }
+
+// MARK: - Main Directory Picker View
 
 struct DirectoryPickerView<HostSwitcher: View>: View {
     let directories: HostDirectories

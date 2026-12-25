@@ -187,6 +187,7 @@ private struct MarkdownTableView: View {
 
     private var table: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Header row
             HStack(spacing: 0) {
                 ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, header in
                     InlineMarkdownText(text: header, reveal: [])
@@ -207,6 +208,7 @@ private struct MarkdownTableView: View {
 
             Divider().opacity(0.4)
 
+            // Data rows
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
                 HStack(spacing: 0) {
                     ForEach(Array(row.enumerated()), id: \.offset) { colIdx, cell in

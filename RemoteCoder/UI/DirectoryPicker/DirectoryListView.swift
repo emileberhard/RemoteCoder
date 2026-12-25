@@ -4,6 +4,8 @@ private enum DirectoryPickerLayout {
     static let indentUnit: CGFloat = 20
 }
 
+// MARK: - Directory Row Component
+
 enum DirectoryMenuID: Hashable {
     case favorite(FavoriteFolder.ID)
     case browse(FavoriteFolder.ID)

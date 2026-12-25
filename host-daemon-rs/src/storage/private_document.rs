@@ -20,6 +20,8 @@ pub(crate) trait PrivateDocument:
 
 pub(crate) struct PrivateDocumentStore<D> {
     path: PathBuf,
+    // The permit moves into spawn_blocking. Cancelling an async waiter cannot
+    // release capacity while its actual file operation is still running.
     admission: Arc<Semaphore>,
     document: PhantomData<fn() -> D>,
 }

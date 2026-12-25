@@ -1,3 +1,5 @@
+// Shared wire-level primitives used across app-server v2 payloads.
+
 extension CodexAppServerV2 {
     enum ReasoningSummary: String, Codable, Sendable, Hashable {
         case detailed
