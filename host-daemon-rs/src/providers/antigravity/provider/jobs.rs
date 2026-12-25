@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, StepKind, ThreadRecord, TurnStatus};
 use super::super::{THREAD_PREFIX, bounded_prefix, valid_thread_id};
-use super::{Antigravity, Refusal, SessionContext, TurnRequest, validate_text};
+use super::{Antigravity, Refusal, SessionContext, Slot, TurnRequest, validate_text};
 use crate::agents::jobs::model::DeliveryState;
 use crate::providers::queued_messages::{QueueAddError, QueueWriteUncertain};
 use crate::rpc::RpcError;
