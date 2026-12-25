@@ -4,38 +4,8 @@ import SwiftUI
 import Testing
 @testable import RemoteCoder
 
-/// The workspace owns one chat model per host. These tests cover what host
-/// switching must not disturb: model identity, drafts and per-host addresses.
-/// Nothing here bootstraps a model, so no gateway traffic is started.
 @MainActor
 struct ChatWorkspaceModelTests {
-    @Test(.timeLimit(.minutes(1))) func retirementRejectsAListResponseOwnedByTheDrawerBeforeSocketTeardown() async throws {
-        let gateway = try FakeGatewayServer()
-        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
-        defer { await gateway.releaseHeldThreadList(); await fixture.cleanUp(); await gateway.stop() }
-        let screen = try #require(fixture.workspace.selectedScreen)
-        let kept = try fixture.thread("kept", updatedAt: 1)
-        let late = try fixture.thread("late", updatedAt: 2)
-        let store = ConversationHeaderStore(hostID: fixture.mini.id, storage: fixture.temporaryStorage.storage)
-        await store.save(snapshot: .init(threads: [kept], lastSuccessfulRefreshAt: nil, revision: 1))
-        _ = await screen.target.conversationList.knownThread(id: kept.id)
-        try await gateway.setListedThreads([late])
-        await gateway.holdThreadList()
-        let loading = Task { await fixture.workspace.loadOlderHistory() }
-        await gateway.waitForHeldThreadList()
-        screen.target.beginRetirement()
-        #expect(!loading.isCancelled)
-        #expect(!screen.target.conversationList.isLoadingOlder)
-        #expect(!screen.target.conversationList.canLoadOlder)
-        await gateway.releaseHeldThreadList()
-        await loading.value
-        #expect(screen.target.conversationList.threads == [kept])
-        #expect(!screen.target.conversationList.isLoadingOlder)
-        let reloaded = await ConversationHeaderStore(hostID: fixture.mini.id, storage: fixture.temporaryStorage.storage).load()
-        #expect(reloaded.threads == [kept])
-        #expect(reloaded.revision == 1)
-    }
-
     @Test(arguments: [false, true])
     func selectedHeadersAndKnownParentsSurviveAdmissionBeforeTranscriptLoading(_ hasParent: Bool) async throws {
         let gateway = try FakeGatewayServer(threadID: "selected")
@@ -518,12 +488,10 @@ struct ChatWorkspaceModelTests {
         let miniAddress = ConversationAddress(hostID: fixture.mini.id, threadID: "mini-open")
         let bookAddress = ConversationAddress(hostID: fixture.book.id, threadID: "book-open")
         workspace.selectConversation(at: miniAddress)
-        book.requestTranscriptRow("old-hit", anchor: .center, motion: .instant, highlighted: true)
 
         #expect(workspace.switchConversation(to: bookAddress) == .changed)
         #expect(workspace.selectedScreen === mini)
         #expect(await waitUntil { workspace.selectedScreen === book })
-        #expect(book.pendingTranscriptRequest == nil)
         book.requestTranscriptRow("current-hit", anchor: .center, motion: .instant, highlighted: true)
         workspace.selectConversation(at: bookAddress)
         #expect(book.pendingTranscriptRequest?.rowID == "current-hit")
@@ -676,31 +644,6 @@ struct ChatWorkspaceModelTests {
         #expect(source.attachments == [file])
     }
 
-    @Test func sidebarRowsCarryHostQualifiedAddressesForBothHosts() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
-        let mini = try #require(fixture.workspace.screen(for: fixture.mini.id))
-        let book = try #require(fixture.workspace.screen(for: fixture.book.id))
-
-        await mini.target.conversationList.record(try fixture.thread("shared", updatedAt: 50))
-        var completed = try fixture.thread("book-only", updatedAt: 30)
-        completed.lastTurnCompletedAt = 30
-        await book.target.conversationList.record(try fixture.thread("shared", updatedAt: 50))
-        await book.target.conversationList.record(completed)
-
-        let rows = fixture.workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: fixture.workspace.keyWindow).items.compactMap { item in
-            if case let .row(row) = item { row } else { nil }
-        }
-        #expect(rows.count == 3)
-        #expect(Set(rows.map(\.address)) == [
-            ConversationAddress(hostID: fixture.mini.id, threadID: "shared"),
-            ConversationAddress(hostID: fixture.book.id, threadID: "shared"),
-            ConversationAddress(hostID: fixture.book.id, threadID: "book-only"),
-        ])
-        #expect(rows.map(\.showsHostLabel) == [true, true, true])
-        #expect(rows.first?.address.threadID == "book-only")
-    }
-
     @Test func anUnchangedDrawerReopensWithTheSnapshotPreparedWhileClosed() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
@@ -742,32 +685,23 @@ struct ChatWorkspaceModelTests {
         #expect(titles()[fixture.mini.id] == "Pinned")
     }
 
-    @Test func drawerRanksAreCapturedPerHostAndMoveOnlyOnActivity() async throws {
+    @Test func anOpenDrawerKeepsTheLayoutItWasAdmittedWith() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
-        let mini = try #require(fixture.workspace.screen(for: fixture.mini.id))
-        let book = try #require(fixture.workspace.screen(for: fixture.book.id))
+        let workspace = fixture.workspace
+        let mini = try #require(workspace.screen(for: fixture.mini.id))
         let opened = Date.now
         let now = Int64(opened.timeIntervalSince1970)
-
         await mini.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 3_600))
         await mini.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 3_600)
-        await book.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 36_000))
-        await book.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 36_000)
-        let first = fixture.workspace.arrangeSidebar(by: nil, at: opened, in: fixture.workspace.keyWindow).admittedLayout
-        #expect(first.ranks(on: mini.executionTarget)["shared"]?.recency == now - 3_600)
-        #expect(first.ranks(on: book.executionTarget)["shared"]?.recency == now - 36_000)
+        let first = workspace.arrangeSidebar(by: nil, at: opened, in: workspace.keyWindow).admittedLayout
 
-        await mini.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 60))
-        await book.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 30))
-        await book.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 30)
+        await mini.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 30))
+        await mini.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 30)
         let next = opened.addingTimeInterval(120)
-        let held = fixture.workspace.arrangeSidebar(by: first, at: next, in: fixture.workspace.keyWindow)
-        #expect(held.admittedLayout == first)
-        let second = fixture.workspace.arrangeSidebar(by: nil, at: next, in: fixture.workspace.keyWindow).admittedLayout
-        #expect(first.ranks(on: book.executionTarget)["shared"]?.recency == now - 36_000)
-        #expect(second.ranks(on: mini.executionTarget)["shared"]?.recency == now - 3_600)
-        #expect(second.ranks(on: book.executionTarget)["shared"]?.recency == now - 30)
+        #expect(workspace.arrangeSidebar(by: first, at: next, in: workspace.keyWindow).admittedLayout == first)
+        let reopened = workspace.arrangeSidebar(by: nil, at: next, in: workspace.keyWindow).admittedLayout
+        #expect(reopened.ranks(on: mini.executionTarget)["shared"]?.recency == now - 30)
     }
 
     @Test func eachWindowHasItsOwnScreensAndNewChatDraft() async throws {

@@ -1,7 +1,7 @@
 import Foundation
 import Security
 import Testing
-@testable import RemoteCoder
+@testable import RemoteCoderCore
 
 @Suite struct GatewayRouteTests {
     struct GatewayLANEndpointTests {
@@ -87,8 +87,7 @@ import Testing
             ])
             try JSONEncoder().encode(cache).write(to: directory.appending(path: "lan-endpoint.json"))
             let routes = GatewayRoutes(host: host, directory: directory, relayStorage: MemoryGatewayCredentials(), policy: .production, observeLocalNetwork: { $0.yield(GatewayNetworkPath(identity: UUID(), localNetworkAvailable: true)) })
-            while await routes.lanCandidate() == nil { try await Task.sleep(for: .milliseconds(10)) }
-            #expect(await routes.lanCandidate() == unreachable)
+            try #require(await waitUntil { await routes.lanCandidate() == unreachable })
 
             let url = try #require(host.gatewayWebSocketURL())
             let gateway = GatewayClient(config: .init(url: url, authToken: "test", hostLabel: "test"), routes: routes)
@@ -105,5 +104,4 @@ import Testing
             await server.stop()
         }
     }
-
 }

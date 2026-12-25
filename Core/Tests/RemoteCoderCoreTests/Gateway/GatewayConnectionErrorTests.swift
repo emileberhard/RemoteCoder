@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-
-@testable import RemoteCoder
+@testable import RemoteCoderCore
 
 struct GatewayConnectionErrorTests {
     @Test(.timeLimit(.minutes(1)), arguments: [
@@ -23,8 +22,6 @@ struct GatewayConnectionErrorTests {
         }
         await gateway.retire()
 
-        // The bare transport message names no host, which is what made a
-        // wrong active host indistinguishable from a dead gateway.
         #expect(error.errorDescription?.hasPrefix("Could not connect to \(label). ") == true)
     }
 }

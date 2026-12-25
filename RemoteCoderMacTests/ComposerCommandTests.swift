@@ -31,6 +31,7 @@ struct ComposerCommandTests {
         thread.reasoningEffort = .medium
         screen.resumeConversation(thread)
         #expect(await waitUntil { screen.loadingTranscriptID == nil })
+        screen.restorePicker(from: thread, saved: nil)
         let session = await screen.target.conversations.session(conversationID: screen.currentConversationID, threadID: thread.id)
         screen.observe(session)
         #expect(await screen.prepareDraft())
@@ -62,6 +63,7 @@ struct ComposerCommandTests {
         thread.reasoningEffort = .medium
         screen.resumeConversation(thread)
         #expect(await waitUntil { screen.loadingTranscriptID == nil })
+        screen.restorePicker(from: thread, saved: nil)
         let session = await screen.target.conversations.session(conversationID: screen.currentConversationID, threadID: thread.id)
         screen.observe(session)
         screen.target.conversationActivity = activity(thread: thread.id, state: .idle)

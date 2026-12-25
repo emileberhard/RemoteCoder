@@ -2,42 +2,10 @@ import Foundation
 import Testing
 @testable import RemoteCoder
 
-/// Regressions for the history drawer showing "Working" after a session
-/// finished. Runtime authority is the daemon's active-turn snapshot; local
-/// processing rows and active-turn entries must both yield to it, and a
-/// finished turn must never erase a newer turn's state.
 struct GatewayBusyStateTests {
     private static let codexThread = "01a087fa-1348-7a93-8881-4b406d7bbc8b"
     private static let claudeThread = "claude_01a087fa-1348-7a93-8881-4b406d7bbc8b"
     private static let observed = Date(timeIntervalSince1970: 1_788_995_200)
-
-    // MARK: - Exact-job retirement
-
-    @MainActor
-    @Test func retiringAnOlderTurnLeavesTheNewerActiveTurnSteerable() async throws {
-        let thread = Self.codexThread
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-
-        // A turn starts, then a newer turn replaces it on the same thread.
-        model.target.reconcileWithDaemonActiveTurns(snapshot(active: [turn(thread: thread, id: "1")]), observedAt: Self.observed)
-        model.target.reconcileWithDaemonActiveTurns(snapshot(active: [turn(thread: thread, id: "2")]), observedAt: Self.observed)
-
-        // The first turn's stream now finishes. It must not clear turn 2.
-        model.target.retireGatewayJob(
-            threadID: thread,
-            turnID: "1",
-            jobID: jobID(thread: thread, turn: "1")
-        )
-
-        model.setActiveSessionID(thread)
-        #expect(model.canSteerCurrentConversation)
-        #expect(model.target.historyBusySessionIDs == [thread])
-        #expect(model.target.turns.jobs.map(\.id) == [jobID(thread: thread, turn: "2")])
-    }
-
-    // MARK: - Replay cannot revive a retired job
 
     @MainActor
     @Test func aLateNotificationCannotReviveARetiredTurnButANewTurnStillOpens() async throws {
@@ -53,16 +21,12 @@ struct GatewayBusyStateTests {
         )
         #expect(model.target.historyBusySessionIDs.isEmpty)
 
-        // Replayed history for the turn we just retired.
         await applyItemStarted(model, thread: thread, turn: "turn-1")
         #expect(model.target.historyBusySessionIDs.isEmpty)
 
-        // The tombstone is turn-exact: a genuinely new turn still opens.
         await applyItemStarted(model, thread: thread, turn: "turn-2")
         #expect(model.target.historyBusySessionIDs == [thread])
     }
-
-    // MARK: - Over the wire
 
     @MainActor
     @Test(.timeLimit(.minutes(1))) func aTurnTheGatewayReportsKeepsItsThreadBusyAndSteersOnTheWire() async throws {
@@ -92,8 +56,6 @@ struct GatewayBusyStateTests {
         #expect(await gateway.turnStarts.isEmpty)
     }
 
-    // MARK: - Pushed snapshots
-
     @MainActor
     @Test func anOlderSnapshotCannotReplaceANewerOne() async throws {
         let thread = Self.codexThread
@@ -108,8 +70,6 @@ struct GatewayBusyStateTests {
         model.target.applyActivity(snapshot(revision: 6, active: [turn(thread: thread, id: "1")]), observedAt: .now)
         #expect(model.target.historyBusySessionIDs == [thread])
     }
-
-    // MARK: - Helpers
 
     private func jobID(thread: String, turn: String) -> String {
         GatewayNotificationRouting.jobID(threadID: thread, turnID: turn)

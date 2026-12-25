@@ -13,7 +13,6 @@ import SpeechKit
 @MainActor
 final class WorkspaceFixture {
     private enum RelaunchFailure: Error { case draftRetirement }
-    private let suiteName: String
     let mini: GatewayHostConfiguration
     let book: GatewayHostConfiguration
     let defaults: UserDefaults
@@ -31,11 +30,7 @@ final class WorkspaceFixture {
         temporaryStorage: TemporaryHostStorage = TemporaryHostStorage()
     ) async {
         self.temporaryStorage = temporaryStorage
-        suiteName = "RemoteCoderTests.\(UUID().uuidString)"
-        guard let isolatedDefaults = UserDefaults(suiteName: suiteName) else {
-            preconditionFailure("Could not create isolated test defaults")
-        }
-        defaults = isolatedDefaults
+        defaults = InMemoryDefaults()
         mini = miniGatewayPort.map {
             GatewayHostConfiguration(id: UUID(), name: "Mac Mini", hostname: "127.0.0.1", port: $0,
                                      authToken: "mini-token", transport: .trustedNetwork)
@@ -73,7 +68,6 @@ final class WorkspaceFixture {
         guard await retireWorkspaces() else { Issue.record("Draft retirement failed; fixture storage is retained for recovery"); return }
         relaunchedWorkspaces.removeAll()
         temporaryStorage.cleanUp()
-        defaults.removePersistentDomain(forName: suiteName)
     }
 
     @discardableResult
@@ -91,12 +85,17 @@ final class WorkspaceFixture {
         for model in workspace.models { await model.restoreCachedCodexModels() }
     }
 
-    func relaunch() async throws -> ChatWorkspaceModel {
+    func relaunch(
+        loadConversationHeader: @escaping @MainActor (ChatTargetModel, String) async throws -> ConversationHeader = {
+            try await $0.conversationHeader(threadID: $1)
+        }
+    ) async throws -> ChatWorkspaceModel {
         guard await retireWorkspaces() else { throw RelaunchFailure.draftRetirement }
         let defaults = self.defaults
         let storage = temporaryStorage.storage
         let restored = ChatWorkspaceModel(settings: workspace.settings, defaults: defaults,
             makeModel: { ChatTargetModel(host: $0, chatDefaults: defaults, modelPickerPreferences: $1, syncedPreferences: $2, voiceCalls: TestVoiceCalls.center, backgroundExecution: StubBackgroundExecution(), uploadContinuation: ForegroundUploadContinuation(), gatewayPolicy: .production, storage: storage, htmlVisuals: HTMLVisualServices(directory: storage.root.appending(path: "html-visuals")), dictationVoices: $3) },
+            loadConversationHeader: loadConversationHeader,
             voiceCalls: TestVoiceCalls.center, makeBackgroundExecution: { StubBackgroundExecution() }, uploadContinuation: ForegroundUploadContinuation(), gatewayPolicy: .production, storage: storage)
         await restored.finishHostChanges()
         relaunchedWorkspaces.append(restored)
@@ -126,6 +125,42 @@ final class WorkspaceFixture {
         var fields: [String: Any] = [:]
         if let path { fields["path"] = path }
         return try ThreadFixture.basic(id, updatedAt: updatedAt, fields: fields)
+    }
+}
+
+extension WorkspaceFixture {
+    func openHistory(threadID: String, entries count: Int) async throws -> (ChatScreenModel, HistoryGatewayFixture) {
+        let chat = try #require(workspace.selectedScreen)
+        chat.selectDraft(.thread(threadID))
+        try #require(await chat.prepareDraft())
+        chat.setActiveSessionID(threadID)
+        let session = await chat.target.conversations.session(conversationID: chat.currentConversationID, threadID: threadID)
+        await chat.adopt(session)
+        let gateway = HistoryGatewayFixture(threadID: threadID)
+        await gateway.setHistory(.init(entries: (0..<count).map { index in
+            .init(turnId: "t\(index / 3)", item: .agentMessage(id: "m\(index)", text: "Message \(index)"),
+                  startedAtOrdinal: Int64(index), isComplete: true)
+        }, turns: []))
+        let history = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(
+            directory: temporaryStorage.storage.root.appending(path: "history-pages")))
+        chat.historyEdges = HistoryEdgeReader(host: chat, historyService: history,
+            conversations: chat.target.conversations, networkPolicy: HistoryNetworkPolicy())
+        let read = await session.beginHistoryRead()
+        let tail = try await history.openTail(header: gateway.header, base: read.base)
+        await chat.applyConversationSnapshot(tail, read: read, from: session, source: "network")
+        try #require(!chat.messages.isEmpty)
+        return (chat, gateway)
+    }
+}
+
+@MainActor
+extension ChatScreenModel {
+    func pageFarBack() async throws {
+        for _ in 0..<60 where !streamItems.endsAtNewerHistoryEdge {
+            let read = try #require(historyEdges.load(.older))
+            await read.value
+        }
+        try #require(streamItems.endsAtNewerHistoryEdge)
     }
 }
 

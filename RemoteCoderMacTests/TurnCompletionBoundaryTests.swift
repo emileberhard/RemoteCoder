@@ -2,53 +2,25 @@ import Foundation
 import Testing
 @testable import RemoteCoder
 
-/// What a dispatched turn's end, a replayed turn and a lost socket each do to
-/// busy state and the send. They run against the real chat model and
-/// `FakeGatewayServer` so they hold across any change to how the model learns
-/// that its own turn ended.
 @MainActor
 struct TurnCompletionBoundaryTests {
     private static let thread = "019a3333-0000-7000-8000-000000000004"
 
-    @Test(.timeLimit(.minutes(1))) func aCompletedTurnEndsItsJob() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("Hello there", "completed", nil), (nil, "completed", nil), (nil, "failed", "Rate limit reached"),
+    ] as [(String?, String, String?)])
+    func aFinishedTurnEndsItsJob(answer: String?, status: String, error: String?) async throws {
         let gateway = try FakeGatewayServer(threadID: Self.thread, model: CodexModelFixtures.solID)
         let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
         defer { await fixture.cleanUp(); await gateway.stop() }
         let chat = try await openChat(fixture)
         try await dispatch("Hi", from: chat, to: gateway)
 
-        try await gateway.notify("item/completed", agentMessage("Hello there", itemID: "answer"))
-        try await gateway.notify("turn/completed", completion(status: "completed"))
+        if let answer { try await gateway.notify("item/completed", agentMessage(answer, itemID: "answer")) }
+        try await gateway.notify("turn/completed", completion(status: status, error: error))
 
         #expect(await waitUntil { chat.currentReplyDelivery == .idle })
         #expect(chat.target.historyBusySessionIDs.isEmpty)
-    }
-
-    @Test(.timeLimit(.minutes(1))) func aFailedTurnEndsItsJob() async throws {
-        let gateway = try FakeGatewayServer(threadID: Self.thread, model: CodexModelFixtures.solID)
-        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
-        defer { await fixture.cleanUp(); await gateway.stop() }
-        let chat = try await openChat(fixture)
-        try await dispatch("Hi", from: chat, to: gateway)
-
-        try await gateway.notify("turn/completed", completion(status: "failed", error: "Rate limit reached"))
-
-        #expect(await waitUntil { chat.currentReplyDelivery == .idle })
-        #expect(chat.target.historyBusySessionIDs.isEmpty)
-    }
-
-    @Test(.timeLimit(.minutes(1))) func aCompletedTurnWithoutTextEndsQuietly() async throws {
-        let gateway = try FakeGatewayServer(threadID: Self.thread, model: CodexModelFixtures.solID)
-        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
-        defer { await fixture.cleanUp(); await gateway.stop() }
-        let chat = try await openChat(fixture)
-        try await dispatch("Hi", from: chat, to: gateway)
-
-        try await gateway.notify("turn/completed", completion(status: "completed"))
-
-        #expect(await waitUntil { chat.currentReplyDelivery == .idle })
-        #expect(chat.target.historyBusySessionIDs.isEmpty)
-        #expect(!chat.messages.contains { $0.text.contains("empty response") })
     }
 
     @Test(.timeLimit(.minutes(1))) func aTurnThatCompletesBeforeTheStartReplyIsNeverLeftBusy() async throws {
@@ -63,7 +35,7 @@ struct TurnCompletionBoundaryTests {
         await gateway.waitForHeldTurnStart()
 
         try await gateway.notify("turn/completed", completion(status: "completed"))
-        try? await Task.sleep(for: .milliseconds(300))
+        try #require(await waitUntil { chat.target.turns.hasCompleted(threadID: Self.thread, turnID: "turn-1") })
         await gateway.releaseTurnStart()
 
         #expect(await waitUntil { chat.currentReplyDelivery == .idle })
@@ -120,7 +92,7 @@ struct TurnCompletionBoundaryTests {
 
         await gateway.stop()
 
-        try? await Task.sleep(for: .milliseconds(1_500))
+        try #require(await waitUntil { !chat.target.isGatewayConnected })
         #expect(chat.currentReplyDelivery == .acknowledged)
         #expect(chat.target.historyBusySessionIDs == [Self.thread])
         #expect(!chat.messages.contains { $0.deliveryError != nil })

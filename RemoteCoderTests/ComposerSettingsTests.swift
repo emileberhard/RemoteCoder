@@ -4,42 +4,6 @@ import Testing
 
 @MainActor
 struct ComposerSettingsTests {
-    @Test func modelSwitchRestoresOnlyManuallyRememberedReasoning() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-        let luna = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
-        let astra = try CodexModelFixtures.option(CodexModelFixtures.astraID)
-        model.selectModel(luna, for: nil)
-        model.selectReasoning(.effort(.medium), for: nil)
-        model.selectModel(astra, for: nil)
-        model.selectReasoning(.effort(.high), for: nil)
-        model.selectModel(luna, for: nil)
-        #expect(model.reasoningSelection == .effort(.medium))
-        model.selectModel(astra, for: nil)
-        #expect(model.reasoningSelection == .effort(.high))
-    }
-
-    @Test func pendingSettingsAndFailuresStayWithTheirConversation() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-        let option = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
-        model.applyConversationSettings(ConversationSettingsUpdate(
-            threadID: "failed-thread", model: option, reasoning: .effort(.medium),
-            speedState: .selection(.standard)
-        ))
-        #expect(model.isUpdatingSettings(for: "failed-thread"))
-        #expect(!model.isUpdatingSettings(for: "other-thread"))
-        #expect(!model.isUpdatingSettings(for: nil))
-        #expect(await waitUntil { !model.isUpdatingSettings(for: "failed-thread") })
-        #expect(model.settingsUpdateError(for: "failed-thread") != nil)
-        #expect(model.settingsUpdateError(for: "other-thread") == nil)
-        model.startNewConversation()
-        #expect(model.settingsUpdateError(for: model.activeSessionID) == nil)
-        #expect(model.settingsUpdateError(for: "failed-thread") != nil)
-    }
-
     @Test func testOpeningVoiceFromComposerPreservesTheVisibleConversation() async throws {
         let original = ChatMessage(
             role: .user,

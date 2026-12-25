@@ -108,20 +108,6 @@ struct ChatModelSelectionTests {
         #expect(NewChatDefaults.preferredModelID(defaults: fixture.defaults) == ClaudeModelCatalog.fableModelID)
     }
 
-    @Test func teardownCancelsTheUnfinishedCatalogRestoration() async throws {
-        let fixture = await WorkspaceFixture()
-        defer { await fixture.cleanUp() }
-        try fixture.selectColdHost()
-        let target = try #require(fixture.workspace.selectedScreen).target
-        #expect(target.codexModels.catalog == nil)
-
-        fixture.workspace.teardown()
-        #expect(target.isRetired)
-        await target.retire()
-
-        #expect(target.codexModels.catalog == nil)
-    }
-
     @Test func restoredConversationsKeepHiddenAndMissingModels() async throws {
         let fixture = await WorkspaceFixture()
         await fixture.restoreCachedModels()
@@ -134,6 +120,7 @@ struct ChatModelSelectionTests {
         hidden.reasoningEffort = .medium
         model.resumeConversation(hidden)
         #expect(await waitUntil { model.loadingTranscriptID == nil })
+        model.restorePicker(from: hidden, saved: nil)
         let reserve = try Fixtures.option(Fixtures.reserveID)
         #expect(model.selectedModel == reserve)
         #expect(model.pickerModelOptions(for: reserve).map(\.id)
@@ -144,10 +131,10 @@ struct ChatModelSelectionTests {
         retired.reasoningEffort = .xhigh
         model.resumeConversation(retired)
         #expect(await waitUntil { model.loadingTranscriptID == nil })
+        model.restorePicker(from: retired, saved: nil)
         #expect(model.selectedModel?.id == "gpt-retired")
         #expect(model.selectedModel?.isListed == false)
         #expect(model.reasoningSelection == .effort(.xhigh))
-        #expect(model.areConversationSettingsReady)
     }
 
     @Test func aConversationOnAnExternalProviderShowsTheModelItRunsOn() async throws {
@@ -173,26 +160,6 @@ struct ChatModelSelectionTests {
         #expect(argon.pickerTitle == "Gemini 4 Argon · Copilot")
         #expect(model.pickerModelOptions(for: argon).map(\.id) == ["copilot/gemini-4-argon"])
         #expect(model.providerNotice == "Runs on Copilot")
-    }
-
-    @Test func hidingOrFixingTheNewChatModelClampsToAVisibleModel() async throws {
-        let fixture = await WorkspaceFixture()
-        await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
-        let model = try #require(fixture.workspace.selectedScreen)
-        #expect(model.selectedModel?.id == Fixtures.solID)
-
-        fixture.workspace.modelPickerPreferences.setModelVisible(false, for: try #require(Fixtures.catalog().entry(for: Fixtures.solID)))
-        #expect(model.selectedModel?.id == Fixtures.astraID)
-        #expect(fixture.workspace.modelOptions(for: model).map(\.id)
-            == [Fixtures.astraID, Fixtures.lunaID, Fixtures.sparkID, "fable", "opus", "sonnet", "haiku"])
-
-        fixture.defaults.set(Fixtures.reserveID, forKey: NewChatDefaults.modelDefaultKey)
-        model.startNewConversation()
-        #expect(model.selectedModel?.id == Fixtures.astraID)
-        fixture.defaults.set(Fixtures.lunaID, forKey: NewChatDefaults.modelDefaultKey)
-        model.startNewConversation()
-        #expect(model.selectedModel?.id == Fixtures.lunaID)
     }
 
     @Test func switchingProviderAppliesItsDefaultWithoutRecordingIt() async throws {

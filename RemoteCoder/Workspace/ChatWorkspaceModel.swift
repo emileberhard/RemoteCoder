@@ -217,13 +217,13 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             guard let self else { return }
             do { try await self.completeGatewayIdentityMigration() }
             catch { self.logger.notice("Gateway identity import pending: \(error.localizedDescription)") }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { self.finishAccountMigration(.init()); return }
             let initialFence = self.settings.identityMigrationHostIDs
             let originalIDs = self.settings.hosts.filter { !initialFence.contains($0.id) }.map(\.id)
             let previous = await ledger.run(hosts: originalIDs, excluding: admittedHosts.union(initialFence),
                 storage: storage, discovered: { _ in }, finishedHost: { _ in })
             await self.resolveGatewayIdentities()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { self.finishAccountMigration(previous); return }
             let identityFence = self.settings.identityMigrationHostIDs
             let hostIDs = self.settings.hosts.filter { !identityFence.contains($0.id) }.map(\.id)
             self.launchRestore.reloadPendingLocation()
