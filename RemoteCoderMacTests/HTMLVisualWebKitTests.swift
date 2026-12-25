@@ -341,6 +341,7 @@ struct HTMLVisualWebKitTests {
         var errors: [String] = []
         let channel = VisualPageChannel(send: { _ in }, load: { nil }, save: { _ in Task {} },
             run: { _ in throw VisualPageChannel.Unavailable() },
+            commands: VisualLiveCommands { _ in throw VisualPageChannel.Unavailable() },
             report: { if case .error(let message) = $0 { errors.append(message) } })
         let page = try await webContent.make(reference: reference, theme: theme, channel: channel, onEvent: { _ in }, open: { _ in })
         defer { page.stopLoading() }
