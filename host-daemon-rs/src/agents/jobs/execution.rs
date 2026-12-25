@@ -44,11 +44,7 @@ impl JobOwner {
                     };
                     gateway
                         .job_claude()?
-                        .acknowledge_job_terminal(
-                            &id,
-                            &conversation,
-                            &self.evidence_file(&id).await?,
-                        )
+                        .acknowledge_job_terminal(&self.job_handle(&id).await?, &conversation)
                         .await?;
                     store
                         .complete_cleanup(id.clone(), job.revision, now_ms())
@@ -192,10 +188,7 @@ impl JobOwner {
                             let Some(binding) = gateway
                                 .job_claude()?
                                 .start_job(
-                                    JobHandle {
-                                        job_id: id.clone(),
-                                        evidence_path: self.evidence_file(&id).await?,
-                                    },
+                                    self.job_handle(&id).await?,
                                     conversation,
                                     spec,
                                     job.inherit_claude_selection,
@@ -247,12 +240,11 @@ impl JobOwner {
                             gateway
                                 .job_claude()?
                                 .recover_job(
-                                    &id,
+                                    &self.job_handle(&id).await?,
                                     identity,
                                     spec,
                                     &recovery_input_id,
                                     &self.coordination_socket()?,
-                                    &self.evidence_file(&id).await?,
                                 )
                                 .await?;
                         }
@@ -300,10 +292,7 @@ impl JobOwner {
                                     let Some(binding) = gateway
                                         .job_claude()?
                                         .start_job(
-                                            JobHandle {
-                                                job_id: id.clone(),
-                                                evidence_path: self.evidence_file(&id).await?,
-                                            },
+                                            self.job_handle(&id).await?,
                                             conversation,
                                             spec,
                                             job.inherit_claude_selection,
@@ -376,14 +365,13 @@ impl JobOwner {
                                     gateway
                                         .job_claude()?
                                         .recover_job(
-                                            &id,
+                                            &self.job_handle(&id).await?,
                                             &binding.conversation,
                                             spec,
                                             recovery_input_id.as_deref().context(
                                                 "Claude recovery input identity is missing",
                                             )?,
                                             &self.coordination_socket()?,
-                                            &self.evidence_file(&id).await?,
                                         )
                                         .await?;
                                 }
@@ -445,13 +433,12 @@ impl JobOwner {
         .await
     }
 
-    async fn evidence_file(&self, id: &JobId) -> Result<PathBuf> {
-        Ok(self
-            .store()
-            .await?
-            .evidence_root(id.clone())
-            .await?
-            .join("provider.json"))
+    async fn job_handle(&self, id: &JobId) -> Result<JobHandle> {
+        let evidence = self.store().await?.evidence_root(id.clone()).await?;
+        Ok(JobHandle {
+            job_id: id.clone(),
+            evidence_path: evidence.join("provider.json"),
+        })
     }
 
     async fn inspect(&self, gateway: &Arc<Gateway>, job: &JobRecord) -> Result<Inspection> {
@@ -472,22 +459,17 @@ impl JobOwner {
                     gateway
                         .job_claude()?
                         .prepare_job_retry(
-                            &job.job_id,
+                            &self.job_handle(&job.job_id).await?,
                             &previous.binding,
                             &continuation_spec(spec),
                             &job.current_input_id(),
-                            &self.evidence_file(&job.job_id).await?,
                         )
                         .await?;
                 }
                 Ok(
                     match gateway
                         .job_claude()?
-                        .inspect_job(
-                            &job.job_id,
-                            identity,
-                            &self.evidence_file(&job.job_id).await?,
-                        )
+                        .inspect_job(&self.job_handle(&job.job_id).await?, identity)
                         .await?
                     {
                         ClaudeJobInspection::Prepared => Inspection::Prepared,
@@ -582,11 +564,7 @@ impl JobOwner {
             Provider::Claude => {
                 gateway
                     .job_claude()?
-                    .stop_job(
-                        &job.job_id,
-                        identity,
-                        &self.evidence_file(&job.job_id).await?,
-                    )
+                    .stop_job(&self.job_handle(&job.job_id).await?, identity)
                     .await
             }
         }
