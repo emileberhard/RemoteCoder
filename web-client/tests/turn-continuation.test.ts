@@ -84,6 +84,36 @@ test("after a stop, steers the stopped turn never consumed continue as one new t
   expect(workspace.selectedConversation?.rows.filter((row) => row.steer)).toHaveLength(0);
 });
 
+test("Stop never resends a steer already combined into a delivered message", async () => {
+  const { workspace, harness, state } = await runningConversation();
+  for (const text of ["First", "Second"]) {
+    workspace.updateDraft({ text });
+    await workspace.send();
+  }
+  const [first, second] = harness.calls
+    .filter((call) => call.method === "turn/steer")
+    .map((call) => call.params.clientUserMessageId);
+  const item = {
+    type: "userMessage",
+    id: second,
+    clientId: second,
+    mergedClientIds: [first],
+    content: [{ type: "text", text: "First\nSecond" }],
+  };
+  const previous = harness.handler;
+  harness.handler = (method, params) => {
+    if (method === "turn/interrupt") state.running = null;
+    if (method === "thread/items/list") return { data: [{ turnId: "active", item, isComplete: true }] };
+    return previous?.(method, params);
+  };
+  await workspace.interrupt();
+  await new Promise<void>((done) => setImmediate(done));
+  expect(harness.calls.map((call) => call.method)).not.toContain("turn/start");
+  expect(workspace.selectedConversation?.rows.map((row) => row.entry.item)).toMatchObject([
+    { content: [{ text: "First\nSecond" }] },
+  ]);
+});
+
 test("continuing after Stop resends a discarded pin-only steer with its pins", async () => {
   const { workspace, harness, state } = await runningConversation();
   workspace.updateDraft({

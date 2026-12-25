@@ -53,7 +53,7 @@ import {
   slashCommandError,
 } from "./conversation-compaction";
 import { type ConversationHeader, conversationHeader, withSwitchHeader } from "./conversation-header";
-import type { Conversation, Row } from "./conversation-session";
+import { type Conversation, type Row, userSendIds } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
 import { type HostServices, type HostState, type ModelChoice, threadProvider } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
@@ -1327,11 +1327,7 @@ export class TurnDispatcher {
   reconcileReceipts(conversation: Conversation) {
     const key = addressKey(conversation.address);
     const confirmed = new Set(
-      conversation.rows.flatMap((row) =>
-        !row.delivery && row.entry.item.type === "userMessage" && row.entry.item.clientId
-          ? [row.entry.item.clientId]
-          : [],
-      ),
+      conversation.rows.flatMap((row) => (row.delivery ? [] : userSendIds(row.entry.item))),
     );
     if (conversation.queue.status === "ready")
       for (const queued of conversation.queue.value.entries) {
