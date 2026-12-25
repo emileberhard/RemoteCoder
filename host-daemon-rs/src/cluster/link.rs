@@ -622,7 +622,7 @@ impl Link {
             socket,
             hello,
             Arc::downgrade(slot),
-            Some(wake),
+            wake,
         ))
     }
 

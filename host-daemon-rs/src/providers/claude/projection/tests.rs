@@ -46,7 +46,7 @@ fn project(home: &Path, thread_id: &str, path: &Path, active: Option<&str>) -> (
     let file = File::open(path).unwrap();
     let length = file.metadata().unwrap().len();
     (
-        Projection::build_checked(&file, length, &index, active, None).unwrap(),
+        Projection::build_checked(&file, length, &index, active, &|| Ok(())).unwrap(),
         file,
     )
 }
@@ -916,7 +916,7 @@ fn a_compaction_preamble_opens_a_turn_without_a_user_message() {
     let scanned = scanned.reopen().unwrap();
     let length = scanned.metadata().unwrap().len();
     let projection =
-        Projection::build_checked(&scanned, length, &Index::default(), None, None).unwrap();
+        Projection::build_checked(&scanned, length, &Index::default(), None, &|| Ok(())).unwrap();
     assert_eq!(
         projection.compaction_summary(&scanned).unwrap(),
         Some((

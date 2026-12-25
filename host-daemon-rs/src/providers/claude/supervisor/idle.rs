@@ -325,7 +325,7 @@ impl ClaudeSupervisor {
         error_message: Option<String>,
     ) {
         let Some((runtime, stopped_turn)) = self
-            .take_runtime_recording_turn(thread_id, Some(process_group_id), status, error_message)
+            .take_runtime_recording_turn(thread_id, process_group_id, status, error_message)
             .await
         else {
             return;

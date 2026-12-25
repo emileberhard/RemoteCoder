@@ -500,20 +500,17 @@ async fn serve_started(
         settings.claude.clone(),
     )
     .await?;
-    let accounts = Some(accounts);
     let served = serve_http(
         settings,
         gateway,
         router,
-        accounts.clone(),
+        Some(Arc::clone(&accounts)),
         journal,
         recovery_only,
     )
     .await;
-    if let Some(accounts) = accounts {
-        accounts.stop().await;
-        info!("account gateways stopped");
-    }
+    accounts.stop().await;
+    info!("account gateways stopped");
     served
 }
 

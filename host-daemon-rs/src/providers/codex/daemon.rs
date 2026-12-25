@@ -751,11 +751,6 @@ async fn process_identity_matches(pid: i32, identity: &ProcessIdentity) -> Resul
     )
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-async fn process_identity_matches(_pid: i32, _identity: &ProcessIdentity) -> Result<bool> {
-    Ok(false)
-}
-
 #[cfg(not(target_os = "macos"))]
 fn process_exists(pid: i32) -> ProcessState {
     if pid <= 0 {

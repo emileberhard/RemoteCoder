@@ -2059,7 +2059,7 @@ impl Antigravity {
                         collectors.apply(event);
                         continue;
                     }
-                    self.apply(context, &session_id, event, &mut state, &baseline).await;
+                    self.apply(context, event, &mut state, &baseline).await;
                     if state.overflowed && cancel_deadline.is_none() {
                         let _ = process.notify("session/cancel", json!({"sessionId": session_id})).await;
                         cancel_deadline = Some(Instant::now() + CANCEL_LIMIT);
@@ -2076,7 +2076,7 @@ impl Antigravity {
                 Some(()) = forks.next() => {}
                 Some(event) = events.recv() => {
                     if event.session_id == session_id {
-                        self.apply(context, &session_id, event, &mut state, &baseline).await;
+                        self.apply(context, event, &mut state, &baseline).await;
                     } else {
                         collectors.apply(event);
                     }
@@ -2086,8 +2086,7 @@ impl Antigravity {
         drop(forks);
         while let Ok(event) = events.try_recv() {
             if event.session_id == session_id {
-                self.apply(context, &session_id, event, &mut state, &baseline)
-                    .await;
+                self.apply(context, event, &mut state, &baseline).await;
             }
         }
         process.shutdown().await;
@@ -2513,12 +2512,11 @@ impl Antigravity {
     async fn apply(
         &self,
         context: &TurnContext,
-        session_id: &str,
         event: AcpEvent,
         state: &mut StreamState,
         baseline: &Result<SessionBaseline, &'static str>,
     ) {
-        if event.session_id != session_id || context.kind == TurnKind::Compaction {
+        if context.kind == TurnKind::Compaction {
             return;
         }
         let mut update = event.update;

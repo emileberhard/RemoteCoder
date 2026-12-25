@@ -507,16 +507,12 @@ impl Projection {
         length: u64,
         index: &Index,
         active_turn: Option<&str>,
-        check: Option<&dyn Fn() -> Result<()>>,
+        check: &dyn Fn() -> Result<()>,
     ) -> Result<Self> {
         let scan = scan(file, length, check)?;
-        if let Some(check) = check {
-            check()?;
-        }
+        check()?;
         let projection = project(scan, index, active_turn);
-        if let Some(check) = check {
-            check()?;
-        }
+        check()?;
         Ok(projection)
     }
 
@@ -1192,7 +1188,7 @@ fn validate_record_ids(record: &Value) -> Result<()> {
     Ok(())
 }
 
-fn scan(file: &File, length: u64, check: Option<&dyn Fn() -> Result<()>>) -> Result<Scan> {
+fn scan(file: &File, length: u64, check: &dyn Fn() -> Result<()>) -> Result<Scan> {
     let mut reader = BufReader::new(file.take(length));
     let mut scan = Scan::default();
     let mut block_offsets = HashMap::new();
@@ -1200,9 +1196,7 @@ fn scan(file: &File, length: u64, check: Option<&dyn Fn() -> Result<()>>) -> Res
     let mut line = Vec::new();
     let mut offset = 0u64;
     loop {
-        if let Some(check) = check {
-            check()?;
-        }
+        check()?;
         line.clear();
         let (read, kind) = read_bounded_line(&mut reader, &mut line, MAX_SESSION_RECORD_BYTES)
             .context("failed reading Claude session")?;
@@ -1298,13 +1292,11 @@ fn project(mut scan: Scan, index: &Index, active_turn: Option<&str>) -> Projecti
     let mut synthetic = index
         .items
         .values()
-        .filter(|item| item.synthetic_item.is_some() && !seen.contains(&item.id))
+        .filter(|item| !seen.contains(&item.id))
+        .filter_map(|item| Some((item, item.synthetic_item.clone()?)))
         .collect::<Vec<_>>();
-    synthetic.sort_by_key(|item| item.started_at_ordinal);
-    for item in synthetic {
-        let Some(value) = item.synthetic_item.clone() else {
-            continue;
-        };
+    synthetic.sort_by_key(|(item, _)| item.started_at_ordinal);
+    for (item, value) in synthetic {
         let row = Row {
             id: item.id.clone(),
             source: Source::Synthetic(value),

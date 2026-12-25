@@ -527,21 +527,13 @@ impl Gateway {
             let mut core = self.core.lock().await;
             if status == RecoveryTaskStatus::Running {
                 core.recovered_turn_keys.insert(recovered_turn_key);
-            } else if matches!(
-                status,
-                RecoveryTaskStatus::Completed | RecoveryTaskStatus::Failed
-            ) {
+            } else {
                 core.recovered_turn_keys.remove(&recovered_turn_key);
             }
         }
         match result {
             Err(error) => warn!(%error, "failed to persist restart recovery notification"),
-            Ok(true)
-                if matches!(
-                    status,
-                    RecoveryTaskStatus::Completed | RecoveryTaskStatus::Failed
-                ) =>
-            {
+            Ok(true) if status != RecoveryTaskStatus::Running => {
                 let gateway = Arc::clone(self);
                 tokio::spawn(async move {
                     if let Err(error) = gateway
