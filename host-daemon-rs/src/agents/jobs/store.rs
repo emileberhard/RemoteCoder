@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 
 use super::model::*;
-use crate::storage::private_state::{self, ReadError};
+use crate::storage::private_state;
 use crate::wire::agent_jobs::{JobSummary, ListPage};
 
 const MAX_AGENT_BYTES: u64 = 16 * 1024;
@@ -67,32 +67,22 @@ impl JobStore {
                 private_state::ensure_private_directory(&inner.root.join(name))?;
             }
             File::open(&inner.root)?.sync_all()?;
-            for entry in std::fs::read_dir(inner.root.join("jobs"))? {
-                let entry = entry?;
-                if entry.path().extension().is_none_or(|extension| extension != "json") {
-                    continue;
-                }
-                let job: JobRecord = read(&entry.path(), MAX_JOB_BYTES)?;
+            for path in records(&inner.root.join("jobs"))? {
+                let job: JobRecord = read(&path, MAX_JOB_BYTES)?;
                 validate_job(&job)?;
-                ensure!(entry.path() == inner.job_path(&job.job_id), "job filename does not match its identity");
+                ensure!(path == inner.job_path(&job.job_id), "job filename does not match its identity");
                 ensure!(inner.insert_job(job).is_none(), "duplicate persisted job identity");
             }
-            for entry in std::fs::read_dir(inner.root.join("agents"))? {
-                let entry = entry?;
-                if entry.path().extension().is_none_or(|extension| extension != "json") {
-                    continue;
-                }
-                let agent: AgentRecord = read(&entry.path(), MAX_AGENT_BYTES)?;
-                ensure!(entry.path() == inner.agent_path(&agent.agent_id), "agent filename does not match its identity");
+            for path in records(&inner.root.join("agents"))? {
+                let agent: AgentRecord = read(&path, MAX_AGENT_BYTES)?;
+                ensure!(path == inner.agent_path(&agent.agent_id), "agent filename does not match its identity");
                 ensure!(inner.insert_agent(agent).is_none(), "duplicate persisted agent identity");
             }
             inner.recover_agents()?;
-            for entry in std::fs::read_dir(inner.root.join("uncertainties"))? {
-                let entry = entry?;
-                if entry.path().extension().is_none_or(|extension| extension != "json") { continue; }
-                let evidence: ImportedUncertainty = read(&entry.path(), MAX_AGENT_BYTES)?;
+            for path in records(&inner.root.join("uncertainties"))? {
+                let evidence: ImportedUncertainty = read(&path, MAX_AGENT_BYTES)?;
                 ensure!(!evidence.evidence_id.is_empty() && evidence.evidence_id.len() <= 512, "invalid historical uncertainty identity");
-                ensure!(entry.path().file_stem().and_then(|name| name.to_str()) == Some(fingerprint(evidence.evidence_id.as_bytes()).as_str()), "historical uncertainty filename differs from its identity");
+                ensure!(path.file_stem().and_then(|name| name.to_str()) == Some(fingerprint(evidence.evidence_id.as_bytes()).as_str()), "historical uncertainty filename differs from its identity");
                 inner.uncertainties.push(evidence);
             }
             inner.load_messages()?;
@@ -1017,12 +1007,23 @@ pub(crate) fn fingerprint(bytes: &[u8]) -> String {
     crate::ids::sha256_hex(bytes)
 }
 
+fn records(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
 fn read<T: DeserializeOwned>(path: &Path, maximum: u64) -> Result<T> {
     let bytes = private_state::read_bounded(path, maximum)
-        .map_err(|error| match error {
-            ReadError::Io(error) => anyhow::Error::from(error),
-            other => anyhow::anyhow!("invalid delegated-job file: {other:?}"),
-        })?
+        .map_err(|error| error.naming("delegated-job file"))?
         .context("delegated-job file disappeared while its owner held the lease")?;
     serde_json::from_slice(&bytes)
         .with_context(|| format!("invalid delegated-job record {}; preserved", path.display()))
