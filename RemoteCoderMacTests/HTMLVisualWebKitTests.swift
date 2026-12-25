@@ -389,25 +389,27 @@ struct HTMLVisualWebKitTests {
             ];
             """, contentWorld: .page) as? [String]
         #expect(optionCases == ["clean", "clean", "run timeoutMs must be a finite number."])
-        #expect(live.allSatisfy { $0.argv == ["git", "status"] && $0.cwd == nil })
+        #expect(live.allSatisfy { $0.argv == ["git", "status"] && $0.cwd == nil && $0.finishOnDisconnect })
         #expect(live.map(\.timeout) == [.seconds(120), .seconds(120), .milliseconds(21.5)])
         live.removeAll()
         let liveCases = try await page.callJavaScript("""
             const failure = options => remotecoder.run(['tail','-f','log'], options).catch(error => error.message);
             let output = '';
             await remotecoder.run(['tail','-f','log'], {onText(text) { output += text; }});
+            await remotecoder.run(['log'], {signal: new AbortController().signal});
             return [output, await failure({onText() {}, onBytes() {}}),
                     await failure({signal: AbortSignal.abort(new Error('left'))})];
             """, contentWorld: .page) as? [String]
         #expect(liveCases == ["clean", "run takes onText or onBytes, not both.", "left"])
-        #expect(live.map(\.argv) == [["tail", "-f", "log"]])
+        #expect(live.map(\.argv) == [["tail", "-f", "log"], ["log"]])
+        #expect(live.allSatisfy { !$0.finishOnDisconnect })
         #expect(live.first?.timeout == nil)
         channel.commands.isPaused = true
         let whileHidden = try await page.callJavaScript(
             "return await remotecoder.run(['tail','-f','log'], {onText() {}}).catch(error => error.name);",
             contentWorld: .page) as? String
         #expect(whileHidden == "AbortError")
-        #expect(live.count == 1)
+        #expect(live.count == 2)
         #expect(channel.commands.count == 0)
         let blocked = try await page.callJavaScript(
             "return await remotecoder.send('blocked').catch(error => error.message);", contentWorld: .page) as? String

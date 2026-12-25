@@ -3,6 +3,7 @@ export type LiveCommandRequest = Readonly<{
   command: readonly string[];
   cwd: string;
   timeoutMs?: number;
+  finishOnDisconnect: boolean;
 }>;
 export type LiveCommandEvent = Readonly<
   { stream: "stdout" | "stderr"; data: Uint8Array<ArrayBuffer> } | { exitCode: number } | { stopped: true }

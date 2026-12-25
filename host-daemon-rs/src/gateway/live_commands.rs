@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
@@ -15,7 +15,6 @@ use crate::runtime::rpc::RpcClient;
 use crate::storage::visual_store::CommandSource;
 
 const PROCESS: &str = "live";
-const KEEPALIVE: Duration = Duration::from_secs(5);
 const RUN_UNTIL_READ: &str = r#"(exec "$@" </dev/null); code=$?; printf %s "$0"; printf %s "$0" >&2; read -r _; exit "$code""#;
 static SLOTS: Semaphore = Semaphore::const_new(32);
 
@@ -23,6 +22,8 @@ static SLOTS: Semaphore = Semaphore::const_new(32);
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CommandRequest {
     pub(crate) visual: Option<CommandSource>,
+    #[serde(default)]
+    pub(crate) finish_on_disconnect: bool,
     command: Vec<String>,
     cwd: String,
     timeout_ms: Option<u64>,
@@ -54,7 +55,6 @@ pub(crate) enum OutputStream {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CommandEvent {
-    Alive,
     Output(OutputStream, Vec<u8>),
     Exit(i32),
     Failed(String),
@@ -137,14 +137,9 @@ impl CommandRun {
             _ = self.draining.wait_for(|draining| *draining) => {
                 CommandEvent::Failed("The host is restarting.".into())
             }
-            event = tokio::time::timeout(KEEPALIVE, self.command.next()) => match event {
-                Err(_) => CommandEvent::Alive,
-                Ok(Ok(event)) => event,
-                Ok(Err(error)) => CommandEvent::Failed(format!("{error:#}")),
-            },
+            event = self.command.next() => event.unwrap_or_else(|error| CommandEvent::Failed(format!("{error:#}"))),
         };
         match &event {
-            CommandEvent::Alive => {}
             CommandEvent::Output(_, bytes) => self.record.bytes += bytes.len(),
             CommandEvent::Exit(code) => self.record.outcome = json!({"exitCode": code}),
             CommandEvent::Failed(message) => self.record.outcome = json!({"failed": message}),
@@ -191,6 +186,9 @@ impl LiveCommand {
             "disableOutputCap": true,
         });
         match request.timeout_ms {
+            timeout if request.finish_on_disconnect => {
+                params["timeoutMs"] = json!(timeout.unwrap_or(120_000).min(120_000));
+            }
             Some(timeout) => params["timeoutMs"] = json!(timeout),
             None => params["disableTimeout"] = json!(true),
         }

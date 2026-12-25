@@ -81,7 +81,7 @@ final class VisualTry: NSObject, WKScriptMessageHandlerWithReply {
             let folder = URL(filePath: directory, directoryHint: .isDirectory)
             let request = try LiveCommand.request(LiveCommandRequest(visual: nil, command: command.argv,
                 cwd: command.cwd.map { URL(filePath: $0, relativeTo: folder).standardizedFileURL.path } ?? directory,
-                timeoutMs: command.timeout.map { Int($0 / .milliseconds(1)) }), url: url, token: token)
+                timeoutMs: command.timeout.map { Int($0 / .milliseconds(1)) }, finishOnDisconnect: false), url: url, token: token)
             opened += 1
             let id = opened
             unfinished[id] = name

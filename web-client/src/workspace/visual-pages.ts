@@ -62,12 +62,13 @@ export class VisualPages {
       fix: () => this.send(visual, entry, `Fix the error in “${visual.title}”.`, true),
       load: () => this.load(entry),
       save: (json) => this.save(entry, json, token),
-      start: ({ argv, cwd, timeoutMs }) =>
+      start: ({ argv, cwd, timeoutMs, finishOnDisconnect }) =>
         new LiveCommand(visual.address.hostId, {
           visual: { threadId: visual.address.threadId, title: visual.title, digest: visual.digest },
           command: argv,
           cwd: this.directory(visual.address, cwd),
           timeoutMs,
+          finishOnDisconnect,
         }),
       reportError: (message) => {
         if (entry.errors.length >= maximumErrors || entry.errors.includes(message)) return;

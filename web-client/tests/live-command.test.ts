@@ -10,6 +10,7 @@ afterEach(() => {
 const request = {
   visual: { threadId: "chat", title: "Test", digest: "a".repeat(64) },
   command: ["log"],
+  finishOnDisconnect: false,
   cwd: "/work",
 };
 const frame = (kind: number, payload: readonly number[]) => [kind, 0, 0, 0, payload.length, ...payload];

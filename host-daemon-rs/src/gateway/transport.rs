@@ -1018,7 +1018,7 @@ impl Gateway {
             if source.as_ref().and_then(Value::as_str) != Some("direct") {
                 let error = RpcError::new(
                     RpcCode::InvalidParams,
-                    "Direct commands require source 'direct'.",
+                    "Update RemoteCoder to run commands.",
                 );
                 let _ = self.send_error_to(out_tx, id.as_ref(), &error).await;
                 return Ok(());

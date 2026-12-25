@@ -11,6 +11,7 @@ struct LiveCommandRequest: Encodable, Sendable {
     let command: [String]
     let cwd: String
     let timeoutMs: Int?
+    let finishOnDisconnect: Bool
 }
 
 enum LiveCommandEvent: Equatable, Sendable {

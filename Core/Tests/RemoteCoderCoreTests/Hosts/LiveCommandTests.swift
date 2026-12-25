@@ -16,7 +16,8 @@ import Testing
         configuration.protocolClasses = [StreamProtocol.self]
         let session = URLSession(configuration: configuration)
         let url = try #require(URL(string: "http://\(host)/commands/live"))
-        let command = LiveCommandRequest(visual: .init(threadId: "t", title: "Test", digest: "a"), command: ["true"], cwd: "/", timeoutMs: nil)
+        let command = LiveCommandRequest(visual: .init(threadId: "t", title: "Test", digest: "a"),
+            command: ["true"], cwd: "/", timeoutMs: nil, finishOnDisconnect: false)
         let request = try LiveCommand.request(command, url: url, token: "t")
         return LiveCommand(silenceLimit: silenceLimit, connect: { try await session.bytes(for: request) }, ended: ended)
     }

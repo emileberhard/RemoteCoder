@@ -44,7 +44,7 @@ if(onText&&onBytes)throw new TypeError("run takes onText or onBytes, not both.")
 signal?.throwIfAborted();
 const id=++commands,collecting=!onText&&!onBytes,collected={stdout:"",stderr:""},room={stdout:1048576,stderr:1048576},decoders={stdout:new TextDecoder(),stderr:new TextDecoder()};
 const deliver=onText??((text,stream)=>{collected[stream]+=text});
-const follow=async()=>{await request("start",{live:id,argv,cwd,timeoutMs:collecting?Math.min(timeoutMs??120000,120000):timeoutMs});
+const follow=async()=>{await request("start",{live:id,argv,cwd,finishOnDisconnect:collecting&&!signal,timeoutMs:collecting?Math.min(timeoutMs??120000,120000):timeoutMs});
 for(;;){signal?.throwIfAborted();const event=await request("read",{live:id});signal?.throwIfAborted();
 if(event.stopped){const left=new DOMException("The command stopped because this page left the screen.","AbortError");expected.add(left);throw left}
 if(event.stream===undefined){if(!onBytes)for(const stream of["stdout","stderr"]){const rest=decoders[stream].decode();if(rest)await deliver(rest,stream)}return{exitCode:event.exitCode,...collected}}

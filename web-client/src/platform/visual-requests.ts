@@ -1,4 +1,9 @@
-export type VisualCommand = Readonly<{ argv: readonly string[]; cwd?: string; timeoutMs?: number }>;
+export type VisualCommand = Readonly<{
+  argv: readonly string[];
+  cwd?: string;
+  timeoutMs?: number;
+  finishOnDisconnect: boolean;
+}>;
 export type VisualRequest = Readonly<
   | { kind: "send"; text: string }
   | { kind: "load" }
@@ -92,6 +97,7 @@ function visualCommand(message: Record<string, unknown>): VisualCommand | string
     return "run timeoutMs must be a finite number.";
   return {
     argv,
+    finishOnDisconnect: message.finishOnDisconnect === true,
     ...(typeof cwd === "string" ? { cwd } : {}),
     ...(typeof timeoutMs === "number" ? { timeoutMs: Math.max(1, Math.round(timeoutMs)) } : {}),
   };

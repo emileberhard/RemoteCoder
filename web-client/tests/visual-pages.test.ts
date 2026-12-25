@@ -168,13 +168,19 @@ describe("visual page commands", () => {
       new Response(new Uint8Array([3, 0, 0, 0, 4, 0, 0, 0, 0])),
     );
     try {
-      const command = page.start({ argv: ["ls"], cwd: "../other/./x", timeoutMs: 120_000 });
+      const command = page.start({
+        argv: ["ls"],
+        cwd: "../other/./x",
+        timeoutMs: 120_000,
+        finishOnDisconnect: true,
+      });
       expect(await command.next()).toEqual({ exitCode: 0 });
       expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toEqual({
         visual: { threadId: "thread", title: "Plan", digest },
         command: ["ls"],
         cwd: "/work/other/x",
         timeoutMs: 120_000,
+        finishOnDisconnect: true,
       });
     } finally {
       send.mockRestore();
@@ -184,8 +190,10 @@ describe("visual page commands", () => {
   test("require an absolute directory when the thread's is unknown", () => {
     const { pages } = harness();
     const page = pages.open(visual, () => {});
-    expect(() => page.start({ argv: ["ls"] })).toThrow("The conversation has no working directory.");
-    page.start({ argv: ["ls"], cwd: "/tmp" }).stop();
+    expect(() => page.start({ argv: ["ls"], finishOnDisconnect: false })).toThrow(
+      "The conversation has no working directory.",
+    );
+    page.start({ argv: ["ls"], cwd: "/tmp", finishOnDisconnect: false }).stop();
   });
 });
 
@@ -199,7 +207,7 @@ describe("visual page requests", () => {
       visualRequest({ id: 2, kind: "start", live: 1, argv: ["ls"], timeoutMs: 999_999, visual: { digest } }),
     ).toEqual({
       id: 2,
-      request: { kind: "start", live: 1, argv: ["ls"], timeoutMs: 999_999 },
+      request: { kind: "start", live: 1, argv: ["ls"], timeoutMs: 999_999, finishOnDisconnect: false },
     });
     expect(visualRequest({ id: 3, kind: "start", live: 1, argv: [""] })).toEqual({
       id: 3,

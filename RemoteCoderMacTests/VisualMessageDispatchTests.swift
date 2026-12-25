@@ -180,12 +180,12 @@ struct VisualMessageDispatchTests {
         let visual = VisualID(conversation: try #require(screen.openAddress), title: row.title)
         let channel = screen.pageChannel(for: visual, version: row.version, surface: UUID(), report: { _ in })
         func request(_ id: VisualID, _ cwd: String?) throws -> LiveCommandRequest {
-            try screen.visualCommandRequest(.init(argv: ["git", "status"], cwd: cwd, timeout: .seconds(2)),
+            try screen.visualCommandRequest(.init(argv: ["git", "status"], cwd: cwd, timeout: .seconds(2), finishOnDisconnect: true),
                                             for: id, version: row.version)
         }
         screen.updateWorkingDirectory("/repo/source")
         let current = try request(visual, nil)
-        #expect(current.cwd == "/repo/source")
+        #expect(current.cwd == "/repo/source" && current.finishOnDisconnect)
         #expect(current.visual?.threadId == "source")
         #expect(current.visual?.title == "Repository")
         #expect(current.visual?.digest == row.version.reference.digest)
@@ -193,7 +193,7 @@ struct VisualMessageDispatchTests {
         screen.setActiveSessionID("other")
         for cwd in [nil, "/explicit"] {
             #expect(throws: VisualStateError.self) {
-                try channel.commands.start(1, .init(argv: ["git", "status"], cwd: cwd, timeout: nil))
+                try channel.commands.start(1, .init(argv: ["git", "status"], cwd: cwd, timeout: nil, finishOnDisconnect: false))
             }
         }
         await #expect(throws: VisualStateError.self) { _ = try await channel.load() }

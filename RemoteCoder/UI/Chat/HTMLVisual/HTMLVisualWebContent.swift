@@ -18,6 +18,7 @@ struct VisualCommand: Sendable {
     let argv: [String]
     let cwd: String?
     let timeout: Duration?
+    let finishOnDisconnect: Bool
 }
 
 enum VisualPageReport: Sendable {
@@ -374,7 +375,8 @@ final class HTMLVisualWebContent {
                 const decoders = {stdout:new TextDecoder(),stderr:new TextDecoder()};
                 const deliver = onText ?? ((text,stream) => { collected[stream] += text; });
                 const follow = async () => {
-                    await request('start',{live:id,argv,cwd,timeoutMs:collecting ? Math.min(timeoutMs ?? 120000,120000) : timeoutMs});
+                    await request('start',{live:id,argv,cwd,finishOnDisconnect:collecting && !signal,
+                        timeoutMs:collecting ? Math.min(timeoutMs ?? 120000,120000) : timeoutMs});
                     for (;;) {
                         signal?.throwIfAborted();
                         const event = await request('read',{live:id});
@@ -770,14 +772,14 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
             }
             timeout = .milliseconds(min(max(1, number.doubleValue), 1e12))
         }
-        return VisualCommand(argv: argv, cwd: cwd, timeout: timeout)
+        return VisualCommand(argv: argv, cwd: cwd, timeout: timeout, finishOnDisconnect: value["finishOnDisconnect"] as? Bool == true)
     }
 
     private static let keys: [String: Set<String>] = [
         "layout": ["kind","height"], "interaction": ["kind","active"], "typing": ["kind","active"], "settled": ["kind"],
         "link": ["kind","url"], "open": ["kind","url","name","frame"],
         "send": ["kind","text"], "load": ["kind"], "save": ["kind","json"],
-        "start": ["kind","live","argv","cwd","timeoutMs"], "read": ["kind","live"], "stop": ["kind","live"],
+        "start": ["kind","live","argv","cwd","timeoutMs","finishOnDisconnect"], "read": ["kind","live"], "stop": ["kind","live"],
         "error": ["kind","message"], "pin": ["kind","label","selector"], "unpin": ["kind","n"],
     ]
 

@@ -161,8 +161,8 @@ Success removes the lab root; failure retains it as evidence.
 runs `probes/live-visuals.mjs` against its own gateway, runtime and loopback
 Responses model. It streams commands through `POST /commands/live` and checks
 every byte for a reader that starts 5 s late, exit codes, closed stdin, the time
-limit, chat reads beside a flood nobody reads, that closing the connection or
-revoking its installation ends the process group, and that a planned restart
+limit, chat reads beside a stalled stream, completion of plain runs after
+disconnect, live process group cancellation, revocation, and that a planned restart
 leaves a message and is not held by a client that stopped reading. When
 `rc-visual-preview` sits beside the candidate, as in the Mac bundle, it also has
 the model publish pages with `try`: a passing one is published once with its

@@ -63,7 +63,8 @@ class Live {
         this.opened = fetch(`${lab.base}/commands/live`, {
             method: "POST", signal: this.controller.signal,
             headers: { Authorization: `Bearer ${options.token ?? lab.token}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ visual: lab.visual, command, cwd: options.cwd ?? lab.root, timeoutMs: options.timeoutMs }),
+            body: JSON.stringify({ visual: lab.visual, command, cwd: options.cwd ?? lab.root, timeoutMs: options.timeoutMs,
+                finishOnDisconnect: options.finishOnDisconnect }),
         });
         this.buffer = Buffer.alloc(0);
     }
@@ -248,6 +249,18 @@ async function publications(lab, model) {
         threadId: limited, title: args.title, digest: readOnly.visual.digest,
     } }, [403]);
     assert.equal((await new Live(lab, command.command).finish()).exitCode, 0);
+
+    const marker = lab.path("plain");
+    const release = lab.path("release");
+    const plain = new Live(lab, ["sh", "-c",
+        'echo started > "$0"; while ! test -e "$1"; do sleep 0.05; done; echo finished > "$0"', marker, release],
+        { finishOnDisconnect: true, timeoutMs: 15000 });
+    assert.equal((await plain.opened).status, 200);
+    await lab.waitFor(() => Bun.file(marker).exists(), 5);
+    plain.controller.abort();
+    assert.equal((await new Live(lab, ["touch", release]).finish()).exitCode, 0);
+    await lab.waitFor(async () => (await readFile(marker, "utf8")).trim() === "finished", 5);
+
     if (!existsSync(join(dirname(binary), "rc-visual-preview"))) return;
 
     const good = await publish(threadId, "good", { html: page("oninput"), try: script });

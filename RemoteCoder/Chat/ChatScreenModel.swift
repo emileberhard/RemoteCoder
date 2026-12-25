@@ -3165,7 +3165,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             throw VisualStateError.refused("The conversation has no working directory.")
         }
         return LiveCommandRequest(visual: .init(threadId: visual.conversation.threadID, title: visual.title, digest: version.reference.digest),
-            command: command.argv, cwd: cwd, timeoutMs: command.timeout.map { max(1, Int($0 / .milliseconds(1))) })
+            command: command.argv, cwd: cwd, timeoutMs: command.timeout.map { max(1, Int($0 / .milliseconds(1))) },
+            finishOnDisconnect: command.finishOnDisconnect)
     }
 
     private var visualCommandDirectory: String? {

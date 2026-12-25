@@ -91,7 +91,7 @@ again whenever it comes back on screen.
   at most 120000, each stream returns at most 1 MiB, and a page can have four commands
   running at once. Use it for live data (git status, a script, a file read). Run read-only
   commands on load; put commands with effects behind a tap, because the page reloads
-  whenever it comes back on screen.
+  whenever it comes back on screen. Plain runs continue on the host if the page closes.
 - await run(argv, {onText, onBytes, signal, cwd, timeoutMs}): any of the first three makes
   the command live, for a log, progress or a camera. onText(text, stream) or
   onBytes(bytes, stream) gets output as it arrives; stream is "stdout" or "stderr". A
@@ -99,9 +99,9 @@ again whenever it comes back on screen.
   page slows the command down instead of losing output. There is no output limit, and no
   time limit unless you set timeoutMs. An AbortController's signal is the Stop button:
   aborting it stops the command and everything it started. The command also stops, and
-  run rejects with an AbortError, when the page leaves the screen. This applies to every
-  run(), including new calls while hidden. Keep work that must finish outside the page.
-  Restart a feed on visibilitychange. With only signal, run collects like a plain run and has its limits.
+  run rejects with an AbortError, when the page leaves the screen or starts hidden.
+  For work that must finish, omit callbacks and signal. Restart feeds on visibilitychange.
+  With only signal, run collects like a plain run and has its limits.
 
       const stop = new AbortController();
       stopButton.onclick = () => stop.abort();

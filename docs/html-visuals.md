@@ -206,44 +206,37 @@ origin and main frame.
 
 ### Live commands
 
-Every page command uses one authenticated `POST /commands/live` with
-`{visual: {threadId, title, digest}, command, cwd, timeoutMs?}`. The client supplies
-the mounted version. The gateway verifies its manifest and scope before each run.
-Older pages need republication for commands. Older clients need an update.
-Direct WebSocket `command/exec` callers must set `source` to `"direct"` in params.
-`rc-gateway rpc` supplies it automatically.
+Every page command uses an authenticated `POST /commands/live` with
+`{visual: {threadId, title, digest}, command, cwd, timeoutMs?, finishOnDisconnect?}`.
+The client supplies the mounted version. The gateway verifies its manifest and
+scope on every run. Older pages need republication for commands. Older clients
+need an update. Direct WebSocket `command/exec` callers set `source` to `"direct"`
+in params. `rc-gateway rpc` supplies it automatically.
 
-The response body is a sequence of frames with one kind
-byte, a big-endian 32-bit length and the payload. Kind 0 is an empty keepalive
-every five seconds, 1 stdout, 2 stderr, 3 the exit code as a big-endian 32-bit
-integer and 4 an error message. The stream ends after 3 or 4. A refusal before
-the stream starts is JSON, `{error}`, with status 400, 403, 500, 502 or 503. A 404 means the gateway
-predates live commands.
+The response frames have one kind byte, a big-endian 32-bit length and a payload.
+Kind 0 is an empty keepalive every five seconds, 1 stdout, 2 stderr, 3 a big-endian
+32-bit exit code and 4 an error message. The stream ends after 3 or 4.
+A refusal before streaming is JSON `{error}` with status 400, 403, 500, 502 or 503.
+A 404 means the gateway predates live commands.
 
-The connection is the command's lifetime. Closing it kills the process group.
-Each command has its own Codex connection, so a page that reads slowly holds back
-its own command and nothing else; no layer buffers without a bound or drops
-output. A reader that waits 30 seconds without even a keepalive has lost the host
-and fails; a page that pauses reading does not. A client that vanishes without
-closing, such as a phone that leaves the Wi-Fi, ends its command when TCP gives
-up on it. Codex discards output still queued two seconds after a process exits, so
-the gateway runs the command under a small shell wrapper that ends both streams
-with a random marker and waits for the gateway to have read it. A host runs at
-most 32 live commands and journals each as `live_command` with its program,
-directory, duration, bytes and outcome. A planned restart ends them, and so does
-revoking the installation that started them. `timeoutMs` includes the time the page
-takes to read the output, so exit code 124 can mean that the page got only part of it.
+Plain runs set `finishOnDisconnect`. The host collects up to 1 MiB per stream
+and keeps running for up to 120 seconds even if the viewer disconnects.
+A callback or signal ties the command to the connection. Closing it stops
+the process group. A signal alone keeps the plain output and time limits.
+A planned restart or installation revocation stops both kinds.
 
-The native app reads the stream on a `GatewayRoutes` command session over any
-route and never resends a command that may have reached the gateway. The browser
-uses the bridge's `commands/live` route and allows four per tab, which leaves
-connections for the rest of the client. The host stops commands when the page
-is released, when the viewer's
-app goes to the background and when the browser tab is hidden. `run` then rejects
-with an `AbortError`, as does a live command started while hidden. The bridge
-marks its own cancellations, so only they are left out of the reported script
-errors. A `run` with a signal but no callback collects its output and keeps the
-limits of a plain `run`.
+Each command owns a private Codex connection. A slow reader slows only its
+own stream. Codex discards queued output two seconds after exit, so a shell
+wrapper sends a random marker on each stream and waits for both to be read.
+A timeout includes that wait. Exit code 124 can mean partial output. A host runs
+up to 32 commands and journals each as `live_command` with its program,
+directory, duration, bytes and outcome.
+
+Native apps use the `GatewayRoutes` command session without resending. The web
+bridge allows four commands per tab. Both clients fail after 30 seconds without
+even a keepalive and close streams when a page retires, the viewer goes into the
+background or a tab hides. Live calls reject with `AbortError` on cancellation or
+when started while hidden. Only bridge cancellations stay out of script errors.
 
 ### Microphone consent
 
