@@ -6,7 +6,6 @@ import { IsolatedGateway } from "./isolated-gateway.mjs";
 const [binary] = process.argv.slice(2);
 assert(binary && isAbsolute(binary), "Pass the built gateway executable as an absolute path");
 const lab = await IsolatedGateway.create(binary);
-let failure;
 try {
     await mkdir(lab.path(".claude"), { recursive: true });
     await lab.writeGatewayEnv(["RC_CLAUDE_ENABLED=false", `RC_CLAUDE_HOME=${lab.path(".claude")}`]);
@@ -87,11 +86,8 @@ try {
         root: lab.root,
     }));
 } catch (error) {
-    failure = error;
-} finally {
-    try { await lab.stop(); } catch (error) { failure ??= error; await lab.forceStop(); }
-    try { assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0); } catch (error) { failure ??= error; }
-    await lab.router?.stop(true);
-    if (!failure) await lab.removeRoot();
+    console.error(`Retained isolated evidence: ${lab.root}`);
+    await lab.shutdown();
+    throw error;
 }
-if (failure) throw failure;
+await lab.dispose();

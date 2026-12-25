@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, readFile, readdir, symlink, writeFile, mkdtemp } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rm, symlink, writeFile, mkdtemp } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
 
@@ -171,12 +171,10 @@ try {
     receipt.error = String(error.message);
 } finally {
     try {
-        await lab.stop();
-        assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0, "Owned native daemon did not stop");
+        await lab.shutdown();
     } catch (error) {
         receipt.cleanupError = String(error.message);
         failure ??= error;
-        await lab.forceStop();
     }
     if (failure) {
         for (const name of ["gateway.log", "gateway-errors.log"]) {
@@ -187,7 +185,7 @@ try {
             }
         }
     }
-    await lab.removeRoot();
+    if (!receipt.cleanupError) await rm(lab.root, { recursive: true });
     await writeFile(join(evidence, "receipt.json"), JSON.stringify(receipt, null, 2), { mode: 0o600 });
     console.log(JSON.stringify({ passed: !failure, evidenceDirectory: evidence, claudeVersion: receipt.claudeVersion }));
 }

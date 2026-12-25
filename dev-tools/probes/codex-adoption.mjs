@@ -215,7 +215,7 @@ if (import.meta.main) {
     const lab = await IsolatedGateway.create(resolve(binary));
     if (preparedRoot) {
         assert(mode === "clones" && preparedRoot.startsWith("/private/tmp/r"), "Expected an isolated prepared APFS-clone root");
-        await lab.removeRoot();
+        await lab.dispose();
         lab.root = preparedRoot;
         lab.nativeDefault = join(preparedRoot, ".codex");
         lab.safeEnv.HOME = preparedRoot;
@@ -281,9 +281,7 @@ if (import.meta.main) {
         console.log(JSON.stringify({ passed: true, mode, receipt }));
     } catch (error) { failure = error; console.error(JSON.stringify({ passed: false, root: lab.root, error: String(error.stack) })); }
     finally {
-        try { await lab.stop(); } catch { await lab.forceStop(); }
-        for (const home of [source, lab.nativeDefault]) await lab.stopNativeDaemon(home);
-        if (!failure) await lab.removeRoot();
+        await (failure ? lab.shutdown(source) : lab.dispose(source));
     }
     if (failure) process.exitCode = 1;
 }

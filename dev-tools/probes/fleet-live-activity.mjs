@@ -231,12 +231,9 @@ try {
     failed = true;
     console.error(JSON.stringify({ failure: String(error), roots: hosts.map(host => host.lab.root), timings }));
 } finally {
-    for (const host of hosts) {
-        for (const cleanup of [() => host.lab.stop(), () => host.lab.forceStop(),
-            () => host.lab.stopNativeDaemon(host.lab.nativeDefault), () => host.lab.router?.stop(true)]) {
-            try { await cleanup(); } catch (error) { console.error(`${host.name} cleanup: ${error}`); }
-        }
-        if (!failed) await host.lab.removeRoot();
+    for (const { name, lab } of hosts) {
+        try { await (failed ? lab.shutdown() : lab.dispose()); }
+        catch (error) { failed = true; console.error(`${name} cleanup: ${error}`); }
     }
     await model.server.stop(true);
     await broker.stop(true);

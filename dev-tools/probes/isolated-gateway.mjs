@@ -177,9 +177,25 @@ export class IsolatedGateway {
         }
     }
 
-    async forceStop() {
-        if (this.child && this.child.exitCode === null) this.child.kill("SIGKILL");
-        if (this.child) await this.child.exited;
+    async shutdown(...otherHomes) {
+        try {
+            await this.stop();
+        } catch (error) {
+            if (this.child?.exitCode === null) this.child.kill("SIGKILL");
+            await this.child?.exited;
+            throw error;
+        } finally {
+            const results = await Promise.allSettled([
+                this.router?.stop(true),
+                ...[this.nativeDefault, ...otherHomes].map(home => this.stopNativeDaemon(home)),
+            ]);
+            for (const result of results) if (result.status === "rejected") throw result.reason;
+        }
+    }
+
+    async dispose(...otherHomes) {
+        await this.shutdown(...otherHomes);
+        await rm(this.root, { recursive: true, force: true });
     }
 
     async hasNativeDaemon(home) {
@@ -187,38 +203,28 @@ export class IsolatedGateway {
             || await Bun.file(join(home, "app-server-daemon/daemon.pid")).exists();
     }
 
-    async nativeDaemonPids(home) {
+    async stopNativeDaemon(home) {
+        if (!await this.hasNativeDaemon(home)) return;
         const pids = [];
         for (const name of ["app-server.pid", "daemon.pid"]) {
             const file = Bun.file(join(home, "app-server-daemon", name));
-            if (await file.exists()) pids.push((await file.json()).pid);
+            if (!await file.exists()) continue;
+            const record = (await file.text()).trim();
+            if (record) pids.push(JSON.parse(record).pid);
         }
-        return pids;
-    }
-
-    async stopNativeDaemon(home) {
-        const pids = await this.nativeDaemonPids(home);
         const child = Bun.spawn([this.codex, "app-server", "daemon", "stop"], {
-            env: { ...this.safeEnv, CODEX_HOME: home }, stdout: "ignore", stderr: "ignore",
+            env: { ...this.safeEnv, CODEX_HOME: home }, stdout: "ignore", stderr: "ignore", timeout: 90000,
         });
-        const status = await this.within(child.exited, 12000, "Owned native daemon did not stop").catch(async () => {
-            child.kill("SIGTERM");
-            await child.exited;
-            return -1;
-        });
-        if (status !== 0) return status;
+        assert.equal(await child.exited, 0, `Could not stop the native daemon. Retained ${home}`);
         const alive = pid => {
             try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; }
         };
         const deadline = Date.now() + 12000;
         while (pids.some(alive)) {
-            if (Date.now() > deadline) return -1;
+            assert(Date.now() < deadline, `Native daemon still running. Retained ${home}`);
             await Bun.sleep(50);
         }
-        return 0;
     }
-
-    async removeRoot() { await rm(this.root, { recursive: true, force: true }); }
 
     async connect(id, generation = 1, denied = false) {
         assert(this.clients.size < 32, "Too many open probe sockets");

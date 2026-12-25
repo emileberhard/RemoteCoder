@@ -190,11 +190,7 @@ try {
     console.error(String(error.stack ?? error).replaceAll(lab.token, "[redacted]"));
     process.exitCode = 1;
 } finally {
-    await lab.stop();
-    if (await lab.hasNativeDaemon(lab.nativeDefault)) await lab.stopNativeDaemon(lab.nativeDefault);
-    await lab.router?.stop(true);
-    await router.stop(true);
-    await model.server.stop(true);
+    try { await (process.exitCode ? lab.shutdown() : lab.dispose()); }
+    finally { await Promise.all([router.stop(true), model.server.stop(true)]); }
     if (process.exitCode) console.error(`kept ${lab.root}`);
-    else await lab.removeRoot();
 }

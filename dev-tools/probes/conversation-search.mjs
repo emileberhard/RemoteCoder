@@ -6,7 +6,6 @@ import {IsolatedGateway} from './isolated-gateway.mjs';
 
 const [binary] = process.argv.slice(2);
 const lab = await IsolatedGateway.create(binary);
-let failure;
 try {
   const home = lab.path('.claude');
   const project = join(home,'projects','fixture');
@@ -147,12 +146,9 @@ try {
   await lab.waitFor(async()=>{try{process.kill(pid,0);return false;}catch{return true;}},3);
   ws.removeEventListener('message',listener);
   console.log(JSON.stringify({ok:true,search:true,diacritics:true,locate:located.result,codexLocate:codexLocated.result,nativeChildLocate:nativeLocated,delegatedChildLocate:delegatedLocated,meaning:true}));
-} catch(error) {failure=error;}
-finally {
-  try {await lab.stop();} catch(error) {failure??=error;await lab.forceStop();}
-  await lab.stopNativeDaemon(lab.nativeDefault);
-  await lab.router?.stop(true);
-  if(!failure)await lab.removeRoot();
-  else console.error(`Retained isolated evidence: ${lab.root}`);
+} catch (error) {
+    console.error(`Retained isolated evidence: ${lab.root}`);
+    await lab.shutdown();
+    throw error;
 }
-if(failure)throw failure;
+await lab.dispose();

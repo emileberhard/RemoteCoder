@@ -60,15 +60,6 @@ async function worker(binary, runtimePackage) {
         if (response.error) throw new Error(JSON.stringify(response.error));
         return response.result;
     };
-    const close = async () => {
-        const errors = [];
-        for (const cleanup of [() => lab.stop(), () => lab.forceStop(),
-            () => lab.stopNativeDaemon(lab.nativeDefault), () => model.server.stop(true),
-            () => lab.router?.stop(true), () => lab.removeRoot()]) {
-            try { await cleanup(); } catch (error) { errors.push(String(error)); }
-        }
-        assert.equal(errors.length, 0, errors.join("\n"));
-    };
     try {
         await mkdir(lab.path("work"), { recursive: true });
         await mkdir(lab.path(".claude"), { recursive: true });
@@ -139,7 +130,7 @@ async function worker(binary, runtimePackage) {
     } catch (error) {
         console.error(JSON.stringify({ failure: String(error), logs: await failureLogs(lab, secrets) }));
         throw error;
-    } finally { await close(); }
+    } finally { await lab.dispose().finally(() => model.server.stop(true)); }
 }
 
 async function openWorker(command) {

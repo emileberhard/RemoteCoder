@@ -132,14 +132,8 @@ try {
 } catch(error) {
     failure=error;console.error(JSON.stringify({passed:false,error:String(error.message),evidenceRoot:root}));
 } finally {
-    try { await stop(); } catch(error) { failure??=error; await lab.forceStop(); }
-    for(const home of [source,nativeDefault]) {
-        if(!await lab.hasNativeDaemon(home))continue;
-        try {
-            if(await lab.stopNativeDaemon(home)!==0)failure??=new Error("Owned native daemon cleanup failed");
-        } catch(error) { failure??=error; }
-    }
-    if(!failure)await lab.removeRoot();
+    try { await (failure ? lab.shutdown(source) : lab.dispose(source)); }
+    catch (error) { failure ??= error; console.error(error.message); }
     console.log(JSON.stringify({summary:{passed:!failure,tests:results.length,temporaryHomesRemoved:!failure,
         evidenceRoot:failure?root:undefined}}));
 }

@@ -389,7 +389,6 @@ async function scopedTitleFlow(lab, finishedJob, parent) {
 const model = startModel();
 const host = await hostSettings();
 const lab = await IsolatedGateway.create(binary);
-let failure;
 try {
     await prepare(lab, model, host);
     await lab.start();
@@ -410,15 +409,8 @@ try {
     }
     console.log(JSON.stringify(receipt, null, 1));
 } catch (error) {
-    failure = error;
-} finally {
-    await lab.stop().catch(() => lab.forceStop());
-    if (await lab.hasNativeDaemon(lab.path(".codex"))) await lab.stopNativeDaemon(lab.path(".codex"));
-    model.server.stop(true);
-    lab.router?.stop(true);
-    if (failure) {
-        console.error(`Delegated-jobs acceptance failed; evidence retained at ${lab.root}`);
-        throw failure;
-    }
-    await lab.removeRoot();
+    console.error(`Retained isolated evidence: ${lab.root}`);
+    await lab.shutdown().finally(() => model.server.stop(true));
+    throw error;
 }
+await lab.dispose().finally(() => model.server.stop(true));
