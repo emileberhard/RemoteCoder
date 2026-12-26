@@ -709,7 +709,8 @@ pub(crate) fn claude_event(
 ) -> serde_json::Value {
     match notification {
         crate::providers::claude::ClaudeNotification::Event(value) => value,
-        crate::providers::claude::ClaudeNotification::InputReleased { .. } => {
+        crate::providers::claude::ClaudeNotification::InputReleased { .. }
+        | crate::providers::claude::ClaudeNotification::BackgroundTasks { .. } => {
             serde_json::Value::Null
         }
         crate::providers::claude::ClaudeNotification::IngressBarrier(_)

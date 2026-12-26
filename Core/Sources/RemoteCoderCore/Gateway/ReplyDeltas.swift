@@ -9,7 +9,7 @@ struct ReplyBase: Sendable {
 
 struct ReplyKey: Hashable, Sendable {
     private static let repeatedReads: Set<String> = [
-        "antigravity/thread/list", "changes/summary", "changes/turn", "claude/thread/list", "conversation/agents/list",
+        "antigravity/thread/list", "claude/thread/list", "conversation/agents/list",
         "conversation/marks/read", "conversation/metadata/read", "daemon/activeTurns", "fs/readDirectory", "model/list",
         "preferences/read", "thread/items/list", "thread/list", "thread/turns/list",
     ]

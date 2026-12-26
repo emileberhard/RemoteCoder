@@ -44,31 +44,16 @@ pub(crate) struct Settlement {
     pub through: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub(crate) enum ChangesView {
-    LastTurn {},
-    Git {
-        source: crate::changes::Source,
-    },
-    Since {
-        turn_id: String,
-        boundary: crate::changes::Boundary,
-    },
+fn kept_marks<'de, D: serde::Deserializer<'de>>(
+    stored: D,
+) -> std::result::Result<BTreeMap<String, ThreadMarks>, D::Error> {
+    let mut threads = BTreeMap::<String, ThreadMarks>::deserialize(stored)?;
+    threads.retain(|_, marks| !marks.is_empty());
+    Ok(threads)
 }
 
-impl ChangesView {
-    fn validate(&self) -> Result<()> {
-        match self {
-            Self::LastTurn {} | Self::Git { .. } => Ok(()),
-            Self::Since { turn_id, .. } => crate::changes::validate_turn_id(turn_id),
-        }
-    }
+fn discard<'de, D: serde::Deserializer<'de>>(retired: D) -> std::result::Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(retired).map(|_| ())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,8 +74,8 @@ pub(crate) struct ThreadMarks {
     pub settlement: Option<Settlement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_through: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changes_view: Option<ChangesView>,
+    #[serde(default, skip_serializing, deserialize_with = "discard")]
+    pub changes_view: (),
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
 }
@@ -104,7 +89,6 @@ impl ThreadMarks {
             && self.purpose.is_none()
             && self.settlement.is_none()
             && self.done_through.is_none()
-            && self.changes_view.is_none()
             && !self.muted
     }
 
@@ -155,7 +139,6 @@ pub(crate) enum Change {
     },
     SetChangesView {
         thread_id: String,
-        view: Option<ChangesView>,
     },
     Mute {
         thread_id: String,
@@ -175,7 +158,7 @@ impl Change {
             | Self::SetPurpose { thread_id, .. }
             | Self::Settle { thread_id, .. }
             | Self::Unsettle { thread_id, .. }
-            | Self::SetChangesView { thread_id, .. }
+            | Self::SetChangesView { thread_id }
             | Self::Mute { thread_id }
             | Self::Unmute { thread_id } => Some(thread_id),
             Self::MarkAllRead { .. } | Self::MarkRetiredScopeRead { .. } => None,
@@ -194,12 +177,6 @@ impl Change {
                 id.as_str() == scope_id,
                 "scopeId must be default or a canonical retired UUID"
             );
-        }
-        if let Self::SetChangesView {
-            view: Some(view), ..
-        } = self
-        {
-            view.validate()?;
         }
         if let Self::Pin {
             name: Some(name), ..
@@ -268,6 +245,7 @@ struct Document {
     schema_version: u32,
     revision: u64,
     read_baseline: i64,
+    #[serde(deserialize_with = "kept_marks")]
     threads: BTreeMap<String, ThreadMarks>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pending_native_unarchive: BTreeSet<String>,
@@ -303,9 +281,6 @@ impl Document {
                 marks.revision > 0 && marks.revision <= self.revision && !marks.is_empty(),
                 "invalid conversation marks entry"
             );
-            if let Some(view) = &marks.changes_view {
-                view.validate()?;
-            }
         }
         for id in &self.pending_native_unarchive {
             validate_thread_id(id)?;
@@ -452,9 +427,7 @@ impl<'a> Transition<'a> {
                     through,
                 });
             }),
-            Change::SetChangesView { thread_id, view } => {
-                self.update(&thread_id, |marks| marks.changes_view = view)
-            }
+            Change::SetChangesView { .. } => {}
             Change::Mute { thread_id } => self.update(&thread_id, |marks| marks.muted = true),
             Change::Unmute { thread_id } => self.update(&thread_id, |marks| marks.muted = false),
         }
@@ -933,30 +906,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_changes_view_syncs_per_thread_and_clearing_it_returns_to_branch() {
+    async fn a_retired_changes_view_is_read_and_dropped() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
         store.read(100).await.unwrap();
-        let since = ChangesView::Since {
-            turn_id: "turn-7".into(),
-            boundary: crate::changes::Boundary::End,
-        };
-        let delta = apply(&store, 200, json!([{"op":"setChangesView","threadId":"a","view":{"kind":"since","turnId":"turn-7","boundary":"end"}}])).await
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(&delta.threads["a"]).unwrap(),
-            json!({"revision": delta.revision,
-                "changesView": {"kind": "since", "turnId": "turn-7", "boundary": "end"}})
-        );
-        assert_eq!(
-            store.read(300).await.unwrap().threads["a"].changes_view,
-            Some(since)
-        );
-        let cleared = apply(&store, 400, json!([{"op":"setChangesView","threadId":"a"}]))
-            .await
-            .unwrap();
-        assert!(cleared.threads["a"].is_empty());
-        assert!(!store.read(500).await.unwrap().threads.contains_key("a"));
+        apply(&store, 200, json!([{"op":"pin","threadId":"a"}])).await;
+        let path = directory.path().join(FILE_NAME);
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let view = json!({"kind":"since","turnId":"turn-7","boundary":"end"});
+        stored["threads"]["a"]["changesView"] = view.clone();
+        stored["threads"]["b"] = json!({"revision":1,"changesView":view.clone()});
+        fs::write(&path, stored.to_string()).unwrap();
+        let change = json!([{"op":"setChangesView","threadId":"a","view":view}]);
+        assert!(store.update(changes(change), 300).await.unwrap().is_none());
+        let marks = serde_json::to_value(store.read(300).await.unwrap()).unwrap();
+        assert_eq!(marks["threads"]["a"]["pinned"], true);
+        assert!(marks["threads"]["a"].get("changesView").is_none());
+        assert!(marks["threads"].get("b").is_none());
     }
 
     #[tokio::test]
@@ -1261,7 +1228,6 @@ mod tests {
             json!([]),
             json!([{"op":"pin","threadId":"a","name":"  "}]),
             json!([{"op":"markUnread","threadId":" a"}]),
-            json!([{"op":"setChangesView","threadId":"a","view":{"kind":"since","turnId":"","boundary":"end"}}]),
         ] {
             assert!(store.update(changes(wire), 10).await.is_err());
         }
@@ -1274,11 +1240,6 @@ mod tests {
             let wire = json!([{"op":"markRetiredScopeRead","scopeId":scope,"through":7}]);
             assert!(validate(&changes(wire)).is_err());
         }
-        assert!(
-            serde_json::from_value::<Change>(json!({"op":"setChangesView","threadId":"a",
-                "view":{"kind":"lastTurn","turnId":"t"}}))
-            .is_err()
-        );
         assert!(!directory.path().join(FILE_NAME).exists());
     }
 

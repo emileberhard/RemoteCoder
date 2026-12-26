@@ -18,6 +18,8 @@ struct ConversationSnapshot: Sendable {
     var pendingQuestion: QuestionPrompt? = nil
     var compaction: ConversationCompaction? = nil
     var visuals = VisualCatalog.empty
+    var reachesNewestTurn = true
+    var newestTurnEdits: TurnEdits?
     var canPrefetchOlder = false
     var presentationRows = TranscriptPresentationRows(rowIDs: [])
 
@@ -304,6 +306,8 @@ enum ConversationProjection {
                                     lastTurnCompletedAt: state.lastTurnCompletedAt,
                                     forkBoundaries: forkBoundaries, editBases: editBases, questionPrompts: prompts, questionCoverage: state.questions?.coverage ?? .unavailable, pendingQuestion: pendingQuestion, compaction: state.compaction,
                                     visuals: catalog,
+                                    reachesNewestTurn: state.window?.newer == nil,
+                                    newestTurnEdits: state.order.last { !ConversationState.isLocalTurnID($0) }.flatMap { state.turns[$0]?.edits },
                                     canPrefetchOlder: state.window.map { $0.olderEdge != nil && $0.hasRoomToPrefetch } ?? false,
                                     presentationRows: presentationRows)
     }

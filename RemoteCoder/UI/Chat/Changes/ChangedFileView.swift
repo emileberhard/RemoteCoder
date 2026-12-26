@@ -45,7 +45,7 @@ struct ChangedFileView: View {
 
     private func reviewedFile(_ file: ChangeFootprint.File) -> ReviewedFile? {
         guard case .ready(let review) = model.state else { return nil }
-        return review.files.first { $0.root == file.id.checkout && $0.path == file.id.path }
+        return review.files.first { $0.id == file.id }
     }
 
     private func firstChange(in file: ReviewedFile) -> (DiffRow.ID, ReviewNote.Anchor)? {

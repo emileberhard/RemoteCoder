@@ -1,119 +1,49 @@
 import { highlightedHTML, pathLanguage } from "../../../highlighting";
-import { type DiffLine, diffLines } from "../../../workspace/conversation-changes";
+import { type DiffLine, diffHunks } from "../../../workspace/conversation-changes";
 
-export type ReviewFileStatus =
-  { kind: "added" | "deleted" | "modified" } | { kind: "renamed" | "copied"; from: string };
 export type PreparedRow =
-  | { kind: "gap"; key: number; hidden?: number; section: string }
-  | {
-      kind: "line";
-      key: number;
-      line: DiffLine;
-      html: string;
-      hiddenCharacters: number;
-      lacksFinalNewline: boolean;
-    };
-export type PreparedFile = {
-  status: ReviewFileStatus;
-  conflict: boolean;
-  binary: boolean;
-  modeChange?: { old: string; new: string };
-  rows: PreparedRow[];
-  overBudget: boolean;
-};
+  | { kind: "gap"; key: number; hidden: number }
+  | { kind: "line"; key: number; line: DiffLine; html: string; hiddenCharacters: number };
+export type PreparedFile = { rows: PreparedRow[]; overBudget: boolean };
 
 export const preparedLineBudget = 10_000;
 const lineCharacters = 2_000;
-const hunk = /^(@{2,}) ((?:-\d+(?:,\d+)? )+)\+\d+(?:,\d+)? \1 ?(.*)$/;
 const token = /\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu;
 
 export function prepareReviewFiles(
-  files: readonly { patch: string; path?: string }[],
+  files: readonly { patch: string; path: string }[],
   budget = preparedLineBudget,
 ): PreparedFile[] {
   let remaining = budget;
-  return files.map((file) => {
-    const lines = diffLines(file.patch);
-    const header = fileHeader(lines);
-    if (remaining <= 0) return { ...header, rows: [], overBudget: true };
-    remaining -= lines.length;
-    return {
-      ...header,
-      rows: rows(lines, file.path ? pathLanguage(file.path) : undefined),
-      overBudget: false,
-    };
+  return files.map(({ patch, path }) => {
+    if (remaining <= 0) return { rows: [], overBudget: true };
+    const prepared = rows(patch, pathLanguage(path));
+    remaining -= prepared.length;
+    return { rows: prepared, overBudget: false };
   });
 }
 
-function fileHeader(lines: readonly DiffLine[]) {
-  let status: ReviewFileStatus = { kind: "modified" };
-  let conflict = false;
-  let binary = false;
-  let oldMode: string | undefined;
-  let newMode: string | undefined;
-  for (const line of lines) {
-    if (line.kind !== "header") continue;
-    const text = line.text;
-    if (hunk.test(text)) break;
-    if (text.startsWith("* Unmerged path ")) conflict = true;
-    else if (text.startsWith("new file mode")) status = { kind: "added" };
-    else if (text.startsWith("deleted file mode")) status = { kind: "deleted" };
-    else if (text.startsWith("rename from ")) status = { kind: "renamed", from: text.slice(12) };
-    else if (text.startsWith("copy from ")) status = { kind: "copied", from: text.slice(10) };
-    else if (text.startsWith("old mode ")) oldMode = text.slice(9);
-    else if (text.startsWith("new mode ")) newMode = text.slice(9);
-    else if (/^Binary files .* differ$/.test(text) || text === "GIT binary patch") binary = true;
-  }
-  return {
-    status,
-    conflict,
-    binary,
-    ...(oldMode && newMode ? { modeChange: { old: oldMode, new: newMode } } : {}),
-  };
-}
-
-function rows(lines: readonly DiffLine[], language: string | undefined): PreparedRow[] {
+function rows(patch: string, language: string | undefined): PreparedRow[] {
   const result: PreparedRow[] = [];
   let nextOld = 1;
-  let combined = false;
-  const changed = new Map<number, string>();
-  emphasize(lines, changed, language);
-  for (const [index, line] of lines.entries()) {
-    if (line.kind === "header") {
-      const match = hunk.exec(line.text);
-      if (match) {
-        combined = (match[1]?.length ?? 2) > 2;
-        const old = /-(\d+)(?:,(\d+))?/.exec(match[2] ?? "");
-        const start = Number(old?.[1]);
-        const length = old?.[2] === undefined ? 1 : Number(old[2]);
-        const first = length === 0 ? start + 1 : start;
-        const hidden = combined ? undefined : first - nextOld;
-        nextOld = first + length;
-        const section = match[3]?.trim() ?? "";
-        if (hidden !== 0 || section)
-          result.push({
-            kind: "gap",
-            key: line.offset,
-            section,
-            ...(hidden !== undefined ? { hidden } : {}),
-          });
-      } else if (line.text.startsWith("\\")) {
-        const previous = result.at(-1);
-        if (previous?.kind === "line") previous.lacksFinalNewline = true;
-      }
-      continue;
+  for (const { offset, oldStart, oldCount, lines } of diffHunks(patch)) {
+    const first = oldCount ? oldStart : oldStart + 1;
+    if (first > nextOld) result.push({ kind: "gap", key: offset, hidden: first - nextOld });
+    nextOld = first + oldCount;
+    const changed = new Map<number, string>();
+    emphasize(lines, changed, language);
+    for (const [index, line] of lines.entries()) {
+      const characters = [...line.text];
+      const shown =
+        characters.length > lineCharacters ? characters.slice(0, lineCharacters).join("") : line.text;
+      result.push({
+        kind: "line",
+        key: line.offset,
+        line,
+        html: changed.get(index) ?? highlightedHTML(shown, language),
+        hiddenCharacters: Math.max(0, characters.length - lineCharacters),
+      });
     }
-    const characters = [...line.text];
-    const shown =
-      characters.length > lineCharacters ? characters.slice(0, lineCharacters).join("") : line.text;
-    result.push({
-      kind: "line",
-      key: line.offset,
-      line,
-      html: changed.get(index) ?? highlightedHTML(shown, language),
-      hiddenCharacters: Math.max(0, characters.length - lineCharacters),
-      lacksFinalNewline: false,
-    });
   }
   return result;
 }

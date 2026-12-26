@@ -53,7 +53,6 @@ pub(crate) mod calls;
 mod claude_live;
 pub(crate) mod client_socket;
 mod control;
-mod conversation_changes;
 mod conversation_review;
 pub(crate) mod conversation_routes;
 pub(crate) mod device_tools;
@@ -75,6 +74,7 @@ pub(crate) use rpc_methods::ConversationProviderChange;
 mod side_question;
 mod subscriptions;
 mod transport;
+mod turn_edits;
 mod turn_state;
 mod turns;
 mod voice;
@@ -370,8 +370,8 @@ pub(crate) struct Gateway {
     tool_media: Option<crate::storage::tool_media::ToolMediaStore>,
     preferences: Option<crate::user_preferences::UserPreferencesStore>,
     projects: Arc<crate::conversation_projects::ProjectResolver>,
-    changes: crate::changes::ChangeReader,
-    pub(crate) shell_edits: crate::changes::capture::Capture,
+    turn_edits: turn_edits::Recorder,
+    edit_tasks: crate::tasks::owned_tasks::OwnedTasks,
     session_catalog: sessions::CatalogConfig,
     session_runtime: tokio::sync::OnceCell<Arc<sessions::Runtime>>,
     request_budgets: Arc<transport::RequestBudgets>,
@@ -640,9 +640,10 @@ impl Gateway {
             apns_live_activity_task: Mutex::new(None),
             live_activity_title_invalidations: std::sync::Mutex::new(Some(HashSet::new())),
             next_client_id,
-            shell_edits: crate::changes::capture::Capture::new(
+            turn_edits: turn_edits::Recorder::new(
                 turn_state_path.as_deref().and_then(Path::parent),
             ),
+            edit_tasks: crate::tasks::owned_tasks::OwnedTasks::default(),
             turn_state_path,
             turn_state_write_lock: Arc::new(Mutex::new(())),
             shutdown_receipt: recovery_path.as_ref().map(|path| {
@@ -658,7 +659,6 @@ impl Gateway {
             tool_media,
             preferences,
             projects,
-            changes: Default::default(),
             session_catalog,
             session_runtime: tokio::sync::OnceCell::new(),
             request_budgets,
@@ -754,6 +754,7 @@ impl Gateway {
         }
         self.start_live_activity().await;
         self.start_pending_rename_drain();
+        self.start_turn_edits();
 
         // Gateway-owned voice and observer work gets one control connection.
         // Each remote client opens its own independent app-server connection.
@@ -857,6 +858,11 @@ impl Gateway {
                     thread,
                     unhandled,
                 } => self.release_chat_input(thread, unhandled),
+                crate::providers::claude::ClaudeNotification::BackgroundTasks {
+                    thread,
+                    running,
+                    stopped,
+                } => self.note_background_tasks(&thread, running, stopped),
             }
         }
     }
@@ -1070,6 +1076,7 @@ impl Gateway {
             task.abort();
             let _ = task.await;
         }
+        self.edit_tasks.stop().await;
         self.stop_activity_publisher().await;
         self.stop_sessions().await;
         let task = self.apns_completion_task.lock().await.take();

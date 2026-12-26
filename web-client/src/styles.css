@@ -4336,45 +4336,42 @@ details.automation-group {
   margin: 0;
 }
 .changes-message p,
-.changes-notices {
+.changes-notice {
   color: var(--muted);
   font-size: 13px;
 }
-.changes-notices {
-  display: grid;
-  gap: 6px;
-  padding-top: 12px;
-}
-.changes-notices p {
-  margin: 0;
-}
 .changes-toolbar {
   justify-content: flex-start;
-  display: flex;
-  align-items: end;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
 }
-.changes-toolbar label,
-.changes-file {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-  color: var(--muted);
-  font-size: 12px;
+.changes-toolbar > .icon-button {
+  margin-left: auto;
 }
-.changes-toolbar select,
-.changes-file select {
-  max-width: 100%;
-  color: var(--foreground);
-}
-.changes-fold {
+.changes-scopes {
   display: flex;
+  margin: 0;
+  border: 0;
+  flex: 1 0 100%;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+}
+.changes-review .changes-toolbar .changes-scopes button {
+  flex: 1;
+  border: 0;
+  background: none;
+  font-weight: 500;
+}
+.changes-review .changes-toolbar .changes-scopes button[aria-pressed="true"] {
+  background: var(--surface-solid);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.changes-summary {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
 }
 .change-files {
   overflow: auto;
@@ -4421,33 +4418,6 @@ details.automation-group {
 .change-file-toggle[aria-expanded="true"] .change-chevron {
   rotate: 90deg;
 }
-.change-status {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  font:
-    700 11px ui-monospace,
-    monospace;
-  --status: #3e63dd;
-  color: var(--status);
-  background: color-mix(in srgb, var(--status) 15%, transparent);
-}
-.change-status.added {
-  --status: #30a46c;
-}
-.change-status.deleted {
-  --status: #e5484d;
-}
-.change-status.renamed,
-.change-status.copied {
-  --status: #8e4ec6;
-}
-.change-status.conflict {
-  --status: #f76b15;
-}
 .change-path {
   display: flex;
   flex-direction: column;
@@ -4480,17 +4450,6 @@ details.automation-group {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.change-counts {
-  flex: none;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.change-counts .added {
-  color: #30a46c;
-}
-.change-counts .removed {
-  color: #e5484d;
-}
 .change-notice {
   margin: 0;
   padding: 10px 12px;
@@ -4512,11 +4471,6 @@ details.automation-group {
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
-  .change-gap code {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .change-text code {
     white-space: pre-wrap;
   }
@@ -4527,13 +4481,6 @@ details.automation-group {
     font-size: 16px;
     min-width: 0;
   }
-}
-.dialog:has(.changes-review) .dialog-header h2 {
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
 }
 .change-gap {
   display: flex;
@@ -4546,9 +4493,6 @@ details.automation-group {
 }
 .change-gap > span {
   flex: none;
-}
-.change-gap code {
-  font-size: 12px;
 }
 .change-line {
   display: flex;
@@ -4777,10 +4721,6 @@ details.automation-group {
 }
 .status-pill-deletions {
   color: var(--danger);
-}
-.status-pill-missing {
-  color: var(--muted);
-  font-weight: 500;
 }
 .status-pill-active {
   color: var(--accent);

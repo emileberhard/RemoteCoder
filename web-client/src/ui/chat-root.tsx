@@ -275,7 +275,6 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
                 ref={statusPills}
                 key={addressKey(conversation.address)}
                 conversation={conversation}
-                visible={!transcriptCovered}
                 onReviewChanges={chatWindow.openChanges}
                 onOpenVisual={(title) => transcript.current?.openVisual(title)}
               />

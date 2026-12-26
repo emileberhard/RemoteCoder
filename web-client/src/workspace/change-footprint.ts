@@ -1,4 +1,5 @@
 import type { EditedFile, TurnEdits } from "../protocol/boundary";
+import type { Conversation } from "./conversation-session";
 
 export type LineCounts = NonNullable<EditedFile["lines"]>;
 export type FootprintFile = {
@@ -23,6 +24,12 @@ export const directlyListedFiles = 3;
 export const maximumAreas = 6;
 
 type Located = { source: EditedFile; root: string; name: string; folders: string[] };
+
+export function newestTurnEdits({ rows, edits }: Pick<Conversation, "rows" | "edits">) {
+  const newest = rows.findLast(({ entry }) => !entry.turnId.startsWith("submission-"));
+  const record = newest && edits.get(newest.entry.turnId);
+  return record && (record.files.length || !record.complete) ? record : undefined;
+}
 
 const footprints = new WeakMap<TurnEdits, ChangeFootprint>();
 

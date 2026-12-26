@@ -5,6 +5,7 @@ use super::error::{RpcCode, RpcData, RpcError};
 
 pub(crate) const MAX_REQUEST_ID_BYTES: usize = 512;
 pub(crate) const GUARDED_CODEX_COMPACTION: &str = "thread/compact/startIfIdle";
+const RETIRED_CHANGES_PREFIX: &str = "changes/";
 
 pub(crate) fn validate_request_id(id: &Value) -> Result<(), RpcError> {
     match id {
@@ -124,7 +125,7 @@ pub(crate) enum OwnedRoute {
     Favorites,
     Preferences,
     Projects,
-    Changes,
+    Edits,
     Settings,
     Interrupt,
     ActiveTurns,
@@ -695,15 +696,7 @@ const METHOD_SPECS: &[MethodSpec] = &[
         Some(RequestLifetime::Query),
         0
     ),
-    spec!("changes/read", Changes, Some(RequestLifetime::Query), 0),
-    spec!("changes/summary", Changes, Some(RequestLifetime::Query), 0),
-    spec!(
-        "changes/checkouts",
-        Changes,
-        Some(RequestLifetime::Query),
-        0
-    ),
-    spec!("changes/turn", Changes, Some(RequestLifetime::Query), 0),
+    spec!("edits/read", Edits, Some(RequestLifetime::Query), 0),
     spec!(
         "conversation/resolve",
         Chats,
@@ -972,9 +965,7 @@ pub(crate) enum AntigravityMethod {
     RegenerateTitle,
     CompactStart,
     ThreadFork,
-    ChangesSummary,
-    ChangesCheckouts,
-    ChangesTurn,
+    EditsRead,
     Queue,
     VoiceStart,
     Agents,
@@ -998,18 +989,8 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
         RequestLifetime::Command,
     ),
     (
-        "changes/summary",
-        AntigravityMethod::ChangesSummary,
-        RequestLifetime::Query,
-    ),
-    (
-        "changes/checkouts",
-        AntigravityMethod::ChangesCheckouts,
-        RequestLifetime::Query,
-    ),
-    (
-        "changes/turn",
-        AntigravityMethod::ChangesTurn,
+        "edits/read",
+        AntigravityMethod::EditsRead,
         RequestLifetime::Query,
     ),
     (
@@ -1192,15 +1173,12 @@ pub(crate) fn chat_scope(method: &str) -> ChatScope {
         | "visual/state/write"
         | "conversation/projects/resolve"
         | "conversation/takeOver"
+        | "edits/read"
         | "voice/session/start" => ChatScope::Public,
         "conversation/questions/read" | "conversation/question/dismiss" | "calls/request" => {
             ChatScope::Resolving
         }
-        "thread/compact/start"
-        | "changes/read"
-        | "changes/summary"
-        | "changes/checkouts"
-        | "changes/turn" => ChatScope::Origin,
+        "thread/compact/start" => ChatScope::Origin,
         method
             if method.starts_with("agent/")
                 || method.starts_with("cluster/")
@@ -1397,7 +1375,7 @@ impl DispatchPlan {
                 "JSON-RPC method must be a string",
             );
         };
-        if method == GUARDED_CODEX_COMPACTION {
+        if method == GUARDED_CODEX_COMPACTION || method.starts_with(RETIRED_CHANGES_PREFIX) {
             return Self::refuse(id, RpcCode::MethodNotFound, "Method not found");
         }
         if method.starts_with("thread/queue/")
@@ -1477,7 +1455,7 @@ mod tests {
             ("conversation/question/dismiss", ChatScope::Resolving),
             ("thread/fork", ChatScope::Chat(RequestLifetime::Command)),
             ("thread/compact/start", ChatScope::Origin),
-            ("changes/turn", ChatScope::Origin),
+            ("edits/read", ChatScope::Public),
             ("thread/delete", ChatScope::Unsupported),
             ("thread/rollback", ChatScope::Unsupported),
             ("automations/list", ChatScope::Unscoped),
@@ -1592,9 +1570,7 @@ mod tests {
             ("thread/queue/list", AntigravityMethod::Queue),
             ("thread/queue/start", AntigravityMethod::Queue),
             ("thread/queue/delete", AntigravityMethod::Queue),
-            ("changes/summary", AntigravityMethod::ChangesSummary),
-            ("changes/checkouts", AntigravityMethod::ChangesCheckouts),
-            ("changes/turn", AntigravityMethod::ChangesTurn),
+            ("edits/read", AntigravityMethod::EditsRead),
         ] {
             let params = json!({"threadId": thread});
             assert_eq!(owned(method, params), expected, "{method}");
@@ -1788,6 +1764,10 @@ mod tests {
             ),
             (r#"{"id":10,"method":13}"#, RpcCode::InvalidRequest),
             (r#"{"id":10}"#, RpcCode::InvalidRequest),
+            (
+                r#"{"id":12,"method":"changes/summary","params":{"threadId":"native"}}"#,
+                RpcCode::MethodNotFound,
+            ),
         ] {
             assert_eq!(refusal(DispatchPlan::parse(raw)).1.code, code, "{raw}");
         }

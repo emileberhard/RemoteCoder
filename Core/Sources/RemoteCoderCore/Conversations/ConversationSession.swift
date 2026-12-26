@@ -711,6 +711,7 @@ actor ConversationSessions {
     private let contentSubscriptions: any ConversationContentSubscriptions
     private var contentSubscriptionRevision: UInt64 = 0
     private var observationModes: [String: ConversationSwitchHeader.ObservationMode] = [:]
+    private var observedThreads: Set<String> = []
     private var publishedContentSubscriptions: Set<String> = []
     private let projectionSignposter: OSSignposter
     private var notificationEpoch: String?
@@ -850,9 +851,15 @@ actor ConversationSessions {
         await publishContentSubscriptions()
     }
 
+    func setObservedThreads(_ threads: Set<String>) async {
+        guard threads != observedThreads else { return }
+        observedThreads = threads
+        await publishContentSubscriptions()
+    }
+
     private func publishContentSubscriptions() async {
         await pruneUnretainedReferences()
-        let threads = Set(byThread.keys.filter {
+        let threads = observedThreads.union(byThread.keys.filter {
             (observationModes[$0].map { $0 == .gateway } ?? $0.hasPrefix("claude_")) && existingSession(threadID: $0) != nil
         })
         guard threads != publishedContentSubscriptions else { return }

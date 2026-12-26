@@ -124,6 +124,6 @@ private struct PageProbeView: View {
     }
 
     private func inputs(_ row: TranscriptRow) -> TranscriptRowInputs {
-        TranscriptRowInputs(row: row, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil, canSendQueuedMessage: false)
+        TranscriptRowInputs(row: row, isForkable: false, isEditable: false, edgeStatus: nil, canSendQueuedMessage: false)
     }
 }

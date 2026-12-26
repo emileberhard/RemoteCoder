@@ -78,11 +78,15 @@ impl Gateway {
 
     pub(super) async fn project_inputs(&self, thread: &str, page: &mut Value) -> bool {
         let mut queries = Vec::new();
-        let mut stripped = self.shell_edits.store.project(thread, page).await;
+        let mut changed = self
+            .turn_edits
+            .edits
+            .project(&self.public_thread(thread), page, HISTORY_PAGE_RESPONSE_BUDGET - 4096)
+            .await;
         visit(page, &mut |item| {
             if let Some(object) = item.as_object_mut() {
-                stripped |= object.remove("rcAgentInput").is_some();
-                stripped |= object.remove("rcInput").is_some();
+                changed |= object.remove("rcAgentInput").is_some();
+                changed |= object.remove("rcInput").is_some();
             }
             if let Some(text) = text_input(item)
                 && let Some(ids) = input_ids(item)
@@ -107,7 +111,7 @@ impl Gateway {
             }
         });
         let retained = added && retain_presentations(page, HISTORY_PAGE_RESPONSE_BUDGET - 4096);
-        stripped || retained
+        changed || retained
     }
 }
 

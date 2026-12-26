@@ -555,6 +555,11 @@ pub(crate) enum ClaudeNotification {
         thread: String,
         unhandled: Vec<String>,
     },
+    BackgroundTasks {
+        thread: String,
+        running: HashSet<String>,
+        stopped: bool,
+    },
 }
 
 pub(crate) struct ClaudeSupervisor {

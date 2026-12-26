@@ -46,12 +46,11 @@ struct ThreadMarks: Codable, Equatable, Sendable {
     var purpose: ConversationPurpose?
     var settlement: ConversationSettlement?
     var doneThrough: Int64?
-    var changesView: ChangesView?
     var muted: Bool
 
     init(revision: UInt64 = 0, seenThrough: Int64? = nil, markedUnread: Bool = false, pinName: String? = nil, pinned: Bool = false,
          purpose: ConversationPurpose? = nil, settlement: ConversationSettlement? = nil, doneThrough: Int64? = nil,
-         changesView: ChangesView? = nil, muted: Bool = false) {
+         muted: Bool = false) {
         self.revision = revision
         self.seenThrough = seenThrough
         self.markedUnread = markedUnread
@@ -60,7 +59,6 @@ struct ThreadMarks: Codable, Equatable, Sendable {
         self.purpose = purpose
         self.settlement = settlement
         self.doneThrough = doneThrough
-        self.changesView = changesView
         self.muted = muted
     }
 
@@ -74,7 +72,6 @@ struct ThreadMarks: Codable, Equatable, Sendable {
         purpose = try container.decodeIfPresent(ConversationPurpose.self, forKey: .purpose)
         settlement = try container.decodeIfPresent(ConversationSettlement.self, forKey: .settlement)
         doneThrough = try container.decodeIfPresent(Int64.self, forKey: .doneThrough)
-        changesView = try container.decodeIfPresent(ChangesView.self, forKey: .changesView)
         muted = try container.decodeIfPresent(Bool.self, forKey: .muted) ?? false
     }
 
@@ -82,7 +79,7 @@ struct ThreadMarks: Codable, Equatable, Sendable {
 
     var isEmpty: Bool {
         seenThrough == nil && !markedUnread && !isPinned && purpose == nil && settlement == nil && doneThrough == nil
-            && changesView == nil && !muted
+            && !muted
     }
 }
 
@@ -119,11 +116,11 @@ enum ConversationMarkChange: Codable, Equatable, Sendable {
     case setPurpose(threadID: String, purpose: ConversationPurpose)
     case settle(threadID: String, through: Int64)
     case unsettle(threadID: String, through: Int64)
-    case setChangesView(threadID: String, view: ChangesView?)
+    case setChangesView(threadID: String)
     case mute(threadID: String)
     case unmute(threadID: String)
 
-    private enum CodingKeys: String, CodingKey { case op, threadId, scopeId, through, name, purpose, view }
+    private enum CodingKeys: String, CodingKey { case op, threadId, scopeId, through, name, purpose }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -145,8 +142,7 @@ enum ConversationMarkChange: Codable, Equatable, Sendable {
             self = .setPurpose(threadID: try thread(), purpose: try container.decode(ConversationPurpose.self, forKey: .purpose))
         case "settle": self = .settle(threadID: try thread(), through: try container.decode(Int64.self, forKey: .through))
         case "unsettle": self = .unsettle(threadID: try thread(), through: try container.decode(Int64.self, forKey: .through))
-        case "setChangesView":
-            self = .setChangesView(threadID: try thread(), view: try container.decodeIfPresent(ChangesView.self, forKey: .view))
+        case "setChangesView": self = .setChangesView(threadID: try thread())
         case "mute": self = .mute(threadID: try thread())
         case "unmute": self = .unmute(threadID: try thread())
         case let op:
@@ -193,10 +189,9 @@ enum ConversationMarkChange: Codable, Equatable, Sendable {
             try container.encode("unsettle", forKey: .op)
             try container.encode(threadID, forKey: .threadId)
             try container.encode(through, forKey: .through)
-        case let .setChangesView(threadID, view):
+        case let .setChangesView(threadID):
             try container.encode("setChangesView", forKey: .op)
             try container.encode(threadID, forKey: .threadId)
-            try container.encodeIfPresent(view, forKey: .view)
         case let .mute(threadID):
             try container.encode("mute", forKey: .op)
             try container.encode(threadID, forKey: .threadId)
@@ -216,7 +211,6 @@ struct ConversationNameActions: Equatable, Sendable {
 
 struct ConversationMarks: Codable, Equatable, Sendable {
     static let settlementSchemaVersion = 2
-    static let changesViewSchemaVersion = 4
     static let pinFlagSchemaVersion = 5
     static let muteSchemaVersion = 6
 
@@ -225,23 +219,16 @@ struct ConversationMarks: Codable, Equatable, Sendable {
     var readBaseline: Int64
     var threads: [String: ThreadMarks]
     var supportsRetiredScopeRead: Bool? = nil
-    var defaultChangesView: ChangesView = .branch
 
-    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, readBaseline, threads, supportsRetiredScopeRead, defaultChangesView }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, readBaseline, threads, supportsRetiredScopeRead }
 
     var usesPinFlag: Bool { schemaVersion >= Self.pinFlagSchemaVersion }
 
     var offersSettlement: Bool { schemaVersion >= Self.settlementSchemaVersion }
 
-    var offersChangesViews: Bool { schemaVersion >= Self.changesViewSchemaVersion }
-
     var offersMute: Bool { schemaVersion >= Self.muteSchemaVersion }
 
     func isMuted(_ threadID: String) -> Bool { threads[threadID]?.muted == true }
-
-    func changesView(of threadID: String) -> ChangesView? {
-        offersChangesViews ? threads[threadID]?.changesView ?? defaultChangesView : nil
-    }
 
     func pinName(for threadID: String) -> String? { usesPinFlag ? nil : threads[threadID]?.pinName }
 
@@ -361,8 +348,8 @@ struct ConversationMarks: Codable, Equatable, Sendable {
                 $0.settlement = .active(through: through)
                 $0.doneThrough = nil
             }
-        case let .setChangesView(threadID, view):
-            update(threadID) { $0.changesView = view }
+        case .setChangesView:
+            break
         case let .mute(threadID):
             update(threadID) { $0.muted = true }
         case let .unmute(threadID):
@@ -379,7 +366,6 @@ extension ConversationMarks {
         revision = try container.decode(UInt64.self, forKey: .revision)
         readBaseline = try container.decode(Int64.self, forKey: .readBaseline)
         threads = try container.decode([String: ThreadMarks].self, forKey: .threads)
-        defaultChangesView = try container.decodeIfPresent(ChangesView.self, forKey: .defaultChangesView) ?? .branch
         supportsRetiredScopeRead = try container.decodeIfPresent(Bool.self, forKey: .supportsRetiredScopeRead)
     }
 }
@@ -534,7 +520,6 @@ struct ConversationMarksReplica: Codable, Equatable, Sendable {
         pending.removeAll { entry in
             switch entry.change {
             case .settle, .unsettle: !marks.offersSettlement
-            case .setChangesView: !marks.offersChangesViews
             case .mute, .unmute: !marks.offersMute
             case .pinFlag: !marks.usesPinFlag
             default: false

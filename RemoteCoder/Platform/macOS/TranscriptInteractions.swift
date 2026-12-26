@@ -11,7 +11,6 @@ struct ChatBubbleMenu: View {
     let rendered: RenderedMessage?
     let onFork: ((ChatMessage) -> Void)?
     let onEditAsFork: ((ChatMessage) -> Void)?
-    let onCountChanges: ((ChatMessage) -> Void)?
     let deliveryActions: MessageDeliveryActions?
     let onSelectText: ((String) -> Void)?
 
@@ -35,7 +34,7 @@ struct ChatBubbleMenu: View {
         ShareLink(item: message.markdownSource(rendered: rendered)) {
             Label("Share", systemImage: "square.and.arrow.up")
         }
-        if onFork != nil || onEditAsFork != nil || onCountChanges != nil {
+        if onFork != nil || onEditAsFork != nil {
             Divider()
         }
         if let onFork {
@@ -43,9 +42,6 @@ struct ChatBubbleMenu: View {
         }
         if let onEditAsFork {
             Button("Edit as Fork") { onEditAsFork(message) }
-        }
-        if let onCountChanges {
-            Button("Count Changes from Here") { onCountChanges(message) }
         }
     }
 }

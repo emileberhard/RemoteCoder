@@ -15,7 +15,7 @@ struct TranscriptScrollRenderingTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)
         let controller = UIHostingController(rootView: ChatBubble(message: message, renderedMessages: store,
-            onFork: nil, onEditAsFork: nil, onCountChanges: nil, deliveryActions: nil).environment(AppThemeStore())
+            onFork: nil, onEditAsFork: nil, deliveryActions: nil).environment(AppThemeStore())
             .environment(\.scenePhase, .active).environment(\.surfaceVisibility, SurfaceVisibility(SurfaceVisibilityState(isVisible: false))))
         hosted.show(controller)
         defer { hosted.close(); store.retire() }
@@ -170,7 +170,7 @@ struct TranscriptScrollRenderingTests {
         hosted.show(controller)
         defer { hosted.close(); store.retire() }
         container.frame = controller.view.bounds
-        container.setRows(rows.map { TranscriptRowInputs(row: $0, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil,
+        container.setRows(rows.map { TranscriptRowInputs(row: $0, isForkable: false, isEditable: false, edgeStatus: nil,
                                                          canSendQueuedMessage: false) },
                           presentations: presentations, renderedMessages: store, reservedBottom: 0, animatesChanges: false,
                           environment: environment, environmentInputs: TranscriptHostEnvironment(environment, themeStore: AppThemeStore(), codeExportPresenter: nil)) { _ in AnyView(OccurrenceProbeRow(probe: probe)) }
@@ -239,7 +239,7 @@ private struct TranscriptScrollFixtureView: View {
     var body: some View {
         ChatTranscriptView(conversation: fixture.conversation, stream: fixture.stream, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
             scrollToRow: fixture.request,
-            onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
+            onFork: { _ in }, onEditAsFork: { _ in }, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onRefreshCompaction: {},
             onBackgroundTap: {}, historyEdgeStatus: [:], canPrefetchOlderHistory: true, canLoadHistory: true, onLoadHistory: { _ in nil }, onShowLatest: {},
@@ -305,7 +305,7 @@ private struct UnreadyHistoryRenderView: View {
     let fixture: UnreadyHistoryRenderFixture
     var body: some View {
         ChatTranscriptView(conversation: nil, stream: fixture.stream, readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations, readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.store, forkBoundaries: [:], editBases: [:],
-            scrollToRow: nil, onFork: { _ in }, onEditAsFork: { _ in }, countChanges: nil, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
+            scrollToRow: nil, onFork: { _ in }, onEditAsFork: { _ in }, deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() },
             onBackgroundTap: {}, historyEdgeStatus: [:], canPrefetchOlderHistory: true, canLoadHistory: fixture.canLoadHistory,
             onLoadHistory: fixture.load, onShowLatest: {},

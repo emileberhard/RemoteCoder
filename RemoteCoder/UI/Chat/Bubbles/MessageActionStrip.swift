@@ -3,7 +3,6 @@ import SwiftUI
 struct MessageActions {
     let fork: ((ChatMessage) -> Void)?
     let edit: ((ChatMessage) -> Void)?
-    let count: ((ChatMessage) -> Void)?
     let selectText: ((String) -> Void)?
 }
 
@@ -107,7 +106,7 @@ private struct MessageActionButtons: View {
                 }
                 .focused($focused, equals: .edit)
             }
-            if !isUser, hasText || actions.count != nil || (visual != nil && screen != nil) {
+            if !isUser, hasText || (visual != nil && screen != nil) {
                 AppMenu(trigger: .icon) {
                     if hasText {
                         let markdown = message.markdownSource(renderedText: nil)
@@ -121,9 +120,6 @@ private struct MessageActionButtons: View {
                         Button("Open Visual", systemImage: "arrow.up.left.and.arrow.down.right") {
                             screen.openVisual(visual, from: visual.rowID)
                         }
-                    }
-                    if let count = actions.count {
-                        Button("Count Changes from Here", systemImage: ChangesView.sinceSymbol) { count(message) }
                     }
                 } label: {
                     icon("More", "ellipsis", 13)

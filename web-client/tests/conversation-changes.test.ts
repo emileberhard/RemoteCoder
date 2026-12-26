@@ -1,133 +1,135 @@
 import { afterEach, expect, test } from "bun:test";
+import { RpcError } from "../src/gateway";
 import {
-  changeDetail,
-  changeNotices,
-  changesStartPoints,
-  decodeChangeRead,
-  diffLines,
-  gitPath,
-  patchPath,
-  readConversationChanges,
-  readReplyChanges,
+  decodeEditsReview,
+  diffHunks,
+  readEdits,
   reviewAnchor,
-  reviewAnchorKey,
   reviewCommentsPrompt,
+  reviewLines,
 } from "../src/workspace/conversation-changes";
-import { applyMarkChange, decodeConversationMarks } from "../src/workspace/conversation-marks";
+import {
+  applyMarkChange,
+  decodeConversationMarks,
+  decodeMarkChange,
+} from "../src/workspace/conversation-marks";
 import { cleanupWorkspaces, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
-const patch =
-  'diff --git "a/space\\t\\303\\245.ts" "b/space\\t\\303\\245.ts"\n--- "a/space\\t\\303\\245.ts"\n+++ "b/space\\t\\303\\245.ts"\n@@ -4,2 +4,2 @@\n-old\n+new\n same\n\\ No newline at end of file\n';
-const file = { patch, additions: 1, deletions: 1, replacedInvalidUtf8: false };
-const ready = {
-  status: "ready",
-  snapshot: { root: "/repo", files: [file], complete: true, unlistedFiles: 0 },
+const patch = "@@ -4,2 +4,2 @@\n-old\r\n+new\n same\n\\ No newline at end of file\n";
+const review = {
+  complete: true,
+  checkouts: ["/repo", "/notes"],
+  files: [
+    {
+      path: "a.ts",
+      checkout: 0,
+      kind: "edited",
+      lines: { additions: 1, deletions: 1 },
+      hasPatch: true,
+      patch,
+      replacedInvalidUtf8: false,
+    },
+    {
+      path: "large.txt",
+      checkout: 1,
+      kind: "added",
+      hasPatch: false,
+      patch: "",
+      omitted: "tooLarge",
+      replacedInvalidUtf8: false,
+    },
+  ],
+  unlistedFiles: 0,
+  capturedAtMs: 1_767_225_600_000,
 };
 
-test("patch paths and line anchors preserve Git quoting, UTF-8 and removed line coordinates", () => {
-  expect(gitPath('"space\\t\\303\\245.ts"')).toBe("space\tå.ts");
-  expect(patchPath(patch)).toBe("space\tå.ts");
-  expect(patchPath("diff --git a/old.ts b/new.ts\nrename from old.ts\nrename to new.ts\n")).toBe("new.ts");
-  expect(
-    patchPath("diff --git a/file with spaces b/file with spaces\nold mode 100644\nnew mode 100755\n"),
-  ).toBe("file with spaces");
-  const lines = diffLines(patch);
-  expect(lines.find((line) => line.kind === "deletion")).toMatchObject({ oldNumber: 4, text: "old" });
-  expect(lines.find((line) => line.kind === "addition")).toMatchObject({ newNumber: 4, text: "new" });
-  expect(lines.find((line) => line.kind === "context")).toMatchObject({
-    oldNumber: 5,
-    newNumber: 5,
-    text: "same",
-  });
-  expect(new Set(lines.map((line) => line.offset)).size).toBe(lines.length);
-});
-
-test("combined patches retain first-parent and result coordinates without inventing deleted-line positions", () => {
-  const lines = diffLines(
-    "diff --cc file.ts\n@@@ -1,2 -1,2 +1,3 @@@\n--old\n -other parent\n++new\n  same\n",
-  );
-  expect(lines[2]).toMatchObject({ kind: "deletion", oldNumber: 1, text: "old" });
-  expect(lines[3]?.oldNumber).toBeUndefined();
-  expect(lines[4]).toMatchObject({ kind: "addition", newNumber: 1, text: "new" });
-  expect(lines[5]).toMatchObject({ kind: "context", oldNumber: 2, newNumber: 2 });
-});
-
-test("change reads retain incomplete coverage and quote review comments against the captured checkout and comparison", () => {
-  const read = decodeChangeRead(ready, "Branch");
-  if (read.status !== "ready" || !read.files[0]) throw new Error("Missing parsed patch");
-  const line = diffLines(patch).find((line) => line.kind === "deletion");
-  if (!line) throw new Error("Missing removed line");
-  const anchor = reviewAnchor(read.files[0], line, "Last Turn (turn-7)");
-  if (!anchor) throw new Error("Missing anchor");
-  expect(reviewCommentsPrompt([{ anchor, text: " Keep this check " }])).toBe(
-    "Review comments on Last Turn (turn-7) in /repo:\n\nspace\tå.ts:4 (removed line)\n> - old\nKeep this check",
-  );
-  expect(decodeChangeRead({ status: "noRecentEdits", complete: false }, "Last Turn")).toEqual({
-    status: "noRecentEdits",
-    complete: false,
-  });
-  expect(() =>
-    decodeChangeRead({ ...ready, snapshot: { ...ready.snapshot, complete: undefined } }, "Branch"),
-  ).toThrow("coverage");
-  expect(() =>
-    decodeChangeRead({ ...ready, snapshot: { ...ready.snapshot, root: undefined } }, "Branch"),
-  ).toThrow();
-});
-
-test("the browser uses native change endpoints and falls back only when the branch comparison has no base", async () => {
-  const calls: { method: string; params: Record<string, unknown> }[] = [];
-  const reader = {
-    request: async (method: string, params: Record<string, unknown>) => {
-      calls.push({ method, params });
-      return params.source === "branch" ? { status: "unavailable", reason: "noMergeBase" } : ready;
-    },
-  };
-  const signal = new AbortController().signal;
-  expect(await readConversationChanges(reader, "exact-thread", "/repo", undefined, signal)).toMatchObject({
-    status: "ready",
-    label: "Uncommitted",
-  });
-  expect(calls.map((call) => call.params.source)).toEqual(["branch", "uncommitted"]);
-  calls.length = 0;
-  await readConversationChanges(
-    reader,
-    "exact-thread",
-    "/repo",
-    { kind: "since", turnId: "turn-7", boundary: "end" },
-    signal,
-  );
-  expect(calls).toEqual([
+test("hunks number each side, keep a missing final newline and read content that looks like a header", () => {
+  expect(diffHunks(patch)).toEqual([
     {
-      method: "changes/turn",
-      params: { threadId: "exact-thread", since: { turnId: "turn-7", boundary: "end" } },
+      offset: 0,
+      oldStart: 4,
+      oldCount: 2,
+      lines: [
+        { offset: 16, text: "old", kind: "deletion", oldNumber: 4 },
+        { offset: 22, text: "new", kind: "addition", newNumber: 4 },
+        { offset: 27, text: "same", kind: "context", oldNumber: 5, newNumber: 5, lacksFinalNewline: true },
+      ],
     },
+  ]);
+  const disguised = diffHunks("@@ -1,1 +1,2 @@\n--- a/x\n+++ b/x\n+@@ -1,1 +1,1 @@\n");
+  expect(disguised.map((hunk) => hunk.lines.map((line) => line.text))).toEqual([
+    ["-- a/x", "++ b/x", "@@ -1,1 +1,1 @@"],
   ]);
 });
 
-test("native changes views survive marks projection without changing unread or pin state", () => {
-  let marks = decodeConversationMarks({
-    schemaVersion: 4,
+test("a review names each file's checkout and leaves totals out while something is uncounted", () => {
+  const read = decodeEditsReview(review);
+  expect(read.files.map(({ checkout, path, omitted }) => [checkout, path, omitted])).toEqual([
+    ["/repo", "a.ts", undefined],
+    ["/notes", "large.txt", "tooLarge"],
+  ]);
+  expect(reviewLines(read)).toEqual({ additions: 1, deletions: 1 });
+  expect(reviewLines({ ...read, complete: false })).toBeUndefined();
+  expect(reviewLines({ ...read, unlistedFiles: 1 })).toBeUndefined();
+  expect(() => decodeEditsReview({ ...review, checkouts: ["/repo"] })).toThrow("checkout");
+  expect(() => decodeEditsReview({ ...review, complete: undefined })).toThrow();
+});
+
+test("one read asks for the turn or the whole chat, and only an older host is told to update", async () => {
+  const calls: Record<string, unknown>[] = [];
+  let failure: Error | undefined;
+  const reader = {
+    request: async (method: string, params: Record<string, unknown>) => {
+      if (failure) throw failure;
+      calls.push({ method, ...params });
+      return review;
+    },
+  };
+  const signal = new AbortController().signal;
+  await readEdits(reader, "chat", "turn-7", signal);
+  await readEdits(reader, "chat", undefined, signal);
+  expect(calls).toEqual([
+    { method: "edits/read", threadId: "chat", turnId: "turn-7" },
+    { method: "edits/read", threadId: "chat" },
+  ]);
+  failure = new RpcError("Method not found", -32601);
+  await expect(readEdits(reader, "chat", undefined, signal)).rejects.toThrow(
+    "Update RemoteCoder on this host",
+  );
+  failure = new RpcError("busy", -32001);
+  await expect(readEdits(reader, "chat", undefined, signal)).rejects.toThrow("busy");
+});
+
+test("comments become one prompt grouped by checkout, in file order, without unwritten drafts", () => {
+  const [file] = decodeEditsReview(review).files;
+  const [removed, added] = diffHunks(patch)[0]?.lines ?? [];
+  if (!file || !removed || !added) throw new Error("Missing lines");
+  const at = (path: string, checkout = "/repo") => ({ ...file, path, checkout });
+  expect(
+    reviewCommentsPrompt([
+      { anchor: reviewAnchor(at("b.ts"), added), text: "Second" },
+      { anchor: reviewAnchor(at("a.ts"), removed), text: " Keep this check " },
+      { anchor: { ...reviewAnchor(at("c.ts", "/notes"), added), excerpt: "x".repeat(210) }, text: "Long" },
+      { anchor: reviewAnchor(at("d.ts"), added), text: "  " },
+    ]),
+  ).toBe(
+    `Review comments on your changes in /notes:\n\nc.ts:4\n> + ${"x".repeat(200)}…\nLong\n\nReview comments on your changes in /repo:\n\na.ts:4 (removed line)\n> - old\nKeep this check\n\nb.ts:4\n> + new\nSecond`,
+  );
+  expect(reviewCommentsPrompt([{ anchor: reviewAnchor(file, added), text: "" }])).toBeUndefined();
+});
+
+test("a saved comparison choice is read, sent once and ignored", () => {
+  const marks = decodeConversationMarks({
+    schemaVersion: 6,
     revision: 7,
     readBaseline: 0,
-    threads: {
-      t: {
-        revision: 7,
-        markedUnread: true,
-        pinName: "Work",
-        changesView: { kind: "since", turnId: "old", boundary: "end" },
-      },
-    },
+    defaultChangesView: { kind: "lastTurn" },
+    threads: { t: { revision: 7, markedUnread: true, changesView: { kind: "git", source: "staged" } } },
   });
-  expect(marks.threads.t?.changesView).toMatchObject({ turnId: "old" });
-  marks = applyMarkChange(marks, { op: "setChangesView", threadId: "t", view: { kind: "lastTurn" } });
-  expect(marks.threads.t).toMatchObject({
-    markedUnread: true,
-    pinName: "Work",
-    changesView: { kind: "lastTurn" },
-  });
-  marks = applyMarkChange(marks, { op: "setChangesView", threadId: "t", view: null });
-  expect(marks.threads.t?.changesView).toBeUndefined();
+  const saved = decodeMarkChange({ op: "setChangesView", threadId: "t", view: { kind: "lastTurn" } });
+  expect(saved).toEqual({ op: "setChangesView", threadId: "t" });
+  expect(applyMarkChange(marks, saved)).toEqual(marks);
 });
 
 test("adding review comments preserves the exact conversation draft and refuses a changed destination", async () => {
@@ -142,108 +144,12 @@ test("adding review comments preserves the exact conversation draft and refuses 
   expect(workspace.draft.text).not.toContain("Wrong destination");
 });
 
-test("turn reads keep their scope so the review can name later turns, commands and omitted agents", () => {
-  const read = decodeChangeRead(
-    {
-      status: "ready",
-      turn: { id: "turn-9", startedAtMs: 1_767_225_600_000, running: false, latest: false },
-      files: [{ ...file, root: "/repo" }],
-      unlistedFiles: 2,
-      commands: 3,
-      omittedAgents: 1,
-      complete: true,
-      capturedAtMs: 1_767_225_660_000,
-    },
-    "Last Turn",
-  );
-  if (read.status !== "ready") throw new Error("Expected a ready read");
-  expect(read.scope).toEqual({
-    kind: "conversation",
-    window: { kind: "turn", id: "turn-9", startedAtMs: 1_767_225_600_000, running: false, latest: false },
-    commands: 3,
-    omittedAgents: 1,
-  });
-  expect(changeNotices(read)).toEqual([
-    "Later turns made no edits.",
-    "3 commands ran. Some changes may be missing.",
-    "Edits by 1 agent aren’t included.",
-    "2 more files aren’t shown.",
-  ]);
-  const branch = decodeChangeRead(
-    {
-      ...ready,
-      snapshot: { ...ready.snapshot, source: "branch", branch: "feat", base: "main", capturedAtMs: 0 },
-    },
-    "Branch",
-  );
-  if (branch.status !== "ready") throw new Error("Expected a ready read");
-  expect(changeDetail(branch, (path) => path)?.startsWith("feat against main · /repo · ")).toBe(true);
-  expect(decodeChangeRead({ status: "anchorMissing", complete: true }, "Since")).toEqual({
-    status: "anchorMissing",
-    complete: true,
-  });
-});
-
-test("Start From lists the six latest distinct prompts by their first line", () => {
-  const messages = Array.from({ length: 8 }, (_, index) => ({
-    turnId: `turn-${index}`,
-    text: `\n  Prompt ${index}  \nsecond line`,
-    atMs: index,
-  }));
-  const points = changesStartPoints([
-    ...messages,
-    { turnId: "turn-7", text: "repeat", atMs: 9 },
-    { turnId: "submission-1", text: "unsent", atMs: 10 },
-  ]);
-  expect(points.map((point) => point.turnId)).toEqual([
-    "turn-7",
-    "turn-6",
-    "turn-5",
-    "turn-4",
-    "turn-3",
-    "turn-2",
-  ]);
-  expect(points[1]?.preview).toBe("Prompt 6");
-  expect(changesStartPoints([{ turnId: "t", text: "x".repeat(90) }])[0]?.preview).toBe(`${"x".repeat(80)}…`);
-});
-
-test("batched comments group by comparison and checkout and skip unwritten drafts", () => {
-  const anchor = (comparison: string, root: string, path: string, line: number) => ({
-    comparison,
-    root,
-    path,
-    side: "new" as const,
-    line,
-    marker: "+" as const,
-    excerpt: "x".repeat(210),
-  });
-  expect(
-    reviewCommentsPrompt([
-      { anchor: anchor("Branch", "/a", "one.ts", 1), text: "First" },
-      { anchor: anchor("Last Turn", "/a", "two.ts", 2), text: "Second" },
-      { anchor: anchor("Branch", "/a", "three.ts", 3), text: "Third" },
-      { anchor: anchor("Branch", "/b", "four.ts", 4), text: "  " },
-    ]),
-  ).toBe(
-    `Review comments on Branch in /a:\n\none.ts:1\n> + ${"x".repeat(200)}…\nFirst\n\nthree.ts:3\n> + ${"x".repeat(200)}…\nThird\n\nReview comments on Last Turn in /a:\n\ntwo.ts:2\n> + ${"x".repeat(200)}…\nSecond`,
-  );
-  expect(reviewCommentsPrompt([{ anchor: anchor("Branch", "/a", "one.ts", 1), text: "" }])).toBeUndefined();
-});
-
 test("unsent review comments stay with their conversation until another review writes its own", async () => {
   const { workspace } = await setup();
   const first = { hostId: "mini", threadId: "shared" };
   const second = { hostId: "mini", threadId: "other" };
   const note = {
-    anchor: {
-      comparison: "Branch",
-      root: "/r",
-      path: "a.ts",
-      side: "new" as const,
-      line: 1,
-      marker: "+" as const,
-      excerpt: "x",
-    },
+    anchor: { checkout: "/r", path: "a.ts", side: "addition" as const, line: 1, excerpt: "x" },
     text: "Check",
   };
   workspace.keepReviewNotes(first, [note]);
@@ -255,52 +161,4 @@ test("unsent review comments stay with their conversation until another review w
   expect(workspace.keptReviewNotes(first)).toEqual([]);
   workspace.keepReviewNotes(second, []);
   expect(workspace.keptReviewNotes(second)).toEqual([]);
-});
-
-test("reply review refuses other turns and separates identical lines from two edits", async () => {
-  const signal = new AbortController().signal;
-  const read = (id: string) =>
-    readReplyChanges(
-      {
-        request: async (method, params) => {
-          expect(method).toBe("changes/turn");
-          expect(params).toEqual({ threadId: "thread", turnId: "original" });
-          return {
-            status: "ready",
-            replyId: id,
-            files: ["a", "b"].map((editId) => ({ ...file, editId, originalPath: "/repo/a", root: "/repo" })),
-            complete: true,
-            unlistedFiles: 0,
-          };
-        },
-      },
-      "thread",
-      "original",
-      signal,
-    );
-  await expect(read("later")).rejects.toThrow("this reply");
-  const result = await read("original");
-  const line = diffLines(patch).find((l) => l.kind === "addition");
-  if (!line) throw new Error("Missing addition");
-  const keys = result.files.map((file) => {
-    const anchor = reviewAnchor(file, line, result.comparison);
-    if (!anchor) throw new Error("Missing anchor");
-    return reviewAnchorKey(anchor);
-  });
-  expect(new Set(keys).size).toBe(2);
-  const first = result.files[0];
-  if (!first) throw new Error("Missing file");
-  const anchor = reviewAnchor(first, line, result.comparison);
-  if (!anchor) throw new Error("Missing anchor");
-  expect(reviewAnchorKey({ ...anchor, root: "/deleted", path: "other" })).toEqual(reviewAnchorKey(anchor));
-  const prompt = reviewCommentsPrompt([{ anchor, text: "Why?" }]);
-  expect(prompt).toContain("edit 1 of 2");
-  expect(prompt).not.toContain("original");
-  expect(prompt).not.toContain("(edit a)");
-  expect(changeDetail({ ...result, capturedAtMs: 1 }, (s) => s)).toBeUndefined();
-  if (result.scope?.kind !== "conversation") throw new Error("Missing scope");
-  expect(changeNotices({ ...result, scope: { ...result.scope, commands: 2 }, complete: false })).toEqual([
-    "Some history couldn’t be read, so edits may be missing.",
-  ]);
-  expect(result.files.map((file) => file.editPosition)).toEqual(["Edit 1 of 2", "Edit 2 of 2"]);
 });

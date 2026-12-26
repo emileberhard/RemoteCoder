@@ -351,8 +351,6 @@ export function Transcript({
     if (turnId && !firstSegment.has(turnId)) firstSegment.set(turnId, index);
   });
   const questions = conversation.questions;
-  const marks = workspace.conversationMarks(conversation.address)?.marks;
-  const changeView = marks?.threads[conversation.address.threadId]?.changesView;
   const forksItems = workspace.supportsItemForks(conversation.address);
   const forks = forksAtTurnBoundaries(conversation.header, forksItems);
   const edits = editBases(conversation, forksItems);
@@ -385,20 +383,6 @@ export function Transcript({
             row.entry.item.type === "contextCompaction" ? compactionPhase(row, conversation) : undefined
           }
           reply={turnEnd}
-          countChanges={
-            reply &&
-            forks &&
-            workspace.supports(conversation.address, "changes") &&
-            !conversation.newer &&
-            conversation.activeTurnId !== undefined &&
-            row.entry.turnId !== conversation.activeTurnId &&
-            (marks?.schemaVersion ?? 0) >= 4 &&
-            !(
-              changeView?.kind === "since" &&
-              changeView.turnId === row.entry.turnId &&
-              changeView.boundary === "end"
-            )
-          }
           visual={visual}
           placements={placements}
           edit={edits.get(row.entry.item.id)}
@@ -622,7 +606,13 @@ export function Transcript({
                         key={`footprint-${turnId}`}
                         footprint={footprint}
                         drafts={
-                          drafts.filter((note) => note.anchor.replyId === turnId && note.text.trim()).length
+                          drafts.filter(
+                            ({ anchor, text }) =>
+                              text.trim() &&
+                              footprint.files.some(
+                                ({ root, source }) => root === anchor.checkout && source.path === anchor.path,
+                              ),
+                          ).length
                         }
                         review={reviewTurn}
                       />,

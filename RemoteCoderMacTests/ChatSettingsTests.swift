@@ -346,16 +346,16 @@ struct ChatSettingsTests {
         }
 
         screen.resumeConversation(thread)
-        #expect(screen.changeSummary != nil)
+        #expect(screen.target.supports(.changes, threadID: thread.id))
         screen.target.acceptSwitchHeader(header(revision: 1, actions: [.start]), authoritative: true)
-        #expect(screen.changeSummary == nil)
+        #expect(!screen.target.supports(.changes, threadID: thread.id))
         screen.target.acceptSwitchHeader(header(revision: 2, actions: [.start, .changes]), authoritative: true)
-        #expect(screen.changeSummary != nil)
+        #expect(screen.target.supports(.changes, threadID: thread.id))
 
         screen.startNewConversation()
         thread.switching = header(revision: 3, actions: [.start])
         screen.resumeConversation(thread)
-        #expect(screen.changeSummary == nil)
+        #expect(!screen.target.supports(.changes, threadID: thread.id))
         #expect(screen.target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id))
     }
 

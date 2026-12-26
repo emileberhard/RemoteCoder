@@ -56,9 +56,6 @@ struct TurnEdits: Codable, Sendable, Equatable {
     }
 
     var totals: ChangeTotals {
-        let counted = files.compactMap(\.lines) + (unlistedLines.map { [$0] } ?? [])
-        let isCounted = complete && (unlistedFiles == 0 || unlistedLines != nil)
-        return ChangeTotals(files: files.count + unlistedFiles, lines: isCounted
-            ? .init(additions: counted.reduce(0) { $0 + $1.additions }, deletions: counted.reduce(0) { $0 + $1.deletions }) : nil)
+        ChangeTotals(listed: files.lazy.map(\.lines), unlistedFiles: unlistedFiles, unlistedLines: unlistedLines, isComplete: complete)
     }
 }

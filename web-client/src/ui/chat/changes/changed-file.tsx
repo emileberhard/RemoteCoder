@@ -6,12 +6,12 @@ import {
   fileSummary,
   footprintSummary,
 } from "../../../workspace/change-footprint";
-import { type ChangeFile, type DiffLine, reviewAnchor } from "../../../workspace/conversation-changes";
+import { type DiffLine, lineNumber, type ReviewedFile } from "../../../workspace/conversation-changes";
 import { useContextMenu } from "../../design-system/context-menu";
 import { IconButton } from "../../design-system/icon-button";
 import { areaStyle, ChangeKindBadge, LineTotals } from "../transcript/change-footprint";
 import type { PreparedFile } from "./change-review-preparation";
-import { ChangeRow, fileNotice, lineNumber, type NoteProps } from "./change-rows";
+import { ChangeRow, fileNotice, type LineSubject, type NoteProps } from "./change-rows";
 
 export function ChangedFileHeading({ file }: { file: FootprintFile }) {
   return (
@@ -35,7 +35,6 @@ export function ChangedFile({
   file,
   change,
   preparation,
-  comparison,
   loading,
   error,
   retry,
@@ -47,18 +46,17 @@ export function ChangedFile({
 }: NoteProps & {
   footprint: ChangeFootprint;
   file: FootprintFile;
-  change: ChangeFile | undefined;
+  change: ReviewedFile | undefined;
   preparation: PreparedFile | undefined;
-  comparison: string;
   loading: boolean;
   error: string | undefined;
   retry(): void;
   show(file?: FootprintFile): void;
-  comment(file: ChangeFile, line: DiffLine): void;
+  comment(file: ReviewedFile, line: DiffLine): void;
   written: number;
   addComments(): void;
 }) {
-  const menu = useContextMenu<{ file: ChangeFile; line: DiffLine }>();
+  const menu = useContextMenu<LineSubject>();
   const rows = useRef<HTMLDivElement>(null);
   const { files, areas, count, lines } = footprint;
   const rank = areas.findIndex((area) => area.files.includes(file));
@@ -67,11 +65,8 @@ export function ChangedFile({
   const index = files.indexOf(file);
   const previous = files[index - 1];
   const next = files[index + 1];
-  const first = preparation?.rows.find(
-    (row) => row.kind === "line" && row.line.kind !== "context" && row.line.kind !== "header",
-  );
-  const firstLine =
-    change && first?.kind === "line" && reviewAnchor(change, first.line, comparison) ? first.line : undefined;
+  const first = preparation?.rows.find((row) => row.kind === "line" && row.line.kind !== "context");
+  const firstLine = first?.kind === "line" ? first.line : undefined;
   const digits = String(
     Math.max(
       0,
@@ -108,7 +103,6 @@ export function ChangedFile({
                 file={change}
                 row={row}
                 comment={comment}
-                comparison={comparison}
                 triggers={menu.triggerProps}
                 consumeHold={menu.consumeHold}
                 {...noteProps}

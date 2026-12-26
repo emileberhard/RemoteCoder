@@ -29,8 +29,6 @@ const databases = new Map<string, Map<string, Record<string, unknown>>>();
 const preferences = new Map<string, Map<string, PreferenceEntry>>();
 const marksByHost = new Map<string, ConversationMarks>();
 const metadataByHost = new Map<string, { revision: number; entries: Map<string, Record<string, unknown>> }>();
-const fixturePatch =
-  "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1,2 +1,2 @@\n-const identity = threadId;\n+const identity = { hostId, threadId };\n export { identity };\n";
 const epoch = "fixture-epoch-20261013";
 type FixtureSelection = {
   provider: string;
@@ -177,10 +175,7 @@ const initialItems = [
   },
 ];
 type FixtureEdit = [path: string, kind: "added" | "edited" | "deleted", additions: number, deletions: number];
-const composerPatch = `diff --git a/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift b/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift
---- a/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift
-+++ b/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift
-@@ -318,3 +318,5 @@ struct ChatComposerView: View {
+const composerPatch = `@@ -318,3 +318,5 @@ struct ChatComposerView: View {
  .onChange(of: screen.input) { _, text in
 -    screen.draftCache.store(text)
 -    screen.draftCache.flushIfIdle()
@@ -227,12 +222,11 @@ const fixtureTurns: Record<string, { prompt: string; reply: string; files: Fixtu
     ],
   },
 };
-function editPatch(turnId: string, [path, kind, additions, deletions]: FixtureEdit) {
+function editPatch(turnId: string, [path, , additions, deletions]: FixtureEdit) {
   if (turnId === "fixture-turn-large" && path.endsWith("/ChatComposerView.swift")) return composerPatch;
-  const mode = { added: "new file mode 100644\n", deleted: "deleted file mode 100644\n", edited: "" }[kind];
   const lines = (marker: string, count: number) =>
     Array.from({ length: count }, (_, index) => `${marker}line ${index + 1}\n`).join("");
-  return `diff --git a/${path} b/${path}\n${mode}--- ${kind === "added" ? "/dev/null" : `a/${path}`}\n+++ ${kind === "deleted" ? "/dev/null" : `b/${path}`}\n@@ -${kind === "added" ? "0,0" : `1,${deletions}`} +${kind === "deleted" ? "0,0" : `1,${additions}`} @@\n${lines("-", deletions)}${lines("+", additions)}`;
+  return `@@ -${deletions && 1},${deletions} +${additions && 1},${additions} @@\n${lines("-", deletions)}${lines("+", additions)}`;
 }
 const editEntries = (root: string | undefined) =>
   Object.entries(fixtureTurns).flatMap(([turnId, { prompt, reply, files }], turn) =>
@@ -544,7 +538,6 @@ export class FixtureConnection {
     if (method === "conversation/marks/read" || method === "conversation/marks/update") {
       let marks = marksByHost.get(this.hostId) ?? {
         schemaVersion: 4,
-        defaultChangesView: { kind: "lastTurn" as const },
         revision: 0,
         readBaseline: 0,
         threads: {},
@@ -577,59 +570,28 @@ export class FixtureConnection {
       metadata.entries.set(String(selection.sessionID), record);
       return record;
     }
-    if (["changes/read", "changes/summary", "changes/turn"].includes(method)) {
-      const root = String(params.directory ?? requireThread().cwd);
-      const file = { patch: fixturePatch, additions: 1, deletions: 1, replacedInvalidUtf8: false };
-      const snapshot = {
-        source: params.source ?? "branch",
-        root,
-        branch: "feature",
-        base: "main",
-        files: [file],
+    if (method === "edits/read") {
+      const turns = params.turnId ? [string(params.turnId)] : Object.keys(fixtureTurns);
+      const edits = new Map(
+        turns.flatMap((turnId) =>
+          (fixtureTurns[turnId]?.files ?? []).map((edit) => [edit[0], { turnId, edit }] as const),
+        ),
+      );
+      return {
         complete: true,
+        checkouts: [requireThread().cwd],
+        files: [...edits.values()].map(({ turnId, edit }) => ({
+          path: edit[0],
+          checkout: 0,
+          kind: edit[1],
+          lines: { additions: edit[2], deletions: edit[3] },
+          hasPatch: true,
+          patch: editPatch(turnId, edit),
+          replacedInvalidUtf8: false,
+        })),
         unlistedFiles: 0,
         capturedAtMs: Date.now(),
       };
-      if (method === "changes/summary")
-        return {
-          workedIn: [{ root, evidence: ["workingFolder"], status: "ready", snapshot }],
-          inFolder: [],
-          complete: true,
-        };
-      const turnFiles = (turnId: string) =>
-        fixtureTurns[turnId]?.files.map((edit, index) => ({
-          root,
-          originalPath: edit[0],
-          editId: String(index),
-          patch: editPatch(turnId, edit),
-          additions: edit[2],
-          deletions: edit[3],
-          replacedInvalidUtf8: false,
-        })) ?? [{ ...file, root }];
-      if (method === "changes/turn" && params.turnId) {
-        const turnId = string(params.turnId);
-        return {
-          status: "ready",
-          replyId: turnId,
-          commands: 0,
-          complete: true,
-          unlistedFiles: 0,
-          capturedAtMs: Date.now(),
-          files: turnFiles(turnId),
-        };
-      }
-      if (method === "changes/turn") {
-        if (params.since) return { status: "noRecentEdits", complete: true };
-        const id = string(object((requireThread().entries as unknown[]).at(-1)).turnId);
-        return {
-          status: "ready",
-          turn: { id, startedAtMs: 1791890000000, running: false, latest: true },
-          files: turnFiles(id),
-          complete: true,
-          unlistedFiles: 0,
-        };
-      }
-      return { status: "ready", snapshot };
     }
     if (method === "model/list") return { data: catalog, nextCursor: null };
     if (method === "preferences/read" || method === "preferences/update") {

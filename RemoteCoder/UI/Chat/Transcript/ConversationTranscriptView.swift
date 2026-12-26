@@ -72,9 +72,6 @@ struct ConversationTranscriptView: View {
         .onAppear {
             screen.markTranscriptFirstAppear()
         }
-        .task(id: screen.changeSummary?.id) {
-            screen.refreshChangeSummary()
-        }
         #if os(iOS)
         .onChange(of: transcriptIdentity) { _, _ in
             focus.wrappedValue = false
@@ -119,10 +116,6 @@ struct ConversationTranscriptView: View {
                 }
             },
             onEditAsFork: actions.editAsFork,
-            countChanges: screen.changeSummary.flatMap { summary in
-                summary.offersViews ? ChangesStartAction(startTurnID: summary.startTurnID,
-                                                         select: { [screen] in screen.countChanges(from: $0) }) : nil
-            },
             deliveryActions: deliveryActions,
             onToggleTimeline: { jobID in
                 #if os(iOS)
@@ -146,7 +139,7 @@ struct ConversationTranscriptView: View {
     private var hasAgents: Bool { (screen.conversationAgents?.roster.count ?? 0) > 0 }
 
     private var statusPills: ConversationStatusPills? {
-        let changes = screen.changeSummary.flatMap { $0.isVisible ? $0 : nil }
+        let changes = screen.changes.isVisible ? screen.changes : nil
         let agents = hasAgents ? screen.conversationAgents : nil
         let visuals = screen.visuals
         guard changes != nil || agents != nil || !visuals.visuals.isEmpty else { return nil }

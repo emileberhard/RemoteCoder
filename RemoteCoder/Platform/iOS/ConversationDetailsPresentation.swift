@@ -66,7 +66,7 @@ private struct ChangeReviewSheet: View {
         NavigationStack {
             ChangeReviewView(model: model, remoteHomePath: remoteHomePath, canAddComments: canAddComments,
                              onAddComments: onAddComments)
-                .navigationTitle(model.turnID == nil ? "Changes" : "Turn Changes")
+                .navigationTitle("Changes")
                 .inlineNavigationTitle()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
