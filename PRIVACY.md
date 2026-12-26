@@ -101,6 +101,11 @@ stay on the device. Library copies have
 a separate lifetime from recovery recordings; deleting a recovery copy does not
 delete a library entry.
 
+The shared library keeps a delivery history for up to 500 dictations on this
+device. It records each dictation's ID, when it was saved and sent, the latest
+upload attempt and any failure time and error code. This history contains no
+audio or transcript text.
+
 On iPhone, while that sync setting is on and the account is confirmed,
 RemoteCoder also hands its newest dictations to Mumla on the same device through
 an App Group container that only apps sharing that group can read. It holds the

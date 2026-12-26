@@ -99,9 +99,16 @@ retained as the same value and retried in its original order, keeping the
 result ID and bytes, and a capture whose earlier version failed holds its later
 versions until it succeeds.
 
-`addResult` persists the result and SpeechKit itself hands a selected, nonempty
-result to the recent App Group and starts its early encrypted cloud write, ahead
-of the audio publisher. Sealing adds the verified original to the group.
+`addResult` persists the result and SpeechKit hands selected, nonempty text
+to the recent App Group immediately. Sealing adds the verified original to
+the group.
+
+SpeechKit 0.17.1 normally sends a short dictation's audio, capture and saved
+results to iCloud in one write. If the audio is ready first, publication can
+wait up to ten seconds for the text. If sealing takes over two seconds, the
+audio exceeds 1 MiB or its upload is already running, slow or failing, the
+selected text can go separately. Neither wait delays text in the chat draft.
+
 RemoteCoder still requests a `publishPending()` pass at launch, after each saved
 result and each seal, and on activation when background expiry cancelled a pass
 or refused one, so the original and any `.unfiltered` parent reconcile.
@@ -110,8 +117,8 @@ On iOS, the containing app alone opens its store with
 `.publisher(groupIdentifier:environment:)`. The group comes from Info.plist
 `DictationRecentAppGroup`, set from `RC_DICTATION_RECENT_APP_GROUP`; an
 unresolved value leaves recent sharing off and the ordinary store working.
-Extensions never receive that group, and the Mac app declares none, so Mac and
-browser dictation get early cloud text only. `scripts/verify-release-entitlements.py`
+Extensions never receive that group, and the Mac app declares none. Mac and
+browser dictation rely on iCloud for sharing. `scripts/verify-release-entitlements.py`
 enforces this in every signed export. `RC_ICLOUD_ENVIRONMENT` drives the Debug
 CloudKit environment entitlement and Info.plist `RemoteCoderCloudKitEnvironment`,
 which in turn selects the recent-sharing environment and the producer spool
@@ -264,9 +271,11 @@ the request, so a later pass resumes without losing progress.
 
 Activation refreshes the shared profile explicitly. A publication pass refreshes
 only when it has no verified account session, and never runs its own recovery.
-SpeechKit owns recovery, the sealed/current-account pending predicate,
-newest-first publication, chunk-before-capture-before-result ordering, bounded
-transient retries within a pass and automatic retries across passes. Its own
+SpeechKit owns recovery and publishes sealed captures for the current account,
+newest first. A capture that stopped a pass goes last on retry. For larger
+recordings it sends earlier chunks first and batches the last chunk with the
+capture and remaining results. SpeechKit limits how long each cloud call can
+take and retries transient failures within and across passes. Its automatic
 passes run outside RemoteCoder's background hold. RemoteCoder adopts the profile
 after SpeechKit's automatic passes. An empty dictation logs a notice.
 
