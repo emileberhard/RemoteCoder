@@ -639,11 +639,12 @@ entrypoint linked above.
     coverage change re-stamps only the turns it covers differently. Turn inserts
     or removals bump `membershipStamp`.
     `ConversationSession` owns one `ConversationProjection.Memo` and threads it
-    through `render`, which re-projects only turns whose stamp changed. Any
-    change to a global input (conversation and thread identity, working
-    directory, expanded anchors, window, order, membership or steer and queue
-    submission status) discards the whole memo, and the memo holds at most one entry per
-    current turn.
+    through `render`. When ordered turn IDs exactly match the loaded window,
+    each turn depends on its stamp and its predecessor or oldest edge status.
+    Mixed and aliased turns keep order and membership as global inputs.
+    Changes to global inputs (including conversation and thread identity,
+    expanded anchors, `windowStamp` and steer or queue status) discard the whole
+    memo, which holds at most one entry per current turn.
   - Per-turn projection may read only its own turn and those global inputs.
     Question inventory, summary mapping, voice hang-up ordering and edge
     placement belong to the assembly pass. Never write back an unchanged turn: every write re-stamps it

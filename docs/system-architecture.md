@@ -1418,9 +1418,11 @@ are no independently mutable content boundaries. Expansion intent is owned by
 message boundaries; closing a section clears its own activity markers. Expanded
 activity rows remain siblings, in the iOS scroll-target layout or the Mac native
 document, rather than children reparented under a changing group ID. The session
-keeps a per-turn
-projection memo keyed by write stamps, so a streamed delta re-projects only its
-own turn; window, order, membership and presentation changes discard the memo.
+keeps a per-turn projection memo keyed by write stamps, so a streamed delta
+re-projects only its own turn. When ordered turn IDs exactly match the loaded
+window, the memo tracks each predecessor and the oldest edge per turn. Otherwise
+order and membership remain global inputs alongside tail coverage, newest turn
+and presentation state.
 Concurrent projection returns immutable snapshots carrying owner identity and revision; MainActor accepts
 only its selected owner and nondecreasing revisions. Complete UI snapshots may
 coalesce, while transport gaps explicitly request history reconciliation.

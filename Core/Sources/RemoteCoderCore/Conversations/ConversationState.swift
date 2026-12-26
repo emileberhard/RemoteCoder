@@ -995,7 +995,9 @@ struct ConversationState: Sendable {
                 let newerCompletion = entry.completedAtMs.map { incoming in previous?.completedAtMs.map { incoming > $0 } ?? false } ?? false
                 let addsMergedSends = value.carriesMergedSends && previous?.value.carriesMergedSends == false
                 if previous?.completed == true && previous?.detailed == true && !newerCompletion && !addsMergedSends {
-                    turn.items[value.id]?.position = previous?.position ?? entry.startedAtOrdinal
+                    if previous?.position == nil, let position = entry.startedAtOrdinal {
+                        turn.items[value.id]?.position = position
+                    }
                     continue
                 }
                 if let previous, !previous.completed, !complete,
@@ -1017,7 +1019,9 @@ struct ConversationState: Sendable {
                 }
                 turn.items[value.id] = item
             }
-            turn.order = Self.mergeOrder(existing: turn.order, observed: observed.entries.map(\.item.id))
+            if !turn.order.elementsEqual(observed.entries, by: { $0 == $1.item.id }) {
+                turn.order = Self.mergeOrder(existing: turn.order, observed: observed.entries.map(\.item.id))
+            }
             turns.storeIfChanged(turn)
         }
     }
