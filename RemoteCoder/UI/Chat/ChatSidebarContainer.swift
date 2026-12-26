@@ -1,8 +1,52 @@
 import SwiftUI
 
+#if os(macOS)
+@MainActor
+struct ChatColumnFit {
+    nonisolated static let sidebarMinimum: CGFloat = 240
+    nonisolated static let detailMinimum: CGFloat = 340
+    nonisolated static let inspectorMinimum: CGFloat = 280
+
+    nonisolated static func fits(width: CGFloat) -> Bool {
+        width >= sidebarMinimum + detailMinimum + inspectorMinimum + 2
+    }
+
+    enum Change {
+        case capacity(Bool)
+        case sidebar(Bool)
+        case inspector
+    }
+
+    private var bothFit = false
+    private var prefersInspector = true
+    private var restoresSidebar = false
+
+    func showsInspector(requested: Bool, sidebarOpen: Bool) -> Bool {
+        requested && (bothFit || !sidebarOpen)
+    }
+
+    mutating func update(_ change: Change, drawer: DrawerPresentation, inspectorRequested: Bool) {
+        var wantsSidebar = drawer.isOpen || restoresSidebar
+        switch change {
+        case .capacity(let fits):
+            bothFit = fits
+        case .sidebar(let open):
+            wantsSidebar = open
+            if open { prefersInspector = false }
+        case .inspector:
+            if inspectorRequested { prefersInspector = true }
+        }
+        restoresSidebar = wantsSidebar && inspectorRequested && !bothFit && prefersInspector
+        let visible = wantsSidebar && !restoresSidebar
+        if drawer.isOpen != visible { drawer.isOpen = visible }
+    }
+}
+#endif
+
 struct ChatSidebarContainer<Detail: View, Sidebar: View>: View {
     let isPersistent: Bool
     let presentation: DrawerPresentation
+    let setSidebarOpen: (Bool) -> Void
     @ViewBuilder let detail: Detail
     @ViewBuilder let sidebar: Sidebar
 
@@ -34,7 +78,7 @@ struct ChatSidebarContainer<Detail: View, Sidebar: View>: View {
         NavigationSplitView(columnVisibility: columnVisibility) {
             sidebar
                 #if os(macOS)
-                .navigationSplitViewColumnWidth(min: 240, ideal: min(360, 300 * scale), max: 420)
+                .navigationSplitViewColumnWidth(min: ChatColumnFit.sidebarMinimum, ideal: min(360, 300 * scale), max: 420)
                 #else
                 .navigationSplitViewColumnWidth(min: 260 * scale, ideal: 300 * scale, max: 380 * scale)
                 #endif
@@ -42,7 +86,7 @@ struct ChatSidebarContainer<Detail: View, Sidebar: View>: View {
             NavigationStack {
                 detail
                     #if os(macOS)
-                    .frame(minWidth: 340)
+                    .frame(minWidth: ChatColumnFit.detailMinimum)
                     #endif
             }
         }
@@ -51,7 +95,7 @@ struct ChatSidebarContainer<Detail: View, Sidebar: View>: View {
     private var columnVisibility: Binding<NavigationSplitViewVisibility> {
         Binding(
             get: { presentation.isOpen ? .all : .detailOnly },
-            set: { presentation.isOpen = $0 != .detailOnly }
+            set: { setSidebarOpen($0 != .detailOnly) }
         )
     }
 }
