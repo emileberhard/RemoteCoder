@@ -294,15 +294,22 @@ actor ConversationSession {
                     continue
                 }
             }
-            hasUrgentChange = false
-            lastProjection = .now
-            let snapshot = await render()
-            rendered = snapshot.revision
-            #if RC_PERF_HARNESS
-            PerfBuild.count("sessionPublish")
-            #endif
-            for observer in observers.values { observer.yield(snapshot) }
+            rendered = await projectForObservers().revision
         }
+    }
+
+    private func projectForObservers() async -> ConversationSnapshot {
+        hasUrgentChange = false
+        let started = ContinuousClock.now
+        lastProjection = started
+        let snapshot = await render()
+        guard lastProjection == started else { return snapshot }
+        #if RC_PERF_HARNESS
+        PerfBuild.count("sessionPublish")
+        #endif
+        for observer in observers.values { observer.yield(snapshot) }
+        if snapshot.revision != state.revision { scheduleStreamingProjection() }
+        return snapshot
     }
 
     private func pauseProjection(until due: ContinuousClock.Instant) async {
@@ -429,8 +436,13 @@ actor ConversationSession {
     func merge(_ observation: GatewayHistoryService.ConversationSnapshot, read: ConversationState.HistoryRead) async -> ConversationSnapshot {
         if let successor { return await successor.merge(observation, read: read) }
         state.merge(observation, read: read)
-        scheduleRemotePersistence()
-        return await snapshot()
+        guard !observers.isEmpty, projectionTask == nil,
+              lastProjection.map({ $0 + Self.minimumPublicationInterval <= .now }) ?? true else {
+            scheduleRemotePersistence()
+            return await snapshot()
+        }
+        scheduleCheckpoint()
+        return await projectForObservers()
     }
 
     func validTokenUsage() async -> CodexAppServerV2.ThreadTokenUsage? {
@@ -663,6 +675,10 @@ actor ConversationSession {
 
     private func schedulePersistence() {
         scheduleProjection()
+        scheduleCheckpoint()
+    }
+
+    private func scheduleCheckpoint() {
         guard !awaitingAuthoritativeHistory else { return }
         #if RC_PERF_HARNESS
         guard perfStreamTurnID == nil else { return }
