@@ -152,7 +152,7 @@ it never stores the raw bearer. Startup validates completed records and file
 sizes, removes partial/invalid entries, and admits only matching source
 identities into the host's store.
 
-`HostFileDiskBudget` enforces a global 512 MiB/256-entry unheld LRU across hosts,
+`HostFileDiskBudget` enforces a global 512 MiB/4,096-entry unheld LRU across hosts,
 a 2 GiB retained-plus-in-flight working set, two simultaneous transfers and
 64 MiB of free-space headroom. Pinned files can exceed the unheld cache budget;
 a file above that budget is removed after its final release. Host endpoint or

@@ -217,6 +217,22 @@ struct HostFileStoreTests {
         await store.retire()
     }
 
+    @Test func restoresOnlyTheFilesThatFitTheNewDiskBudget() async throws {
+        let names = ["one", "two", "three", "four"]
+        let fixture = try Fixture(steps: names.map { .file(Data("abc".utf8), $0) }, cacheBytes: 32)
+        defer { fixture.remove() }
+        for name in names {
+            let file = try await fixture.store.open(reference: fixture.reference(name), containingDirectory: nil, progress: { _ in })
+            await fixture.store.release(file)
+        }
+
+        let budget = HostFileDiskBudget(root: fixture.root, workingSetBytes: 6, diskHeadroomBytes: 0, availableCapacity: { _ in 100 })
+        try budget.prepare()
+        let entries = budget.claimCached(hostID: fixture.hostID, connectionID: String(repeating: "a", count: 64))
+        #expect(entries.count == 2)
+        for entry in entries { #expect(try Data(contentsOf: entry.url) == Data("abc".utf8)) }
+    }
+
     @Test func unusableCachedBytesAreRemovedWithoutLeavingAPin() async throws {
         let fixture = try Fixture(steps: [.file(Data("valid".utf8), "v1")], cacheBytes: 32)
         defer { fixture.remove() }
