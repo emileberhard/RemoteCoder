@@ -51,6 +51,18 @@ final class HostFileDiskBudget: Sendable {
         var reservations: [UUID: Reservation] = [:]
     }
 
+    private struct UnheldUsage {
+        var count = 0
+        var bytes: Int64 = 0
+
+        init(_ state: State) {
+            for reservation in state.reservations.values where reservation.unheld {
+                count += 1
+                bytes += reservation.bytes
+            }
+        }
+    }
+
     init(root: URL, workingSetBytes: Int64, diskHeadroomBytes: Int64,
          availableCapacity: @escaping @Sendable (URL) throws -> Int64) {
         directory = root
@@ -69,15 +81,21 @@ final class HostFileDiskBudget: Sendable {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try excluded.setResourceValues(values)
+            var usage = UnheldUsage(state)
             for host in try subdirectories(directory) {
                 for generation in try subdirectories(host) {
                     for entryDirectory in try subdirectories(generation) {
                         do {
                             let entry = try restore(entryDirectory, host: host)
-                            state.reservations[entry.record.id] = Reservation(
-                                bytes: entry.record.metadata.bytes, transferring: false, unheld: true,
-                                claimed: false, cached: entry)
-                            trim(&state)
+                            let restored = Reservation(bytes: entry.record.metadata.bytes, transferring: false,
+                                                       unheld: true, claimed: false, cached: entry)
+                            if let previous = state.reservations.updateValue(restored, forKey: entry.record.id), previous.unheld {
+                                usage.bytes -= previous.bytes
+                            } else {
+                                usage.count += 1
+                            }
+                            usage.bytes += restored.bytes
+                            trim(&state, usage: &usage)
                         } catch {
                             try manager.removeItem(at: entryDirectory)
                         }
@@ -179,7 +197,8 @@ final class HostFileDiskBudget: Sendable {
             reservation.cached = HostFileCachedEntry(record: record, directory: cached.directory)
             reservation.unheld = true
             state.reservations[id] = reservation
-            trim(&state)
+            var usage = UnheldUsage(state)
+            trim(&state, usage: &usage)
         }
     }
 
@@ -187,14 +206,15 @@ final class HostFileDiskBudget: Sendable {
 
     func release(_ id: UUID) { state.withLock { _ = $0.reservations.removeValue(forKey: id) } }
 
-    private func trim(_ state: inout State) {
-        var count = state.reservations.values.filter(\.unheld).count
-        var bytes = state.reservations.values.filter(\.unheld).reduce(Int64(0)) { $0 + $1.bytes }
-        if bytes <= min(HostFileLimits.unheldCacheBytes, workingSetBytes), count <= HostFileLimits.maximumCacheEntries { return }
+    private func trim(_ state: inout State, usage: inout UnheldUsage) {
+        let limit = min(HostFileLimits.unheldCacheBytes, workingSetBytes)
+        func fits() -> Bool { usage.bytes <= limit && usage.count <= HostFileLimits.maximumCacheEntries }
+        guard !fits() else { return }
         for id in evictionOrder(state) {
-            guard let reservation = state.reservations[id] else { continue }
-            if bytes <= min(HostFileLimits.unheldCacheBytes, workingSetBytes), count <= HostFileLimits.maximumCacheEntries { break }
-            if evict(id, from: &state) { bytes -= reservation.bytes; count -= 1 }
+            guard let reservation = state.reservations[id], evict(id, from: &state) else { continue }
+            usage.bytes -= reservation.bytes
+            usage.count -= 1
+            if fits() { break }
         }
     }
 
