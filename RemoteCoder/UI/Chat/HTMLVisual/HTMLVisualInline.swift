@@ -298,14 +298,6 @@ struct HTMLVisualInline: View {
                     if let pin { presentation?.setPinned(pinned, for: pin) }
                 })
         }
-        .task(id: instance.page.map(ObjectIdentifier.init)) {
-            guard let screen, let row, let id = screen.visualID(titled: row.title), let page = instance.page else { return }
-            for await state in await screen.target.visualStates.updates(for: id, to: surface) {
-                guard !Task.isCancelled else { return }
-                await HTMLVisualWebContent.deliverState(json: state.json, to: page)
-            }
-        }
-        .modifier(HostHTMLDialogPresentation(dialogs: dialogs, title: nil))
         .onDisappear {
             instance.setMicrophoneVisibility(false)
             presented.snapshot = nil
@@ -327,7 +319,7 @@ struct HTMLVisualInline: View {
                         .allowsHitTesting(false)
                 }
                 if let page = instance.page {
-                    web(page, anchor: inlineAnchor)
+                    InlineVisualPage(page: page, anchor: inlineAnchor, dialogs: dialogs, row: row, surface: surface)
                         .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
                         .frame(width: width, height: inlineHeight, alignment: .topLeading)
                         .opacity(instance.measured && showsLivePage ? 1 : 0)
@@ -364,16 +356,6 @@ struct HTMLVisualInline: View {
                 screen.openVisual(row, from: row.rowID)
             }
         }
-    }
-
-    private func web(_ page: WebPage, anchor: HTMLVisualFrameAnchor) -> some View {
-        WebView(page)
-            .webViewContentBackground(.hidden)
-            .webViewBackForwardNavigationGestures(.disabled)
-            .webViewMagnificationGestures(.disabled)
-            .webViewLinkPreviews(.disabled)
-            .webViewTextSelection(.enabled)
-            .htmlVisualFrameAnchor(anchor)
     }
 
     static func open(_ request: HTMLVisualOpenRequest, files: ChatImageSource?, openURL: OpenURLAction,
@@ -476,3 +458,29 @@ struct HTMLVisualInline: View {
     }
 }
 
+private struct InlineVisualPage: View {
+    let page: WebPage
+    let anchor: HTMLVisualFrameAnchor
+    let dialogs: HostHTMLDialogs
+    let row: VisualRow?
+    let surface: UUID
+    @Environment(\.visualScreen) private var screen
+
+    var body: some View {
+        WebView(page)
+            .webViewContentBackground(.hidden)
+            .webViewBackForwardNavigationGestures(.disabled)
+            .webViewMagnificationGestures(.disabled)
+            .webViewLinkPreviews(.disabled)
+            .webViewTextSelection(.enabled)
+            .htmlVisualFrameAnchor(anchor)
+            .task(id: ObjectIdentifier(page)) {
+                guard let screen, let row, let id = screen.visualID(titled: row.title) else { return }
+                for await state in await screen.target.visualStates.updates(for: id, to: surface) {
+                    guard !Task.isCancelled else { return }
+                    await HTMLVisualWebContent.deliverState(json: state.json, to: page)
+                }
+            }
+            .modifier(HostHTMLDialogPresentation(dialogs: dialogs, title: nil))
+    }
+}
