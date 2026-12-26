@@ -175,7 +175,7 @@ const initialItems = [
   },
 ];
 type FixtureEdit = [path: string, kind: "added" | "edited" | "deleted", additions: number, deletions: number];
-const composerPatch = `@@ -318,3 +318,5 @@ struct ChatComposerView: View {
+const composerPatch = `@@ -318,3 +318,5 @@
  .onChange(of: screen.input) { _, text in
 -    screen.draftCache.store(text)
 -    screen.draftCache.flushIfIdle()
