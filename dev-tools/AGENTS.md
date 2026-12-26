@@ -205,6 +205,16 @@ queue-started turn, that message runs exactly once, the queue is never held,
 and the next message still runs as its own successor turn. The receipt holds identities and
 timings only. Success removes the lab root; failure retains it as evidence.
 
+## Claude change review probe
+
+`just gateway-e2e-change-review-claude-isolated /absolute/gateway/binary` runs
+the host's Claude Code in an isolated gateway against a scripted model, so it
+uses no inference. It proves which turn and checkout get the edits made after a
+`cd`, in a removed worktree, by commands announced together, by subagents and
+around a gateway restart. Run it when Claude Code is upgraded: the gateway
+relies on the callbacks described in
+[change review](../docs/change-review.md#where-claudes-commands-run).
+
 ## Antigravity acceptance probe
 
 `bun dev-tools/probes/antigravity-acceptance.mjs <gateway-binary> <absolute-agy> [copied-migration-fixture]`
