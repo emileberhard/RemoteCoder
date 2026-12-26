@@ -5,6 +5,40 @@ import Testing
 
 @MainActor
 struct ConversationDrawerMotionTests {
+    @Test func narrowWindowKeepsTheLastOpenedPanelAndRestoresOnlyDisplacedPanels() {
+        var fit = ChatColumnFit()
+        let drawer = DrawerPresentation(isOpen: true)
+        let history = HistoryCover(drawer: drawer, isPersistent: true)
+        fit.update(.capacity(ChatColumnFit.fits(width: 860)), drawer: drawer, inspectorRequested: true)
+        #expect(!history.showsHistory)
+        #expect(fit.showsInspector(requested: true, sidebarOpen: drawer.isOpen))
+
+        fit.update(.inspector, drawer: drawer, inspectorRequested: false)
+        #expect(history.showsHistory)
+        fit.update(.inspector, drawer: drawer, inspectorRequested: true)
+        #expect(!history.showsHistory)
+        fit.update(.sidebar(true), drawer: drawer, inspectorRequested: true)
+        #expect(history.showsHistory)
+        #expect(!fit.showsInspector(requested: true, sidebarOpen: drawer.isOpen))
+
+        fit.update(.capacity(ChatColumnFit.fits(width: 862)), drawer: drawer, inspectorRequested: true)
+        #expect(history.showsHistory)
+        #expect(fit.showsInspector(requested: true, sidebarOpen: drawer.isOpen))
+
+        fit.update(.capacity(false), drawer: drawer, inspectorRequested: true)
+        #expect(history.showsHistory)
+        fit.update(.inspector, drawer: drawer, inspectorRequested: true)
+        #expect(!history.showsHistory)
+        fit.update(.capacity(true), drawer: drawer, inspectorRequested: true)
+        #expect(history.showsHistory)
+
+        fit.update(.sidebar(false), drawer: drawer, inspectorRequested: true)
+        fit.update(.capacity(false), drawer: drawer, inspectorRequested: true)
+        fit.update(.inspector, drawer: drawer, inspectorRequested: false)
+        fit.update(.capacity(true), drawer: drawer, inspectorRequested: false)
+        #expect(!history.showsHistory)
+    }
+
     @Test func onlyARestOnTheRequestedSideSettlesThePresentation() {
         let presentation = DrawerPresentation(isOpen: false)
         #expect(presentation.isSettledClosed && !presentation.isSettledOpen)

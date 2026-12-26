@@ -1,6 +1,7 @@
 import { AlertTriangle, ChevronRight, CircleStop, PanelLeft, Users } from "lucide-react";
 import { type RefObject, useState } from "react";
-import { type Address, array, identifier, object, string } from "../../protocol/boundary";
+import { conversationAddress, sameBinding } from "../../execution-context";
+import { type Address, addressKey, array, identifier, object, string } from "../../protocol/boundary";
 import { type ClusterCoverage, parseCoverage } from "../../workspace/cluster-coverage";
 import { ContextMenu, useContextMenu } from "../design-system/context-menu";
 import { IconButton } from "../design-system/icon-button";
@@ -34,12 +35,21 @@ export function parseAgents(value: unknown) {
       array(page.agents, 512).map((value) => {
         const agent = object(value);
         const capabilities = object(agent.capabilities);
-        const rawState = string(agent.state);
+        const stub = agent.kind === "remote_intent";
+        const rawState = stub && agent.intentState === "removed" ? "removed" : string(agent.state);
+        const parent = agent.parent == null ? undefined : object(agent.parent);
         return {
           id: identifier(agent.id),
+          jobId: optionalText(agent.jobId),
+          stub,
           title: string(agent.title),
           provider: string(agent.provider),
+          ownerHostId: agent.ownerHostId == null ? undefined : identifier(agent.ownerHostId).toLowerCase(),
           ownerThreadId: identifier(agent.ownerThreadId),
+          parent: parent && {
+            hostId: identifier(parent.hostId).toLowerCase(),
+            threadId: identifier(parent.threadId),
+          },
           threadId: optionalText(agent.threadId),
           parentId: optionalText(agent.parentId),
           model: optionalText(agent.model),
@@ -58,7 +68,7 @@ export function parseAgents(value: unknown) {
           },
         };
       }),
-      (agent) => agent.id,
+      agentKey,
     ),
   };
 }
@@ -76,11 +86,36 @@ export type AgentRosterData = {
 const activeStates = new Set<AgentState>(["working", "waiting", "unknown"]);
 const doneStates = new Set<AgentState>(["completed", "interrupted", "failed"]);
 
+export function mergeAgentRows(rows: readonly Agent[]) {
+  const merged = new Map<string, Agent>();
+  for (const agent of rows) {
+    const key = JSON.stringify([agent.ownerHostId, agent.jobId ?? agent.id]);
+    if (!agent.stub || !merged.has(key)) merged.set(key, agent);
+  }
+  return [...merged.values()];
+}
+
+function agentKey(agent: { ownerHostId?: string; id: string }) {
+  return JSON.stringify([agent.ownerHostId, agent.id]);
+}
+
 export function buildAgentRoster(agents: readonly Agent[]): AgentRosterData {
-  const identities = new Set(agents.map((agent) => agent.id));
+  const identities = new Set(agents.map(agentKey));
+  const addresses = new Map(
+    agents.flatMap((agent) =>
+      agent.ownerHostId && agent.threadId
+        ? [[JSON.stringify([agent.ownerHostId, agent.threadId]), agentKey(agent)] as const]
+        : [],
+    ),
+  );
   const direct = agents
     .map((agent, index) => ({ agent, index }))
-    .filter(({ agent }) => !agent.parentId || agent.parentId === agent.id || !identities.has(agent.parentId));
+    .filter(({ agent }) => {
+      const tagged =
+        agent.parent && addresses.get(JSON.stringify([agent.parent.hostId, agent.parent.threadId]));
+      const parent = tagged ?? (agent.parentId && JSON.stringify([agent.ownerHostId, agent.parentId]));
+      return !parent || parent === agentKey(agent) || !identities.has(parent);
+    });
   direct.sort((left, right) => {
     const leftAt = left.agent.lastActiveAt ?? Number.NEGATIVE_INFINITY;
     const rightAt = right.agent.lastActiveAt ?? Number.NEGATIVE_INFINITY;
@@ -132,12 +167,14 @@ export function agentStateLabel(state: AgentState): string {
 export function SubagentsPill({
   roster,
   popoverId,
+  onClick,
   triggerRef,
   expanded,
 }: {
   roster: AgentRosterData;
-  popoverId: string;
-  triggerRef: RefObject<HTMLButtonElement | null>;
+  popoverId?: string;
+  onClick?(): void;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
   expanded: boolean;
 }) {
   const baseLabel = roster.count === 1 ? "1 subagent" : `${roster.count} subagents`;
@@ -148,9 +185,10 @@ export function SubagentsPill({
       type="button"
       className={`status-pill ${expanded ? "expanded" : ""} ${roster.isWorking ? "working" : ""}`}
       popoverTarget={popoverId}
+      onClick={onClick}
       aria-label={label}
       aria-expanded={expanded}
-      aria-haspopup="dialog"
+      aria-haspopup={popoverId ? "dialog" : undefined}
       data-testid="open-agents"
     >
       <Users size={14} aria-hidden="true" />
@@ -192,7 +230,7 @@ export function AgentRoster({
   coverage: readonly ClusterCoverage[];
   error?: string;
   onRefreshed(): void;
-  onClose(): void;
+  onClose?(): void;
 }) {
   const workspace = useWorkspace();
   const run = useRun();
@@ -200,6 +238,7 @@ export function AgentRoster({
   const [placement, setPlacement] = useState<Address>();
   const menuAgent = menu.subject;
   const [actionError, setActionError] = useState<string>();
+  const selected = workspace.selectedConversation?.address;
   const choices = workspace.choices();
   const modelName = (modelId?: string) => {
     if (!modelId) return undefined;
@@ -213,21 +252,29 @@ export function AgentRoster({
     return (
       <div className="status-panel-group">
         <h3 className="status-panel-section">{title}</h3>
-        {agents.map((agent) => (
-          <AgentRosterRow
-            key={agent.id}
-            agent={agent}
-            modelName={modelName(agent.model)}
-            transport={transport}
-            threadId={threadId}
-            onError={setActionError}
-            onRefreshed={onRefreshed}
-            onClose={onClose}
-            menuTrigger={
-              agent.threadId ? menu.triggerProps({ ...transport.target, threadId: agent.threadId }) : {}
-            }
-          />
-        ))}
+        {agents.map((agent) => {
+          const owner = workspace.agentTarget(transport.target, agent.ownerHostId, agent.accountId);
+          const child = owner && agent.threadId ? conversationAddress(owner, agent.threadId) : undefined;
+          const current = Boolean(
+            child && selected && sameBinding(child, selected) && addressKey(child) === addressKey(selected),
+          );
+          return (
+            <AgentRosterRow
+              key={agentKey(agent)}
+              agent={agent}
+              modelName={modelName(agent.model)}
+              transport={transport}
+              threadId={threadId}
+              child={child}
+              current={current}
+              owner={owner && (owner === transport.target ? transport : workspace.featureTransport(owner))}
+              onError={setActionError}
+              onRefreshed={onRefreshed}
+              onClose={onClose}
+              menuTrigger={child ? menu.triggerProps(child) : {}}
+            />
+          );
+        })}
       </div>
     );
   };
@@ -283,6 +330,9 @@ export function AgentRoster({
 function AgentRosterRow({
   agent,
   modelName,
+  owner,
+  child,
+  current,
   transport,
   threadId,
   onError,
@@ -292,23 +342,22 @@ function AgentRosterRow({
 }: {
   agent: Agent;
   modelName?: string;
+  owner?: FeatureTransport;
+  child?: Address;
+  current: boolean;
   transport: FeatureTransport;
   threadId: string;
   onError(message?: string): void;
   onRefreshed(): void;
-  onClose(): void;
+  onClose?(): void;
   menuTrigger: object;
 }) {
   const workspace = useWorkspace();
   const run = useRun();
-  const mutation = useMutation(transport, `agent:${threadId}:${agent.id}`);
-  const canOpen = Boolean(
-    agent.capabilities.openConversation &&
-      agent.threadId &&
-      (!agent.accountId ||
-        agent.accountId.toLowerCase() === transport.target.enrollment?.accountId.toLowerCase()),
-  );
-  const finishedAt = doneStates.has(agent.state) ? agent.lastActiveAt : undefined;
+  const mutation = useMutation(owner ?? transport, `agent:${threadId}:${agent.id}`);
+  const canOpen = agent.capabilities.openConversation && child && !current;
+  const time = !onClose || doneStates.has(agent.state) ? agent.lastActiveAt : undefined;
+  const lastActive = time === undefined ? undefined : new Date(time * 1000);
   const tone = agentIdentityTone(agent.threadId ?? agent.id);
   const title = agent.title || agent.id;
   const busy = Boolean(mutation.pending);
@@ -344,15 +393,13 @@ function AgentRosterRow({
           type="button"
           className="roster-row-open"
           disabled={!canOpen}
+          title={title}
+          aria-current={current ? "page" : undefined}
           onClick={() => {
-            const child = agent.threadId;
             if (!child) return;
-            onClose();
+            onClose?.();
             run(() =>
-              workspace.openAgentConversation(
-                { ...transport.target, threadId: child },
-                { ...transport.target, threadId },
-              ),
+              workspace.openAgentConversation(child, conversationAddress(transport.target, threadId)),
             );
           }}
         >
@@ -360,7 +407,7 @@ function AgentRosterRow({
           <span className="roster-row-body">
             <span className="roster-row-title">{title}</span>
             <span className={`roster-row-status state-${agent.state}`}>
-              {agent.state === "working" && (
+              {onClose && agent.state === "working" && (
                 <span className="thinking-dots" aria-hidden="true">
                   <i />
                   <i />
@@ -370,11 +417,21 @@ function AgentRosterRow({
               <span>{agentStateLabel(agent.state)}</span>
               {modelName && <span className="roster-row-model">· {modelName}</span>}
             </span>
+            {!onClose && (
+              <span className="roster-row-meta">
+                <span>{owner?.hostName ?? "Host unavailable"}</span>
+                {time !== undefined && lastActive && Number.isFinite(lastActive.getTime()) && (
+                  <time dateTime={lastActive.toISOString()} title={lastActive.toLocaleString()}>
+                    {age(time)}
+                  </time>
+                )}
+              </span>
+            )}
           </span>
-          {finishedAt !== undefined && <span className="roster-row-age">{age(finishedAt)}</span>}
+          {onClose && time !== undefined && <span className="roster-row-age">{age(time)}</span>}
           {canOpen && <ChevronRight size={14} className="roster-row-chevron" aria-hidden="true" />}
         </button>
-        {agent.capabilities.stop && (
+        {owner && agent.capabilities.stop && (
           <IconButton
             label={`Stop ${title}`}
             className="roster-stop"
@@ -385,7 +442,7 @@ function AgentRosterRow({
           </IconButton>
         )}
       </div>
-      {(mutation.pending || mutation.storageError) && (
+      {owner && (mutation.pending || mutation.storageError) && (
         <div className="roster-mutation">
           <MutationStatus mutation={mutation} retry={() => void retryStop()} />
         </div>

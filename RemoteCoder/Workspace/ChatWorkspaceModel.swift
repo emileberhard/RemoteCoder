@@ -1676,14 +1676,21 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         try await owner.target.gatewayClient.stopAgent(threadID: agent.ownerThreadId, agent: agent, mutationID: UUID())
     }
 
+    private(set) var agentPlacementRevision = 0
+
     func moveAgent(_ address: ConversationAddress, under parent: ConversationAddress?) async throws {
         guard let owner = model(for: address.hostID), owner.acceptsWork else { throw ConversationAgentError.hostUnavailable }
         try await owner.gatewayClient.setAgentParent(agent: .init(hostId: address.hostID, threadId: address.threadID),
             parent: parent.map { .init(hostId: $0.hostID, threadId: $0.threadID) })
         try Task.checkCancellation()
         guard !owner.isRetired else { throw CancellationError() }
+        agentPlacementRevision += 1
         for model in models { model.agentPlacementChanged() }
         try await owner.conversationList.applyParent(parent, to: address.threadID)
+        guard owner.acceptsWork, let header = owner.conversationList.header(id: address.threadID) else { return }
+        for screen in allScreens where screen.target === owner && screen.activeConversation?.id == address.threadID {
+            screen.activeConversation?.agentClassification = header.agentClassification
+        }
     }
 
     func agentParentCandidates(excluding address: ConversationAddress, query: String) async -> [(address: ConversationAddress, title: String, hostName: String)] {

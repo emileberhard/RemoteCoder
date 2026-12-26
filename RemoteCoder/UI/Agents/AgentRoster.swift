@@ -37,7 +37,6 @@ struct AgentRoster: View {
     let workspace: ChatWorkspaceModel
     let onOpen: (ConversationAddress) -> Void
     @State private var placement: ConversationAddress?
-    @State private var failure: String?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -45,7 +44,11 @@ struct AgentRoster: View {
         StatusPanelList {
             section("Active", roster.active)
             section("Done", roster.done)
-            notes
+            if model.hasRosterNotes {
+                AgentRosterNotes(model: model)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+            }
         }
         .sheet(item: $placement) { address in
             AgentPlacementPicker(agent: address, workspace: workspace)
@@ -68,110 +71,202 @@ struct AgentRoster: View {
                 .padding(.bottom, 2)
                 .accessibilityAddTraits(.isHeader)
             ForEach(agents, id: \.identity) { agent in
-                let address = agent.capabilities.openConversation ? agent.address(localHostID: model.address.hostID)
-                    .flatMap { workspace.screen(for: $0.hostID) == nil ? nil : $0 } : nil
-                AgentRosterRow(agent: agent, modelName: modelName(of: agent), isOpenable: address != nil) {
-                    if let address { onOpen(address) }
-                }
-                .contextMenu { menu(for: agent) }
+                AgentRosterRow(agent: agent, model: model, workspace: workspace, placement: $placement, onOpen: onOpen)
             }
         }
     }
+}
 
-    private func modelName(of agent: ConversationAgent) -> String? {
-        guard let id = agent.model else { return nil }
-        let catalog = workspace.screen(for: agent.ownerHostId ?? model.address.hostID)?.target.modelCatalog
-        return catalog?.configured(id: id).model?.displayName ?? id
+extension ConversationAgentsModel {
+    var hasRosterNotes: Bool {
+        error != nil || !warnings.isEmpty || coverage.contains { $0.state != .ok }
+    }
+}
+
+struct AgentRosterNotes: View {
+    let model: ConversationAgentsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ClusterCoverageStrip(coverage: model.coverage)
+            if let error = model.error { AgentNote(text: error) }
+            ForEach(model.warnings, id: \.self) { AgentNote(text: $0) }
+        }
+    }
+}
+
+extension ChatWorkspaceModel {
+    func agentOwner(_ hostID: UUID) -> ChatTargetModel? {
+        guard let owner = model(for: hostID), owner.hostID == hostID, owner.acceptsWork else { return nil }
+        return owner
+    }
+}
+
+@MainActor
+struct AgentRowActions {
+    let owner: ChatTargetModel?
+    let open: ConversationAddress?
+    let move: ConversationAddress?
+    let canStop: Bool
+
+    init(agent: ConversationAgent, parent: ConversationAddress, coverage: [ClusterCoverage], workspace: ChatWorkspaceModel) {
+        let hostID = agent.ownerHostId ?? parent.hostID
+        let owner = workspace.agentOwner(hostID)
+        self.owner = owner
+        let address = agent.address(localHostID: parent.hostID)
+        open = agent.capabilities.openConversation && owner != nil ? address : nil
+        let available = owner != nil && coverage.first(where: { $0.id == hostID })?.state == .ok
+        move = available && agent.isStub != true ? address : nil
+        canStop = available && agent.capabilities.stop
+    }
+}
+
+struct AgentRosterRow: View {
+    let agent: ConversationAgent
+    let model: ConversationAgentsModel
+    let workspace: ChatWorkspaceModel
+    @Binding var placement: ConversationAddress?
+    let onOpen: (ConversationAddress) -> Void
+    @State private var failure: String?
+    @State private var pending = false
+
+    var body: some View {
+        let actions = AgentRowActions(agent: agent, parent: model.address, coverage: model.coverage, workspace: workspace)
+        let modelName = agent.model.map { actions.owner?.modelCatalog.configured(id: $0).model?.displayName ?? $0 }
+        let row = VStack(alignment: .leading, spacing: 4) {
+            #if os(macOS)
+            HStack(spacing: 8) {
+                AgentIdentityDot(key: agent.threadId ?? agent.identity)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(agent.title)
+                        .scaledFont(.body.weight(.medium))
+                        .lineLimit(2)
+                    AgentStatusLabel(agent: agent, modelName: modelName)
+                    HStack(spacing: 5) {
+                        Text(actions.owner?.hostDisplayName ?? "Host unavailable")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        time
+                    }
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                AppMenu(trigger: .icon) {
+                    menu(actions)
+                } label: {
+                    Label("Agent Actions", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
+                        .scaledFrame(width: 22, height: 22)
+                        .contentShape(.rect)
+                }
+                .disabled(pending || (actions.open == nil && actions.move == nil && !actions.canStop))
+                .help("Agent actions")
+            }
+            .padding(.vertical, 5)
+            .contentShape(.rect)
+            #else
+            Button {
+                if let address = actions.open { onOpen(address) }
+            } label: {
+                HStack(spacing: 10) {
+                    AgentIdentityDot(key: agent.threadId ?? agent.identity)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(agent.title)
+                            .scaledFont(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        AgentStatusLabel(agent: agent, modelName: modelName)
+                    }
+                    Spacer(minLength: 8)
+                    if [.completed, .interrupted, .failed].contains(agent.state) { time }
+                    if actions.open != nil {
+                        Image(systemName: "chevron.right")
+                            .scaledFont(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .contentShape(.rect)
+            }
+            .buttonStyle(ResponsiveButtonStyle(feedback: nil, pressedScale: 0.99, pressedOpacity: 0.7))
+            .disabled(actions.open == nil)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(actions.open != nil ? "Opens the subagent's conversation" : "")
+            #endif
+            if let failure { AgentNote(text: failure) }
+        }
+        .accessibilityIdentifier("agent-\(agent.identity)")
+        .contextMenu { menu(actions) }
+        #if os(macOS)
+        if let address = actions.open {
+            row.tag(address)
+        } else {
+            row.selectionDisabled()
+        }
+        #else
+        row
+        #endif
     }
 
-    @ViewBuilder
-    private func menu(for agent: ConversationAgent) -> some View {
-        if let address = agent.address(localHostID: model.address.hostID) {
-            Button("Move to Sidebar", systemImage: "sidebar.left") { run { try await workspace.moveAgent(address, under: nil) } }
-            Button("Move Under…", systemImage: "person.2") { placement = address }
+    @ViewBuilder private var time: some View {
+        if let at = agent.lastActiveAt {
+            Text(Date(timeIntervalSince1970: TimeInterval(at)), format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                .scaledFont(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
         }
-        if agent.capabilities.stop {
+    }
+
+    @ViewBuilder private func menu(_ actions: AgentRowActions) -> some View {
+        #if os(macOS)
+        if let address = actions.open {
+            Button("Open Conversation", systemImage: "arrow.up.forward") { onOpen(address) }
+        }
+        #endif
+        if let address = actions.move {
+            Button("Move to Sidebar", systemImage: "sidebar.left") {
+                run(actions) { try await workspace.moveAgent(address, under: nil) }
+            }
+            Button("Move Under…", systemImage: "person.2") {
+                run(actions) { placement = address }
+            }
+        }
+        if actions.canStop {
             Divider()
             Button("Stop Agent", systemImage: "stop.circle", role: .destructive) {
-                run {
+                run(actions) {
                     try await workspace.stopAgent(agent, in: model.address)
                     model.invalidate()
+                    await model.refreshIfNeeded()
                 }
             }
         }
     }
 
-    @ViewBuilder
-    private var notes: some View {
-        let messages = [failure, model.hasLoaded ? model.error : nil].compactMap { $0 } + model.warnings
-        if !messages.isEmpty || model.coverage.contains(where: { $0.state != .ok }) {
-            VStack(alignment: .leading, spacing: 4) {
-                ClusterCoverageStrip(coverage: model.coverage)
-                ForEach(messages, id: \.self) { AgentNote(text: $0) }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-        }
-    }
-
-    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+    private func run(_ actions: AgentRowActions, _ operation: @escaping @MainActor () async throws -> Void) {
+        guard !pending else { return }
+        pending = true
+        failure = nil
         Task {
+            defer { pending = false }
+            guard let owner = actions.owner, workspace.agentOwner(owner.hostID) === owner,
+                  model.agents.contains(agent), model.coverage.contains(where: { $0.id == owner.hostID && $0.state == .ok }) else {
+                failure = "Agent changed. Refresh and try again."
+                return
+            }
             do {
                 try await operation()
-                failure = nil
             } catch is CancellationError {
             } catch {
                 HapticService.shared.play(.error)
                 failure = error.localizedDescription
             }
         }
-    }
-}
-
-private struct AgentRosterRow: View {
-    let agent: ConversationAgent
-    let modelName: String?
-    let isOpenable: Bool
-    let onOpen: () -> Void
-
-    var body: some View {
-        Button(action: onOpen) {
-            HStack(spacing: 10) {
-                AgentIdentityDot(key: agent.threadId ?? agent.identity)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(agent.title)
-                        .scaledFont(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    AgentStatusLabel(agent: agent, modelName: modelName)
-                }
-                Spacer(minLength: 8)
-                if let finished {
-                    Text(finished, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                        .scaledFont(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                if isOpenable {
-                    Image(systemName: "chevron.right")
-                        .scaledFont(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .contentShape(.rect)
-        }
-        .buttonStyle(ResponsiveButtonStyle(feedback: nil, pressedScale: 0.99, pressedOpacity: 0.7))
-        .disabled(!isOpenable)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(isOpenable ? "Opens the subagent's conversation" : "")
-        .accessibilityIdentifier("agent-\(agent.identity)")
-    }
-
-    private var finished: Date? {
-        guard [.completed, .interrupted, .failed].contains(agent.state), let at = agent.lastActiveAt else { return nil }
-        return Date(timeIntervalSince1970: TimeInterval(at))
     }
 }
 

@@ -1126,7 +1126,7 @@ entrypoint linked above.
     only while not connected. Find spans the detail column below the toolbar.
 - **Conversation details.** `ConversationDetailsPresentation` uses the iOS
   review sheet or one resizable Mac inspector outside the split view. Its
-  Details and Changes selection is per window (`@SceneStorage`). Keep the
+  Details, Agents and Changes selection is per window (`@SceneStorage`). Keep the
   width and selection across chat switches. Details reads the active chat's
   folder, model, reasoning, context and loaded visuals. A visual takes over
   the column until closed, preserving the previous selection or hidden state.
@@ -1134,9 +1134,14 @@ entrypoint linked above.
   shows cached change counts without fetching patches. `ReviewPresentation`
   matches both conversation and client before displaying or inserting notes.
   Cancel reads on dismissal and owner changes, never on tab or visual changes.
-- **Subagents.** The subagents pill toggles `AgentRoster`, a short glass list
-  that opens in place above the pills on both platforms, with Active and Done
-  sections ([Conversation agents](../docs/conversation-agents.md)). A row opens
+  The Mac window measures space outside both panes. When their minimums
+  cannot fit together, the last pane opened takes priority. Restore only
+  displaced panes when space returns. History follows actual visibility.
+- **Subagents.** On Mac, the pill and Show Subagents (⌥⌘J) toggle the
+  inspector’s Agents pane. Keep the verified parent and siblings visible on
+  opening a child. Resolve the parent’s roster on its own host and keep actions
+  attached to their exact owner. On iOS the pill opens the floating roster.
+  Both share the Active and Done sections ([Conversation agents](../docs/conversation-agents.md)). A row opens
   the agent's conversation through the ordinary conversation switch, as do
   agent events in the parent's timeline through `agentConversationOpener`. A
   child conversation shows `SubagentHeader` ("Subagent of" its parent) in place
@@ -1151,9 +1156,8 @@ entrypoint linked above.
   above the composer, on both platforms: the changes pill (`review-changes`),
   the subagents pill (`open-agents`) and the visuals pill (`open-visuals`),
   each shown only while it has something to show, sharing `StatusPill`'s glass
-  capsule. The subagents and visuals
-  pills toggle one `StatusPanel` at a time, each a `StatusPanelList` glass list
-  that opens in place above the pills. The changes pill
+  capsule. The visuals pill and, on iOS, the subagents pill toggle one
+  floating `StatusPanelList` at a time above the pills. The changes pill
   (`ChangesPillModel`) reads the newest turn's `TurnEdits` from the loaded
   history and makes no request. It opens
   [change review](../docs/change-review.md#changes-pill): the sheet on iOS, the

@@ -216,27 +216,35 @@ private struct ChatScreen: View {
     #endif
     @State private var statusPanel: StatusPanel?
     #if os(macOS)
+    @State private var columnFit = ChatColumnFit()
     @SceneStorage("chat.inspectorContent") private var inspectorContent: ConversationInspectorContent?
     #endif
     @State private var reviews = ReviewPresentation()
     #if os(iOS)
     @State private var isReviewingChanges = false
     #else
+    private var inspectorRequested: Bool { inspectorContent != nil || screen.viewer.presented != nil }
+
+    private func updateColumns(_ change: ChatColumnFit.Change) {
+        columnFit.update(change, drawer: window.drawer, inspectorRequested: inspectorRequested)
+    }
+
     private var isInspectorPresented: Bool {
-        get { inspectorContent != nil || screen.viewer.presented != nil }
+        get { columnFit.showsInspector(requested: inspectorRequested, sidebarOpen: window.drawer.isOpen) }
         nonmutating set {
             if newValue {
-                if !isInspectorPresented { inspectorContent = .details }
+                if !inspectorRequested { inspectorContent = .details }
             } else {
                 inspectorContent = nil
                 screen.closeVisual()
                 reviews.model?.stop()
             }
+            columnFit.update(.inspector, drawer: window.drawer, inspectorRequested: newValue)
         }
     }
 
     private var isReviewingChanges: Bool {
-        guard inspectorContent == .changeReview, screen.viewer.presented == nil, reviews.file == nil,
+        guard isInspectorPresented, inspectorContent == .changeReview, screen.viewer.presented == nil, reviews.file == nil,
               let model = reviews.visibleReview(for: screen) else { return false }
         return model.turnID == latestReviewTurnID
     }
@@ -270,7 +278,8 @@ private struct ChatScreen: View {
         actions.bind(actionHandlers)
         let surface = ChatSidebarContainer(
             isPersistent: usesPersistentSidebar,
-            presentation: window.drawer
+            presentation: window.drawer,
+            setSidebarOpen: setSidebarOpen
         ) {
             mainChatSurface
         } sidebar: {
@@ -280,6 +289,13 @@ private struct ChatScreen: View {
         .defaultFocus($inputFocused, commandPalette == nil)
         #endif
         .modifier(conversationDetails)
+        #if os(macOS)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .onGeometryChange(for: Bool.self, of: { ChatColumnFit.fits(width: $0.size.width) }) { updateColumns(.capacity($0)) }
+        .onChange(of: screen.viewer.presented?.id) { _, visual in
+            if visual != nil || !inspectorRequested { updateColumns(.inspector) }
+        }
+        #endif
         .overlay { HostEdgeGlow(target: screen.target) }
         .overlay {
             if let commandPalette {
@@ -321,6 +337,7 @@ private struct ChatScreen: View {
                 isSidebarOpen: window.drawer.isOpen,
                 isInspectorOpen: isInspectorPresented,
                 isReviewingChanges: isReviewingChanges,
+                isShowingAgents: isShowingAgents,
                 newChat: { startNewChat(onHostID: screen.hostID) },
                 newChatInHomeFolder: { startChat(.home) },
                 newChatOnHost: startNewChat(onHostID:),
@@ -579,6 +596,7 @@ private struct ChatScreen: View {
         .modifier(ConversationSwitchMotion(screen: screen))
         #if os(iOS)
         .environment(\.transcriptCrossfade, window.crossfade)
+        #endif
         .onChange(of: screen.viewer.presented?.id) { _, visual in
             guard visual != nil else { return }
             dismissComposerFocus()
@@ -586,6 +604,7 @@ private struct ChatScreen: View {
                 withTransaction(\.disablesAnimations, true) { statusPanel = nil }
             }
         }
+        #if os(iOS)
         .fullScreenCover(item: $voiceModeEntry) { entry in
             VoiceModeView(screen: voiceScreen, entry: entry, isPresented: Binding(
                 get: { voiceModeEntry != nil },
@@ -623,7 +642,8 @@ private struct ChatScreen: View {
 
     private var chatTranscript: some View {
         ConversationTranscriptView(screen: screen, workspace: workspace, focus: $inputFocused,
-                                   actions: actions, statusPanel: $statusPanel)
+                                   actions: actions, statusPanel: $statusPanel,
+                                   agentsPresented: Binding(get: { isShowingAgents }, set: { if $0 != isShowingAgents { toggleAgents() } }))
             .environment(\.reviewPresentation, reviews)
             .background { TranscriptSearchFindReceiver(find: find, screen: screen) }
             #if os(macOS)
@@ -642,8 +662,8 @@ private struct ChatScreen: View {
 
     private var conversationDetails: ConversationDetailsPresentation {
         #if os(macOS)
-        ConversationDetailsPresentation(screen: screen,
-            isPresented: Binding(get: { isInspectorPresented }, set: { isInspectorPresented = $0 }),
+        ConversationDetailsPresentation(screen: screen, workspace: workspace, window: window, onOpenAgent: { actions.selectConversation($0) },
+            isPresented: Binding(get: { isInspectorPresented }, set: { if $0 != isInspectorPresented { isInspectorPresented = $0 } }),
             selection: Binding(get: { inspectorContent ?? .details }, set: { mode in
                 if mode == .changeReview, screen.canReviewChanges, reviews.visibleReview(for: screen) == nil {
                     reviewChanges()
@@ -732,9 +752,27 @@ private struct ChatScreen: View {
         #endif
     }
 
+    private var isShowingAgents: Bool {
+        #if os(macOS)
+        isInspectorPresented && inspectorContent == .agents && screen.viewer.presented == nil
+        #else
+        statusPanel == .agents
+        #endif
+    }
+
     private func toggleAgents() {
-        dismissComposerFocus()
-        statusPanel = statusPanel == .agents ? nil : .agents
+        #if os(macOS)
+        if isShowingAgents {
+            isInspectorPresented = false
+        } else {
+            statusPanel = nil
+            screen.closeVisual()
+            inspectorContent = .agents
+            isInspectorPresented = true
+        }
+        #else
+        statusPanel = isShowingAgents ? nil : .agents
+        #endif
     }
 
     private func returnToAgentParent() {
@@ -896,12 +934,21 @@ private struct ChatScreen: View {
         isWindowVisible && !isVoiceModePresented && !isCameraPresented && !isVisualViewerPresented && screen.gallery == nil
     }
 
+    private func setSidebarOpen(_ open: Bool) {
+        guard open != window.drawer.isOpen else { return }
+        #if os(macOS)
+        updateColumns(.sidebar(open))
+        #else
+        window.drawer.isOpen = open
+        #endif
+    }
+
     private func toggleHistory() {
         guard !usesPersistentSidebar else {
             #if os(iOS)
             dismissComposerFocus()
             #endif
-            window.drawer.isOpen.toggle()
+            setSidebarOpen(!window.drawer.isOpen)
             return
         }
         window.drawer.move(open: !window.drawer.isOpen)
@@ -933,6 +980,7 @@ private struct ChatScreen: View {
         #if os(macOS)
         screen.closeVisual()
         inspectorContent = .changeReview
+        isInspectorPresented = true
         #else
         isReviewingChanges = true
         #endif

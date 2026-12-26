@@ -2,11 +2,14 @@
 import SwiftUI
 
 enum ConversationInspectorContent: String {
-    case details, changeReview
+    case details, agents, changeReview
 }
 
 struct ConversationDetailsPresentation: ViewModifier {
     let screen: ChatScreenModel
+    let workspace: ChatWorkspaceModel
+    let window: ChatWindowModel
+    let onOpenAgent: (ConversationAddress) -> Void
     @Binding var isPresented: Bool
     @Binding var selection: ConversationInspectorContent
     let reviews: ReviewPresentation
@@ -21,6 +24,7 @@ struct ConversationDetailsPresentation: ViewModifier {
                 } else {
                     Picker("Inspector", selection: $selection) {
                         Text("Details").tag(ConversationInspectorContent.details)
+                        Text("Agents").tag(ConversationInspectorContent.agents)
                         Text("Changes").tag(ConversationInspectorContent.changeReview)
                     }
                     .pickerStyle(.segmented)
@@ -31,13 +35,15 @@ struct ConversationDetailsPresentation: ViewModifier {
                     switch selection {
                     case .details:
                         ConversationInspector(screen: screen)
+                    case .agents:
+                        AgentInspector(screen: screen, workspace: workspace, navigationAddress: window.navigationAddress, onOpen: onOpenAgent)
                     case .changeReview:
                         changes
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .inspectorColumnWidth(min: 280, ideal: 380, max: 1_000)
+            .inspectorColumnWidth(min: ChatColumnFit.inspectorMinimum, ideal: 380, max: 1_000)
         }
         .onDisappear { reviews.model?.stop() }
     }
@@ -73,12 +79,19 @@ private struct ConversationInspector: View {
     let screen: ChatScreenModel
 
     var body: some View {
-        Form {
-            Section("Workspace") {
-                field("Host", screen.target.hostDisplayName)
-                field("Folder", folder)
-            }
-            Section("Conversation") {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(screen.target.hostDisplayName, systemImage: "desktopcomputer")
+                        .scaledFont(.headline)
+                    Text(folder)
+                        .scaledFont(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("Folder, \(folder)")
+                }
+                .textSelection(.enabled)
+                Divider()
                 let settings = self.settings
                 field("Model", settings.model)
                 field("Reasoning", settings.reasoning)
@@ -98,23 +111,28 @@ private struct ConversationInspector: View {
                 } else {
                     field("Context", "Unknown")
                 }
-            }
-            if !screen.visuals.visuals.isEmpty {
-                Section("Visuals") {
-                    ForEach(screen.visuals.visuals.reversed()) { visual in
-                        VisualListRow(visual: visual, isComplete: screen.visuals.isComplete, onOpen: screen.openLatestVisual)
+                if !screen.visuals.visuals.isEmpty {
+                    Divider()
+                    Text("Visuals")
+                        .scaledFont(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    LazyVStack(spacing: 0) {
+                        ForEach(screen.visuals.visuals.reversed()) { visual in
+                            VisualListRow(visual: visual, isComplete: screen.visuals.isComplete, onOpen: screen.openLatestVisual)
+                        }
                     }
                 }
             }
+            .padding(16)
+            .scaledFont(.body)
         }
-        .formStyle(.grouped)
-        .scaledFont(.body)
     }
 
     private func field(_ title: LocalizedStringKey, _ value: String) -> some View {
         LabeledContent(title) {
             Text(value)
                 .textSelection(.enabled)
+                .multilineTextAlignment(.trailing)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

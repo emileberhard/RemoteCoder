@@ -14,16 +14,18 @@ struct ConversationTranscriptView: View {
     let focus: ComposerFocus
     let actions: ChatScreenActions
     @Binding var statusPanel: StatusPanel?
+    @Binding var agentsPresented: Bool
     @State private var openURLAction: OpenURLAction
     @State private var agentOpener: AgentConversationOpener
 
     init(screen: ChatScreenModel, workspace: ChatWorkspaceModel, focus: ComposerFocus,
-         actions: ChatScreenActions, statusPanel: Binding<StatusPanel?>) {
+         actions: ChatScreenActions, statusPanel: Binding<StatusPanel?>, agentsPresented: Binding<Bool>) {
         self.screen = screen
         self.workspace = workspace
         self.focus = focus
         self.actions = actions
         _statusPanel = statusPanel
+        _agentsPresented = agentsPresented
         _openURLAction = State(initialValue: Self.makeOpenURLAction(screen: screen, workspace: workspace))
         _agentOpener = State(initialValue: AgentConversationOpener(workspace: workspace, hostID: screen.hostID, action: { actions.selectConversation($0) }))
     }
@@ -80,9 +82,11 @@ struct ConversationTranscriptView: View {
             logger.notice("transcript presents identity=\(identity)")
             statusPanel = nil
         }
+        #if os(iOS)
         .onChange(of: hasAgents) { _, hasAgents in
             if !hasAgents, statusPanel == .agents { statusPanel = nil }
         }
+        #endif
         .onChange(of: screen.visuals.visuals.isEmpty) { _, isEmpty in
             if isEmpty, statusPanel == .visuals { statusPanel = nil }
         }
@@ -143,7 +147,8 @@ struct ConversationTranscriptView: View {
         let visuals = screen.visuals
         guard changes != nil || agents != nil || !visuals.visuals.isEmpty else { return nil }
         return ConversationStatusPills(changes: changes, agents: agents, visuals: visuals, workspace: workspace,
-                                       panel: $statusPanel, onReviewChanges: actions.reviewChanges, onOpenAgent: { [actions] in actions.selectConversation($0) },
+                                       panel: $statusPanel, agentsPresented: $agentsPresented,
+                                       onReviewChanges: actions.reviewChanges, onOpenAgent: { [actions] in actions.selectConversation($0) },
                                        onOpenVisual: { [screen] title, source in screen.openLatestVisual(titled: title, from: source) })
     }
 

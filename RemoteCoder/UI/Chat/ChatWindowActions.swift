@@ -13,6 +13,7 @@ struct ChatWindowCommandState: Equatable, Sendable {
     let isSidebarOpen: Bool
     let isInspectorOpen: Bool
     let isReviewingChanges: Bool
+    let isShowingAgents: Bool
     let isPinned: Bool
     let models: [ModelOption]
     let selectedModelID: String?
@@ -104,6 +105,7 @@ enum ChatCommand: String, CaseIterable, Hashable, Sendable {
         case .commandPalette: KeyboardShortcut("k")
         case .toggleSidebar: KeyboardShortcut("b")
         case .toggleInspector: KeyboardShortcut("b", modifiers: [.command, .option])
+        case .showAgents: KeyboardShortcut("j", modifiers: [.command, .option])
         case .reviewChanges: KeyboardShortcut("d", modifiers: [.command, .shift])
         case .refresh: KeyboardShortcut("r")
         case .send: KeyboardShortcut(.return)
@@ -116,7 +118,7 @@ enum ChatCommand: String, CaseIterable, Hashable, Sendable {
         case .nextNeedingAttention: KeyboardShortcut("u", modifiers: [.command, .shift])
         case .settle: KeyboardShortcut("s", modifiers: [.command, .shift])
         case .fork, .toggleFastMode,
-             .togglePin, .rename, .regenerateName, .copyReference, .showAgents, .markUnread,
+             .togglePin, .rename, .regenerateName, .copyReference, .markUnread,
              .unreadOnly, .markAllRead, .collapseAllSections, .expandAllSections: nil
         }
     }
@@ -185,7 +187,7 @@ enum ChatCommand: String, CaseIterable, Hashable, Sendable {
         case .rename: "Rename…"
         case .regenerateName: "Regenerate Name"
         case .copyReference: actions?.conversation != nil && actions?.conversationLink == nil ? "Copy Thread ID" : "Copy Link"
-        case .showAgents: "Show Subagents"
+        case .showAgents: actions?.isShowingAgents == true ? "Hide Subagents" : "Show Subagents"
         case .settle: actions?.isConversationSettled == true ? "Unsettle Conversation" : "Settle Conversation"
         case .markUnread: "Mark as Unread"
         case .unreadOnly: "Unread Only"
@@ -251,6 +253,7 @@ struct ChatWindowActionContext {
     let isSidebarOpen: Bool
     let isInspectorOpen: Bool
     let isReviewingChanges: Bool
+    let isShowingAgents: Bool
     let newChat: () -> Void
     let newChatInHomeFolder: () -> Void
     let newChatOnHost: (UUID) -> Void
@@ -293,7 +296,7 @@ struct ChatWindowActionContext {
         if screen.composerStopState.readyTurn == nil { enabled.remove(.stop) }
         if !acceptsComposerAttachments { enabled.remove(.attachFile) }
         if fastModel == nil { enabled.remove(.toggleFastMode) }
-        if (screen.conversationAgents?.roster.count ?? 0) == 0 { enabled.remove(.showAgents) }
+        if !isShowingAgents && screen.conversationAgents == nil && screen.agentParent == nil { enabled.remove(.showAgents) }
         if !screen.canReviewChanges { enabled.remove(.reviewChanges) }
         if conversation.map({ screen.target.supports(.fork, threadID: $0.threadID) }) != true { enabled.remove(.fork) }
         if screen.agentParent == nil { enabled.remove(.returnToParent) }
@@ -307,6 +310,7 @@ struct ChatWindowActionContext {
             isSidebarOpen: isSidebarOpen,
             isInspectorOpen: isInspectorOpen,
             isReviewingChanges: isReviewingChanges,
+            isShowingAgents: isShowingAgents,
             isPinned: isPinned,
             models: showsModelPicker ? workspace.modelOptions(for: screen) : [],
             selectedModelID: screen.selectedModel?.id,

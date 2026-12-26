@@ -1,5 +1,5 @@
 import { type RefObject, useMemo } from "react";
-import { addressKey, codexDesktopLink } from "../../protocol/boundary";
+import { codexDesktopLink } from "../../protocol/boundary";
 import { draftHasContent } from "../../workspace/composer-draft-store";
 import { neighbor, nextNeedingAttention } from "../../workspace/conversation-sidebar-navigation";
 import type { ChatRename } from "../conversations/chat-rename-dialog";
@@ -36,7 +36,7 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
   const workspace = useWorkspace();
   const run = useRun();
   const snapshot = useSnapshot();
-  const { sidebar, selected, agentNavigation } = snapshot;
+  const { sidebar, selected } = snapshot;
   const conversation = workspace.selectedConversation;
   const host = workspace.selectedHost;
   const arrangement = workspace.drawerArrangement;
@@ -93,11 +93,7 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
           case "findPrevious":
             return Boolean(conversation) && chatWindow.transcript.current?.hasFindMatches() === true;
           case "returnToParent":
-            return (
-              address !== undefined &&
-              ((agentNavigation !== undefined && addressKey(address) === addressKey(agentNavigation.child)) ||
-                workspace.agentParent(address) !== undefined)
-            );
+            return workspace.selectedAgentParent !== undefined;
           default: {
             const position = conversationPosition(command);
             return position === undefined || visibleRows().length >= position;
@@ -213,5 +209,5 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
         }
       },
     };
-  }, [workspace, run, chatWindow, conversation, host, row, sidebar, selected, arrangement, agentNavigation]);
+  }, [workspace, run, chatWindow, conversation, host, row, sidebar, selected, arrangement]);
 }

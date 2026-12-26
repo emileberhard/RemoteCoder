@@ -2762,7 +2762,117 @@ li.selected .directory-name > svg:first-child,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 24px;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.inspector-controls {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  padding: 3px;
+  background: var(--line);
+  border-radius: 10px;
+}
+.inspector-controls button {
+  flex: 1;
+  padding: 7px 6px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+.inspector-controls button[aria-pressed="true"] {
+  background: var(--surface-solid);
+  font-weight: 600;
+}
+.inspector-controls button:hover:not(:disabled),
+.agent-parent:hover {
+  background: var(--accent-soft);
+}
+.inspector-agents {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  margin-inline: -8px;
+  font-size: 13px;
+}
+.agent-parent {
+  display: flex;
+  text-align: left;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  width: 100%;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.agent-parent > span {
+  min-width: 0;
+}
+.agent-parent svg {
+  flex-shrink: 0;
+}
+.roster-heading {
+  padding-inline: 8px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.inspector-roster + .inspector-roster {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  margin-top: 12px;
+}
+.inspector-roster > p {
+  padding-inline: 8px;
+}
+.inspector-agents .cluster-coverage {
+  flex-direction: column;
+  gap: 5px;
+  padding-inline: 8px;
+}
+.inspector-agents .cluster-coverage li {
+  white-space: normal;
+  flex-wrap: wrap;
+}
+.inspector-agents .status-panel-section {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.inspector-agents .roster-row-open {
+  padding: 9px 8px;
+  border-radius: 8px;
+}
+.inspector-agents .roster-row-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  line-height: 1.4;
+}
+.inspector-agents .roster-row-open[aria-current] {
+  background: var(--accent-soft);
+  opacity: 1;
+}
+.inspector-agents .roster-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.inspector-agents .roster-row-status {
+  flex-wrap: wrap;
+}
+.inspector-agents .roster-row-model {
+  white-space: normal;
+}
+@media (pointer: coarse) {
+  .inspector button {
+    min-height: 44px;
+  }
 }
 .inspector h2 {
   font-size: 13px;

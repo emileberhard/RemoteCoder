@@ -3,6 +3,7 @@ import { identifier, object, optionalString, type Provider, string } from "../pr
 import { type SwitchHeader, switchHeader } from "../protocol/conversation-switching";
 import type { Thread } from "../protocol/generated/v2/Thread";
 export type ConversationAgentRelation = {
+  parentHostID?: string;
   parentThreadId: string;
   parentAccountId: string | null;
   agentId: string;
@@ -28,6 +29,7 @@ export type ConversationHeader = Pick<
   lastTurnCompletedAt: number | null;
   recencyAt: number | null;
   nativeParentThreadId: string | null;
+  nativeParentHostId?: string;
   forkedFromThreadId: string | null;
   spawnedAsSubAgent: boolean;
   agentClassification: ConversationAgentClassification;
@@ -68,6 +70,7 @@ function threadHeader(record: Record<string, unknown>, provider: Provider): Conv
       ? object(source.subAgent)
       : undefined;
   const spawn = subAgent?.thread_spawn == null ? undefined : object(subAgent.thread_spawn);
+  const parent = record.parent == null ? undefined : object(record.parent);
   const relation = record.agentRelation == null ? undefined : agentRelation(record.agentRelation);
   return {
     id: identifier(record.id),
@@ -89,16 +92,29 @@ function threadHeader(record: Record<string, unknown>, provider: Provider): Conv
       typeof record.canAcceptDirectInput === "boolean" ? record.canAcceptDirectInput : null,
     extra: record.extra == null ? null : (object(record.extra) as ConversationHeader["extra"]),
     provider,
-    nativeParentThreadId: optionalString(record.parentThreadId ?? spawn?.parent_thread_id),
+    nativeParentThreadId:
+      record.parent === null
+        ? null
+        : parent
+          ? identifier(parent.threadId)
+          : optionalString(record.parentThreadId ?? spawn?.parent_thread_id),
+    nativeParentHostId: parent ? identifier(parent.hostId).toLowerCase() : undefined,
     forkedFromThreadId: optionalString(record.forkedFromId),
     spawnedAsSubAgent: spawn !== undefined,
-    agentClassification: relation ? { kind: "child", relation } : { kind: "unresolved" },
+    agentClassification: relation
+      ? { kind: "child", relation }
+      : record.parent === null
+        ? { kind: "root" }
+        : { kind: "unresolved" },
   };
 }
 
 export function agentRelation(value: unknown): ConversationAgentRelation {
   const relation = object(value);
   return {
+    ...(relation.parentHostID == null
+      ? {}
+      : { parentHostID: identifier(relation.parentHostID).toLowerCase() }),
     parentThreadId: identifier(relation.parentThreadId),
     parentAccountId: optionalString(relation.parentAccountId),
     agentId: identifier(relation.agentId),
@@ -151,10 +167,12 @@ export function retainHeaderKnowledge(
           ? header.lastTurnCompletedAt
           : Math.max(header.lastTurnCompletedAt, previous.lastTurnCompletedAt),
     agentClassification:
-      header.agentClassification.kind === "unresolved"
+      header.agentClassification.kind === "unresolved" && !header.nativeParentHostId
         ? previous.agentClassification
         : header.agentClassification,
     nativeParentThreadId: header.nativeParentThreadId ?? previous.nativeParentThreadId,
+    nativeParentHostId:
+      header.nativeParentThreadId == null ? previous.nativeParentHostId : header.nativeParentHostId,
     spawnedAsSubAgent: header.spawnedAsSubAgent || previous.spawnedAsSubAgent,
     ...(previous.switching && (!header.switching || header.switching.revision <= previous.switching.revision)
       ? withSwitchHeader(header, previous.switching)

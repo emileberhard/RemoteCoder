@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { Item, VisualPublication } from "../src/protocol/boundary";
 import { type Agent, buildAgentRoster, parseAgents } from "../src/ui/agents/agent-roster";
+import { readAgentRoster } from "../src/ui/agents/use-agent-roster";
 import { buildVisualCatalog } from "../src/ui/chat/visual/visual-list";
 import type { Row } from "../src/workspace/conversation-session";
+import { Workspace } from "../src/workspace/workspace";
+import { Harness, header, host } from "./fixtures/workspace";
 
 const visualRow = (
   id: string,
@@ -121,6 +124,90 @@ describe("visual catalog projection", () => {
 });
 
 describe("agent roster projection", () => {
+  test("a remote child opens its verified parent’s roster with local siblings and its own direct agents", async () => {
+    const parentId = "48990f74-9f31-45c2-b909-ff90bf3aab1d";
+    const childId = "ce6729d7-856a-4c41-9c44-c4aa7ebe73ac";
+    const parent = { hostId: parentId, threadId: "shared" };
+    const child = { hostId: "second", threadId: "child" };
+    const remote = {
+      ...makeAgent("child", "working"),
+      ownerHostId: childId,
+      jobId: "job",
+      parent,
+      ownerThreadId: "shared",
+    };
+    const intent = { ...remote, id: "job", kind: "remote_intent", threadId: null, state: "unknown" };
+    const sibling = {
+      ...makeAgent("sibling", "completed"),
+      ownerHostId: parentId,
+      parent,
+      ownerThreadId: "shared",
+    };
+    const direct = { ...makeAgent("direct", "working"), ownerHostId: childId, ownerThreadId: "child" };
+    const requests: unknown[] = [];
+    let wrongParent = false;
+    const workspace = new Workspace((configuration, event) => {
+      const harness = new Harness(event);
+      const first = configuration.id === "first";
+      harness.handler = (method, params) => {
+        if (method === "host/info") return { hostId: first ? parentId : childId };
+        if (method === "thread/read")
+          return {
+            thread: {
+              ...header(String(params.threadId)),
+              ...(!first && params.threadId === "child" ? { parent } : {}),
+            },
+          };
+        if (method === "conversation/agents/list") {
+          requests.push([configuration.id, params]);
+          const agents =
+            params.threadId === "shared"
+              ? [intent, sibling]
+              : params.threadId === "child"
+                ? [direct]
+                : !first
+                  ? [remote]
+                  : [];
+          return {
+            revision: "1",
+            warnings: [],
+            agents: wrongParent && !first ? [{ ...remote, parent: { ...parent, hostId: childId } }] : agents,
+          };
+        }
+      };
+      return harness;
+    });
+    try {
+      workspace.configureHosts([host("first"), host("second")]);
+      await workspace.selectConversation(child);
+      const address = workspace.selectedAgentParent;
+      expect(address).toEqual({ hostId: "first", threadId: "shared" });
+      if (!address) throw new Error("Missing verified parent");
+      const signal = new AbortController().signal;
+      const family = await readAgentRoster(workspace, address, signal);
+      expect(requests).toEqual([
+        ["first", { threadId: "shared" }],
+        ["second", { protocol: 1, parent }],
+      ]);
+      expect(family.roster.active.map((agent) => agent.threadId)).toEqual(["child"]);
+      expect(family.roster.done.map((agent) => agent.threadId)).toEqual(["sibling"]);
+      expect(workspace.agentTarget(address, remote.ownerHostId)?.hostId).toBe("second");
+      expect(workspace.agentTarget(address, childId, "another-account")).toBeUndefined();
+      expect(
+        (await readAgentRoster(workspace, child, signal)).roster.active.map((agent) => agent.id),
+      ).toEqual(["direct"]);
+      wrongParent = true;
+      const partial = await readAgentRoster(workspace, address, signal);
+      expect(partial.roster.active.map((agent) => agent.threadId)).toEqual([undefined]);
+      expect(partial.roster.done.map((agent) => agent.threadId)).toEqual(["sibling"]);
+      expect(partial.coverage.map((host) => host.state)).toEqual(["unavailable"]);
+      await workspace.returnToAgentParent();
+      expect(workspace.getSnapshot().selected).toEqual(address);
+    } finally {
+      workspace.dispose();
+    }
+  });
+
   test("splits direct children into Active and Done newest first and excludes removed", () => {
     const roster = buildAgentRoster([
       makeAgent("old-done", "completed", { lastActiveAt: 10 }),

@@ -1,19 +1,11 @@
 import { File, MessageSquareText } from "lucide-react";
 import { type Ref, type RefObject, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { RpcError } from "../../../gateway";
 import type { TurnEdits } from "../../../protocol/boundary";
 import { changeFootprint, footprintSummary, newestTurnEdits } from "../../../workspace/change-footprint";
-import type { ClusterCoverage } from "../../../workspace/cluster-coverage";
 import type { Conversation } from "../../../workspace/conversation-session";
-import {
-  AgentRoster,
-  type AgentRosterData,
-  buildAgentRoster,
-  parseAgents,
-  SubagentsPill,
-} from "../../agents/agent-roster";
+import { AgentRoster, SubagentsPill } from "../../agents/agent-roster";
+import type { AgentRead } from "../../agents/use-agent-roster";
 import { useAnchoredPopover } from "../../design-system/anchored-popover";
-import { type FeatureTransport, useRead } from "../../remote-operations";
 import { useWorkspace } from "../../workspace-context";
 import {
   buildVisualCatalog,
@@ -29,18 +21,20 @@ export type StatusPillsHandle = Readonly<{ hasAgents(): boolean; toggleAgents():
 export function ConversationStatusPills({
   ref,
   conversation,
+  agents,
+  inspector,
   onReviewChanges,
   onOpenVisual,
 }: {
   ref?: Ref<StatusPillsHandle>;
   conversation: Conversation;
+  agents: AgentRead;
+  inspector?: { expanded: boolean; toggle(): void };
   onReviewChanges(): void;
   onOpenVisual(title: string): void;
 }) {
   const workspace = useWorkspace();
   const address = conversation.address;
-  const threadId = address.threadId;
-  const [transport] = useState(() => workspace.featureTransport(address));
   const barRef = useRef<HTMLDivElement>(null);
   const [openPanel, setOpenPanel] = useState<StatusPanel | null>(null);
 
@@ -48,76 +42,27 @@ export function ConversationStatusPills({
   const edits = conversation.newer ? shownEdits : newestTurnEdits(conversation);
   if (edits !== shownEdits) setShownEdits(edits);
 
-  const managesAgents = workspace.supports(address, "agents");
-  const agentsRead = useRead(`${transport.hostId}:${threadId}:agents:${managesAgents}`, async (signal) => {
-    if (!managesAgents) return { warnings: [], agents: [], coverage: [] };
-    try {
-      return parseAgents(await transport.request("conversation/agents/list", { threadId }, { signal }));
-    } catch (error) {
-      if (error instanceof RpcError && error.code === -32601)
-        return { warnings: [], agents: [], coverage: [] };
-      throw error;
-    }
-  });
-  const childThreadsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    childThreadsRef.current = new Set(
-      (agentsRead.value?.agents ?? [])
-        .map((agent) => agent.threadId)
-        .filter((id): id is string => Boolean(id)),
-    );
-  }, [agentsRead.value]);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const unsubscribe = transport.subscribe((frame) => {
-      if (
-        !frame.method ||
-        !["thread/status/changed", "turn/completed", "conversation/agents/changed"].includes(frame.method)
-      )
-        return;
-      const params = frame.params;
-      if (!params || typeof params !== "object" || Array.isArray(params)) return;
-      const eventThreadId = (params as Record<string, unknown>).threadId;
-      if (
-        (eventThreadId !== threadId &&
-          (typeof eventThreadId !== "string" || !childThreadsRef.current.has(eventThreadId))) ||
-        timer
-      )
-        return;
-      timer = setTimeout(() => {
-        timer = undefined;
-        agentsRead.refresh();
-      }, 250);
-    });
-    return () => {
-      unsubscribe();
-      clearTimeout(timer);
-    };
-  }, [transport, threadId, agentsRead.refresh]);
-
-  const roster = useMemo(
-    () => (agentsRead.value ? buildAgentRoster(agentsRead.value.agents) : undefined),
-    [agentsRead.value],
-  );
+  const page = agents.value;
   const visualsComplete = visualCatalogComplete(conversation);
   const visuals = useMemo(
     () => buildVisualCatalog(conversation.rows, visualsComplete),
     [conversation.rows, visualsComplete],
   );
 
-  const showAgents = Boolean(roster && roster.count > 0);
+  const showAgents = Boolean(page?.roster.count);
   const showVisuals = visuals.visuals.length > 0;
   useImperativeHandle(
     ref,
     () => ({
-      hasAgents: () => showAgents,
+      hasAgents: () => Boolean(inspector) || showAgents,
       toggleAgents: () => {
+        if (inspector) return inspector.toggle();
         if (!showAgents) return;
         setOpenPanel((current) => (current === "agents" ? null : "agents"));
-        agentsRead.refresh();
+        agents.refresh();
       },
     }),
-    [showAgents, agentsRead.refresh],
+    [showAgents, agents.refresh, inspector],
   );
   if (!edits && !showAgents && !showVisuals) return null;
 
@@ -131,23 +76,23 @@ export function ConversationStatusPills({
             onReviewChanges={onReviewChanges}
           />
         )}
-        {showAgents && roster && (
-          <SubagentsPillControl
-            roster={roster}
-            transport={transport}
-            threadId={threadId}
-            warnings={agentsRead.value?.warnings ?? []}
-            coverage={agentsRead.value?.coverage ?? []}
-            error={agentsRead.error}
-            barRef={barRef}
-            expanded={openPanel === "agents"}
-            onToggle={(open) => {
-              setOpenPanel((current) => (open ? "agents" : current === "agents" ? null : current));
-              if (open) agentsRead.refresh();
-            }}
-            onRefreshed={agentsRead.refresh}
-          />
-        )}
+        {showAgents &&
+          page &&
+          (inspector ? (
+            <SubagentsPill roster={page.roster} expanded={inspector.expanded} onClick={inspector.toggle} />
+          ) : (
+            <SubagentsPillControl
+              page={page}
+              error={agents.error}
+              barRef={barRef}
+              expanded={openPanel === "agents"}
+              onToggle={(open) => {
+                setOpenPanel((current) => (open ? "agents" : current === "agents" ? null : current));
+                if (open) agents.refresh();
+              }}
+              onRefreshed={agents.refresh}
+            />
+          ))}
         {showVisuals && (
           <VisualsPillControl
             catalog={visuals}
@@ -203,22 +148,14 @@ function ChangesPill({
 }
 
 function SubagentsPillControl({
-  roster,
-  transport,
-  threadId,
-  warnings,
-  coverage,
+  page,
   error,
   barRef,
   expanded,
   onToggle,
   onRefreshed,
 }: {
-  roster: AgentRosterData;
-  transport: FeatureTransport;
-  threadId: string;
-  warnings: readonly string[];
-  coverage: readonly ClusterCoverage[];
+  page: NonNullable<AgentRead["value"]>;
   error?: string;
   barRef: RefObject<HTMLDivElement | null>;
   expanded: boolean;
@@ -240,7 +177,7 @@ function SubagentsPillControl({
   return (
     <>
       <SubagentsPill
-        roster={roster}
+        roster={page.roster}
         popoverId={popover.id}
         triggerRef={popover.trigger}
         expanded={expanded}
@@ -254,11 +191,7 @@ function SubagentsPillControl({
         className="status-panel"
       >
         <AgentRoster
-          roster={roster}
-          transport={transport}
-          threadId={threadId}
-          warnings={warnings}
-          coverage={coverage}
+          {...page}
           error={error}
           onRefreshed={onRefreshed}
           onClose={() => popover.surface.current?.hidePopover()}
