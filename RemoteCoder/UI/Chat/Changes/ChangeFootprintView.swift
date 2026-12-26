@@ -183,9 +183,13 @@ private struct FootprintChip: View {
                 Circle()
                     .fill(isOpen ? color.label : color.fill)
                     .frame(width: 6, height: 6)
-                Text("\(Text(area.name).foregroundStyle(isOpen ? color.label : .primary))  \(Text("\(area.files.count)").foregroundStyle(isOpen ? color.label.opacity(0.8) : .secondary))")
+                Text(area.name)
+                    .foregroundStyle(isOpen ? color.label : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                Text(area.files.count, format: .number)
+                    .foregroundStyle(isOpen ? color.label.opacity(0.8) : .secondary)
+                    .fixedSize()
             }
             .scaledFont(.caption.weight(.semibold).monospacedDigit())
             .padding(FootprintMetrics.chipPadding)
@@ -281,7 +285,7 @@ private struct FootprintFileRow: View {
                     Text(file.name)
                         .scaledFont(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                         .truncationMode(.middle)
                     if !folder.isEmpty {
                         Text(folder)

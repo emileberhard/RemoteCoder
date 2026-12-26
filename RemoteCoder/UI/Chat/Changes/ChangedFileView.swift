@@ -85,6 +85,7 @@ private struct ChangedFileContent: View {
 private struct ChangedFileHeader: View {
     let file: ChangeFootprint.File
     let close: (() -> Void)?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 10) {
@@ -105,7 +106,7 @@ private struct ChangedFileHeader: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(file.name)
                         .scaledFont(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                         .truncationMode(.middle)
                     if !file.directory.isEmpty {
                         Text(file.directory)
