@@ -398,7 +398,7 @@ final class GatewayEventPump {
                 switch GatewayNotificationRouting.route(note) {
                 case .turnEvent(let turnEvent):
                     guard !Task.isCancelled else { break }
-                    if turnEvent.isLifecycle || turnEvent.method == "item/shellEdits" {
+                    if turnEvent.isLifecycle || turnEvent.method == "item/shellEdits" || turnEvent.method == "edits/updated" {
                         await pump.apply(.turnEvent(turnEvent), replay: false, generation: generation)
                     } else {
                         await conversations.ingest(turnEvent, replay: false)

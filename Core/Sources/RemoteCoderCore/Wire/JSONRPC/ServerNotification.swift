@@ -80,6 +80,7 @@ enum ServerNotification: Sendable {
     case turnPlanUpdated(TurnText)
     case turnDiffUpdated(TurnText)
     case shellEdits(TurnAddress, CodexAppServerV2.ShellEdits)
+    case turnEdits(TurnAddress, TurnEdits)
     case turnScoped(method: String, address: TurnAddress)
     case threadStarted(threadID: String)
     case threadStatusChanged(threadID: String)
@@ -117,6 +118,7 @@ extension ServerNotification {
         case .agentMessageDelta(let delta), .reasoningSummaryDelta(let delta),
              .reasoningTextDelta(let delta), .planDelta(let delta): delta.address
         case .shellEdits(let address, _): address
+        case .turnEdits(let address, _): address
         case .turnPlanUpdated(let text), .turnDiffUpdated(let text): text.address
         case .threadTokenUsageUpdated(let usage): TurnAddress(threadID: usage.threadId, turnID: usage.turnId)
         case .threadStarted, .threadStatusChanged, .threadSettingsUpdated, .threadNameUpdated, .threadHistoryInvalidated, .threadArchived, .threadClosed,
@@ -179,6 +181,11 @@ extension ServerNotification {
 
     private struct ShellPayload: Decodable {
         let edits: CodexAppServerV2.ShellEdits
+    }
+
+    private struct EditsPayload: Decodable {
+        let threadId: String
+        let edits: TurnEdits
     }
 
     private struct TextUpdatePayload: Decodable {
@@ -261,6 +268,10 @@ extension ServerNotification {
             let threadID = try params(ThreadStartedPayload.self, in: frame).thread.id
             guard !threadID.isEmpty else { throw Failure(reason: "empty thread id") }
             return .threadStarted(threadID: threadID)
+        case "edits/updated":
+            let payload = try params(EditsPayload.self, in: frame)
+            guard !payload.threadId.isEmpty else { throw Failure(reason: "empty thread id") }
+            return .turnEdits(TurnAddress(threadID: payload.threadId, turnID: payload.edits.turnId), payload.edits)
         case "thread/status/changed":
             let payload = try params(ThreadStatusPayload.self, in: frame)
             guard !payload.threadId.isEmpty else { throw Failure(reason: "empty thread id") }

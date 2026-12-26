@@ -1,7 +1,7 @@
 import Foundation
 
 struct ChangeTotals: Equatable, Sendable {
-    struct Lines: Equatable, Sendable {
+    struct Lines: Codable, Hashable, Sendable {
         let additions: Int
         let deletions: Int
     }

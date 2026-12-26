@@ -1,0 +1,88 @@
+{
+  "large": {
+    "turnId": "turn-large",
+    "revision": 1798250000012,
+    "complete": true,
+    "checkouts": [
+      "/Users/agent/RemoteCoder"
+    ],
+    "files": [
+      { "path": "Core/Sources/RemoteCoderCore/Drafts/DraftStore.swift", "checkout": 0, "kind": "added", "lines": { "additions": 28, "deletions": 0 }, "hasPatch": true },
+      { "path": "Core/Sources/RemoteCoderCore/Drafts/DraftSyncQueue.swift", "checkout": 0, "kind": "added", "lines": { "additions": 27, "deletions": 0 }, "hasPatch": true },
+      { "path": "Core/Sources/RemoteCoderCore/Drafts/DraftConflict.swift", "checkout": 0, "kind": "added", "lines": { "additions": 7, "deletions": 0 }, "hasPatch": true },
+      { "path": "Core/Sources/RemoteCoderCore/Drafts/LegacyDraftCache.swift", "checkout": 0, "kind": "deleted", "lines": { "additions": 0, "deletions": 41 }, "hasPatch": true },
+      { "path": "Core/Sources/RemoteCoderCore/Gateway/GatewayClient.swift", "checkout": 0, "kind": "edited", "lines": { "additions": 9, "deletions": 0 }, "hasPatch": true },
+      { "path": "Core/Sources/RemoteCoderCore/Gateway/GatewayMethods.swift", "checkout": 0, "kind": "edited", "lines": { "additions": 3, "deletions": 1 }, "hasPatch": true },
+      { "path": "Core/Tests/RemoteCoderCoreTests/Drafts/DraftStoreTests.swift", "checkout": 0, "kind": "added", "lines": { "additions": 64, "deletions": 0 }, "hasPatch": true },
+      { "path": "RemoteCoder/Chat/ChatTargetModel.swift", "checkout": 0, "kind": "edited", "lines": { "additions": 12, "deletions": 5 }, "hasPatch": true },
+      { "path": "RemoteCoder/Chat/DraftSession.swift", "checkout": 0, "kind": "edited", "lines": { "additions": 31, "deletions": 18 }, "hasPatch": true },
+      { "path": "RemoteCoder/UI/Chat/Composer/ComposerView.swift", "checkout": 0, "kind": "edited", "lines": { "additions": 6, "deletions": 2 }, "hasPatch": true },
+      { "path": "RemoteCoder/Assets.xcassets/DraftSync.imageset/sync.png", "checkout": 0, "kind": "added", "hasPatch": false },
+      { "path": "host-daemon-rs/src/gateway/drafts.rs", "checkout": 0, "kind": "added", "lines": { "additions": 142, "deletions": 0 }, "hasPatch": true },
+      { "path": "host-daemon-rs/src/gateway/mod.rs", "checkout": 0, "kind": "edited", "lines": { "additions": 4, "deletions": 0 }, "hasPatch": true },
+      { "path": "host-daemon-rs/src/rpc/dispatch.rs", "checkout": 0, "kind": "edited", "lines": { "additions": 7, "deletions": 1 }, "hasPatch": true },
+      { "path": "web-client/src/workspace/draft-store.ts", "checkout": 0, "kind": "added", "lines": { "additions": 88, "deletions": 0 }, "hasPatch": true },
+      { "path": "web-client/src/workspace/workspace.ts", "checkout": 0, "kind": "edited", "lines": { "additions": 11, "deletions": 4 }, "hasPatch": true },
+      { "path": "web-client/src/ui/chat/composer.tsx", "checkout": 0, "kind": "edited", "lines": { "additions": 5, "deletions": 9 }, "hasPatch": true },
+      { "path": "web-client/tests/draft-store.test.ts", "checkout": 0, "kind": "added", "lines": { "additions": 71, "deletions": 0 }, "hasPatch": true },
+      { "path": "docs/drafts.md", "checkout": 0, "kind": "added", "lines": { "additions": 38, "deletions": 0 }, "hasPatch": true },
+      { "path": "docs/glossary.md", "checkout": 0, "kind": "edited", "lines": { "additions": 1, "deletions": 0 }, "hasPatch": true }
+    ],
+    "unlistedFiles": 0
+  },
+  "twoFiles": {
+    "turnId": "turn-small",
+    "revision": 1798250100001,
+    "complete": true,
+    "checkouts": [
+      "/Users/agent/RemoteCoder"
+    ],
+    "files": [
+      { "path": "RemoteCoder/UI/Chat/ComposerView.swift", "checkout": 0, "kind": "edited", "lines": { "additions": 3, "deletions": 1 }, "hasPatch": true },
+      { "path": "docs/change-review.md", "checkout": 0, "kind": "edited", "lines": { "additions": 2, "deletions": 2 }, "hasPatch": true }
+    ],
+    "unlistedFiles": 0
+  },
+  "twoCheckouts": {
+    "turnId": "turn-two-checkouts",
+    "revision": 1798250200004,
+    "complete": true,
+    "checkouts": [
+      "/Users/agent/RemoteCoder-worktrees/drafts",
+      "/Users/agent/configs"
+    ],
+    "files": [
+      { "path": "README.md", "checkout": 0, "kind": "edited", "lines": { "additions": 4, "deletions": 1 }, "hasPatch": true },
+      { "path": "README.md", "checkout": 1, "kind": "edited", "lines": { "additions": 1, "deletions": 1 }, "hasPatch": true }
+    ],
+    "unlistedFiles": 0
+  },
+  "incomplete": {
+    "turnId": "turn-incomplete",
+    "revision": 1798250300002,
+    "complete": false,
+    "checkouts": [
+      "/Users/agent/RemoteCoder"
+    ],
+    "files": [
+      { "path": "Core/Package.swift", "checkout": 0, "kind": "edited", "lines": { "additions": 2, "deletions": 0 }, "hasPatch": true }
+    ],
+    "unlistedFiles": 340
+  },
+  "unknown": {
+    "turnId": "turn-unknown",
+    "revision": 1798250400001,
+    "complete": false,
+    "checkouts": [],
+    "files": [],
+    "unlistedFiles": 0
+  },
+  "undone": {
+    "turnId": "turn-undone",
+    "revision": 1798250500003,
+    "complete": true,
+    "checkouts": [],
+    "files": [],
+    "unlistedFiles": 0
+  }
+}

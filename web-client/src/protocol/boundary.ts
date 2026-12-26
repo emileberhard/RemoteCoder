@@ -99,7 +99,64 @@ export type ShellChange = Omit<FileEdit, "diff"> & {
   rcPreviewOmitted?: boolean;
 };
 type ShellEdits = { changes: ShellChange[]; incomplete: boolean };
-export type Entry = Omit<ThreadItemEntry, "item"> & { item: Item; rcShellEdits?: ShellEdits };
+export type EditedFile = Readonly<{
+  path: string;
+  checkout: number;
+  kind: "added" | "edited" | "deleted";
+  lines?: Readonly<{ additions: number; deletions: number }>;
+  hasPatch: boolean;
+}>;
+export type TurnEdits = Readonly<{
+  turnId: string;
+  revision: number;
+  complete: boolean;
+  checkouts: readonly string[];
+  files: readonly EditedFile[];
+  unlistedFiles: number;
+}>;
+export type Entry = Omit<ThreadItemEntry, "item"> & {
+  item: Item;
+  rcShellEdits?: ShellEdits;
+  rcTurnEdits?: TurnEdits;
+};
+
+const editCount = (value: unknown) => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new Error("Invalid edit count");
+  return value;
+};
+const editFlag = (value: unknown) => {
+  if (typeof value !== "boolean") throw new Error("Invalid edit record");
+  return value;
+};
+export function turnEdits(value: unknown): TurnEdits {
+  const record = object(value);
+  const checkouts = array(record.checkouts, 256).map((root) => identifier(root));
+  return {
+    turnId: identifier(record.turnId),
+    revision: editCount(record.revision),
+    complete: editFlag(record.complete),
+    checkouts,
+    files: array(record.files, 256).map((value) => {
+      const file = object(value);
+      const checkout = editCount(file.checkout);
+      if (checkout >= checkouts.length) throw new Error("Unknown edit checkout");
+      const { kind } = file;
+      if (kind !== "added" && kind !== "edited" && kind !== "deleted") throw new Error("Invalid edit kind");
+      const lines = file.lines == null ? undefined : object(file.lines);
+      return {
+        path: identifier(file.path),
+        checkout,
+        kind,
+        ...(lines
+          ? { lines: { additions: editCount(lines.additions), deletions: editCount(lines.deletions) } }
+          : {}),
+        hasPatch: editFlag(file.hasPatch),
+      };
+    }),
+    unlistedFiles: editCount(record.unlistedFiles),
+  };
+}
 
 export function shellEdits(value: unknown): ShellEdits {
   const record = object(value);
@@ -280,6 +337,7 @@ export function entry(value: unknown): Entry {
     turnId: identifier(record.turnId),
     item: item(record.item),
     ...(record.rcShellEdits != null ? { rcShellEdits: shellEdits(record.rcShellEdits) } : {}),
+    ...(record.rcTurnEdits != null ? { rcTurnEdits: turnEdits(record.rcTurnEdits) } : {}),
     startedAtMs: typeof record.startedAtMs === "number" ? record.startedAtMs : null,
     completedAtMs: typeof record.completedAtMs === "number" ? record.completedAtMs : null,
     isComplete: typeof record.isComplete === "boolean" ? record.isComplete : undefined,

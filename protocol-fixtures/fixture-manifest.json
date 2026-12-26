@@ -56,6 +56,11 @@
       "consumers": ["host-daemon-rs/src/gateway/conversation_changes.rs", "Core/Tests/RemoteCoderCoreTests/Changes/ConversationChangesTests.swift"]
     },
     {
+      "path": "changes/turn-edits.json",
+      "contract": "One turn's edits, carried as rcTurnEdits on a history entry and as edits beside threadId in edits/updated: a revision that only grows, whether the record is complete, the absolute checkouts and, per file, its path inside one of them, whether it was added, edited or deleted, its line counts when known and whether its patch can be shown. An incomplete record with no files is unknown, never zero, and a complete one with no files was undone.",
+      "consumers": ["Core/Tests/RemoteCoderCoreTests/Changes/TurnEditsTests.swift", "web-client/tests/turn-edits.test.ts"]
+    },
+    {
       "path": "checkpoints/inline-pasted-text-v2.json",
       "contract": "An ordered inline pasted-text message persists exact paste identity and order while old decoders receive expanded readable text.",
       "consumers": ["Core/Tests/RemoteCoderCoreTests/Conversations/AttachmentCheckpointCompatibilityTests.swift"]

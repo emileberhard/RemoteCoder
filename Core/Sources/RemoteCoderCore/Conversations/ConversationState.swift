@@ -54,7 +54,15 @@ struct ConversationState: Sendable {
         var completionObservedLive: Bool?
         var hasDiscardedLiveItems = false
         var shellEdits: CodexAppServerV2.ShellEdits?
+        private(set) var edits: TurnEdits?
         var harnessSwitch: TurnSwitch?
+
+        @discardableResult
+        mutating func adopt(_ update: TurnEdits) -> Bool {
+            guard update.revision > edits?.revision ?? .min else { return false }
+            edits = update
+            return true
+        }
 
         var reportsOutcome: Bool {
             guard terminal, !isActive else { return false }
@@ -758,6 +766,12 @@ struct ConversationState: Sendable {
             markPersistedChange()
             return
         }
+        if case .turnEdits(_, let edits) = event.note.server {
+            guard var turn = turns[turnID], turn.adopt(edits) else { return }
+            turns[turnID] = turn
+            markPersistedChange()
+            return
+        }
         observeCompaction(event, replay: replay, turnID: turnID)
         switch event.note.server {
         case .itemStarted(let update), .itemCompleted(let update): movePrompt(update.item, to: turnID)
@@ -989,6 +1003,7 @@ struct ConversationState: Sendable {
             if rereadsTail { turn.hasDiscardedLiveItems = false }
             for entry in observed.entries {
                 if let edits = entry.rcShellEdits { turn.shellEdits = edits }
+                if let edits = entry.rcTurnEdits { turn.adopt(edits) }
                 let value = entry.item
                 let previous = turn.items[value.id]
                 let complete = entry.isComplete ?? true
