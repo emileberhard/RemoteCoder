@@ -361,12 +361,13 @@ impl ReplayRequest {
             let threads = self.subscriptions.as_ref().zip(entry.thread_id.as_ref());
             threads.is_some_and(|(threads, thread)| threads.contains(thread))
         };
-        self.thread_id.is_none()
-            && match entry.reach {
-                Reach::Everyone => false,
-                Reach::Subscribers => self.subscriptions.is_some() && !is_subscribed(),
-                Reach::Followers => !is_subscribed(),
+        match entry.reach {
+            Reach::Everyone => false,
+            Reach::Subscribers => {
+                self.thread_id.is_none() && self.subscriptions.is_some() && !is_subscribed()
             }
+            Reach::Followers => !is_subscribed(),
+        }
     }
 }
 
@@ -476,5 +477,10 @@ mod tests {
         assert_eq!(replayed(&mut history, legacy).0, [1, 2, 3, 4]);
         let one = ReplayRequest::from_params(Some(&json!({"threadId":OTHER})));
         assert_eq!(replayed(&mut history, one.subscribed_to(open())).0, [2, 3]);
+        for (thread, expected) in [(OPEN, &[1, 5][..]), (NATIVE, &[4])] {
+            let one = ReplayRequest::from_params(Some(&json!({"threadId":thread})));
+            let one = one.subscribed_to(open());
+            assert_eq!(replayed(&mut history, one).0, expected);
+        }
     }
 }

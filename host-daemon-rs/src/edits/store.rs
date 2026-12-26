@@ -514,9 +514,11 @@ impl Store {
     }
 
     fn retain_newest_turns(&mut self) -> Result<()> {
-        let kept: i64 = self
-            .db
-            .query_row("SELECT count(*) FROM turns", [], |row| row.get(0))?;
+        let kept: i64 =
+            self.db
+                .query_row("SELECT count(*) FROM turns WHERE touched_at>0", [], |row| {
+                    row.get(0)
+                })?;
         if kept > MAXIMUM_TURNS {
             self.expire_turns(TURNS_KEPT)?;
         }
@@ -524,7 +526,8 @@ impl Store {
     }
 
     pub(super) fn expire_turns(&mut self, kept: i64) -> Result<()> {
-        const OLDEST: &str = "SELECT rowid FROM turns ORDER BY touched_at DESC LIMIT -1 OFFSET ?";
+        const OLDEST: &str =
+            "SELECT rowid FROM turns WHERE touched_at>0 ORDER BY touched_at DESC LIMIT -1 OFFSET ?";
         let transaction = self.db.transaction()?;
         let shortened: Vec<String> = transaction
             .prepare(&format!(
@@ -539,11 +542,16 @@ impl Store {
         for thread in shortened {
             transaction.execute(
                 "INSERT INTO turns(thread, turn, touched_at, incomplete)
-                 SELECT ?1, '', 0, 1 WHERE EXISTS (SELECT 1 FROM turns WHERE thread=?1)
+                 VALUES(?, '', 0, 1)
                  ON CONFLICT(thread, turn) DO UPDATE SET incomplete=1",
                 [thread],
             )?;
         }
+        transaction.execute(
+            "DELETE FROM turns WHERE rowid IN (SELECT rowid FROM turns WHERE touched_at=0
+             ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
+            [MAXIMUM_TURNS],
+        )?;
         transaction.execute(
             "DELETE FROM credits WHERE NOT EXISTS
              (SELECT 1 FROM turns WHERE turns.thread=credits.thread AND turns.turn=credits.turn)",
@@ -551,7 +559,7 @@ impl Store {
         )?;
         transaction.execute(
             "DELETE FROM remotes WHERE NOT EXISTS
-             (SELECT 1 FROM turns WHERE turns.thread=remotes.thread)",
+             (SELECT 1 FROM turns WHERE turns.thread=remotes.thread AND touched_at>0)",
             [],
         )?;
         self.content_bytes = remove_uncredited(transaction)?;

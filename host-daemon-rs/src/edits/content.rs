@@ -149,12 +149,15 @@ impl Content {
         if !budget.open() {
             return steady(Self::unread(identity.as_bytes()));
         }
+        let listed = budget.hold(stamp.bytes);
+        if !listed && (stamp.is_link || !budget.hold(SNIFFED_BYTES as u64)) {
+            return steady(Self::unread(identity.as_bytes()));
+        }
         if stamp.is_link {
             return steady(std::fs::read_link(path).map_or(Self::Absent, |target| {
                 Self::Text(target.as_os_str().as_bytes().into())
             }));
         }
-        let listed = budget.hold(stamp.bytes);
         let limit = if listed {
             stamp.bytes + 1
         } else {

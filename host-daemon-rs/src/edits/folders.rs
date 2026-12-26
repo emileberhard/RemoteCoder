@@ -76,6 +76,20 @@ pub(super) fn named(folder: Option<&Path>, command: &str, home: &Path) -> Vec<Pa
     paths.into_iter().map(canonical).collect()
 }
 
+pub(super) fn added(command: &str, named: &[PathBuf], home: &Path) -> Vec<PathBuf> {
+    let base = named.first().map_or(Path::new("/"), PathBuf::as_path);
+    let mut added = Vec::new();
+    for rest in command.split("worktree add").skip(1) {
+        let arguments = rest.split(['&', ';', '|', '\n']).next().unwrap_or_default();
+        let destination = self::named(Some(base), arguments, home).split_off(1);
+        if destination.is_empty() {
+            return named.to_vec();
+        }
+        added.extend(destination);
+    }
+    added
+}
+
 pub(super) fn checkout(path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .find(|ancestor| std::fs::symlink_metadata(ancestor.join(".git")).is_ok())

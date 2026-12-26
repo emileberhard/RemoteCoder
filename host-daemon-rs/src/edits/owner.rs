@@ -327,7 +327,14 @@ impl<S: Surroundings> Owner<S> {
                 self.postponed.insert(root);
                 rest = rest.max(SETTLING);
             }
-            Ok(Checked::Done(turns)) => self.changed(Ok(turns)),
+            Ok(Checked::Done { touched, again }) => {
+                if again {
+                    self.due.insert(root.clone());
+                    self.postponed.insert(root);
+                    rest = rest.max(SETTLING);
+                }
+                self.changed(Ok(touched));
+            }
             Err(error) => self.changed(Err(error)),
         }
         self.settle().await;
@@ -360,7 +367,14 @@ impl<S: Surroundings> Owner<S> {
             return;
         }
         let ending = std::mem::take(&mut self.ending);
-        let waiting = std::mem::take(&mut self.waiting);
+        let is_gathering = |threads: &[String]| {
+            self.gathering
+                .iter()
+                .any(|turn| threads.iter().any(|id| id == turn.thread_id()))
+        };
+        let (gathering, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(threads, _)| is_gathering(threads));
         let (awaited, settled, waiting) = self
             .book(move |book| {
                 let (awaited, settled): (HashSet<_>, HashSet<_>) = ending
@@ -383,6 +397,7 @@ impl<S: Surroundings> Owner<S> {
             .await;
         self.ending = awaited;
         self.waiting = waiting;
+        self.waiting.extend(gathering);
         for turn in settled {
             if let Some(at) = self.unpublished.get_mut(&turn) {
                 *at = Instant::now();

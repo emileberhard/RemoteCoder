@@ -379,7 +379,11 @@ impl Gateway {
                 .position(turn.thread_id().to_owned(), host.clone())
                 .await;
             let is_settled = launched_at_ms < began_ms
-                && known.is_ok_and(|known| known.is_some_and(|position| !position.working));
+                && known.is_ok_and(|known| {
+                    known.is_some_and(|position| {
+                        !position.working && launched_at_ms < position.read_at_ms
+                    })
+                });
             if is_settled {
                 return None;
             }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -473,6 +473,41 @@ fn check_git_cases() {
         case("fast-forward beside a path that never was", &[], |w| {
             w.run("ls ../never/here; git merge -q --ff-only theirs");
         }),
+        case("fast-forward beside a new worktree", &[], |w| {
+            let mine = w.mine.clone();
+            let command = "git worktree add -q --detach ../audit; ls ../never/here
+                 git merge -q --ff-only main2";
+            let item = w.start("A", "1", &mine, command, false);
+            w.outside("cd ../up; ed f4.py 9 z; git commit -qam z");
+            shell(&mine, command);
+            w.end("A", "1", &item, None);
+        }),
+        case(
+            "a pull request squashed elsewhere",
+            &[("f1.py", 1, 1)],
+            |w| {
+                let run = Run {
+                    unchecked: true,
+                    ..Run::default()
+                };
+                w.act(": gh pr merge 1 --squash", run);
+                w.run("ed f1.py 5 x");
+            },
+        ),
+        case(
+            "a command named only when it ends",
+            &[("f1.py", 1, 1)],
+            |w| {
+                let mine = w.mine.clone();
+                let command = "cd ../main; ed f1.py 5 x";
+                let item = w.start("A", "1", &mine, "Edit a file", false);
+                shell(&mine, command);
+                let turn = TurnKey::new("A", "1");
+                let done = ended(work(&mine, command), None);
+                let due = w.book.end_work(&turn, &item, done).unwrap().due;
+                w.check(due);
+            },
+        ),
         case(
             "a folder replaced by a link to another",
             &[("d/a.py", 0, 3), ("d", 1, 0)],
@@ -858,11 +893,17 @@ fn a_change_two_unrelated_chats_could_have_made_leaves_both_incomplete() {
 
 #[test]
 fn copied_commits_leave_the_turn_incomplete() {
-    for command in [
-        "git merge --squash theirs; git commit -qm squashed",
-        "git cherry-pick -n theirs",
+    for (first, command) in [
+        ("ls", "git merge --squash theirs; git commit -qm squashed"),
+        ("ls", "git cherry-pick -n theirs"),
+        ("git cherry-pick -n theirs", "ed f1.py 30 x"),
     ] {
         let mut world = World::new();
+        let run = Run {
+            unchecked: true,
+            ..Run::default()
+        };
+        world.act(first, run);
         world.run(command);
         let store = &mut world.book.store;
         let edits = store.publish(&TurnKey::new("A", "1")).unwrap().unwrap();
@@ -974,6 +1015,39 @@ fn a_change_nobody_has_claimed_yet_waits_for_the_command_that_made_it() {
 }
 
 #[test]
+fn a_command_known_only_after_its_change_was_passed_over_leaves_the_turn_incomplete() {
+    let mut world = World::new();
+    world.run("ls");
+    let begun = now();
+    world.pass(begun);
+    shell(&world.mine, "ed f1.py 5 x");
+    world.check([world.mine.clone()]);
+    let done = ended(work(&world.mine, "job"), Some(begun));
+    let turn = TurnKey::new("A", "1");
+    let due = world.book.end_work(&turn, "job", done).unwrap().due;
+    world.check(due);
+    let edits = world.book.store.publish(&turn).unwrap().unwrap();
+    assert!(!edits.complete && edits.files.is_empty());
+}
+
+#[test]
+fn a_persons_change_is_looked_at_again_before_the_agent_edits_the_same_file() {
+    let mut world = World::new();
+    world.run("ls");
+    let before = now();
+    world.pass(before);
+    world.outside("ed f1.py 5 p");
+    let first = world.check_early(before, true);
+    assert!(matches!(first, Checked::Done { again: true, .. }));
+    let second = world.check_early(now(), false);
+    assert!(matches!(second, Checked::Done { again: false, .. }));
+    world.run("ed f1.py 30 x");
+    let edited = Counts::from([("f1.py".into(), (1, 1))]);
+    assert_eq!(world.counts("A", None), edited);
+    assert!(world.review("A", None).complete);
+}
+
+#[test]
 fn a_repeated_start_never_moves_a_turn() {
     let mut world = World::new();
     let turn = TurnKey::new("A", "1");
@@ -1017,6 +1091,17 @@ fn agents_on_another_host_count_in_the_turn_that_ran_when_their_command_started(
     let edited = Counts::from([("f1.py".into(), (1, 1))]);
     assert_eq!(world.counts("parent", Some("1")), edited);
     assert_eq!(world.counts("parent", Some("2")), Counts::new());
+
+    let resumed = TurnKey::new("resumed", "1");
+    world.book.resume_turn(&resumed, None, later);
+    let mut page = world.book.store.shared(&children, 0, 0, false).unwrap();
+    page.more = true;
+    world.book.receive(&resumed, &[], &source, page).unwrap();
+    assert_eq!(world.counts("resumed", None), edited);
+    assert_eq!(world.counts("resumed", Some("1")), Counts::new());
+    assert!(!world.review("resumed", Some("1")).complete);
+    let position = world.book.store.position("resumed", "host").unwrap();
+    assert!(position.unwrap().working);
 }
 
 #[test]
@@ -1039,6 +1124,14 @@ fn expired_turns_free_their_contents_and_leave_the_rest_of_the_chat_incomplete()
     let edited = Counts::from([("f2.py".into(), (1, 1))]);
     assert_eq!(world.counts("A", None), edited);
     assert!(contents() < kept);
+    world.book.store.expire_turns(0).unwrap();
+    assert_eq!(contents(), 0);
+    let run = Run {
+        turn: Some("3"),
+        ..Run::default()
+    };
+    world.act("ed f3.py 5 z", run);
+    assert!(!world.review("A", None).complete && world.review("A", Some("3")).complete);
     world.book.store.forget("A").unwrap();
     assert_eq!(contents(), 0);
 }
@@ -1113,6 +1206,18 @@ async fn a_busy_turn_publishes_every_other_second_and_at_once_when_it_ends() {
     let (last, edits) = published.recv().await.unwrap();
     assert_eq!((lines(&edits), last - second), (4, Duration::ZERO));
     assert!(edits.complete);
+    let (settled, mut is_settled) = oneshot::channel();
+    let threads = vec!["A".to_owned()];
+    let (current, asked) = oneshot::channel();
+    let thread = "A".to_owned();
+    for event in [
+        Event::Settle { threads, settled },
+        Event::Asked { thread, current },
+    ] {
+        events.send((now(), event)).await.unwrap();
+    }
+    asked.await.unwrap();
+    assert!(is_settled.try_recv().is_err());
     shutdown.cancel();
     running.await.unwrap().unwrap();
     let (_, unanswered) = published.recv().await.unwrap();

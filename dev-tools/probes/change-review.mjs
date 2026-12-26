@@ -44,7 +44,7 @@ async function follow() {
     const events = [];
     client.ws.addEventListener("message", event => {
         const message = JSON.parse(String(event.data));
-        if (message.method === "edits/updated" || message.method?.startsWith("item/")) {
+        if (/^(edits|item|turn)\//.test(message.method ?? "")) {
             events.push({ ...message, at: performance.now() });
         }
     });
@@ -68,7 +68,13 @@ async function run(client, threadId, command) {
     }, 60);
     const work = ended.items.find(item => item.type === "commandExecution");
     assert.equal(work?.exitCode, 0, JSON.stringify(ended));
-    return { turnId: turn.id, durationMs: work.durationMs };
+    return { turnId: turn.id };
+}
+
+async function turnMs(client, turnId) {
+    const moment = method => lab.waitFor(() => client.events.find(event =>
+        event.method === method && event.params.turn?.id === turnId)?.at, 20);
+    return Math.round(await moment("turn/completed") - await moment("turn/started"));
 }
 
 const recorded = (client, turnId, count) => lab.waitFor(() =>
@@ -137,12 +143,14 @@ try {
     ok(await viewer.rpc("conversation/subscriptions/set", { threadIds: Object.values(chats), cursors: [] }), "conversation/subscriptions/set");
     for (let index = 0; index < 8; index++) {
         for (const name of ["plain", "large"]) {
-            timed[name].push((await run(viewer, chats[name], `echo ${index} > touched-${index}.txt`)).durationMs);
+            const { turnId } = await run(viewer, chats[name], `echo ${index} > touched-${index}.txt`);
+            timed[name].push(await turnMs(viewer, turnId));
         }
     }
     const median = values => values.toSorted((left, right) => left - right)[Math.floor(values.length / 2)];
-    receipt.commandMs = Object.fromEntries(Object.entries(timed).map(([name, values]) =>
+    receipt.turnMs = Object.fromEntries(Object.entries(timed).map(([name, values]) =>
         [name, { median: median(values), slowest: Math.max(...values) }]));
+    assert(median(timed.plain) > 0);
     assert(median(timed.large) <= median(timed.plain) + 50, `Checking a checkout delayed commands: ${JSON.stringify(timed)}`);
 
     const before = viewer.edits().length;

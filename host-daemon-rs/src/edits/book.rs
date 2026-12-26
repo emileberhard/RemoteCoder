@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,6 @@ const MAXIMUM_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 const MAXIMUM_REMEMBERED: usize = 4096;
 const NANOSECONDS: Moment = 1_000_000_000;
 pub(super) const ANNOUNCEMENT_DELAY: Moment = NANOSECONDS / 2;
-const UNKNOWN_START: Moment = 0;
 const MAXIMUM_MOVES_BYTES: u64 = 256 * 1024;
 const UNFINISHED_MERGE: [&str; 5] = [
     "MERGE_HEAD",
@@ -74,7 +74,10 @@ impl Outcome {
 
 pub(super) enum Checked {
     Postponed,
-    Done(HashSet<TurnKey>),
+    Done {
+        touched: HashSet<TurnKey>,
+        again: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -86,17 +89,42 @@ pub(super) struct Fence {
 struct Active {
     turn: String,
     began: Moment,
+    is_dated: bool,
     folder: Option<PathBuf>,
 }
 
 struct Span {
     began: Moment,
+    is_dated: bool,
     ended: Moment,
 }
 
 struct Background {
     task: String,
     seen: bool,
+}
+
+#[derive(Default)]
+struct Scope {
+    named: Vec<PathBuf>,
+    added: Vec<PathBuf>,
+    copies_commits: bool,
+}
+
+impl Scope {
+    fn extend(&mut self, other: Self) {
+        for (paths, others) in [
+            (&mut self.named, other.named),
+            (&mut self.added, other.added),
+        ] {
+            for path in others {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        self.copies_commits |= other.copies_commits;
+    }
 }
 
 struct Window {
@@ -106,9 +134,7 @@ struct Window {
     start: Moment,
     end: Option<Moment>,
     background: Option<Background>,
-    named: Vec<PathBuf>,
-    adds_worktree: bool,
-    copies_commits: bool,
+    scope: Scope,
     checkouts: BTreeSet<PathBuf>,
     unchecked: BTreeSet<PathBuf>,
 }
@@ -126,10 +152,15 @@ impl Window {
         self.opened() <= moment && self.end.is_none_or(|end| moment <= end)
     }
 
-    fn holds_second(&self, second: i64) -> bool {
+    fn holds_move(&self, step: &Move) -> bool {
+        if let Some(moment) = step.written_by
+            && (step.is_last || moment < self.opened())
+        {
+            return self.holds(moment);
+        }
         let of = |moment: Moment| moment.div_euclid(NANOSECONDS);
-        of(self.opened()) <= second.into()
-            && self.end.is_none_or(|end| Moment::from(second) <= of(end))
+        of(self.opened()) <= step.at.into()
+            && self.end.is_none_or(|end| Moment::from(step.at) <= of(end))
     }
 
     fn gone(&self, known: &IndexMap<PathBuf, Checkout>) -> Option<PathBuf> {
@@ -139,12 +170,13 @@ impl Window {
             .find(|root| is_gone(root))
             .cloned()
             .or_else(|| {
-                self.named
+                self.scope
+                    .named
                     .iter()
                     .filter(|path| is_gone(path))
                     .find_map(|path| {
                         let root = path.ancestors().find(|root| known.contains_key(*root));
-                        root.or_else(|| self.adds_worktree.then_some(path))
+                        root.or_else(|| self.scope.added.contains(path).then_some(path))
                             .filter(|root| is_gone(root))
                             .map(Path::to_path_buf)
                     })
@@ -165,6 +197,10 @@ impl Seen {
             content,
         }
     }
+
+    fn is_at(&self, stamp: Option<Stamp>) -> bool {
+        self.stamp == stamp && (stamp.is_some() || self.content == Content::Absent)
+    }
 }
 
 #[derive(Default)]
@@ -172,6 +208,7 @@ struct Checkout {
     identity: Option<(u64, u64, Option<std::time::SystemTime>)>,
     head: Option<String>,
     moves_read: Option<u64>,
+    unclaimed_at: Option<Moment>,
     dirty: HashMap<String, Seen>,
 }
 
@@ -193,10 +230,25 @@ enum MoveKind {
 
 struct Move {
     at: i64,
+    written_by: Option<Moment>,
+    is_last: bool,
     offset: u64,
     before: Option<String>,
     after: String,
     kind: MoveKind,
+}
+
+impl Move {
+    fn latest_moment(&self) -> Moment {
+        let second = Moment::from(self.at + 1) * NANOSECONDS;
+        self.written_by.map_or(second, |moment| {
+            if self.is_last {
+                moment
+            } else {
+                moment.min(second)
+            }
+        })
+    }
 }
 
 #[derive(Default)]
@@ -214,9 +266,10 @@ impl Turns {
     fn date(&mut self, turn: &TurnKey, at: Moment) {
         if let Some(active) = self.active.get_mut(turn.thread_id())
             && active.turn == turn.turn_id()
-            && active.began == UNKNOWN_START
+            && !active.is_dated
         {
-            active.began = at;
+            active.began = active.began.min(at);
+            active.is_dated = true;
         }
     }
 
@@ -228,6 +281,7 @@ impl Turns {
         if let Some(active) = self.active.remove(turn.thread_id()) {
             let span = Span {
                 began: active.began,
+                is_dated: active.is_dated,
                 ended: at,
             };
             self.ended.insert(turn.clone(), span);
@@ -242,7 +296,8 @@ impl Turns {
             || (TurnKey::new(thread, ""), i64::MAX),
             |active| {
                 let turn = TurnKey::new(thread, &active.turn);
-                (turn, milliseconds(active.began))
+                let began = if active.is_dated { active.began } else { 0 };
+                (turn, milliseconds(began))
             },
         )
     }
@@ -260,6 +315,27 @@ impl Turns {
                 turn.thread_id() == thread && span.began <= moment && moment <= span.ended
             })
             .map_or_else(|| TurnKey::new(thread, ""), |(turn, _)| turn.clone())
+    }
+
+    fn doubtful<'a>(
+        &'a self,
+        threads: impl Iterator<Item = &'a str>,
+        at: Moment,
+    ) -> impl Iterator<Item = TurnKey> {
+        threads
+            .filter(move |thread| self.at(thread, at).turn_id().is_empty())
+            .flat_map(move |thread| {
+                let active = self.active.get(thread);
+                let active = active
+                    .filter(|active| !active.is_dated)
+                    .map(|active| TurnKey::new(thread, &active.turn));
+                let ended = self.ended.iter().filter(move |(turn, span)| {
+                    turn.thread_id() == thread && !span.is_dated && at < span.began
+                });
+                active
+                    .into_iter()
+                    .chain(ended.map(|(turn, _)| turn.clone()))
+            })
     }
 
     fn credits(&self, turn: TurnKey, ancestors: &[Ancestor], at: Moment) -> Vec<TurnKey> {
@@ -287,10 +363,21 @@ enum Author<'a> {
     Window(&'a Window),
 }
 
+impl Author<'_> {
+    fn is_continued_by(&self, later: &Author<'_>) -> bool {
+        match (self, later) {
+            (Author::Nobody, _) => true,
+            (Author::Window(one), Author::Window(other)) => one.credits == other.credits,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Findings {
     rows: Vec<Row>,
     contested: bool,
+    again: bool,
 }
 
 impl Findings {
@@ -308,10 +395,6 @@ impl Findings {
         match author {
             Author::Nobody => return false,
             Author::Contested => {
-                self.contested = true;
-                return false;
-            }
-            Author::Window(window) if window.copies_commits => {
                 self.contested = true;
                 return false;
             }
@@ -367,12 +450,19 @@ impl Book {
     ) -> Result<HashSet<TurnKey>> {
         let complete = page.complete;
         let turns = &self.turns;
+        let doubtful = RefCell::new(HashSet::new());
         let mut touched = self
             .store
             .receive(turn.thread_id(), source, page, |at_ms| {
                 let at = Moment::from(at_ms) * 1_000_000;
+                let above = ancestors.iter().map(|ancestor| ancestor.thread.as_str());
+                let threads = std::iter::once(turn.thread_id()).chain(above);
+                doubtful.borrow_mut().extend(turns.doubtful(threads, at));
                 turns.credits(turns.at(turn.thread_id(), at), ancestors, at)
             })?;
+        let doubtful = doubtful.into_inner();
+        self.store.mark_incomplete(&doubtful)?;
+        touched.extend(doubtful);
         if !complete {
             touched.extend(self.miss(turn, ancestors)?);
         }
@@ -408,6 +498,7 @@ impl Book {
             Active {
                 turn: turn.turn_id().to_owned(),
                 began: at,
+                is_dated: true,
                 folder,
             },
         );
@@ -425,7 +516,7 @@ impl Book {
         }
         let due = self.begin_turn(turn, folder, at);
         if let Some(active) = self.turns.active.get_mut(turn.thread_id()) {
-            active.began = UNKNOWN_START;
+            active.is_dated = false;
         }
         due
     }
@@ -467,6 +558,9 @@ impl Book {
         }
         let mut due = self.adopt(ancestors, at);
         let credits = self.turns.credits(turn.clone(), ancestors, at);
+        let above = ancestors.iter().map(|ancestor| ancestor.thread.as_str());
+        let doubtful: HashSet<_> = self.turns.doubtful(above, at).collect();
+        self.store.mark_incomplete(&doubtful)?;
         if self.windows.len() >= MAXIMUM_WINDOWS {
             self.store.mark_incomplete(&credits)?;
             return Ok(Outcome {
@@ -474,19 +568,6 @@ impl Book {
                 touched: credits.into_iter().collect(),
             });
         }
-        let active = self.turns.active.get(turn.thread_id());
-        let folder = work
-            .folder
-            .as_deref()
-            .or_else(|| active.and_then(|active| active.folder.as_deref()));
-        let named = if work.files.is_empty() {
-            folders::named(folder, &work.command, &self.home)
-        } else {
-            work.files
-                .iter()
-                .map(|file| folder.map_or_else(|| file.clone(), |folder| folder.join(file)))
-                .collect()
-        };
         let mut window = Window {
             item: item.to_owned(),
             family: ancestors
@@ -497,9 +578,7 @@ impl Book {
             start: at,
             end: None,
             background: None,
-            named,
-            adds_worktree: work.command.contains("worktree add"),
-            copies_commits: copies_commits(&work.command),
+            scope: self.scope(turn, &work),
             checkouts: BTreeSet::new(),
             unchecked: BTreeSet::new(),
         };
@@ -507,7 +586,31 @@ impl Book {
         let unknown = |root: &&PathBuf| !self.checkouts.contains_key(*root);
         due.extend(window.unchecked.iter().filter(unknown).cloned());
         self.windows.push(window);
-        Ok(Outcome::due(due))
+        Ok(Outcome {
+            due,
+            touched: doubtful,
+        })
+    }
+
+    fn scope(&self, turn: &TurnKey, work: &Work) -> Scope {
+        let active = self.turns.active.get(turn.thread_id());
+        let folder = work
+            .folder
+            .as_deref()
+            .or_else(|| active.and_then(|active| active.folder.as_deref()));
+        if !work.files.is_empty() {
+            let place = |file: &PathBuf| folder.map_or_else(|| file.clone(), |it| it.join(file));
+            return Scope {
+                named: work.files.iter().map(place).collect(),
+                ..Scope::default()
+            };
+        }
+        let named = folders::named(folder, &work.command, &self.home);
+        Scope {
+            added: folders::added(&work.command, &named, &self.home),
+            copies_commits: copies_commits(&work.command),
+            named,
+        }
     }
 
     pub(super) fn end_work(&mut self, turn: &TurnKey, item: &str, ended: Ended) -> Result<Outcome> {
@@ -525,6 +628,11 @@ impl Book {
                 return Ok(Outcome { due, touched });
             };
             outcome = self.begin_work(turn, item, ended.work, &ended.ancestors, started_at)?;
+        } else if !ended.work.command.is_empty() {
+            let scope = self.scope(turn, &ended.work);
+            if let Some(window) = self.windows.iter_mut().find(|window| is_it(window)) {
+                window.scope.extend(scope);
+            }
         }
         outcome.due.extend(match ended.background {
             Some(task) => {
@@ -610,8 +718,10 @@ impl Book {
         }
         self.windows
             .retain(|window| window.end.is_none() || !window.unchecked.is_empty());
+        let mut again = false;
         let touched = match found.map(Option::unwrap_or_default) {
             Ok(found) => {
+                again = found.again;
                 self.store.append(&found.rows)?;
                 if found.contested {
                     self.store.mark_incomplete(&affected)?;
@@ -628,7 +738,7 @@ impl Book {
             }
         };
         self.retain_recent_checkouts(root);
-        Ok(Checked::Done(touched))
+        Ok(Checked::Done { touched, again })
     }
 
     fn retain_recent_checkouts(&mut self, current: &Path) {
@@ -668,11 +778,12 @@ fn remember(finished: &mut IndexSet<(String, String)>, item: (String, String)) {
 
 fn copies_commits(command: &str) -> bool {
     let has = |text| command.contains(text);
-    has("--squash") || (has("cherry-pick") && (has(" -n") || has("--no-commit")))
+    (has("--squash") && !has("pr merge"))
+        || (has("cherry-pick") && (has(" -n") || has("--no-commit")))
 }
 
 fn locate(window: &mut Window) {
-    for path in &window.named {
+    for path in &window.scope.named {
         if window.unchecked.len() >= MAXIMUM_CHECKOUTS_PER_WINDOW {
             return;
         }
@@ -711,7 +822,10 @@ fn author<'a>(place: &Place, windows: &[&'a Window]) -> Author<'a> {
     }) else {
         return Author::Nobody;
     };
-    if windows.iter().any(|other| other.family != window.family) {
+    let is_unclear = |other: &&Window| {
+        other.family != window.family || (other.scope.copies_commits && other.start <= window.start)
+    };
+    if windows.iter().any(is_unclear) {
         Author::Contested
     } else {
         Author::Window(window)
@@ -764,12 +878,12 @@ fn examine(
         known.and_then(|checkout| checkout.moves_read),
         since.unwrap_or(fence.settled_before),
     )?;
-    let is_held = |step: &Move| windows.iter().any(|window| window.holds_second(step.at));
+    let is_held = |step: &Move| windows.iter().any(|window| window.holds_move(step));
     let is_recent = |moment: Moment| moment > fence.settled_before;
     let unsettled = moves
         .steps
         .iter()
-        .position(|step| !is_held(step) && is_recent(Moment::from(step.at + 1) * NANOSECONDS));
+        .position(|step| !is_held(step) && is_recent(step.latest_moment()));
     let is_first_look = is_new && windows.is_empty();
     if let Some(index) = unsettled {
         if fence.may_postpone && !is_first_look {
@@ -786,6 +900,21 @@ fn examine(
     if known.is_some_and(|checkout| checkout.head != status.head) && moves.steps.is_empty() {
         found.contested |= !windows.is_empty();
     }
+    let mut unclaimed_at = known.and_then(|checkout| checkout.unclaimed_at);
+    found.contested |=
+        unclaimed_at.is_some_and(|moment| windows.iter().any(|window| window.holds(moment)));
+    unclaimed_at = moves
+        .steps
+        .iter()
+        .filter(|step| !is_held(step))
+        .map(Move::latest_moment)
+        .chain(unclaimed_at)
+        .max();
+    let is_known_at = |path: &str, place: &Place| {
+        known
+            .and_then(|checkout| checkout.dirty.get(path))
+            .is_some_and(|seen| seen.is_at(place.stamp))
+    };
 
     let mut objects = git.objects();
     let gone = windows
@@ -823,6 +952,7 @@ fn examine(
             if *origin == Origin::Own
                 && matches!(author, Author::Nobody)
                 && place.changed_at.is_some_and(is_recent)
+                && !is_known_at(&file.path, &place)
             {
                 if fence.may_postpone {
                     return Ok(None);
@@ -921,16 +1051,17 @@ fn examine(
     }
     dirty.sort_by_key(|(.., author)| matches!(author, Author::Nobody));
     let mut now = HashMap::with_capacity(dirty.len());
-    for (path, state, place, author) in dirty {
+    for (path, state, mut place, mut author) in dirty {
         leash.ensure()?;
         let known = old.get(path);
-        let mut baseline = || {
+        let is_unchanged = known.is_some_and(|seen| seen.is_at(place.stamp));
+        let mut baseline = |budget: &mut Budget| {
             let id = if is_merging {
                 &state.index
             } else {
                 &state.head
             };
-            let base = objects.blob(id.as_deref(), &mut budget)?;
+            let base = objects.blob(id.as_deref(), budget)?;
             let recorded = if is_new {
                 store.recorded_from(&root.to_string_lossy(), path)?
             } else {
@@ -942,52 +1073,58 @@ fn examine(
             })
         };
         let is_changing = match author {
-            Author::Nobody => place.changed_at.is_some_and(is_recent),
+            Author::Nobody => !is_unchanged && place.changed_at.is_some_and(is_recent),
             Author::Contested | Author::Window(_) => false,
         };
         if is_changing {
+            found.again |= fence.may_postpone;
             match known {
                 Some(seen) => {
                     now.insert(path.clone(), seen.clone());
                 }
                 None if is_new => {
-                    now.insert(path.clone(), Seen::unstamped(baseline()?));
+                    now.insert(path.clone(), Seen::unstamped(baseline(&mut budget)?));
                 }
                 None => {}
             }
             continue;
         }
+        let content = match known {
+            Some(seen) if is_unchanged && !matches!(seen.content, Content::Unread(_)) => {
+                seen.content.clone()
+            }
+            _ => {
+                let file = root.join(path);
+                let mut read = Content::read(&file, place.stamp, &mut budget);
+                if !read.is_steady {
+                    let replaced = Stamp::find(root, path);
+                    let by = self::author(&replaced, windows);
+                    found.contested |= !author.is_continued_by(&by);
+                    (place, author) = (replaced, by);
+                    read = Content::read(&file, place.stamp, &mut budget);
+                }
+                if !read.is_steady {
+                    if matches!(author, Author::Window(window) if window.end.is_none()) {
+                        now.extend(known.map(|seen| (path.clone(), seen.clone())));
+                        continue;
+                    }
+                    found.contested |= !matches!(author, Author::Nobody);
+                }
+                read.content
+            }
+        };
         let is_theirs =
             (is_merging && (state.unmerged || !state.unstaged)) || (is_switched && known.is_some());
         let before = match known {
             Some(seen) => Some(seen.content.clone()),
             None if is_theirs || matches!(author, Author::Nobody) => None,
-            None => Some(baseline()?),
-        };
-        let content = match known {
-            Some(seen)
-                if seen.stamp.is_some()
-                    && seen.stamp == place.stamp
-                    && !matches!(seen.content, Content::Unread(_)) =>
-            {
-                seen.content.clone()
-            }
-            _ => {
-                let read = Content::read(&root.join(path), place.stamp, &mut budget);
-                let is_claimed = match author {
-                    Author::Nobody => false,
-                    Author::Contested => true,
-                    Author::Window(window) => window.end.is_some(),
-                };
-                if !read.is_steady && !is_claimed {
-                    now.extend(known.map(|seen| (path.clone(), seen.clone())));
-                    continue;
-                }
-                read.content
-            }
+            None => Some(baseline(&mut budget)?),
         };
         if let Some(before) = before.filter(|_| !is_theirs) {
             found.settle(root, path, &author, before, content.clone());
+        }
+        if matches!(author, Author::Nobody) && !is_unchanged {
+            unclaimed_at = unclaimed_at.max(place.changed_at);
         }
         let stamp = place.stamp;
         now.insert(path.clone(), Seen { stamp, content });
@@ -1002,12 +1139,24 @@ fn examine(
             let place = Stamp::find(root, path);
             let author = author(&place, windows);
             if matches!(author, Author::Nobody) {
+                if seen.is_at(place.stamp) {
+                    continue;
+                }
                 if place.changed_at.is_some_and(is_recent) {
+                    found.again |= fence.may_postpone;
                     now.insert(path.clone(), seen.clone());
+                } else {
+                    unclaimed_at = unclaimed_at.max(place.changed_at);
                 }
                 continue;
             }
-            let content = Content::read(&root.join(path), place.stamp, &mut budget).content;
+            let read = Content::read(&root.join(path), place.stamp, &mut budget);
+            if !read.is_steady {
+                found.contested = true;
+                now.insert(path.clone(), seen.clone());
+                continue;
+            }
+            let content = read.content;
             let is_undone = is_own
                 || store
                     .recorded_from(&root.to_string_lossy(), path)?
@@ -1021,6 +1170,7 @@ fn examine(
         identity,
         head: moves.latest.or(status.head),
         moves_read: Some(moves.end),
+        unclaimed_at,
         dirty: now,
     };
     checkouts.insert(root.to_owned(), checkout);
@@ -1055,7 +1205,8 @@ fn read_moves(git_directory: &Path, position: Option<u64>, since: Moment) -> Res
     );
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
-    file.take(moves.end - offset).read_to_end(&mut bytes)?;
+    (&file).take(moves.end - offset).read_to_end(&mut bytes)?;
+    let written = file.metadata()?;
     let earliest = match known {
         Some(_) => i64::MIN,
         None => i64::try_from(since.div_euclid(NANOSECONDS)).unwrap_or(i64::MAX),
@@ -1068,6 +1219,17 @@ fn read_moves(git_directory: &Path, position: Option<u64>, since: Moment) -> Res
             }
         }
         offset += line.len() as u64;
+    }
+    if written.len() == moves.end
+        && let Some(last) = moves.steps.last_mut()
+        && (last.at..=last.at + 1).contains(&written.mtime())
+    {
+        last.is_last = true;
+        let second = Moment::from(written.mtime()) * NANOSECONDS;
+        let moment = second + Moment::from(written.mtime_nsec());
+        for step in &mut moves.steps {
+            step.written_by = Some(moment);
+        }
     }
     Ok(moves)
 }
@@ -1086,6 +1248,8 @@ fn parse_move(line: &str, offset: u64) -> Option<Move> {
     };
     Some(Move {
         at: by.rsplit(' ').nth(1)?.parse().ok()?,
+        written_by: None,
+        is_last: false,
         offset,
         before: object(before),
         after: after.to_owned(),

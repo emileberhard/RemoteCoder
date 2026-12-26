@@ -167,7 +167,7 @@ impl Store {
         credits: impl Fn(i64) -> Vec<TurnKey>,
     ) -> Result<HashSet<TurnKey>> {
         let mut position = self.position(thread, &source.host)?.unwrap_or_default();
-        position.working = page.working;
+        position.working = page.working || page.more;
         position.read_at_ms = page.read_at_ms;
         let mut rows = Vec::with_capacity(page.rows.len());
         for row in page.rows {
