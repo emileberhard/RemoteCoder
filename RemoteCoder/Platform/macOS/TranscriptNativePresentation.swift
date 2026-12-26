@@ -43,20 +43,18 @@ final class TranscriptNativeActions {
     private var onToggleTimeline: ((String, String) -> Void)?
     private var onFork: ((ChatMessage) -> Void)?
     private var onEditAsFork: ((ChatMessage) -> Void)?
-    private var onCountChanges: ((ChatMessage) -> Void)?
     private var queued: MessageDeliveryActions?
     private var onRefreshCompaction: (() -> Void)?
 
     func bind(openAttachment: @escaping (MessageAttachment) -> Void, loadHistory: @escaping (HistoryEdge) -> Void,
               toggleTimeline: @escaping (String, String) -> Void, onFork: @escaping (ChatMessage) -> Void,
               onEditAsFork: @escaping (ChatMessage) -> Void,
-              countChanges: ((ChatMessage) -> Void)?, deliveryActions: MessageDeliveryActions, refreshCompaction: (() -> Void)?) {
+              deliveryActions: MessageDeliveryActions, refreshCompaction: (() -> Void)?) {
         onOpenAttachment = openAttachment
         onLoadHistory = loadHistory
         onToggleTimeline = toggleTimeline
         self.onFork = onFork
         self.onEditAsFork = onEditAsFork
-        onCountChanges = countChanges
         queued = deliveryActions
         onRefreshCompaction = refreshCompaction
     }
@@ -67,7 +65,6 @@ final class TranscriptNativeActions {
         onToggleTimeline = nil
         onFork = nil
         onEditAsFork = nil
-        onCountChanges = nil
         queued = nil
         onRefreshCompaction = nil
     }
@@ -77,7 +74,6 @@ final class TranscriptNativeActions {
     func toggleTimeline(_ id: String, rowID: String) { onToggleTimeline?(id, rowID) }
     func fork(_ message: ChatMessage) { onFork?(message) }
     func editAsFork(_ message: ChatMessage) { onEditAsFork?(message) }
-    func countChanges(_ message: ChatMessage) { onCountChanges?(message) }
     func refreshCompaction() { onRefreshCompaction?() }
 
     var deliveryActions: MessageDeliveryActions {

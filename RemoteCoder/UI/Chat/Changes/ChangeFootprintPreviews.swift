@@ -36,16 +36,13 @@ private enum FootprintFixture {
     static let partial = TurnEdits(turnId: "preview", revision: 1, complete: false, checkouts: large.checkouts, files: large.files)
 
     static func pills(_ files: Int, _ additions: Int, _ deletions: Int) -> ChatScreenPreviewPills {
-        ChatScreenPreviewPills(changes: ChangesPillContent(
-            view: .lastTurn, count: .known(PreviewFixtures.totals(files: files, additions: additions, deletions: deletions))))
+        ChatScreenPreviewPills(changes: PreviewFixtures.edits(files: files, additions: additions, deletions: deletions))
     }
 
-    static let review = ChangeReviewPreparation.review(of: TurnChanges(
-        window: .reply("preview"), files: [TurnChanges.File(root: composer.checkout, change: ChangeSnapshot.File(patch: """
-        diff --git a/\(composer.path) b/\(composer.path)
-        --- a/\(composer.path)
-        +++ b/\(composer.path)
-        @@ -318,3 +318,5 @@ struct ChatComposerView: View {
+    static let review = ChangeReviewPreparation.review(of: EditsReview(complete: true, checkouts: [composer.checkout], files: [
+        EditsReview.File(edit: TurnEdits.File(path: composer.path, checkout: 0, kind: .edited,
+                                              lines: .init(additions: 4, deletions: 2), hasPatch: true), patch: """
+        @@ -318,3 +318,5 @@
          .onChange(of: screen.input) { _, text in
         -    screen.draftCache.store(text)
         -    screen.draftCache.flushIfIdle()
@@ -54,8 +51,8 @@ private enum FootprintFixture {
         +.overlay(alignment: .topTrailing) {
         +    DraftSyncBadge(state: screen.draftSyncState)
 
-        """, additions: 4, deletions: 2, omitted: nil, replacedInvalidUtf8: false))],
-        unlistedFiles: 0, commands: 0, omittedAgents: 0, complete: true, capturedAtMs: 1_793_631_600_000), revision: 1)
+        """),
+    ], capturedAtMs: 1_793_631_600_000), revision: 1)
 }
 
 private struct LargeTurn: View {
@@ -132,7 +129,7 @@ private struct FilePreview: View {
 }
 
 #Preview("Incomplete turn") {
-    ChatScreenPreview(pills: ChatScreenPreviewPills(changes: ChangesPillContent(view: .lastTurn, count: .unknown))) {
+    ChatScreenPreview(pills: ChatScreenPreviewPills(changes: FootprintFixture.partial)) {
         LargeTurn(edits: FootprintFixture.partial)
     }
 }

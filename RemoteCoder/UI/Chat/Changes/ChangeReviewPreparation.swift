@@ -1,69 +1,34 @@
 import SwiftUI
 
 struct ChangeReview: Sendable {
-    enum Scope: Sendable {
-        case git(ChangeSource, root: String, branch: String?, base: String?)
-        case conversation(TurnChanges.Window, commands: Int, omittedAgents: Int)
-
-        var comparison: ReviewComparison {
-            switch self {
-            case .git(let source, _, _, _): .git(source)
-            case .conversation(.reply(let id), _, _): .reply(id)
-            case .conversation(.turn(let turn), _, _): .turn(id: turn.id, startedAt: turn.startedAt)
-            case .conversation(.since(let since), _, _): .since(since.anchor, at: since.at)
-            }
-        }
-    }
-
-    let scope: Scope
     let capturedAt: Date
     let files: [ReviewedFile]
     let unlistedFiles: Int
     let isComplete: Bool
     let totals: ChangeTotals
-    var roots: [String] = []
+
+    var isEmpty: Bool { files.isEmpty && unlistedFiles == 0 }
 
     func contains(_ anchor: ReviewNote.Anchor) -> Bool {
-        anchor.comparison == scope.comparison && files.contains { file in
-            file.matches(anchor) && file.rows.contains { file.anchor(for: $0) == anchor }
-        }
+        files.contains { file in file.id == anchor.file && file.rows.contains { file.anchor(for: $0) == anchor } }
     }
 }
 
 struct ReviewedFile: Identifiable, Sendable, Equatable {
-    let id: String
+    let id: TurnEdits.File.ID
     let revision: Int
-    let comparison: ReviewComparison
-    let root: String
-    let isFirstInRoot: Bool
-    let path: String
-    let status: FileDiff.Status
-    let modeChange: FileDiff.ModeChange?
-    let isBinary: Bool
-    let isConflict: Bool
-    let hasLineCounts: Bool
-    let additions: Int
-    let deletions: Int
-    let omission: ChangeSnapshot.Omission?
+    let isFirstInCheckout: Bool
+    let kind: TurnEdits.File.Kind
+    let lines: ChangeTotals.Lines?
+    let omission: EditsReview.File.Omission?
     let replacedInvalidUTF8: Bool
     let rows: [DiffRow]
-    var editID: String?
-    var originalPath: String?
-    var origin: String?
-    var editPosition: String?
-    var previousEdit: String?
-    var nextEdit: String?
 
-    func matches(_ anchor: ReviewNote.Anchor) -> Bool {
-        guard comparison == anchor.comparison else { return false }
-        if let editID { return editID == anchor.editID }
-        return root == anchor.root && path == anchor.path
-    }
+    var path: String { id.path }
 
     func anchor(for row: DiffRow) -> ReviewNote.Anchor? {
         guard case .line(let side) = row.kind, let line = side == .deletion ? row.oldNumber : row.newNumber else { return nil }
-        return ReviewNote.Anchor(comparison: comparison, root: root, path: path, line: line, side: side, excerpt: row.plain,
-                                 editID: editID, editPosition: editPosition)
+        return ReviewNote.Anchor(file: id, line: line, side: side, excerpt: row.plain)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.revision == rhs.revision }
@@ -71,7 +36,7 @@ struct ReviewedFile: Identifiable, Sendable, Equatable {
 
 struct DiffRow: Identifiable, Sendable, Equatable {
     enum Kind: Equatable, Sendable {
-        case gap(hiddenLines: Int?, section: String)
+        case gap(hiddenLines: Int?)
         case line(DiffLine.Kind)
     }
 
@@ -95,79 +60,27 @@ enum ChangeReviewPreparation {
     private static let maximumHangingIndent = 24
     private static let maximumRows = 10_000
 
-    @concurrent static func prepare(_ snapshot: ChangeSnapshot, revision: Int) async -> ChangeReview {
-        review(of: snapshot, revision: revision)
+    @concurrent static func prepare(_ edits: EditsReview, revision: Int) async -> ChangeReview {
+        review(of: edits, revision: revision)
     }
 
-    @concurrent static func prepare(_ changes: TurnChanges, revision: Int) async -> ChangeReview {
-        review(of: changes, revision: revision)
-    }
-
-    static func review(of snapshot: ChangeSnapshot, revision: Int) -> ChangeReview {
-        review(scope: .git(snapshot.source, root: snapshot.root, branch: snapshot.branch, base: snapshot.base),
-               files: snapshot.files.map { TurnChanges.File(root: snapshot.root, change: $0) }, unlistedFiles: snapshot.unlistedFiles,
-               isComplete: snapshot.complete, capturedAtMs: snapshot.capturedAtMs, revision: revision)
-    }
-
-    static func review(of changes: TurnChanges, revision: Int) -> ChangeReview {
-        review(scope: .conversation(changes.window, commands: changes.commands, omittedAgents: changes.omittedAgents),
-               files: changes.files, unlistedFiles: changes.unlistedFiles,
-               isComplete: changes.complete, capturedAtMs: changes.capturedAtMs, revision: revision)
-    }
-
-    private static func review(scope: ChangeReview.Scope, files: [TurnChanges.File], unlistedFiles: Int,
-                               isComplete: Bool, capturedAtMs: Int64, revision: Int) -> ChangeReview {
-        var occurrences: [String: Int] = [:]
+    static func review(of edits: EditsReview, revision: Int) -> ChangeReview {
         var remainingRows = maximumRows
-        var reviewed: [ReviewedFile] = []
-        var counted: [ChangeTotals.Lines?] = []
-        let byPath = Dictionary(grouping: files.filter { $0.originalPath != nil }, by: \.originalPath)
-        let grouped: [TurnChanges.File]
-        if case .conversation(.reply, _, _) = scope {
-            let checkouts = Dictionary(grouping: files, by: \.root)
-            grouped = checkouts.keys.sorted().flatMap { checkouts[$0] ?? [] }
-        } else { grouped = files }
-        for record in grouped {
-            let root = record.root
-            let file = record.change
+        var files: [ReviewedFile] = []
+        for file in edits.files {
             guard !Task.isCancelled else { break }
             let lines = file.patch.utf8.count(where: { $0 == UInt8(ascii: "\n") })
             let fits = lines <= remainingRows
             if fits { remainingRows -= lines }
-            let diff = fits ? UnifiedDiff.parse(file) : UnifiedDiff.header(of: file)
-            let location = record.originalPath ?? (root as NSString).appendingPathComponent(diff.path)
-            let occurrence = occurrences[location, default: 0]
-            occurrences[location] = occurrence + 1
-            let omission = fits ? diff.omission : diff.omission ?? ChangeSnapshot.Omission(reason: .responseBudget,
-                                                                                             patchBytes: file.patch.utf8.count)
-            let id: String
-            if case .conversation(.reply(let turn), _, _) = scope, let edit = record.editId {
-                id = "\(turn)\0\(edit)"
-            } else { id = occurrence == 0 ? location : "\(location)#\(occurrence)" }
-            var prepared = reviewedFile(diff, id: id, comparison: scope.comparison, root: root,
-                                        isFirstInRoot: reviewed.last?.root != root, revision: revision, omission: omission)
-            prepared.editID = record.editId
-            prepared.originalPath = record.originalPath
-            prepared.origin = record.origin
-            if let edits = byPath[location], edits.count > 1 {
-                prepared.editPosition = "Edit \(occurrence + 1) of \(edits.count)"
-                if occurrence > 0 { prepared.previousEdit = edits[occurrence - 1].editId }
-                if occurrence + 1 < edits.count { prepared.nextEdit = edits[occurrence + 1].editId }
-            }
-            reviewed.append(prepared)
-            if occurrence == 0 || record.editId == nil {
-                counted.append(prepared.editPosition == nil && omission?.reason != .notRecorded ? diff.countedLines : nil)
-            }
+            let checkout = edits.checkouts[file.edit.checkout]
+            files.append(ReviewedFile(
+                id: TurnEdits.File.ID(checkout: checkout, path: file.edit.path), revision: revision,
+                isFirstInCheckout: files.last?.id.checkout != checkout, kind: file.edit.kind, lines: file.edit.lines,
+                omission: fits ? file.omitted : .reviewFull, replacedInvalidUTF8: file.replacedInvalidUTF8,
+                rows: fits ? rows(of: file, revision: revision) : []))
         }
-        return ChangeReview(
-            scope: scope,
-            capturedAt: Date(timeIntervalSince1970: TimeInterval(capturedAtMs) / 1_000),
-            files: reviewed,
-            unlistedFiles: unlistedFiles,
-            isComplete: isComplete,
-            totals: ChangeTotals(counted: counted, unlistedFiles: unlistedFiles, isComplete: isComplete),
-            roots: Set(reviewed.map(\.root)).sorted()
-        )
+        return ChangeReview(capturedAt: Date(timeIntervalSince1970: TimeInterval(edits.capturedAtMs) / 1_000), files: files,
+                            unlistedFiles: edits.unlistedFiles, isComplete: edits.complete, totals: edits.totals)
     }
 
     static func language(forPath path: String) -> String? {
@@ -181,16 +94,15 @@ enum ChangeReviewPreparation {
         }
     }
 
-    private static func reviewedFile(_ diff: FileDiff, id: String, comparison: ReviewComparison, root: String, isFirstInRoot: Bool,
-                                     revision: Int, omission: ChangeSnapshot.Omission?) -> ReviewedFile {
-        let language = language(forPath: diff.path)
+    private static func rows(of file: EditsReview.File, revision: Int) -> [DiffRow] {
+        let language = language(forPath: file.edit.path)
         var rows: [DiffRow] = []
         var previousEnd: Int?
-        for hunk in diff.hunks {
+        for hunk in UnifiedDiff.hunks(in: file.patch) {
             let start = max(hunk.newStart, 1)
             let hidden = previousEnd.map { start - $0 } ?? (hunk.oldStart > 0 ? start - 1 : 0)
-            if hidden > 0 || !hunk.section.isEmpty || previousEnd != nil {
-                rows.append(gapRow(id: rows.count, revision: revision, hidden: hidden, section: hunk.section))
+            if hidden > 0 || previousEnd != nil {
+                rows.append(gapRow(id: rows.count, revision: revision, hidden: hidden))
             }
             previousEnd = hunk.newStart + hunk.newCount
             let expanded = hunk.lines.map { $0.text.replacing("\t", with: "    ") }
@@ -203,29 +115,12 @@ enum ChangeReviewPreparation {
                                     emphasis: emphasis[index]))
             }
         }
-        return ReviewedFile(
-            id: id,
-            revision: revision,
-            comparison: comparison,
-            root: root,
-            isFirstInRoot: isFirstInRoot,
-            path: diff.path,
-            status: diff.status,
-            modeChange: diff.modeChange,
-            isBinary: diff.isBinary,
-            isConflict: diff.isConflict,
-            hasLineCounts: diff.hasLineCounts && !diff.isBinary && omission?.reason != .notRecorded,
-            additions: diff.additions,
-            deletions: diff.deletions,
-            omission: omission,
-            replacedInvalidUTF8: diff.replacedInvalidUTF8,
-            rows: rows
-        )
+        return rows
     }
 
-    private static func gapRow(id: Int, revision: Int, hidden: Int, section: String) -> DiffRow {
-        DiffRow(id: id, revision: revision, kind: .gap(hiddenLines: hidden > 0 ? hidden : nil, section: section), oldNumber: nil, newNumber: nil,
-                indent: 0, text: AttributedString(section), plain: section, hiddenCharacters: 0, lacksFinalNewline: false)
+    private static func gapRow(id: Int, revision: Int, hidden: Int) -> DiffRow {
+        DiffRow(id: id, revision: revision, kind: .gap(hiddenLines: hidden > 0 ? hidden : nil), oldNumber: nil, newNumber: nil,
+                indent: 0, text: AttributedString(), plain: "", hiddenCharacters: 0, lacksFinalNewline: false)
     }
 
     private static func lineRow(id: Int, revision: Int, line: DiffLine, shown: String, language: String?,

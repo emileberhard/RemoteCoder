@@ -52,9 +52,8 @@ struct ChangeFootprintView: View {
 
     private var drafts: Int {
         guard let model = reviews?.model, let screen,
-              model.reviews(conversation: screen.activeSessionID, directory: screen.workingDirectory, through: screen.target.gatewayClient)
-        else { return 0 }
-        return model.draftCount(for: footprint.turnID)
+              model.reviews(conversation: screen.activeSessionID, through: screen.target.gatewayClient) else { return 0 }
+        return model.writtenNoteCount(in: Set(footprint.files.map(\.id)))
     }
 
     private func open(_ file: TurnEdits.File.ID?) {

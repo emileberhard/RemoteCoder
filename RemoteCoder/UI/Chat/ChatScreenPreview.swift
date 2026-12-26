@@ -6,13 +6,13 @@ enum ChatScreenPreviewComposer {
 }
 
 struct ChatScreenPreviewPills {
-    var changes: ChangesPillContent?
+    var changes: TurnEdits?
     var agents: ConversationAgentRoster?
     var visuals = VisualCatalog.empty
 
     static let none = ChatScreenPreviewPills()
     static let sample = ChatScreenPreviewPills(
-        changes: ChangesPillContent(view: .lastTurn, count: .known(PreviewFixtures.totals(files: 2, additions: 8, deletions: 1))),
+        changes: PreviewFixtures.edits(files: 2, additions: 8, deletions: 1),
         agents: PreviewFixtures.roster(count: 2, working: false))
 }
 
@@ -34,9 +34,7 @@ struct ChatScreenPreview<Transcript: View>: View {
     @State private var context: ChatScreenPreviewContext
     @State private var theme: AppThemeStore
     @State private var presentations = ComposerPresentations()
-    @State private var changes = ChangeReviewFixture.client().map {
-        ChangeReviewFixture.summaryModel(view: .lastTurn, summary: nil, client: $0)
-    }
+    @State private var changes: ChangesPillModel
     @State private var pillsHeight: CGFloat = 0
     #if os(iOS)
     @State private var focused = false
@@ -51,6 +49,7 @@ struct ChatScreenPreview<Transcript: View>: View {
         self.composer = composer
         self.pills = pills
         self.transcript = transcript()
+        _changes = State(initialValue: ChangesPillModel(previewing: pills.changes))
         guard let defaults = UserDefaults(suiteName: "RemoteCoder.ChatScreenPreview") else {
             preconditionFailure("The chat screen preview needs its own defaults suite")
         }
@@ -150,8 +149,8 @@ struct ChatScreenPreview<Transcript: View>: View {
 
     private var statusPills: some View {
         HStack(spacing: 8) {
-            if let content = pills.changes, let changes {
-                ChangesPill(changes: changes, content: content, action: {})
+            if changes.isVisible {
+                ChangesPill(changes: changes, action: {})
             }
             if let agents = pills.agents {
                 SubagentsPill(roster: agents, isExpanded: false, action: {})
@@ -242,7 +241,7 @@ struct PreviewMessage: View {
 
     var body: some View {
         ChatBubble(message: message, renderedMessages: renderedMessages, onFork: nil, onEditAsFork: nil,
-                   onCountChanges: nil, deliveryActions: nil)
+                   deliveryActions: nil)
             .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
     }
 }
@@ -299,10 +298,11 @@ enum PreviewFixtures {
         }
     }
 
-    static func totals(files: Int, additions: Int, deletions: Int, unlistedFiles: Int = 0) -> ChangeTotals {
-        ChangeTotals(counted: (0..<files).map { index -> ChangeTotals.Lines? in
-            ChangeTotals.Lines(additions: index == 0 ? additions : 0, deletions: index == 0 ? deletions : 0)
-        }, unlistedFiles: unlistedFiles, isComplete: true)
+    static func edits(files: Int, additions: Int, deletions: Int) -> TurnEdits {
+        TurnEdits(turnId: "preview", revision: 1, complete: true, checkouts: [workingDirectory], files: [
+            TurnEdits.File(path: "Sources/Retry.swift", checkout: 0, kind: .edited,
+                           lines: .init(additions: additions, deletions: deletions), hasPatch: true),
+        ], unlistedFiles: files - 1, unlistedLines: .init(additions: 0, deletions: 0))
     }
 
     static func visuals(_ titles: [(String, versions: Int)], complete: Bool) -> VisualCatalog {

@@ -6,6 +6,7 @@ struct RecentConversationCache {
         let messages: [ChatMessage]
         let stream: TranscriptStream
         let visuals: VisualCatalog
+        let newestTurnEdits: TurnEdits?
         let forkBoundaries: [UUID: ForkBoundary]
         let editBases: [UUID: MessageEditBase]
         weak var session: ConversationSession?
@@ -14,6 +15,7 @@ struct RecentConversationCache {
             messages = snapshot.messages
             stream = snapshot.stream
             visuals = snapshot.visuals
+            newestTurnEdits = snapshot.newestTurnEdits
             forkBoundaries = snapshot.forkBoundaries
             editBases = snapshot.editBases
             self.session = session
@@ -30,7 +32,6 @@ struct RecentConversationCache {
     private var presentations: [String: Presentation] = [:]
     private var settings: [String: Settings] = [:]
     private var agents: [String: ConversationAgentsModel] = [:]
-    private var changes: [String: ChangeSummaryRead] = [:]
     private var recency: [String] = []
 
     init(capacity: Int) {
@@ -43,8 +44,6 @@ struct RecentConversationCache {
     func settings(threadID: String) -> Settings? { settings[threadID] }
 
     func agents(threadID: String) -> ConversationAgentsModel? { agents[threadID] }
-
-    func changes(threadID: String) -> ChangeSummaryRead? { changes[threadID] }
 
     mutating func record(_ snapshot: ConversationSnapshot, session: ConversationSession?) {
         guard let threadID = snapshot.threadID, !snapshot.items.isEmpty else { return }
@@ -77,17 +76,11 @@ struct RecentConversationCache {
         touch(value.threadID)
     }
 
-    mutating func record(_ value: ChangeSummaryRead?, threadID: String) {
-        changes[threadID] = value
-        if value != nil { touch(threadID) }
-    }
-
     mutating func removeAll(keeping threadIDs: Set<String>) {
         presentations = presentations.filter { threadIDs.contains($0.key) }
         settings = settings.filter { threadIDs.contains($0.key) }
         agents = agents.filter { threadIDs.contains($0.key) }
-        changes = changes.filter { threadIDs.contains($0.key) }
-        recency.removeAll { presentations[$0] == nil && settings[$0] == nil && agents[$0] == nil && changes[$0] == nil }
+        recency.removeAll { presentations[$0] == nil && settings[$0] == nil && agents[$0] == nil }
     }
 
     private mutating func touch(_ threadID: String) {
@@ -109,7 +102,6 @@ struct RecentConversationCache {
             presentations[evicted] = nil
             settings[evicted] = nil
             agents[evicted] = nil
-            changes[evicted] = nil
         }
     }
 }

@@ -296,7 +296,7 @@ private struct CompactVisualTranscriptView: View {
             readingPosition: fixture.readingPosition, rowPresentations: fixture.rowPresentations,
             readingScope: fixture.readingScope, retainedSurfaces: nil, renderedMessages: fixture.renderedMessages,
             forkBoundaries: [:], editBases: [:], scrollToRow: fixture.request, onFork: { _ in },
-            onEditAsFork: { _ in }, countChanges: nil,
+            onEditAsFork: { _ in },
             deliveryActions: MessageDeliveryActions(sendNow: nil, edit: { _ in }, remove: { _ in }),
             onToggleTimeline: { _ in }, questionCard: { _ in EmptyView() }, onBackgroundTap: {},
             historyEdgeStatus: [:], canPrefetchOlderHistory: false, canLoadHistory: true, onLoadHistory: { _ in nil }, onShowLatest: {},

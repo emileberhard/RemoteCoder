@@ -65,6 +65,10 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         #expect(await sessions.retainedEpochCount <= 17)
         _ = await sessions.session(threadID: "native")
         #expect(await !subscriptions.threadIDs.contains("native"))
+        await sessions.setObservedThreads(["native"])
+        #expect(await subscriptions.threadIDs.contains("native"))
+        await sessions.setObservedThreads([])
+        #expect(await !subscriptions.threadIDs.contains("native"))
         let retiring = await subscriptions.threadIDs
         for thread in retiring { await sessions.invalidate(threadID: thread) }
         #expect(await subscriptions.threadIDs.isEmpty)
