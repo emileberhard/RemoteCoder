@@ -67,6 +67,17 @@ struct TranscriptRowPresentationsTests: ConversationHistoryFixtures {
         let reused = await ConversationProjection.render(state, memo: publication.preparationMemo, signposter: ConversationProjection.signposter)
         #expect(reused.memo.projectedTurnCount == 0)
         #expect(reused.snapshot.presentationRows.identity == changed.presentationRows.identity)
+
+        state.apply(try GatewayEventFixture.item("item/started", item: .agentMessage(id: "temporary", text: "Temporary"),
+            threadID: "thread", turnID: "live", ordinal: 2, startedAtMs: 5_000, completedAtMs: 5_001))
+        let transient = await ConversationProjection.render(state, memo: publication.preparationMemo, signposter: ConversationProjection.signposter)
+        state.apply(try GatewayEventFixture.item("item/completed", item: .agentMessage(id: "temporary", text: ""),
+            threadID: "thread", turnID: "live", ordinal: 2, startedAtMs: 5_000, completedAtMs: 5_001))
+        let stale = publication.apply(transient, currentRevision: state.revision)
+        #expect(stale?.presentationRows.rowIDs.count == accepted.presentationRows.rowIDs.count + 1)
+        let restored = await ConversationProjection.render(state, memo: publication.preparationMemo, signposter: ConversationProjection.signposter)
+        #expect(restored.snapshot.presentationRows.rowIDs == accepted.presentationRows.rowIDs)
+        #expect(restored.snapshot.presentationRows.identity != stale?.presentationRows.identity)
     }
 
     @Test func anExpandedBlockReturnsToTheSameAnchorLineThroughTheCachedSession() async throws {
