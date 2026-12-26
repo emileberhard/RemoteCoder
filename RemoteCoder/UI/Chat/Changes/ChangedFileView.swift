@@ -223,7 +223,6 @@ private struct ChangedFileBar: View {
                         .buttonStyle(ResponsiveButtonStyle(feedback: .selection))
                         .foregroundStyle(.secondary)
                         .fontWeight(.medium)
-                        .lineLimit(1)
                         .accessibilityHidden(true)
                 }
             }
@@ -245,6 +244,8 @@ private struct ChangedFileBar: View {
             }
         }
         .scaledFont(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
         .padding(.horizontal, 16)

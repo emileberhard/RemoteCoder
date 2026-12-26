@@ -71,7 +71,7 @@ enum FootprintMetrics {
     static let chipGap: CGFloat = 6
     static let chipPadding = EdgeInsets(top: 5, leading: 9, bottom: 5, trailing: 9)
     static let rowPadding: CGFloat = 9
-    static let listedFiles = 8
+    static let listedRows = 8
 }
 
 private struct FootprintHeader: View {
@@ -249,7 +249,7 @@ private struct FootprintFileList: View {
     let open: (TurnEdits.File.ID?) -> Void
 
     var body: some View {
-        let listed = files.prefix(FootprintMetrics.listedFiles)
+        let listed = files.count > FootprintMetrics.listedRows ? files.prefix(FootprintMetrics.listedRows - 1) : files[...]
         ForEach(listed) { file in
             if file.id != files.first?.id { Divider().padding(.leading, 40) }
             FootprintFileRow(file: file, folder: inArea ? file.directoryInArea : file.directory) { open(file.id) }

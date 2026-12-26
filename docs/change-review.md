@@ -135,8 +135,8 @@ path.
 - Removing every edit removes the row, because a complete record without
   files replaces the earlier one.
 - Opening an area is row state (`TranscriptRowPresentation.openArea`) and
-  lists at most eight files, so the opened card stays on screen while the
-  chat follows its end.
+  lists at most eight rows, the last one counting the files left out, so the
+  opened card stays on screen while the chat follows its end.
 - A file opens alone with its patch, its place in the area, the previous and
   next file in area order, and comments. All opens the whole turn in change
   review. Both read the same loaded review, so notes and patches survive the

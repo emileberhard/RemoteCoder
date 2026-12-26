@@ -10,7 +10,7 @@ import {
   type LineCounts,
 } from "../../../workspace/change-footprint";
 
-const listedFiles = 8;
+const listedRows = 8;
 const areaColors = 5;
 
 export const areaStyle = (rank: number) =>
@@ -49,10 +49,11 @@ function FileList({
   inArea: boolean;
   open(file: FootprintFile): void;
 }) {
-  const next = files[listedFiles];
+  const listed = files.length > listedRows ? listedRows - 1 : files.length;
+  const next = files[listed];
   return (
     <ul className="footprint-files">
-      {files.slice(0, listedFiles).map((file) => {
+      {files.slice(0, listed).map((file) => {
         const folder = inArea ? file.directoryInArea : file.directory;
         return (
           <li key={file.key}>
@@ -75,7 +76,7 @@ function FileList({
       {next && (
         <li>
           <button type="button" className="footprint-more" onClick={() => open(next)}>
-            {files.length - listedFiles} more
+            {files.length - listed} more
           </button>
         </li>
       )}
