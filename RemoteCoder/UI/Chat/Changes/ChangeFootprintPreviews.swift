@@ -39,20 +39,22 @@ private enum FootprintFixture {
         ChatScreenPreviewPills(changes: PreviewFixtures.edits(files: files, additions: additions, deletions: deletions))
     }
 
-    static let review = ChangeReviewPreparation.review(of: EditsReview(complete: true, checkouts: [composer.checkout], files: [
-        EditsReview.File(edit: TurnEdits.File(path: composer.path, checkout: 0, kind: .edited,
-                                              lines: .init(additions: 4, deletions: 2), hasPatch: true), patch: """
-        @@ -318,3 +318,5 @@
-         .onChange(of: screen.input) { _, text in
-        -    screen.draftCache.store(text)
-        -    screen.draftCache.flushIfIdle()
-        +    Task { await screen.drafts.save(text) }
-        +}
-        +.overlay(alignment: .topTrailing) {
-        +    DraftSyncBadge(state: screen.draftSyncState)
+    static let review = ChangeReviewPreparation.review(
+        of: EditsReview(complete: true, checkouts: large.checkouts, files: large.files.map {
+            EditsReview.File(edit: $0, patch: $0.path == composer.path ? composerPatch : "")
+        }, capturedAtMs: 1_793_631_600_000), turnID: "preview", revision: 1)
 
-        """),
-    ], capturedAtMs: 1_793_631_600_000), turnID: "preview", revision: 1)
+    private static let composerPatch = """
+    @@ -318,3 +318,5 @@
+     .onChange(of: screen.input) { _, text in
+    -    screen.draftCache.store(text)
+    -    screen.draftCache.flushIfIdle()
+    +    Task { await screen.drafts.save(text) }
+    +}
+    +.overlay(alignment: .topTrailing) {
+    +    DraftSyncBadge(state: screen.draftSyncState)
+
+    """
 }
 
 private struct LargeTurn: View {

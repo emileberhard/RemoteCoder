@@ -84,14 +84,14 @@ export function ChangedFile({
   ).length;
   return (
     <div className="changed-file" style={areaStyle(Math.max(rank, 0))}>
-      <div className={`changed-file-position ${area ? "in-area" : ""}`}>
-        {area && <strong>{area.name}</strong>}
-        {listed.length > 1 && (
-          <span>
-            {listed.indexOf(file) + 1} of {listed.length}
-          </span>
-        )}
-        {count > 1 && (
+      {count > 1 && (
+        <div className={`changed-file-position ${area ? "in-area" : ""}`}>
+          {area && <strong>{area.name}</strong>}
+          {listed.length > 1 && (
+            <span>
+              {listed.indexOf(file) + 1} of {listed.length}
+            </span>
+          )}
           <button
             type="button"
             aria-label={`Review all ${footprintSummary(footprint)}`}
@@ -101,8 +101,8 @@ export function ChangedFile({
             {lines && <LineTotals lines={lines} />}
             <ChevronRight size={12} />
           </button>
-        )}
-      </div>
+        </div>
+      )}
       <div className="changed-file-rows">
         {change && rows.length ? (
           <div className="change-rows" style={{ "--gutter": `${digits}ch` } as React.CSSProperties}>

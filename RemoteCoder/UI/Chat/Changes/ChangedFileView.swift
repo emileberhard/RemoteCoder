@@ -26,7 +26,9 @@ struct ChangedFileView: View {
                 .safeAreaBar(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         ChangedFileHeader(file: file, close: close)
-                        ChangedFilePosition(footprint: footprint, file: file) { show(nil) }
+                        if footprint.fileCount > 1 {
+                            ChangedFilePosition(footprint: footprint, file: file) { show(nil) }
+                        }
                         Divider()
                     }
                 }
@@ -175,24 +177,22 @@ private struct ChangedFilePosition: View {
                 }
             }
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            if footprint.fileCount > 1 {
-                Button(action: showAll) {
-                    HStack(spacing: 5) {
-                        Text("All \(footprint.fileCount)\(footprint.isComplete ? "" : "+")").foregroundStyle(.secondary)
-                        if let lines = footprint.lines { DiffCounts(additions: lines.additions, deletions: lines.deletions) }
-                        Image(systemName: "chevron.right")
-                            .scaledFont(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .fontWeight(.semibold)
-                    .padding(.vertical, 8)
-                    .contentShape(.rect)
+            Button(action: showAll) {
+                HStack(spacing: 5) {
+                    Text("All \(footprint.fileCount)\(footprint.isComplete ? "" : "+")").foregroundStyle(.secondary)
+                    if let lines = footprint.lines { DiffCounts(additions: lines.additions, deletions: lines.deletions) }
+                    Image(systemName: "chevron.right")
+                        .scaledFont(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
-                .buttonStyle(ResponsiveButtonStyle(feedback: .disclosure))
-                .fixedSize()
-                .accessibilityLabel("Review all \(footprint.accessibilitySummary)")
-                .accessibilityIdentifier("changed-file-review-all")
+                .fontWeight(.semibold)
+                .padding(.vertical, 8)
+                .contentShape(.rect)
             }
+            .buttonStyle(ResponsiveButtonStyle(feedback: .disclosure))
+            .fixedSize()
+            .accessibilityLabel("Review all \(footprint.accessibilitySummary)")
+            .accessibilityIdentifier("changed-file-review-all")
         }
         .scaledFont(.caption)
         .padding(.horizontal, 14)
