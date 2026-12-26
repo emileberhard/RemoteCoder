@@ -166,6 +166,15 @@ private struct MarkdownTableView: View {
     let columnCharacterCounts: [Int]
     #if os(macOS)
     @State private var idealWidth: CGFloat?
+    #else
+    @Environment(\.transcriptRowVisibility) private var rowVisibility
+
+    private var mayFit: Bool {
+        guard let width = rowVisibility?.columnWidth, width > 0 else { return true }
+        return columnCharacterCounts.indices.reduce(CGFloat.zero) {
+            $0 + columnMinWidth(for: $1) + 2 * cellInset
+        } <= width
+    }
     #endif
 
     var body: some View {
@@ -178,12 +187,16 @@ private struct MarkdownTableView: View {
             .transcriptContentCard()
         #else
         ViewThatFits(in: .horizontal) {
-            table.transcriptTextSelection().fixedSize(horizontal: true, vertical: false)
+            if mayFit {
+                table.transcriptTextSelection().fixedSize(horizontal: true, vertical: false)
+            }
             table.transcriptTextSelection().transcriptHorizontalScroll()
         }
         .transcriptContentCard()
         #endif
     }
+
+    private let cellInset: CGFloat = 10
 
     private var table: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -198,7 +211,7 @@ private struct MarkdownTableView: View {
                             minWidth: columnMinWidth(for: colIdx),
                             alignment: alignment(for: colIdx)
                         )
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, cellInset)
                         .padding(.vertical, 7)
                 }
             }
@@ -219,7 +232,7 @@ private struct MarkdownTableView: View {
                                 minWidth: columnMinWidth(for: colIdx),
                                 alignment: alignment(for: colIdx)
                             )
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, cellInset)
                             .padding(.vertical, 6)
                     }
                 }

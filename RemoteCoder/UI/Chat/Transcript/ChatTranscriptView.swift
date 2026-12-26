@@ -825,6 +825,9 @@ final class TranscriptVisibility {
     @ObservationIgnored private(set) var visibleRowIDs: Set<String> = []
     private(set) var isFarFromLatest = false
     private(set) var readingHeight: CGFloat = 0
+    #if os(iOS)
+    var columnWidth: CGFloat = 0
+    #endif
     @ObservationIgnored private var scrollPhase = ScrollPhase.idle
     @ObservationIgnored fileprivate private(set) var hasScrolled = false
     @ObservationIgnored private var motion: MotionSignpost?
@@ -1157,6 +1160,9 @@ struct TranscriptRowVisibility: Equatable {
         transcript = visibility
     }
 
+    #if os(iOS)
+    @MainActor var columnWidth: CGFloat { transcript.columnWidth }
+    #endif
     @MainActor var hasScrolled: Bool { transcript.hasScrolled }
 
     @MainActor var isVisible: Bool { state.isVisible }

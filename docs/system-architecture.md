@@ -1721,7 +1721,9 @@ selection through its source view.
 Tables keep their horizontal scroll owner outside the selection switch. On Mac,
 one table subtree reports its content width and caps the scroll viewport to that
 width, so a fitting table keeps its intrinsic card width and a wide table scrolls
-within the available column. iOS retains its `ViewThatFits` candidates. The
+within the available column. On iOS, `ViewThatFits` skips the fixed table
+when the column minima and cell padding already exceed the transcript width.
+Otherwise SwiftUI still tests the ideal width at the current text size. The
 mutable tail avoids rebuilding its TextKit selection layout on geometry-animation
 frames, and completion enables selection within the existing row. Earlier blocks, settled
 rows and message actions retain selection and copying through their existing owners.

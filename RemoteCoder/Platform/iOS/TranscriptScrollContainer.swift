@@ -64,7 +64,7 @@ final class TranscriptScrollContainer: UIScrollView {
     private var preparation: Task<Void, Never>?
     private var reservedBottom: CGFloat = 0
     private var insets = UIEdgeInsets.zero
-    private var columnWidth: CGFloat = 0
+    private var columnWidth: CGFloat { visibility.columnWidth }
     private var laidOutSize = CGSize.zero
     private var geometryIsStale = false
     private var reflows = false
@@ -309,7 +309,7 @@ final class TranscriptScrollContainer: UIScrollView {
         }
         guard width != columnWidth else { return }
         if columnWidth > 0 { reflows = true }
-        columnWidth = width
+        visibility.columnWidth = width
         for (id, host) in hosts { rows[id]?.height = host.measure(width: width) }
         geometryIsStale = true
     }
