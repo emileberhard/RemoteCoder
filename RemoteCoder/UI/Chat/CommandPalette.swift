@@ -33,12 +33,8 @@ struct CommandPaletteCatalog {
         let commands = ChatCommand.allCases
             .filter { $0.appearsInPalette && actions.isEnabled($0) }
             .map { Entry(item: .command($0), title: $0.title(in: actions), detail: "Command") }
-        let entries = conversations + folders + models + commands
         self.actions = actions
-        self.entries = entries
-        candidates = entries.enumerated().map { index, entry in
-            CommandPaletteCandidate(id: index, title: entry.title, detail: entry.detail)
-        }
+        entries = conversations + folders + models + commands
     }
 
     fileprivate func run(_ entry: Entry) {
