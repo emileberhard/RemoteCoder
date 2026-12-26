@@ -54,10 +54,19 @@ def test_only_the_waits_a_person_notices_are_read_from_the_logs():
     assert [moment(line) for line in lines] == [None, ("drawerSwipe", 39.8), ("dictation", 353.0), None]
 
 
-def test_a_sample_gives_one_reading_for_the_chats_opened_in_it():
-    intervals = [
-        {"end": "2026-11-02T10:00:15.000Z", "historyOpens": {"completed": 2, "completedSeconds": 0.09}},
-        {"end": "2026-11-02T10:00:30.000Z", "historyOpens": {"completed": 0, "completedSeconds": 0.0}},
-        {"end": "2026-11-02T10:00:45.000Z", "historyOpens": None},
-    ]
-    assert list(openings(intervals)) == [("2026-11-02T10:00:15.000Z", "chatOpen", 45.0)]
+def test_an_opening_is_read_apart_for_a_chat_to_build_and_one_still_kept():
+    def sample(second: int, completed: int, milliseconds: int) -> dict:
+        return {"start": f"2026-11-02T10:00:{second:02}.000Z", "end": f"2026-11-02T10:00:{second + 1:02}.000Z",
+                "historyOpens": {"completed": completed, "completedSeconds": milliseconds / 1000}}
+
+    chats = ["a", "b", "a", "c", "d", "e", "f", "g", "b"]
+    opened = [(f"2026-11-02T10:00:{5 * index:02}.500Z", chat) for index, chat in enumerate(chats)]
+    intervals = [sample(5 * index, 1, 90 + index) for index in range(len(chats))]
+    crowded, unlogged = sample(50, 2, 60), sample(55, 1, 20)
+    before = ("2026-11-02T09:00:00.000Z", "a")
+
+    read = list(openings([*intervals, crowded, {**unlogged, "historyOpens": None}, unlogged], [before, *opened]))
+
+    assert [(wait, milliseconds) for _, wait, milliseconds in read] == [
+        ("chatOpen", 90.0), ("chatOpen", 91.0), ("chatReturn", 92.0), ("chatOpen", 93.0), ("chatOpen", 94.0),
+        ("chatOpen", 95.0), ("chatOpen", 96.0), ("chatOpen", 97.0), ("chatOpen", 98.0)]
