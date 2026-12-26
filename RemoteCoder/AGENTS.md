@@ -1587,9 +1587,9 @@ entrypoint linked above.
   message text with `TranscriptSearch` off the main actor, only when the query
   or transcript identity changes, and jumps with `revealTranscriptRow(_:)`.
 - `ConversationHistoryView` owns snapshot observation and the captured layout.
-  `DrawerHistory` holds both bindings. Plain keys read the displayed snapshot
-  while open, including held order during interaction, and project live rows
-  on demand while closed. The `ConversationHistoryList` seam
+  `DrawerHistory` holds both bindings. Plain keys and positional Go commands
+  read the displayed snapshot while open, including held order during interaction,
+  and project live rows on demand while closed. The `ConversationHistoryList` seam
   presents it: the iOS arm uses inset dividers between rows and a filled
   selection. Trailing chevrons on section headers fold Pinned, each project,
   Automations and Settled. The
@@ -1597,20 +1597,19 @@ entrypoint linked above.
   `Section(isExpanded:)`, an Automations `Section(isExpanded:)`, a Chats
   `Section` below them, and, in Projects, one `Section(isExpanded:)` per
   project, then a Settled `Section(isExpanded:)`
-  whose selected row stays visible below it while folded; no glass,
-  fonts from `sidebarRowSize`, and a bottom bar with the compact usage ring,
-  the View Options menu (sort, Unread Only, Mark All as Read,
-  Collapse and Expand), status messages and settle undo.
+  whose selected row stays visible below it while folded. Below Search sit
+  Priority/Projects, Unread Only and View Options for bulk commands.
+  The bottom bar holds usage rings, status messages and settle undo.
   - A Mac row keeps one height: a reserved leading unread dot, the title and a
     compact date (projected through `ConversationSidebarDateCache`, keyed by
     date and current day, bounded to 2,048 labels),
     then the provider mark, the folder name, the bare host name once several
     hosts are configured, and a symbol-sized status (questions, working, needs
-    input, unknown, probably done). The full host and path are the row's tooltip.
-  - The Mac selection mirrors the snapshot's selected row. Choosing a row, by
-    click, arrow keys or type-select, calls `switchConversation(to:)` through
-    `ChatScreen`. Any choice that does not switch restores the shown row. A click
-    then focuses the composer, and arrow keys keep focus in the list. Rows draw
+    input, unknown, probably done). Hover and loading reuse the date slot.
+  - The Mac list keeps only batch selections locally. Its single selection and
+    keyboard origin follow `ChatWindowModel.navigationAddress` through deferred
+    commits and uncached header reads. A click focuses the destination after its
+    composer document arrives unless superseded. Arrow keys keep list focus. Rows draw
     their question count themselves: on macOS 27 a `.badge` on a `List` row
     makes that row ignore clicks and its context menu. The selection context
     menu's primary action, Return or double-click, focuses the composer. ⌫ settles the selected rows
@@ -1623,10 +1622,12 @@ entrypoint linked above.
   - Selecting several rows gives the context menu batch Mark as Read and
     Settle N Chats, or Unsettle N Chats when every selected row is settled;
     only a single selection opens a conversation.
-  - The Mac sidebar recaptures its layout when its window becomes key
-    (`WindowActivations`) or becomes visible after occlusion. Visibility does
-    not require key status: uncovering a non-key window refreshes its rows too.
-    Rows keep their captured order while you are looking at them.
+  - The visible Mac sidebar ranks observed snapshots live, including when
+    non-key. Retain unread membership independently of rank. Hold the latest
+    order during scroll, menu tracking and brief navigation bursts, while
+    refreshing row content. Pointer rest never freezes the list. Keep structural
+    moves unanimated on macOS 27. The split view owns show and hide motion,
+    and toggling the Mac sidebar leaves the composer’s focus alone.
 - While a finger drags the drawer, only two layers move. The `swipe` journey
   checks it on the test iPhone before each release: from 4.88.0 to 4.91.0 the
   drawer stood still for 25 to 40 ms as a drag began
@@ -1689,7 +1690,7 @@ entrypoint linked above.
   a device trace shows the pass count unchanged.
   [System architecture](../docs/system-architecture.md#conversation-search)
   owns the search, locate and Ask contracts.
-- Opening the drawer captures a `ConversationDrawerLayout`: every row's
+- Opening the iOS drawer captures a `ConversationDrawerLayout` with every row's
   `ConversationDrawerRank`. Captured rows keep it until the next opening, so a
   completing turn or a changing badge never moves a row under the finger.
   New rows keep their first admitted rank. Order changes wait while scrolling, swiping or
@@ -1701,15 +1702,14 @@ entrypoint linked above.
   `ConversationList.settlementEdits`: the projection replaces that row's
   captured rank. Settlement from activity or the three-day automatic settle
   waits for the next capture.
-  See *Conversation drawer order* in `docs/system-architecture.md`. The Mac sidebar is open whenever it
-  is visible, so its capture lasts until it is hidden and shown again.
+  See *Conversation drawer order* in `docs/system-architecture.md`.
 - The View Options button (`ConversationDrawerFilterButton`) opens a popover,
   not a sheet, with the Priority and Projects views, Unread Only, Select, Mark
   All as Read and Collapse All and Expand All. The Mac's View
   menu and command palette offer Collapse All Sections and Expand All Sections
   as separate stateless commands, so publishing window actions never computes
   the projection. Settle Conversation likewise reads only its own
-  conversation's state through `ChatWorkspaceModel.settlement(of:capturedIn:)`.
+  conversation's state through `ChatWorkspaceModel.settlement(of:)`.
   The view, filter,
   folded projects and the Pinned, Automations and Settled folds are device preferences in
   `ConversationDrawerPreferences`; Collapse/Expand All includes the displayed

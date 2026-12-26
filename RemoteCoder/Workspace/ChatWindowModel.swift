@@ -15,9 +15,11 @@ final class ChatWindowModel {
     var showsHistoryDrawer: Bool { isHistoryDrawerOpen && isVisible }
     @ObservationIgnored private var historyDrawerOverlaysTranscript = true
     let search: ConversationSearchSession
-    let drawer = DrawerPresentation(isOpen: false)
     #if os(iOS)
+    let drawer = DrawerPresentation(isOpen: false)
     let crossfade = TranscriptCrossfade()
+    #else
+    let drawer = DrawerPresentation(isOpen: true)
     #endif
     private(set) var revealedProjects: Set<String> = []
     private(set) var revealsAllDrafts = false
@@ -30,7 +32,80 @@ final class ChatWindowModel {
     @ObservationIgnored var performanceSidebar: PerformanceReplaySidebarControl?
     #endif
 
-    private enum FocusTask: Hashable { case composer }
+    enum Destination: Equatable {
+        case conversation(ConversationAddress)
+        case draft(UnsentDraftAddress)
+
+        var address: ConversationAddress? {
+            if case let .conversation(address) = self { return address }
+            return nil
+        }
+    }
+
+    private enum FocusTask: Hashable { case composer, opening }
+    private var pending: (destination: Destination, generation: UUID)?
+    @ObservationIgnored private var openingHeader: Task<Void, Never>?
+    @ObservationIgnored private var focusOnArrival: (@MainActor () -> Void)?
+
+    var navigationAddress: ConversationAddress? {
+        if let pending { return pending.destination.address }
+        return selectedScreen?.openAddress
+    }
+
+    func beginNavigation(_ destination: Destination?, generation: UUID) {
+        cancelNavigation()
+        cancelCurrentComposerFocus()
+        #if os(macOS)
+        if let destination { pending = (destination, generation) }
+        #endif
+    }
+
+    private func cancelNavigation() {
+        focusTasks.cancel(.opening)
+        openingHeader = nil
+        pending = nil
+        focusOnArrival = nil
+    }
+
+    func supersedeNavigation(queued: Bool) {
+        cancelCurrentComposerFocus()
+        selectedScreen?.cancelPendingConversationOpen()
+        if queued || openingHeader?.isCancelled == true { cancelNavigation() }
+    }
+
+    func finishNavigation(_ generation: UUID, opening: Task<Void, Never>?) {
+        guard let pending, generation == pending.generation else { return }
+        if let opening {
+            openingHeader = opening
+            focusTasks.start(.opening) { [weak self] in
+                await opening.value
+                guard !Task.isCancelled else { return }
+                self?.finishNavigation(generation, opening: nil)
+            }
+            return
+        }
+        let focus = focusOnArrival
+        let cancelled = Task.isCancelled || openingHeader?.isCancelled == true
+        cancelNavigation()
+        if !cancelled, let focus, isShowing(pending.destination), let selectedScreen {
+            requestComposerFocus(for: selectedScreen, focus)
+        }
+    }
+
+    func focusAfterOpening(_ destination: Destination, perform focus: @escaping @MainActor () -> Void) {
+        if pending?.destination == destination {
+            focusOnArrival = focus
+        } else if pending == nil, isShowing(destination), let selectedScreen {
+            requestComposerFocus(for: selectedScreen, focus)
+        }
+    }
+
+    private func isShowing(_ destination: Destination) -> Bool {
+        switch destination {
+        case let .conversation(address): selectedScreen?.openAddress == address
+        case let .draft(draft): selectedTarget == draft.target && selectedScreen?.shownNewChatDraft == draft.draftID
+        }
+    }
 
     var composerFocusCompletion: Task<Void, Never>? { focusTasks.task(.composer) }
 
@@ -79,7 +154,8 @@ final class ChatWindowModel {
     }
 
     func detach() {
-        cancelComposerFocus()
+        cancelNavigation()
+        cancelCurrentComposerFocus()
         search.cancel()
         for screen in screens.values { screen.cancelPendingConversationOpen() }
         isAttached = false
@@ -88,7 +164,7 @@ final class ChatWindowModel {
 
     func select(_ target: ExecutionTarget?) {
         guard selectedTarget != target else { return }
-        cancelComposerFocus()
+        cancelCurrentComposerFocus()
         logger.notice("window select id=\(self.logID) from=\(self.selectedTarget?.id ?? "none") to=\(target?.id ?? "none")")
         selectedTarget = target
         #if os(iOS)
@@ -99,8 +175,16 @@ final class ChatWindowModel {
     func requestComposerFocus(for screen: ChatScreenModel, _ focus: @escaping @MainActor () -> Void) {
         let transcriptIdentity = screen.transcriptIdentity
         focusTasks.start(.composer) { [weak self, weak screen] in
+            #if os(macOS)
+            for await waiting in Observations({ @MainActor [weak screen] in
+                guard let screen, screen.transcriptIdentity == transcriptIdentity, screen.acceptsConversationInput else { return false }
+                return screen.composerDocument == nil && screen.draftErrorMessage == nil
+            }) where !waiting { break }
+            guard screen?.acceptsConversationInput == true, screen?.composerDocument != nil else { return }
+            #else
             do { try await Task.sleep(for: .milliseconds(180)) }
             catch { return }
+            #endif
             guard !Task.isCancelled, let self, let screen, !screen.isRetired, self.isAttached, self.isVisible,
                   self.selectedScreen === screen, screen.transcriptIdentity == transcriptIdentity else { return }
             focus()
@@ -108,6 +192,11 @@ final class ChatWindowModel {
     }
 
     func cancelComposerFocus() {
+        focusOnArrival = nil
+        cancelCurrentComposerFocus()
+    }
+
+    private func cancelCurrentComposerFocus() {
         focusTasks.cancel(.composer)
     }
 

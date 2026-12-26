@@ -59,7 +59,8 @@ enum ConversationSidebarNavigation {
     ) -> ConversationAddress? {
         let start = current.flatMap { current in rows.firstIndex { $0.address == current } }
         let candidates = start.map { Array(rows[($0 + 1)...] + rows[..<$0]) } ?? rows
-        return candidates.first { ($0.questionCount ?? 0) > 0 }?.address
+        return candidates.first { $0.needsInput && ($0.questionCount ?? 0) > 0 }?.address
+            ?? candidates.first(where: \.needsInput)?.address
             ?? candidates.first(where: \.isUnread)?.address
     }
 }

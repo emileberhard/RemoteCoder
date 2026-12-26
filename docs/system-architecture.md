@@ -3241,7 +3241,7 @@ done"; live rows and Settled-shelf rows do not. The suggestion is only that
 badge: it never changes a row's rank, because a wrong suggestion that moved a
 row down lost it among the others. The badge updates immediately.
 
-Ranks are captured when the drawer comes to rest open and held until the next
+On iOS, ranks are captured when the drawer comes to rest open and held until the next
 opening, so a completing turn or a changing badge never moves a row under the
 finger. While the drawer slides open it shows the rows it prepared when it last
 came to rest closed, ranked as of then; a rank change since then reorders once
@@ -3252,15 +3252,20 @@ rank. Order
 changes wait until scrolling and swipe actions are idle; content changes apply
 immediately. The iOS drawer uses opaque content surfaces, with rising rows above
 their neighbours during a smooth reorder. Reduce Motion disables that motion.
-The Mac source list applies updates without animation. On macOS 27, removing a
+The Mac source list recomputes rank on each observed change while visible.
+During scrolling, menu tracking or a navigation burst it keeps row content
+current and holds one latest order until idle. Explicit pin and settlement
+edits apply immediately. On macOS 27, removing a
 row while its project section moves offscreen can leave an orphaned native table
 row over the section that replaces it. The list clears the inherited animation
 transaction; its bottom status bar keeps its own animation.
 Date labels are projected once per snapshot using a day-keyed cache bounded to
 2,048 entries.
-Unread Only keeps rows unread at opening or since, plus the selected row, so a row read in the meantime does not vanish. A row captured as settled that turns unread shows in Chats at its captured rank; other settled rows stay hidden. The Mac sidebar is open whenever it is
-visible and recaptures each time its window becomes key or returns from
-occlusion.
+Unread Only keeps rows unread at opening or since, plus the selected row.
+On Mac, this membership lasts while the sidebar stays visible, independent
+of rank. An explicit settlement change invalidates that row’s prior membership.
+On iOS a row captured as settled that turns unread shows in Chats at its
+captured rank. Other settled rows stay hidden.
 
 Rows whose purpose is `probe` are hidden unless live or selected. Unpinned
 `automation` rows appear in their own collapsible Automations section after

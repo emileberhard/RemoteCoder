@@ -546,6 +546,26 @@ struct ConversationSidebarProjectionTests {
         #expect(outline(seen, layout: ConversationSidebarProjection.layout(hosts: seen, at: openedAt), arrangement: filter) == ["open"])
     }
 
+    @Test func liveRankingKeepsUnreadMembershipAsRowsAreReadAndDropsExplicitlySettledRows() throws {
+        let threads = [try thread("first", updatedAt: 500), try thread("second", updatedAt: 300)]
+        let opened = [host(mini, name: "Mini", threads: threads, marks: marks(schemaVersion: 2, readBaseline: 400))]
+        let layout = ConversationSidebarProjection.unreadLayout(hosts: opened, previous: nil, at: openedAt)
+        var seen = marks(schemaVersion: 2, readBaseline: 500)
+        seen.threads["second", default: ThreadMarks(revision: 1)].markedUnread = true
+        let changed = [host(mini, name: "Mini", threads: threads, marks: seen)]
+        let next = ConversationSidebarProjection.unreadLayout(hosts: changed, previous: layout, at: openedAt)
+        let filter = ConversationDrawerArrangement(ranking: .live, unreadOnly: true)
+        func visible(_ hosts: [ConversationSidebarHostInput]) -> [String] {
+            ConversationSidebarNavigation.rows(of: ConversationSidebarProjection.items(
+                hosts: hosts, selectedHostID: mini, layout: next, arrangement: filter,
+                condensedPaths: CondensedPathCache(), now: openedAt
+            )).map(\.address.threadID)
+        }
+        #expect(visible(changed) == ["second", "first"])
+        let settled = marks(schemaVersion: 2, readBaseline: 500, settlements: ["first": .settled(through: 500)])
+        #expect(visible([host(mini, name: "Mini", threads: threads, marks: settled)]) == ["second"])
+    }
+
     @Test func projectsMergeOneRemoteAcrossHostsAndOrderByLatestActivity() throws {
         let hosts = [
             host(mini, name: "Mini", threads: [

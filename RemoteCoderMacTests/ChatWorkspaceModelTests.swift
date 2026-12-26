@@ -220,20 +220,42 @@ struct ChatWorkspaceModelTests {
         let workspace = fixture.workspace
         let first = workspace.attachMainWindow()
         let second = workspace.attachDraftWindow(slot: UUID())
-        let original = try #require(first.selectedScreen)
+        let original = try #require(first.screen(for: .init(hostID: fixture.book.id)))
         #expect(await original.prepareDraft())
         let address = UnsentDraftAddress(target: original.executionTarget, draftID: original.newChatDraftID)
         original.input = "Shared idea"
         let other = try #require(second.screen(for: address.target))
 
+        workspace.setWindowKey(second)
         #expect(workspace.openUnsentDraft(address, in: second) == .changed)
-        #expect(await waitUntil { other.shownNewChatDraft == address.draftID })
+        var focused = false
+        second.focusAfterOpening(.draft(address)) { focused = true }
+        workspace.setWindowKey(first)
+        #expect(await waitUntil { workspace.isShowingUnsentDraft(address, in: second) })
+        await second.composerFocusCompletion?.value
+        #expect(!focused)
+        #expect(first.selectedTarget?.hostID == fixture.mini.id)
         #expect(original.shownNewChatDraft != nil)
         #expect(original.newChatDraftID != address.draftID)
         #expect(await other.prepareDraft())
         #expect(other.input == "Shared idea")
         #expect(await original.prepareDraft())
         #expect(original.input.isEmpty)
+    }
+
+    @Test func reopeningAWindowBeforeItsQueuedDraftSwitchKeepsTheOriginalDraft() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let workspace = fixture.workspace
+        let window = workspace.attachMainWindow()
+        let screen = try #require(window.selectedScreen)
+        let original = screen.newChatDraftID
+        let destination = UnsentDraftAddress(target: screen.executionTarget, draftID: UUID())
+        #expect(workspace.openUnsentDraft(destination, in: window) == .changed)
+        workspace.detachWindow(window)
+        _ = workspace.attachMainWindow()
+        await Task {}.value
+        #expect(screen.shownNewChatDraft == original)
     }
 
     @Test func discardingTheShownDraftMovesItsScreenAwayAndUndoCanReopenIt() async throws {
@@ -486,7 +508,13 @@ struct ChatWorkspaceModelTests {
         let bookAddress = ConversationAddress(hostID: fixture.book.id, threadID: "book-open")
         workspace.selectConversation(at: miniAddress)
 
+        let window = workspace.keyWindow
         #expect(workspace.switchConversation(to: bookAddress) == .changed)
+        #expect(window.navigationAddress == bookAddress)
+        #expect(workspace.switchConversation(to: miniAddress) == .unchanged)
+        #expect(window.navigationAddress == miniAddress)
+        #expect(workspace.switchConversation(to: bookAddress) == .changed)
+        #expect(window.navigationAddress == bookAddress)
         #expect(workspace.selectedScreen === mini)
         #expect(await waitUntil { workspace.selectedScreen === book })
         book.requestTranscriptRow("current-hit", anchor: .center, motion: .instant, highlighted: true)
@@ -495,8 +523,32 @@ struct ChatWorkspaceModelTests {
 
         #expect(workspace.switchConversation(to: miniAddress) == .changed)
         workspace.select(target: book.executionTarget)
+        #expect(window.navigationAddress == bookAddress)
         await Task {}.value
         #expect(workspace.selectedScreen === book)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func onlyTheLatestSidebarDestinationCanFocusItsLoadedDocument() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let workspace = fixture.workspace
+        let window = workspace.attachMainWindow()
+        let screen = try #require(window.selectedScreen)
+        let first = try fixture.thread("first", updatedAt: 1)
+        let last = try fixture.thread("last", updatedAt: 2)
+        await screen.target.conversationList.record(first)
+        await screen.target.conversationList.record(last)
+        var focused: [String] = []
+        for thread in [first, last] {
+            let address = ConversationAddress(hostID: screen.hostID, threadID: thread.id)
+            #expect(workspace.switchConversation(to: address, in: window) == .changed)
+            window.focusAfterOpening(.conversation(address)) {
+                if screen.composerDocument != nil, let id = screen.openThreadID { focused.append(id) }
+            }
+        }
+        try #require(await waitUntil { screen.openThreadID == last.id })
+        await window.composerFocusCompletion?.value
+        #expect(focused == ["last"])
     }
 
     @Test(.timeLimit(.minutes(1))) func reselectingTheOpenConversationCancelsAnUncachedHeader() async throws {
@@ -682,23 +734,25 @@ struct ChatWorkspaceModelTests {
         #expect(titles()[fixture.mini.id] == "Pinned")
     }
 
-    @Test func anOpenDrawerKeepsTheLayoutItWasAdmittedWith() async throws {
+    @Test func theOpenSidebarReranksCompletionsWhileNavigationUsesTheDisplayedOrder() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
         let workspace = fixture.workspace
-        let mini = try #require(workspace.screen(for: fixture.mini.id))
-        let opened = Date.now
+        let window = workspace.keyWindow
+        let list = try #require(window.selectedScreen).target.conversationList
+        let opened = Date(timeIntervalSince1970: 1_800_000_000)
         let now = Int64(opened.timeIntervalSince1970)
-        await mini.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 3_600))
-        await mini.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 3_600)
-        let first = workspace.arrangeSidebar(by: nil, at: opened, in: workspace.keyWindow).admittedLayout
-
-        await mini.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 30))
-        await mini.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 30)
-        let next = opened.addingTimeInterval(120)
-        #expect(workspace.arrangeSidebar(by: first, at: next, in: workspace.keyWindow).admittedLayout == first)
-        let reopened = workspace.arrangeSidebar(by: nil, at: next, in: workspace.keyWindow).admittedLayout
-        #expect(reopened.ranks(on: mini.executionTarget)["shared"]?.recency == now - 30)
+        await list.record(try fixture.thread("older", updatedAt: now - 3_600))
+        await list.record(try fixture.thread("newer", updatedAt: now - 600))
+        let first = workspace.arrangeSidebar(by: nil, at: opened, in: window)
+        let history = DrawerHistory()
+        window.drawer.isOpen = true
+        history.snapshot = first.snapshot
+        await list.recordTurnCompletion(threadID: "older", completedAt: now - 30)
+        let next = workspace.arrangeSidebar(by: first.admittedLayout, at: opened, in: window).snapshot
+        #expect(ConversationSidebarNavigation.rows(of: next.items).map(\.address.threadID) == ["older", "newer"])
+        #expect(ConversationSidebarNavigation.rows(of: history.navigationItems(in: window, workspace: workspace))
+            .map(\.address.threadID) == ["newer", "older"])
     }
 
     @Test func eachWindowHasItsOwnScreensAndNewChatDraft() async throws {

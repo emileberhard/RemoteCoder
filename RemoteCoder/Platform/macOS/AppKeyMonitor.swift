@@ -13,7 +13,7 @@ final class AppKeyMonitor {
 
     func start() {
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             let consumed = MainActor.assumeIsolated { self?.consume(event) ?? false }
             return consumed ? nil : event
         }
@@ -25,7 +25,8 @@ final class AppKeyMonitor {
     }
 
     private func consume(_ event: NSEvent) -> Bool {
-        if event.window?.firstResponder is ShortcutRecorderButton { return false }
+        if let window = event.window { ChatNavigationKeys.cancelFocus(in: window) }
+        guard event.type == .keyDown, !(event.window?.firstResponder is ShortcutRecorderButton) else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers.contains(.command), modifiers.isDisjoint(with: [.control, .option]),
            let character = event.characters(byApplyingModifiers: modifiers.intersection(.shift)),

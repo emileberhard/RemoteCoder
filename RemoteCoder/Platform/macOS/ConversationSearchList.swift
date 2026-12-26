@@ -59,6 +59,7 @@ private struct ConversationSearchSourceRow: View, Equatable {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     headline
                         .scaledFont(rowSize.titleFont)
+                        .fontWeight(.medium)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if let dateLabel = row.dateLabel {
@@ -100,6 +101,7 @@ private struct ConversationSearchSourceRow: View, Equatable {
                         .lineLimit(2, reservesSpace: true)
                 }
             }
+            .padding(.leading, 12 * scale)
             .contentTransition(.identity)
             .contentShape(.rect)
         }

@@ -85,6 +85,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     @ObservationIgnored private var notificationNavigationTask: Task<Void, Never>?
     @ObservationIgnored private var isCommittingNotificationNavigation = false
     @ObservationIgnored private var conversationSwitch: Task<Void, Never>?
+    @ObservationIgnored private weak var committingWindow: ChatWindowModel?
     @ObservationIgnored private let loadConversationHeader: @MainActor (ChatTargetModel, String) async throws -> ConversationHeader
     let notificationSurfaces = NotificationSurfaceRegistry()
     let events = ExternalEventRouter(now: { .now })
@@ -394,7 +395,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         if isCommittingNotificationNavigation {
             window.cancelComposerFocus()
         } else {
-            supersedePendingNavigation()
+            supersedePendingNavigation(in: window)
         }
         guard model(for: target.hostID) != nil else { return }
         choose(target, in: window)
@@ -1135,8 +1136,14 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     func arrangeSidebar(by layout: ConversationDrawerLayout?, at now: Date, in window: ChatWindowModel)
         -> (snapshot: ConversationSidebarSnapshot, admittedLayout: ConversationDrawerLayout) {
         let request = sidebarRequest(at: now, in: window)
-        let admitted = layout.map { ConversationSidebarProjection.admittingLayout(hosts: request.hosts, layout: $0) }
-            ?? ConversationSidebarProjection.layout(hosts: request.hosts, at: now)
+        let admitted: ConversationDrawerLayout
+        if request.arrangement.ranking == .live {
+            admitted = ConversationSidebarProjection.unreadLayout(hosts: request.hosts, previous: layout, at: now)
+        } else if let layout {
+            admitted = ConversationSidebarProjection.admittingLayout(hosts: request.hosts, layout: layout)
+        } else {
+            admitted = ConversationSidebarProjection.layout(hosts: request.hosts, at: now)
+        }
         return (request.snapshot(arrangedBy: admitted, condensedPaths: condensedPaths, dateLabels: sidebarDateLabels), admitted)
     }
 
@@ -1151,9 +1158,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
 
     func unfoldedSidebarRows(arrangedBy layout: ConversationDrawerLayout, in window: ChatWindowModel) -> [ConversationSidebarRow] {
         let inputs = sidebarInputs(in: window)
-        let admitted = ConversationSidebarProjection.admittingLayout(hosts: inputs, layout: layout)
         return ConversationSidebarNavigation.rows(
-            of: sidebarItems(inputs, in: window, layout: admitted, arrangement: unfoldedArrangement(in: window), now: .now)
+            of: sidebarItems(inputs, in: window, layout: layout, arrangement: unfoldedArrangement(in: window), now: .now)
         )
     }
 
@@ -1180,14 +1186,19 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         guard let model = model(for: address.target.hostID),
               !model.drafts.isDiscarding(address.draftID),
               let screen = window.screen(for: address.target) else { return .unchanged }
-        if isShowingUnsentDraft(address, in: window) { return .unchanged }
-        if refusesSwitchWhileDictating || holdsDictatedDraft(address, besides: screen) { return .refusedWhileDictating }
-        commitSwitch(in: window) { [weak screen] workspace in
-            guard let screen, !workspace.refusesSwitchWhileDictating,
-                  !workspace.holdsDictatedDraft(address, besides: screen) else { return }
+        if isShowingUnsentDraft(address, in: window) {
+            supersedePendingNavigation(in: window)
+            return .unchanged
+        }
+        if refusesSwitchWhileDictating(in: window) || holdsDictatedDraft(address, besides: screen) { return .refusedWhileDictating }
+        commitSwitch(to: .draft(address), in: window, requiredAttachment: window.attachmentGeneration) { [weak window, weak screen] workspace in
+            guard let window, let screen, window.screen(for: address.target) === screen,
+                  !workspace.refusesSwitchWhileDictating(in: window), !screen.drafts.isDiscarding(address.draftID),
+                  !workspace.holdsDictatedDraft(address, besides: screen) else { return nil }
             for holder in workspace.screens(holding: address) where holder !== screen { holder.releaseNewChatDraft() }
             screen.openUnsentDraft(address.draftID)
-            workspace.select(target: address.target)
+            workspace.select(target: address.target, in: window)
+            return nil
         }
         return .changed
     }
@@ -1269,6 +1280,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     private func drawerArrangement(in window: ChatWindowModel) -> ConversationDrawerArrangement {
         ConversationDrawerArrangement(
             mode: drawerPreferences.mode,
+            ranking: SidebarPresentation.ranking,
             unreadOnly: drawerPreferences.unreadOnly,
             isPinnedFolded: drawerPreferences.isPinnedFolded,
             isAutomationsFolded: drawerPreferences.isAutomationsFolded,
@@ -1340,7 +1352,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         }
     }
 
-    func settlement(of address: ConversationAddress, capturedIn layout: ConversationDrawerLayout?) -> ConversationSidebarRow.Settlement {
+    func settlement(of address: ConversationAddress) -> ConversationSidebarRow.Settlement {
         guard let owner = model(for: address.hostID),
               let thread = owner.conversationList.header(id: address.threadID) else { return .unavailable }
         return ConversationSidebarProjection.settlement(
@@ -1348,8 +1360,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             questionAskTimes: owner.questionAskTimes(of: thread.id),
             waitingSince: owner.waitingSince(of: thread.id),
             settlementEdit: owner.conversationList.settlementEdits[thread.id] ?? 0,
-            captured: layout?.ranks(on: address.target)[thread.id],
-            at: layout?.capturedAt ?? Int64(Date.now.timeIntervalSince1970))
+            captured: nil, at: Int64(Date.now.timeIntervalSince1970))
     }
 
     func isRunning(_ address: ConversationAddress) -> Bool {
@@ -1512,17 +1523,21 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         let span = PerfBuild.span("switch.request"); defer { span.end() }
         let isShowing = isShowingConversation(at: address, on: targetWindow.selectedScreen)
         if (!isShowing || opening != nil || draft != nil), refusesSwitchWhileDictating(in: targetWindow) { return .refusedWhileDictating }
-        commitSwitch(to: address, in: targetWindow, requiredAttachment: window?.attachmentGeneration) { [weak targetWindow] workspace in
-            guard let targetWindow else { return }
-            guard !workspace.refusesSwitchWhileDictating(in: targetWindow)
-                || (opening == nil && draft == nil && workspace.isShowingConversation(at: address, on: targetWindow.selectedScreen)) else { return }
-            workspace.selectConversation(at: address, opening: opening, in: targetWindow, draft: draft)
+        commitSwitch(to: .conversation(address), in: targetWindow, requiredAttachment: window?.attachmentGeneration) {
+            [weak targetWindow] workspace in
+            guard let targetWindow else { return nil }
+            let reselecting = opening == nil && draft == nil && targetWindow.selectedScreen?.openAddress == address
+            guard reselecting || !workspace.refusesSwitchWhileDictating(in: targetWindow) else { return nil }
+            return workspace.selectConversation(at: address, opening: opening, in: targetWindow, draft: draft)
         }
         return isShowing ? .unchanged : .changed
     }
 
     func startNewConversation(on screen: ChatScreenModel, in window: ChatWindowModel) {
-        commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { _ in screen.startNewConversation() }
+        commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { _ in
+            screen.startNewConversation()
+            return nil
+        }
     }
 
     func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel,
@@ -1530,22 +1545,27 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         if refusesSwitchWhileDictating(in: window) { return .refusedWhileDictating }
         commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { [weak window] workspace in
             guard let window, !workspace.refusesSwitchWhileDictating(in: window),
-                  let destination = workspace.startNewConversation(onHostID: hostID, in: window) else { return }
+                  let destination = workspace.startNewConversation(onHostID: hostID, in: window) else { return nil }
             opened(destination)
+            return nil
         }
         return .changed
     }
 
-    private func commitSwitch(to address: ConversationAddress? = nil, in window: ChatWindowModel, requiredAttachment: UUID? = nil,
-                              _ commit: @escaping @MainActor (ChatWorkspaceModel) -> Void) {
-        supersedePendingNavigation()
+    private func commitSwitch(to destination: ChatWindowModel.Destination? = nil, in window: ChatWindowModel, requiredAttachment: UUID?,
+                              _ commit: @escaping @MainActor (ChatWorkspaceModel) -> Task<Void, Never>?) {
+        supersedePendingNavigation(in: window)
         let generation = navigationGeneration
+        window.beginNavigation(destination, generation: generation)
         conversationSwitch = Task { [weak self, weak window] in
-            guard let self, let window, navigationIsCurrent(generation),
-                  attachmentIsCurrent(requiredAttachment, for: window) else { return }
+            guard let window else { return }
+            guard let self, navigationIsCurrent(generation), attachmentIsCurrent(requiredAttachment, for: window) else {
+                window.finishNavigation(generation, opening: nil)
+                return
+            }
             #if os(iOS)
             let leaving = window.selectedScreen?.transcriptReadingPosition
-            window.crossfade.leave(for: address.flatMap { address in
+            window.crossfade.leave(for: destination?.address.flatMap { address in
                 guard let screen = window.selectedScreen, screen.executionTarget == address.target else { return nil }
                 return screen.showablePresentation(threadID: address.threadID)
                     .map { TranscriptCrossfade.Destination(conversation: address, stream: $0.stream) }
@@ -1554,7 +1574,9 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             #endif
             let span = PerfBuild.span("switch.commit"); defer { span.end() }
             conversationSwitch = nil
-            commit(self)
+            committingWindow = window
+            defer { committingWindow = nil }
+            window.finishNavigation(generation, opening: commit(self))
         }
     }
 
@@ -1985,9 +2007,12 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     }
 
     func supersedePendingNavigation() {
-        keyWindow.cancelComposerFocus()
-        guard !isCommittingNotificationNavigation else { return }
-        selectedScreen?.cancelPendingConversationOpen()
+        supersedePendingNavigation(in: committingWindow ?? keyWindow)
+    }
+
+    private func supersedePendingNavigation(in window: ChatWindowModel) {
+        guard !isCommittingNotificationNavigation else { return window.cancelComposerFocus() }
+        window.supersedeNavigation(queued: conversationSwitch != nil)
         navigationGeneration = UUID()
         notificationNavigationTask?.cancel()
         notificationNavigationTask = nil

@@ -318,7 +318,7 @@ private struct ChatScreen: View {
                 window: window,
                 screen: screen,
                 find: find,
-                drawerLayout: history.layout,
+                history: history,
                 isSidebarOpen: window.drawer.isOpen,
                 isInspectorOpen: isInspectorPresented,
                 isReviewingChanges: isReviewingChanges,
@@ -352,7 +352,9 @@ private struct ChatScreen: View {
         }
         #endif
         return surface
+        #if os(iOS)
         .onChange(of: usesPersistentSidebar, initial: true) { _, persistent in window.drawer.isOpen = persistent }
+        #endif
         .onAppear {
             VoiceModeDiagnostics.log("chat screen appeared")
             #if os(iOS)
@@ -363,11 +365,18 @@ private struct ChatScreen: View {
             logger.notice("chat screen presents view=\(viewID) window=\(window.logID) target=\(screen.executionTarget.id) thread=\(screen.activeSessionID ?? "none")")
         }
         .background {
-            ChatNavigationKeys { key in
+            ChatNavigationKeys(model: window) { key in
                 guard !blocksChatNavigation, !(historyCover.showsHistory && window.search.isActive) else { return false }
+                #if os(macOS)
+                history.pauseForNavigation()
+                let items = history.navigationItems(in: window, workspace: workspace)
+                let current = window.navigationAddress
+                #else
                 let visible = historyCover.showsHistory ? history.snapshot : nil
-                let snapshot = visible ?? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window)
-                if let address = key.destination(from: screen.openAddress, in: snapshot.items) {
+                let items = (visible ?? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window)).items
+                let current = screen.openAddress
+                #endif
+                if let address = key.destination(from: current, in: items) {
                     selectConversation(address)
                 }
                 return true
@@ -752,7 +761,9 @@ private struct ChatScreen: View {
         layoutRecorder?.drawerChanged(open)
         #endif
         if open {
+            #if os(iOS)
             dismissComposerFocus()
+            #endif
             window.collapseDrawerReveals()
         }
     }
@@ -877,7 +888,9 @@ private struct ChatScreen: View {
 
     private func toggleHistory() {
         guard !usesPersistentSidebar else {
+            #if os(iOS)
             dismissComposerFocus()
+            #endif
             window.drawer.isOpen.toggle()
             return
         }

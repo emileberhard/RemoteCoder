@@ -1,8 +1,9 @@
 #if os(macOS)
 import AppKit
+import Combine
 import SwiftUI
 
-struct ConversationHistoryList: View {
+struct ConversationHistoryList: View, Equatable {
     var workspace: ChatWorkspaceModel
     let window: ChatWindowModel
     let snapshot: ConversationSidebarSnapshot?
@@ -11,10 +12,18 @@ struct ConversationHistoryList: View {
     let actions: ConversationHistoryActions
     let onUndo: () -> Void
     let onInteractionChanged: (Bool) -> Void
+    let history: DrawerHistory
 
     @FocusState private var isSearchFocused: Bool
-    @State private var selection: Set<ConversationAddress> = []
+    @State private var batch = Set<ConversationAddress>()
+    @State private var isScrolling = false
+    @State private var isTrackingMenu = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.workspace === rhs.workspace && lhs.window === rhs.window && lhs.history === rhs.history
+            && lhs.snapshot == rhs.snapshot && lhs.notice == rhs.notice && lhs.undo == rhs.undo
+    }
 
     var body: some View {
         ZStack {
@@ -24,10 +33,16 @@ struct ConversationHistoryList: View {
                 conversationList
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !window.search.isActive { viewOptions }
+        }
         .searchable(text: Bindable(window.search).query, placement: .sidebar, prompt: "Search")
         .searchFocused($isSearchFocused)
         .onChange(of: window.search.focusRequest, initial: true) { _, request in
-            if request > 0 { isSearchFocused = true }
+            if request > 0 {
+                window.cancelComposerFocus()
+                isSearchFocused = true
+            }
         }
         .safeAreaBar(edge: .bottom) { statusBar }
     }
@@ -36,25 +51,22 @@ struct ConversationHistoryList: View {
     private var conversationList: some View {
         let items = snapshot?.items ?? []
         let sections = ConversationSidebarSections.sections(of: items)
-        let hostNames = workspace.hasMultipleHosts
-            ? Dictionary(workspace.settings.hosts.map { ($0.id, $0.displayName) }) { first, _ in first }
-            : [:]
         let drafts = snapshot?.drafts ?? []
-        List(selection: $selection) {
+        List(selection: Binding(get: { selection }, set: select)) {
             if !drafts.isEmpty {
-                draftsSection(drafts, hiddenCount: snapshot?.hiddenDraftCount ?? 0, hostNames: hostNames)
+                draftsSection(drafts, hiddenCount: snapshot?.hiddenDraftCount ?? 0)
             }
             ForEach(sections) { section in
                 switch section.kind {
                 case let .pinned(summary):
                     foldableSection(summary, setFolded: { workspace.drawerPreferences.isPinnedFolded = $0 }) {
-                        rows(section.rows, hostNames: hostNames)
+                        rows(section.rows)
                     } title: {
                         Text("Pinned")
                     }
                 case let .automations(summary, hiddenRowCount):
                     foldableSection(summary, setFolded: { workspace.drawerPreferences.isAutomationsFolded = $0 }) {
-                        rows(section.rows, hostNames: hostNames)
+                        rows(section.rows)
                         if hiddenRowCount > 0 {
                             Button("Show \(hiddenRowCount) more") { window.revealAllAutomations() }
                                 .buttonStyle(.link)
@@ -64,19 +76,19 @@ struct ConversationHistoryList: View {
                     }
                 case let .project(header):
                     foldableSection(header.summary, setFolded: { workspace.setFolded($0, project: header.key, in: window) }) {
-                        rows(section.rows, hostNames: hostNames)
+                        rows(section.rows)
                     } title: {
                         projectTitle(header)
                     }
                 case .chats:
-                    Section("Chats") { rows(section.rows, hostNames: hostNames) }
+                    Section("Chats") { rows(section.rows) }
                 case let .settled(summary, hiddenRowCount):
-                    settledSection(summary, rows: section.rows, hiddenRowCount: hiddenRowCount, hostNames: hostNames)
+                    settledSection(summary, rows: section.rows, hiddenRowCount: hiddenRowCount)
                 case .unsectioned:
-                    if drafts.isEmpty {
-                        rows(section.rows, hostNames: hostNames)
-                    } else {
-                        Section("Chats") { rows(section.rows, hostNames: hostNames) }
+                    Section {
+                        rows(section.rows)
+                    } header: {
+                        if !drafts.isEmpty { Text("Chats") }
                     }
                 }
             }
@@ -95,7 +107,9 @@ struct ConversationHistoryList: View {
                 batchMenu(for: addresses, of: items)
             }
         } primaryAction: { addresses in
-            if singleRow(in: addresses, of: items) != nil { actions.focusComposer() }
+            if let row = singleRow(in: addresses, of: items) {
+                window.focusAfterOpening(.conversation(row.address), perform: actions.focusComposer)
+            }
         }
         .onDeleteCommand {
             let chosen = selectedRows(selection, in: items)
@@ -107,26 +121,44 @@ struct ConversationHistoryList: View {
             }
         }
         .overlay { placeholder(isEmpty: snapshot != nil && items.isEmpty && drafts.isEmpty) }
-        .task(id: shownConversation) {
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            selection = shownConversation.map { [$0] } ?? []
+        .onChange(of: window.navigationAddress) {
+            if !batch.isEmpty { batch.removeAll() }
         }
-        .onChange(of: selection) { _, chosen in
-            guard chosen.count == 1, let chosen = chosen.first else { return }
-            let shown = shownConversation
-            guard chosen != shown else { return }
-            let isPointerChoice = NSApp.isHandlingPointerEvent
-            guard open(chosen) == .changed, isPointerChoice else { return }
-            Task { actions.focusComposer() }
+        .onScrollPhaseChange { _, phase in
+            isScrolling = phase != .idle
+            onInteractionChanged(isScrolling || isTrackingMenu)
         }
-        .onScrollPhaseChange { _, phase in onInteractionChanged(phase != .idle) }
-        .onDisappear { onInteractionChanged(false) }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            isTrackingMenu = true
+            onInteractionChanged(true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            isTrackingMenu = false
+            onInteractionChanged(isScrolling)
+        }
+        .onDisappear {
+            batch.removeAll()
+            isTrackingMenu = false
+            isScrolling = false
+            onInteractionChanged(false)
+        }
     }
 
-    private var shownConversation: ConversationAddress? {
-        for case let .row(row) in snapshot?.items ?? [] where row.isSelected { return row.address }
-        return nil
+    private var selection: Set<ConversationAddress> {
+        if !batch.isEmpty { return batch }
+        guard let address = window.navigationAddress else { return [] }
+        return [address]
+    }
+
+    private func select(_ addresses: Set<ConversationAddress>) {
+        history.pauseForNavigation()
+        batch = addresses.count > 1 ? addresses : []
+        guard addresses.count == 1, let address = addresses.first, address != window.navigationAddress else { return }
+        let event = NSApp.currentEvent
+        let click = (event?.type == .leftMouseDown || event?.type == .leftMouseUp)
+            && event?.modifierFlags.isDisjoint(with: [.command, .shift, .control]) == true
+        guard actions.open(address) != .refusedWhileDictating, click else { return }
+        window.focusAfterOpening(.conversation(address), perform: actions.focusComposer)
     }
 
     private func foldableSection(_ summary: ConversationSectionSummary, setFolded: @escaping (Bool) -> Void,
@@ -141,7 +173,7 @@ struct ConversationHistoryList: View {
 
     @ViewBuilder
     private func settledSection(_ summary: ConversationSectionSummary, rows sectionRows: [ConversationSidebarRow],
-                                hiddenRowCount: Int, hostNames: [UUID: String]) -> some View {
+                                hiddenRowCount: Int) -> some View {
         let header = sectionHeader(summary) {
             HStack(spacing: 6) {
                 Text("Settled")
@@ -155,7 +187,7 @@ struct ConversationHistoryList: View {
         switch summary.fold {
         case .expanded:
             Section(isExpanded: isExpanded) {
-                rows(sectionRows, hostNames: hostNames)
+                rows(sectionRows)
                 if hiddenRowCount > 0 {
                     Button("Show \(hiddenRowCount) more") { window.revealMoreSettled() }
                         .buttonStyle(.link)
@@ -169,7 +201,7 @@ struct ConversationHistoryList: View {
             } header: {
                 header
             }
-            rows(sectionRows, hostNames: hostNames)
+            rows(sectionRows)
         }
     }
 
@@ -208,9 +240,9 @@ struct ConversationHistoryList: View {
         }
     }
 
-    private func rows(_ rows: [ConversationSidebarRow], hostNames: [UUID: String]) -> some View {
+    private func rows(_ rows: [ConversationSidebarRow]) -> some View {
         ForEach(rows) { row in
-            ConversationSourceRow(row: row, hostName: hostNames[row.address.hostID]) { actions.settle([row.address]) }
+            ConversationSourceRow(row: row) { actions.settle([row.address]) }
                 .equatable()
                 .contentTransition(.identity)
                 .tag(row.address)
@@ -219,10 +251,10 @@ struct ConversationHistoryList: View {
         }
     }
 
-    private func draftsSection(_ drafts: [UnsentDraftRow], hiddenCount: Int, hostNames: [UUID: String]) -> some View {
+    private func draftsSection(_ drafts: [UnsentDraftRow], hiddenCount: Int) -> some View {
         Section("Drafts") {
             ForEach(drafts) { draft in
-                UnsentDraftSourceRow(row: draft, hostName: hostNames[draft.address.target.hostID]) { openDraft(draft.address) }
+                UnsentDraftSourceRow(row: draft) { openDraft(draft.address) }
                     .equatable()
                     .contentTransition(.identity)
                     .accessibilityIdentifier("unsent-draft-\(draft.address.draftID)")
@@ -240,8 +272,9 @@ struct ConversationHistoryList: View {
     }
 
     private func openDraft(_ address: UnsentDraftAddress) {
+        batch.removeAll()
         actions.openDraft(address)
-        Task { actions.focusComposer() }
+        window.focusAfterOpening(.draft(address), perform: actions.focusComposer)
     }
 
     private func singleRow(in addresses: Set<ConversationAddress>, of items: [ConversationSidebarItem]) -> ConversationSidebarRow? {
@@ -283,12 +316,6 @@ struct ConversationHistoryList: View {
         }
     }
 
-    private func open(_ address: ConversationAddress) -> ChatWorkspaceModel.ConversationSwitchOutcome {
-        let outcome = actions.open(address)
-        if outcome != .changed { selection = shownConversation.map { [$0] } ?? [] }
-        return outcome
-    }
-
     @ViewBuilder
     private func placeholder(isEmpty: Bool) -> some View {
         if isEmpty, snapshot?.hostStates.contains(where: \.isLoading) == true {
@@ -297,7 +324,11 @@ struct ConversationHistoryList: View {
         } else if isEmpty, snapshot?.hostStates.contains(where: { $0.canLoadMore || $0.hasDiscardedHeaders || !$0.unloadedPins.isEmpty }) == true {
             EmptyView()
         } else if isEmpty, workspace.drawerPreferences.unreadOnly {
-            ContentUnavailableView("All Caught Up", systemImage: "checkmark.circle")
+            ContentUnavailableView {
+                Label("All Caught Up", systemImage: "checkmark.circle")
+            } actions: {
+                Button("Show All Chats") { workspace.drawerPreferences.unreadOnly = false }
+            }
         } else if isEmpty {
             ContentUnavailableView("No Conversations", systemImage: "clock.arrow.circlepath")
         }
@@ -332,7 +363,6 @@ struct ConversationHistoryList: View {
                 GeminiUsageRingButton(workspace: workspace, diameter: 20)
                     .help("Show Gemini usage")
                 Spacer(minLength: 0)
-                viewOptions
             }
         }
         .scaledFont(.footnote)
@@ -347,20 +377,33 @@ struct ConversationHistoryList: View {
 private extension ConversationHistoryList {
     var viewOptions: some View {
         let preferences = workspace.drawerPreferences
-        return AppMenu(trigger: .icon) {
-            Picker("Sort", selection: Bindable(preferences).mode) {
+        return HStack(spacing: 6) {
+            Picker("View", selection: Bindable(preferences).mode) {
                 Text("Priority").tag(ConversationDrawerMode.priority)
                 Text("Projects").tag(ConversationDrawerMode.projects)
             }
-            .pickerStyle(.inline)
-            Divider()
-            Toggle(ChatCommand.unreadOnly.title(in: nil), isOn: Bindable(preferences).unreadOnly)
-            Divider()
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            Toggle(isOn: Bindable(preferences).unreadOnly) {
+                Label("Unread Only", systemImage: preferences.unreadOnly ? "envelope.badge.fill" : "envelope.badge")
+            }
+            .labelStyle(.iconOnly)
+            .toggleStyle(.button)
+            .help(preferences.unreadOnly ? "Show all chats" : "Show only unread chats")
+            optionsMenu
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    var optionsMenu: some View {
+        AppMenu(trigger: .icon) {
             Button(ChatCommand.markAllRead.title(in: nil)) { workspace.markAllRead() }
             Button(ChatCommand.collapseAllSections.title(in: nil)) { workspace.setAllSectionsFolded(true, in: window) }
             Button(ChatCommand.expandAllSections.title(in: nil)) { workspace.setAllSectionsFolded(false, in: window) }
         } label: {
-            Label("View Options", systemImage: "line.3.horizontal.decrease.circle")
+            Label("View Options", systemImage: "ellipsis.circle")
                 .labelStyle(.iconOnly)
         }
         .menuIndicator(.hidden)
@@ -371,14 +414,13 @@ private extension ConversationHistoryList {
 
 struct ConversationSourceRow: View, Equatable {
     let row: ConversationSidebarRow
-    let hostName: String?
     let settle: () -> Void
     @State private var isHovered = false
     @Environment(\.sidebarRowSize) private var rowSize
     @Environment(\.interfaceScale) private var scale
     @Environment(\.backgroundProminence) private var prominence
 
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row && lhs.hostName == rhs.hostName }
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row }
 
     var body: some View {
         let provider = row.provider
@@ -391,20 +433,27 @@ struct ConversationSourceRow: View, Equatable {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(row.title)
                         .scaledFont(rowSize.titleFont)
+                        .fontWeight(row.isUnread ? .semibold : .regular)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if isHovered, row.canSettle {
-                        Button("Settle", systemImage: ConversationSettlementSymbol.settle, action: settle)
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .scaledFont(rowSize.detailFont)
-                            .help("Settle")
-                    } else {
-                        Text(row.dateLabel)
-                            .scaledFont(rowSize.detailFont)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(row.dateLabel)
+                        .scaledFont(rowSize.detailFont)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 20 * scale, alignment: .trailing)
+                        .opacity(row.isLoading || (isHovered && row.canSettle) ? 0 : 1)
+                        .overlay(alignment: .trailing) {
+                            if row.isLoading {
+                                ProgressView().controlSize(.mini).accessibilityLabel("Loading conversation")
+                            } else if isHovered, row.canSettle {
+                                Button("Settle", systemImage: ConversationSettlementSymbol.settle, action: settle)
+                                    .labelStyle(.iconOnly)
+                                    .buttonStyle(.borderless)
+                                    .scaledFont(rowSize.detailFont)
+                                    .help("Settle")
+                            }
+                        }
                 }
             }
             HStack(spacing: 4) {
@@ -430,9 +479,9 @@ struct ConversationSourceRow: View, Equatable {
                 }
                 Text(folderName)
                     .truncationMode(.middle)
-                if let hostName {
+                if row.showsHostLabel {
                     Text("·")
-                    Text(hostName)
+                    Text(row.hostName)
                         .layoutPriority(1)
                 }
                 if let availability = row.availabilityLabel {
@@ -443,13 +492,15 @@ struct ConversationSourceRow: View, Equatable {
                 Spacer(minLength: 4)
                 ConversationRowStatus(activity: row.activity, questionCount: row.questionCount, address: row.address,
                                       isProbablyDone: row.isProbablyDone)
+                    .layoutPriority(2)
             }
             .scaledFont(rowSize.detailFont)
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .padding(.leading, dotDiameter + dotSpacing)
         }
-        .help("\(row.hostName) · \(row.workingDirectory)")
+        .contentShape(.rect)
+        .help("\(row.title)\n\(row.hostName) · \(row.workingDirectory)")
         .onHover { isHovered = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityValue(row.isUnread ? "Unread" : "")
@@ -459,18 +510,17 @@ struct ConversationSourceRow: View, Equatable {
         (row.workingDirectory as NSString).lastPathComponent
     }
 
-    private var dotDiameter: CGFloat { 7 * scale }
-    private var dotSpacing: CGFloat { 5 * scale }
+    private var dotDiameter: CGFloat { 6 * scale }
+    private var dotSpacing: CGFloat { 6 * scale }
 }
 
 private struct UnsentDraftSourceRow: View, Equatable {
     let row: UnsentDraftRow
-    let hostName: String?
     let open: () -> Void
     @Environment(\.sidebarRowSize) private var rowSize
     @Environment(\.interfaceScale) private var scale
 
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row && lhs.hostName == rhs.hostName }
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row }
 
     var body: some View {
         Button(action: open) {
@@ -498,9 +548,9 @@ private struct UnsentDraftSourceRow: View, Equatable {
                     }
                     Text((row.workingDirectory as NSString).lastPathComponent)
                         .truncationMode(.middle)
-                    if let hostName {
+                    if row.showsHostLabel {
                         Text("·")
-                        Text(hostName)
+                        Text(row.hostName)
                             .layoutPriority(1)
                     }
                 }
@@ -508,6 +558,7 @@ private struct UnsentDraftSourceRow: View, Equatable {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
+            .padding(.leading, 12 * scale)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -550,8 +601,8 @@ private struct ConversationRowStatus: View {
 
     static func symbol(for activity: CodexGatewayDaemon.ActivityState) -> (name: String, label: String, style: HierarchicalShapeStyle)? {
         switch activity {
-        case .working: ("ellipsis", "Working", .primary)
-        case .waiting: ("hand.raised", "Needs input", .primary)
+        case .working: ("ellipsis.circle.fill", "Working", .primary)
+        case .waiting: ("hand.raised.fill", "Needs input", .primary)
         case .unknown: ("questionmark.circle", "Checking status", .tertiary)
         case .idle: nil
         }
@@ -582,15 +633,6 @@ extension SidebarRowSize {
         case .small: 10
         case .large: 13
         default: 11
-        }
-    }
-}
-
-private extension NSApplication {
-    var isHandlingPointerEvent: Bool {
-        switch currentEvent?.type {
-        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp: true
-        default: false
         }
     }
 }

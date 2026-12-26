@@ -12,6 +12,7 @@ struct WindowActivity: ViewModifier {
             .onAppear { workspace.setWindowOpen(window) }
             .onChange(of: appearsActive, initial: true) { _, isKey in
                 if isKey { workspace.setWindowKey(window) }
+                else { window.cancelComposerFocus() }
             }
     }
 }
