@@ -44,13 +44,22 @@ struct ConversationSidebarNavigationTests {
 
     @Test func attentionPrefersTheNextPendingQuestionAndWrapsAround() {
         let rows = [
-            sidebarRow("a", isUnread: true), sidebarRow("b"), sidebarRow("c", questionCount: 1),
-            sidebarRow("d", isUnread: true), sidebarRow("e", questionCount: 2),
+            sidebarRow("a", isUnread: true), sidebarRow("b"), sidebarRow("c", questionCount: 1, needsInput: true),
+            sidebarRow("d", isUnread: true), sidebarRow("e", questionCount: 2, needsInput: true),
         ]
         #expect(ConversationSidebarNavigation.nextNeedingAttention(after: address("b"), in: rows) == address("c"))
         #expect(ConversationSidebarNavigation.nextNeedingAttention(after: address("c"), in: rows) == address("e"))
         #expect(ConversationSidebarNavigation.nextNeedingAttention(after: address("e"), in: rows) == address("c"))
         #expect(ConversationSidebarNavigation.nextNeedingAttention(after: nil, in: rows) == address("c"))
+    }
+
+    @Test func attentionSkipsCoveredQuestionsAndFindsWaitingTurnsWithoutQuestions() {
+        let rows = [
+            sidebarRow("covered", questionCount: 1), sidebarRow("done", isUnread: true),
+            sidebarRow("waiting", activity: .waiting, needsInput: true),
+        ]
+        #expect(ConversationSidebarNavigation.nextNeedingAttention(after: nil, in: rows) == address("waiting"))
+        #expect(ConversationSidebarNavigation.nextNeedingAttention(after: address("waiting"), in: rows) == address("done"))
     }
 
     @Test func attentionFallsBackToUnreadCompletions() {
@@ -60,7 +69,7 @@ struct ConversationSidebarNavigationTests {
     }
 
     @Test func theCurrentConversationAloneNeedsNoNavigation() {
-        let rows = [sidebarRow("a"), sidebarRow("b", isUnread: true, questionCount: 1), sidebarRow("c")]
+        let rows = [sidebarRow("a"), sidebarRow("b", isUnread: true, questionCount: 1, needsInput: true), sidebarRow("c")]
         #expect(ConversationSidebarNavigation.nextNeedingAttention(after: address("b"), in: rows) == nil)
     }
 

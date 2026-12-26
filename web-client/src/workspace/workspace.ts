@@ -1373,9 +1373,12 @@ export class Workspace {
   get drawerArrangement() {
     return this.drawerPreferences.snapshot;
   }
-  openDrawer() {
+  setSidebarScrolling(value: boolean) {
+    this.sidebar.setScrolling(value);
+  }
+  openDrawer(presentation: "sidebar" | "drawer") {
     if (!this.sidebar.isOpen) this.drawerPreferences.resetReveals();
-    this.sidebar.open(this.sessions.snapshot, this.homePath, Math.floor(Date.now() / 1000));
+    this.sidebar.open(presentation);
     this.search.setVisible(typeof document === "undefined" || document.visibilityState === "visible");
   }
   closeDrawer() {
@@ -1652,6 +1655,7 @@ export class Workspace {
         failures.push(`${host.host.name}: ${failure(error)}`);
       }
     }
+    this.sidebar.clearReadThrough();
     if (failures.length) this.report(new Error(failures.join("\n")));
   }
   discardDraft(key: string) {

@@ -216,6 +216,24 @@ enum ConversationSidebarProjection {
         return ConversationDrawerLayout(capturedAt: capturedAt, ranksByTarget: ranksByTarget)
     }
 
+    static func unreadLayout(hosts: [ConversationSidebarHostInput], previous: ConversationDrawerLayout?,
+                             at date: Date) -> ConversationDrawerLayout {
+        let capturedAt = previous?.capturedAt ?? Int64(date.timeIntervalSince1970)
+        var unread: [ExecutionTarget: [String: ConversationDrawerRank]] = [:]
+        for host in hosts {
+            let retained = previous?.ranks(on: host.target) ?? [:]
+            for thread in host.threads where !thread.isDelegatedAgent {
+                if let rank = retained[thread.id],
+                   rank.holdsSettlement(edit: host.settlementEdits[thread.id] ?? 0, mark: .init(of: thread.id, in: host.marks)) {
+                    unread[host.target, default: [:]][thread.id] = rank
+                } else if host.marks.isUnread(thread) {
+                    unread[host.target, default: [:]][thread.id] = drawerRank(of: thread, on: host, at: capturedAt)
+                }
+            }
+        }
+        return ConversationDrawerLayout(capturedAt: capturedAt, ranksByTarget: unread)
+    }
+
     static func admittingLayout(hosts: [ConversationSidebarHostInput], layout: ConversationDrawerLayout) -> ConversationDrawerLayout {
         var arrivals: [ExecutionTarget: [String: ConversationDrawerRank]] = [:]
         for host in hosts {
@@ -276,6 +294,7 @@ enum ConversationSidebarProjection {
         now: Date = .now,
         dateLabels: ConversationSidebarDateCache = ConversationSidebarDateCache()
     ) -> [ConversationSidebarItem] {
+        let rankDate = arrangement.ranking == .live ? Int64(now.timeIntervalSince1970) : layout.capturedAt
         let rows = RowBuilder(hosts: hosts, showsHostLabel: showsHostLabels(targetCount: hosts.count), condensedPaths: condensedPaths,
                               now: now, dateLabel: dateLabels.labeler(now: now, calendar: .current, locale: .current))
         var slots: [Slot] = []
@@ -288,14 +307,16 @@ enum ConversationSidebarProjection {
                 let isSelected = host.hostID == selectedHostID
                     && host.activeThreadID == thread.id
                 let activity = host.activity(thread.id)
-                let live = drawerRank(of: thread, activity: activity, on: host, at: layout.capturedAt)
-                let rank = held(live, captured[thread.id])
+                let live = drawerRank(of: thread, activity: activity, on: host, at: rankDate)
+                let previous = held(live, captured[thread.id])
+                let rank = arrangement.ranking == .live ? live : previous
                 let purpose = host.marks.purpose(of: thread.id)
                 if purpose == .probe, !live.isLive, !isSelected { continue }
                 let isPinned = host.marks.isPinned(thread.id)
                 let isAutomation = purpose == .automation
-                let isSettled = !isPinned && rank.isSettled && !(arrangement.unreadOnly && live.isUnread)
-                if arrangement.unreadOnly, !isSelected, isSettled || (!live.isUnread && !rank.isUnread) { continue }
+                let retained = arrangement.unreadOnly && (live.isUnread || previous.isUnread)
+                let isSettled = !isPinned && rank.isSettled && !retained
+                if arrangement.unreadOnly, !isSelected, !retained { continue }
                 slots.append(Slot(
                     host: hostIndex,
                     thread: threadIndex,

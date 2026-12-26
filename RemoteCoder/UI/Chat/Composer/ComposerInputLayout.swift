@@ -1,5 +1,41 @@
 import SwiftUI
 
+#if os(macOS)
+struct ComposerControlLayout: Layout {
+    let target: CGFloat
+
+    private func controls(in subviews: Subviews) -> (trailing: CGSize, inlineWidth: CGFloat) {
+        let trailing = subviews[1].sizeThatFits(.unspecified)
+        let leading = subviews[0].sizeThatFits(ProposedViewSize(width: 0, height: nil))
+        let settings = max(leading.width, 6 * target)
+        let actions = max(trailing.width, 5 * target)
+        return (trailing, settings + actions)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (trailing, inlineWidth) = controls(in: subviews)
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? inlineWidth
+        let wraps = width < inlineWidth
+        let leading = subviews[0].sizeThatFits(leadingProposal(width: width, trailing: trailing.width, wraps: wraps))
+        let height = wraps ? leading.height + trailing.height : max(leading.height, trailing.height)
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (trailing, inlineWidth) = controls(in: subviews)
+        let wraps = bounds.width < inlineWidth
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: wraps ? bounds.minY : bounds.midY),
+                          anchor: wraps ? .topLeading : .leading,
+                          proposal: leadingProposal(width: bounds.width, trailing: trailing.width, wraps: wraps))
+        subviews[1].place(at: CGPoint(x: bounds.maxX, y: wraps ? bounds.maxY : bounds.midY),
+                          anchor: wraps ? .bottomTrailing : .trailing, proposal: ProposedViewSize(trailing))
+    }
+
+    private func leadingProposal(width: CGFloat, trailing: CGFloat, wraps: Bool) -> ProposedViewSize {
+        ProposedViewSize(width: wraps ? width : width - trailing, height: nil)
+    }
+}
+#else
 struct ComposerInputLayout: Layout {
     let allowsInline: Bool
     let minimumInlineWidth: CGFloat
@@ -69,3 +105,4 @@ struct ComposerSurfaceLayout: Layout {
         narrows ? min(width * 0.03, max(0, (width - minimumInlineWidth) / 2)) : 0
     }
 }
+#endif

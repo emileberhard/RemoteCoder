@@ -83,18 +83,58 @@ test("retrying a partial settlement Undo restores only hosts still awaiting rest
   expect(workspace.conversationMarks(book)?.marks?.threads.shared?.pinName).toBe("Original Book pin");
 });
 
+test("a persistent sidebar follows activity after scrolling and keeps read-through membership", async () => {
+  const { workspace, harness } = await setup();
+  const now = Math.floor(Date.now() / 1000);
+  harness.handler = (method) =>
+    method === "thread/list"
+      ? {
+          data: ["newer", "older"].map((id, index) => ({
+            ...header(id),
+            createdAt: now - index,
+            recencyAt: now - index,
+            lastTurnCompletedAt: null,
+          })),
+          nextCursor: null,
+        }
+      : undefined;
+  await workspace.refreshHost("mini");
+  const older = { hostId: "mini", threadId: "older" };
+  const order = () => rows(workspace).map((row) => row.address.threadId);
+  workspace.openDrawer("sidebar");
+  expect(order()).toEqual(["newer", "older"]);
+  workspace.setSidebarScrolling(true);
+  workspace.markConversationUnread(older);
+  expect(rows(workspace)[1]?.isUnread).toBe(true);
+  expect(order()).toEqual(["newer", "older"]);
+  workspace.setSidebarScrolling(false);
+  expect(order()).toEqual(["older", "newer"]);
+  workspace.setDrawerUnreadOnly(true);
+  workspace.markConversationRead(older);
+  expect(order()).toEqual(["older"]);
+  expect(rows(workspace)[0]?.isUnread).toBe(false);
+  workspace.setDrawerUnreadOnly(false);
+  expect(order()).toEqual(["newer", "older"]);
+  workspace.setDrawerUnreadOnly(true);
+  expect(order()).toEqual([]);
+  workspace.markConversationUnread(older);
+  expect(order()).toEqual(["older"]);
+  workspace.markAllRead();
+  expect(order()).toEqual([]);
+});
+
 test("drawer reopening resets temporary reveals while focus recapture preserves them and pinning unfolds", async () => {
   const { workspace } = await setup();
-  workspace.openDrawer();
+  workspace.openDrawer("drawer");
   workspace.revealProject("project");
   workspace.revealMoreSettled();
   workspace.revealAllAutomations();
-  workspace.openDrawer();
+  workspace.openDrawer("drawer");
   expect(workspace.drawerArrangement.revealedProjects.has("project")).toBe(true);
   expect(workspace.drawerArrangement.settledRowLimit).toBe(35);
   expect(workspace.drawerArrangement.automationRowLimit).toBe(Number.MAX_SAFE_INTEGER);
   workspace.closeDrawer();
-  workspace.openDrawer();
+  workspace.openDrawer("drawer");
   expect(workspace.drawerArrangement.revealedProjects.size).toBe(0);
   expect(workspace.drawerArrangement.settledRowLimit).toBe(10);
   expect(workspace.drawerArrangement.automationRowLimit).toBe(5);

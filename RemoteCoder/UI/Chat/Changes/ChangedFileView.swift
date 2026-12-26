@@ -152,13 +152,15 @@ private struct ChangedFilePosition: View {
     let showAll: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.interfaceScale) private var scale
 
     var body: some View {
         let rank = footprint.areas.firstIndex { $0.files.contains { $0.id == file.id } }
         let color = rank.map { FootprintColor(rank: $0, colorScheme: colorScheme).fill }
         let files = rank.map { footprint.areas[$0].files } ?? footprint.files
         let position = (files.firstIndex { $0.id == file.id } ?? 0) + 1
-        let layout = dynamicTypeSize.isAccessibilitySize
+        let stacked = dynamicTypeSize.isAccessibilitySize || scale > 1
+        let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 6))
         layout {
             HStack(spacing: 6) {
@@ -176,11 +178,11 @@ private struct ChangedFilePosition: View {
                         .fixedSize()
                 }
             }
-            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            if !stacked { Spacer(minLength: 0) }
             Button(action: showAll) {
                 HStack(spacing: 5) {
                     Text("All \(footprint.fileCount)\(footprint.isComplete ? "" : "+")").foregroundStyle(.secondary)
-                    if let lines = footprint.lines { DiffCounts(additions: lines.additions, deletions: lines.deletions) }
+                    if let lines = footprint.lines { DiffCounts(additions: lines.additions, deletions: lines.deletions, compact: scale > 1) }
                     Image(systemName: "chevron.right")
                         .scaledFont(.caption2.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -218,6 +220,7 @@ private struct ChangedFileBar: View {
             if previous != nil || next != nil {
                 step("Previous File", symbol: "chevron.left", to: previous)
                 step("Next File", symbol: "chevron.right", to: next)
+                #if os(iOS)
                 if let next, !dynamicTypeSize.isAccessibilitySize {
                     Button("Next file") { show(next) }
                         .buttonStyle(ResponsiveButtonStyle(feedback: .selection))
@@ -225,6 +228,7 @@ private struct ChangedFileBar: View {
                         .fontWeight(.medium)
                         .accessibilityHidden(true)
                 }
+                #endif
             }
             Spacer(minLength: 8)
             if written > 0 {
@@ -243,16 +247,26 @@ private struct ChangedFileBar: View {
                 .accessibilityIdentifier("changed-file-comment")
             }
         }
+        #if os(iOS)
         .scaledFont(.subheadline.weight(.semibold))
         .lineLimit(1)
         .minimumScaleFactor(0.6)
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
+        #else
+        .buttonStyle(.bordered)
+        #endif
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
     }
 
     private func step(_ title: LocalizedStringKey, symbol: String, to file: TurnEdits.File.ID?) -> some View {
+        #if os(macOS)
+        Button(title, systemImage: symbol) { show(file) }
+            .labelStyle(.iconOnly)
+            .help(title)
+            .disabled(file == nil)
+        #else
         Button { show(file) } label: {
             Image(systemName: symbol)
                 .scaledFont(TypeMetrics.symbol(14, weight: .semibold))
@@ -264,5 +278,6 @@ private struct ChangedFileBar: View {
         .buttonStyle(ResponsiveButtonStyle(feedback: .selection))
         .disabled(file == nil)
         .accessibilityLabel(title)
+        #endif
     }
 }

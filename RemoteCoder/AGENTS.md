@@ -858,8 +858,14 @@ entrypoint linked above.
     page's `TranscriptScrollContainer` alone decides which rows are hosted,
     where they stand and when the content moves; the model never waits for
     scroll rest. Keep the measured status control height above the page.
-    On Mac `AppKitTranscriptContainer` owns the native scroll surface and
-    transient geometry keyed by transcript identity. The identity changes
+    On Mac `AppKitTranscriptViewport` stays in the window across switches.
+    Only its active `AppKitTranscriptContainer` handles input, layout and
+    scrolling. Reusable quiescent children stay hidden and suspended until
+    selected or evicted. Defer host layout requests while suspended. Keep the
+    viewport outside per-visit SwiftUI identity. The session reading position
+    remembers which send needs top alignment when a surface is rebuilt.
+    Consume explicit row commands once by token on the screen, independently
+    of the search highlight and the session bookmark. The identity changes
     only on explicit switches (resume, fork, new chat), never when a draft gains a
     session id mid-turn, and a switch publishes identity and `streamItems` in one
     main-actor tick.
@@ -1102,25 +1108,30 @@ entrypoint linked above.
   header: the iOS arm keeps `ChatScreenToolbar` as a top inset, and the Mac arm
   puts the chat into the detail column's window toolbar instead.
   - The title is the conversation's sidebar title (or "New Chat"), and the
-    subtitle reads "host · condensed folder" (or "Choose Folder").
+    subtitle uses the host and conversation folder. A missing folder in a
+    conversation is unknown. Only a new chat uses the working directory default.
   - Items: Back to the parent while an agent child is shown; a folder pulldown
     whose click opens the directory picker and whose menu lists every host's
-    favorites; Stop, always present and enabled only for a stoppable turn
-    (the composer's `TurnStops` path); New Chat, whose click keeps the folder
+    favorites; New Chat, whose click keeps the folder
     and whose menu offers New Chat in Home and one entry per host; Changes, which
     opens or hides the inspector's change review; and the inspector toggle.
+    Give New Chat and the inspector priority in overflow. Stop is available
+    through customization and uses the composer's `TurnStops` state. Changes
+    and its menu command share `ChatScreenModel.canReviewChanges`.
   - It is a customizable `toolbar(id:)` with stable item ids, grouped with
     `ToolbarSpacer`, on system toolbar glass. `AppMenu(trigger: .toolbarItem)`
     leaves a toolbar menu in the system style. The connection edge glow appears
     only while not connected. Find spans the detail column below the toolbar.
-- **Conversation details.** `ConversationDetailsPresentation` presents change
-  review: a sheet on iOS, and on the Mac a full-height trailing inspector,
-  applied outside the split view. The Mac inspector's details show the host,
-  folder, model, reasoning and context usage; an unread value reads Unknown. Its
-  open state is per window (`@SceneStorage`), and `ChatWindowActions` publishes
-  it to the View menu (⌥⌘B by default). Review Changes (⇧⌘D) switches the
-  inspector to the change review, wider than the details; the inspector
-  toggle reopens the details.
+- **Conversation details.** `ConversationDetailsPresentation` uses the iOS
+  review sheet or one resizable Mac inspector outside the split view. Its
+  Details and Changes selection is per window (`@SceneStorage`). Keep the
+  width and selection across chat switches. Details reads the active chat's
+  folder, model, reasoning, context and loaded visuals. A visual takes over
+  the column until closed, preserving the previous selection or hidden state.
+  ⌥⌘B toggles the inspector. ⇧⌘D opens or hides review. Passive navigation
+  shows cached change counts without fetching patches. `ReviewPresentation`
+  matches both conversation and client before displaying or inserting notes.
+  Cancel reads on dismissal and owner changes, never on tab or visual changes.
 - **Subagents.** The subagents pill toggles `AgentRoster`, a short glass list
   that opens in place above the pills on both platforms, with Active and Done
   sections ([Conversation agents](../docs/conversation-agents.md)). A row opens
@@ -1193,7 +1204,7 @@ entrypoint linked above.
     control keys pass through. Switching conversations keeps composer focus.
   - While a turn runs in a thread whose gateway serves its queue and the draft
     is an ordinary message, the send control is an `AppMenu` with a primary action: a tap or Return steers, and
-    a long press (click and hold on the Mac) offers Steer and Queue. Queue keeps
+    a long press or the Mac menu indicator offers Steer and Queue. Queue keeps
     the keyboard up and is also a named accessibility action.
     Shift- or Option-Return inserts a newline, and Return never sends while IME
     text is marked. In Mac Quick Entry, Up Arrow in an empty field inserts the conversation's last
@@ -1256,16 +1267,20 @@ entrypoint linked above.
     roll and hands it to `FileAttachmentImports`; a failed save is reported and
     never blocks the attachment. Nothing is sent. Agent `take_photo` captures
     stay out of the camera roll.
-  - Settings, input and action controls share one neutral glass surface. The
-    focused iOS composer keeps its multiline editor above the action row.
+  - On iOS, settings, input and actions share one glass surface. The
+    focused composer keeps its multiline editor above the action row.
     Unfocused, it folds that same editor to one line between the leading
     attachment control and the trailing actions, and
     gently narrows when space permits. `ComposerInputLayout` keeps the leading
     group bottom-left in both arrangements, retaining every control and its touch
     target. Narrow windows and accessibility text sizes keep separate input and
-    action rows. The Mac keeps its multiline layout when focus changes. Focus and
-    dictation transitions animate the surface together and respect Reduce Motion;
-    managed work alone never resizes it. Its maximum width is
+    action rows. Focus and dictation transitions respect Reduce Motion.
+  - On Mac, keep one neutral writing surface with the system keyboard focus
+    color. The loading prompt and empty editor share a leading baseline and
+    height. Only the native editor follows document identity. Settings and
+    actions share the row below, wrapping together by available width and
+    zoom. Managed work alone never resizes the composer.
+  - The maximum width is
     `ReadableContentWidth.composer`: 600 points on iOS, the transcript's readable
     width on the Mac. Action controls
     are native buttons with `ControlMetrics.minimumTarget` targets (44 points on
@@ -1321,7 +1336,7 @@ entrypoint linked above.
     UIKit `UIControl` owns the touch; VoiceOver activation acts directly. The
     Mac arm is a plain button.
   - A compact context-window gauge appears in the upper-right group before
-    reasoning and Fast on iOS, and beside the attachment controls on Mac, when
+    reasoning and Fast on iOS, and before the trailing Mac controls, when
     the active thread reports typed token usage, for both providers. Ring and
     popover show one quantity, how full the window is, and turn amber at 75 %
     and red at 90 %, as both providers' automatic compaction nears. The popover
@@ -1574,9 +1589,9 @@ entrypoint linked above.
   message text with `TranscriptSearch` off the main actor, only when the query
   or transcript identity changes, and jumps with `revealTranscriptRow(_:)`.
 - `ConversationHistoryView` owns snapshot observation and the captured layout.
-  `DrawerHistory` holds both bindings. Plain keys read the displayed snapshot
-  while open, including held order during interaction, and project live rows
-  on demand while closed. The `ConversationHistoryList` seam
+  `DrawerHistory` holds both bindings. Plain keys and positional Go commands
+  read the displayed snapshot while open, including held order during interaction,
+  and project live rows on demand while closed. The `ConversationHistoryList` seam
   presents it: the iOS arm uses inset dividers between rows and a filled
   selection. Trailing chevrons on section headers fold Pinned, each project,
   Automations and Settled. The
@@ -1584,20 +1599,19 @@ entrypoint linked above.
   `Section(isExpanded:)`, an Automations `Section(isExpanded:)`, a Chats
   `Section` below them, and, in Projects, one `Section(isExpanded:)` per
   project, then a Settled `Section(isExpanded:)`
-  whose selected row stays visible below it while folded; no glass,
-  fonts from `sidebarRowSize`, and a bottom bar with the compact usage ring,
-  the View Options menu (sort, Unread Only, Mark All as Read,
-  Collapse and Expand), status messages and settle undo.
+  whose selected row stays visible below it while folded. Below Search sit
+  Priority/Projects, Unread Only and View Options for bulk commands.
+  The bottom bar holds usage rings, status messages and settle undo.
   - A Mac row keeps one height: a reserved leading unread dot, the title and a
     compact date (projected through `ConversationSidebarDateCache`, keyed by
     date and current day, bounded to 2,048 labels),
     then the provider mark, the folder name, the bare host name once several
     hosts are configured, and a symbol-sized status (questions, working, needs
-    input, unknown, probably done). The full host and path are the row's tooltip.
-  - The Mac selection mirrors the snapshot's selected row. Choosing a row, by
-    click, arrow keys or type-select, calls `switchConversation(to:)` through
-    `ChatScreen`. Any choice that does not switch restores the shown row. A click
-    then focuses the composer, and arrow keys keep focus in the list. Rows draw
+    input, unknown, probably done). Hover and loading reuse the date slot.
+  - The Mac list keeps only batch selections locally. Its single selection and
+    keyboard origin follow `ChatWindowModel.navigationAddress` through deferred
+    commits and uncached header reads. A click focuses the destination after its
+    composer document arrives unless superseded. Arrow keys keep list focus. Rows draw
     their question count themselves: on macOS 27 a `.badge` on a `List` row
     makes that row ignore clicks and its context menu. The selection context
     menu's primary action, Return or double-click, focuses the composer. ⌫ settles the selected rows
@@ -1610,10 +1624,12 @@ entrypoint linked above.
   - Selecting several rows gives the context menu batch Mark as Read and
     Settle N Chats, or Unsettle N Chats when every selected row is settled;
     only a single selection opens a conversation.
-  - The Mac sidebar recaptures its layout when its window becomes key
-    (`WindowActivations`) or becomes visible after occlusion. Visibility does
-    not require key status: uncovering a non-key window refreshes its rows too.
-    Rows keep their captured order while you are looking at them.
+  - The visible Mac sidebar ranks observed snapshots live, including when
+    non-key. Retain read rows only for the current Unread Only visit. Hold
+    order during scroll, menu tracking and brief pointer or key navigation, while
+    refreshing row content. Pointer rest never freezes the list. Keep structural
+    moves unanimated on macOS 27. The split view owns show and hide motion,
+    and toggling the Mac sidebar leaves the composer’s focus alone.
 - While a finger drags the drawer, only two layers move. The `swipe` journey
   checks it on the test iPhone before each release: from 4.88.0 to 4.91.0 the
   drawer stood still for 25 to 40 ms as a drag began
@@ -1676,7 +1692,7 @@ entrypoint linked above.
   a device trace shows the pass count unchanged.
   [System architecture](../docs/system-architecture.md#conversation-search)
   owns the search, locate and Ask contracts.
-- Opening the drawer captures a `ConversationDrawerLayout`: every row's
+- Opening the iOS drawer captures a `ConversationDrawerLayout` with every row's
   `ConversationDrawerRank`. Captured rows keep it until the next opening, so a
   completing turn or a changing badge never moves a row under the finger.
   New rows keep their first admitted rank. Order changes wait while scrolling, swiping or
@@ -1688,15 +1704,14 @@ entrypoint linked above.
   `ConversationList.settlementEdits`: the projection replaces that row's
   captured rank. Settlement from activity or the three-day automatic settle
   waits for the next capture.
-  See *Conversation drawer order* in `docs/system-architecture.md`. The Mac sidebar is open whenever it
-  is visible, so its capture lasts until it is hidden and shown again.
+  See *Conversation drawer order* in `docs/system-architecture.md`.
 - The View Options button (`ConversationDrawerFilterButton`) opens a popover,
   not a sheet, with the Priority and Projects views, Unread Only, Select, Mark
   All as Read and Collapse All and Expand All. The Mac's View
   menu and command palette offer Collapse All Sections and Expand All Sections
   as separate stateless commands, so publishing window actions never computes
   the projection. Settle Conversation likewise reads only its own
-  conversation's state through `ChatWorkspaceModel.settlement(of:capturedIn:)`.
+  conversation's state through `ChatWorkspaceModel.settlement(of:)`.
   The view, filter,
   folded projects and the Pinned, Automations and Settled folds are device preferences in
   `ConversationDrawerPreferences`; Collapse/Expand All includes the displayed
@@ -2479,7 +2494,8 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   non-activating `FloatingPanel` is key (`setWindowKey`), sends through
   `workspace.send(from:)` and detaches it on close. Open in Window delivers
   `.openConversation(address)` through `summon`; the panel's screen never
-  registers with the router. Do not add a second send path for the panel.
+  registers with the router. Keep the shared send path, attachment strip
+  and recording controls so every item in the destination draft is visible.
 - **Voice Mode intent parameters: Model, Reasoning Effort, Fast Mode.**
   - `App/CodexIntentOptions.swift` projects the same visible new-chat models the
     composer offers, and `VoiceModeIntentOptions.swift` filters effort and speed

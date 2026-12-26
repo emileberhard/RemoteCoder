@@ -44,12 +44,14 @@ type Undo = Readonly<{ message: string; expiresAt: number; undo(): void }>;
 
 export function HistorySidebar({
   hidden,
+  presentation,
   canSignOut,
   onNavigate,
   openSettings,
   renameChat,
 }: {
   hidden: boolean;
+  presentation: "sidebar" | "drawer";
   canSignOut: boolean;
   onNavigate(): void;
   openSettings(tab: SettingsTab): void;
@@ -72,9 +74,9 @@ export function HistorySidebar({
   }, [workspace, hidden]);
   useEffect(() => {
     if (hidden) return;
-    workspace.openDrawer();
+    workspace.openDrawer(presentation);
     const recapture = () => {
-      if (document.visibilityState === "visible") workspace.openDrawer();
+      if (document.visibilityState === "visible") workspace.openDrawer(presentation);
     };
     addEventListener("focus", recapture);
     document.addEventListener("visibilitychange", recapture);
@@ -85,7 +87,7 @@ export function HistorySidebar({
       setDraftsRevealed(false);
       setSelection(undefined);
     };
-  }, [hidden, workspace]);
+  }, [hidden, presentation, workspace]);
   useEffect(() => {
     if (!undo) return;
     const timer = setTimeout(() => setUndo(undefined), Math.max(0, undo.expiresAt - Date.now()));
@@ -176,7 +178,14 @@ export function HistorySidebar({
           onChange={(event) => workspace.setDrawerQuery(event.target.value)}
         />
       </label>
-      <nav className="history-list" aria-label="Conversation list">
+      <nav
+        className="history-list"
+        aria-label="Conversation list"
+        onScroll={(event) => {
+          if ("onscrollend" in event.currentTarget) workspace.setSidebarScrolling(true);
+        }}
+        onScrollEnd={() => workspace.setSidebarScrolling(false)}
+      >
         <HostAvailabilityLines hosts={snapshot.hosts} />
         {searching ? (
           <ConversationSearchList

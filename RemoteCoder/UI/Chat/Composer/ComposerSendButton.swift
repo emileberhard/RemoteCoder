@@ -33,7 +33,11 @@ struct ComposerSendButton: View {
             } primaryAction: {
                 action()
             }
+            #if os(macOS)
+            .menuIndicator(.visible)
+            #else
             .menuIndicator(.hidden)
+            #endif
             .accessibilityAction(named: "Queue message", queue)
         } else {
             Button(action: action) { glyph }

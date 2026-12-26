@@ -7,6 +7,9 @@ struct ChatSidebarContainer<Detail: View, Sidebar: View>: View {
     @ViewBuilder let sidebar: Sidebar
 
     @Environment(\.interfaceScale) private var scale
+    #if os(macOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
 
     var body: some View {
         #if os(iOS)
@@ -23,13 +26,18 @@ struct ChatSidebarContainer<Detail: View, Sidebar: View>: View {
         }
         #else
         splitView
+            .animation(reduceMotion ? nil : AppControlMotion.move, value: presentation.isOpen)
         #endif
     }
 
     private var splitView: some View {
         NavigationSplitView(columnVisibility: columnVisibility) {
             sidebar
+                #if os(macOS)
+                .navigationSplitViewColumnWidth(min: 240, ideal: min(360, 300 * scale), max: 420)
+                #else
                 .navigationSplitViewColumnWidth(min: 260 * scale, ideal: 300 * scale, max: 380 * scale)
+                #endif
         } detail: {
             NavigationStack {
                 detail

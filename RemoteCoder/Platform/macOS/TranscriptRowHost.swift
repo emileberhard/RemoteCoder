@@ -6,8 +6,7 @@ import SwiftUI
 @MainActor
 final class TranscriptRowHost {
     private static let logger = AppLogger(category: "Transcript")
-    let view: NSHostingView<AnyView>
-    weak var surfaceActivity: TranscriptSurfaceActivity?
+    let view: TranscriptHostingView
     private(set) var inputs: TranscriptRowInputs
     private(set) var measurement: CGSize?
     private(set) var rootRevision = 0
@@ -40,13 +39,10 @@ final class TranscriptRowHost {
     #endif
     var onMeasurement: () -> Void = {}
 
-    init(inputs: TranscriptRowInputs) {
+    init(inputs: TranscriptRowInputs, activity: TranscriptSurfaceActivity) {
         self.inputs = inputs
-        let hostingView = TranscriptHostingView(rootView: AnyView(EmptyView()))
-        view = hostingView
-        hostingView.onDetachedLayout = { [weak self] in
-            if self?.surfaceActivity?.state == .detached { PerfBuild.count("native.detachedLayout") }
-        }
+        view = TranscriptHostingView(rootView: AnyView(EmptyView()))
+        view.activity = activity
         view.translatesAutoresizingMaskIntoConstraints = false
         view.sizingOptions = []
         view.safeAreaRegions = []
@@ -159,13 +155,31 @@ private struct TranscriptHostedRowMeasurement: Equatable, Sendable {
     let size: CGSize
 }
 
-private final class TranscriptHostingView: NSHostingView<AnyView> {
-    var onDetachedLayout: () -> Void = {}
+final class TranscriptHostingView: NSHostingView<AnyView> {
+    fileprivate weak var activity: TranscriptSurfaceActivity?
+    private var deferredLayout = false
+
+    override var needsLayout: Bool {
+        get { super.needsLayout }
+        set {
+            if newValue, activity?.state == .detached {
+                deferredLayout = true
+            } else {
+                super.needsLayout = newValue
+            }
+        }
+    }
+
+    func resumeLayout() {
+        guard deferredLayout else { return }
+        deferredLayout = false
+        needsLayout = true
+    }
 
     override func layout() {
         let span = PerfBuild.span("native.rowLayout"); defer { span.end() }
         PerfBuild.count("native.rowLayouts")
-        onDetachedLayout()
+        if activity?.state == .detached { PerfBuild.count("native.detachedLayout") }
         super.layout()
     }
 }

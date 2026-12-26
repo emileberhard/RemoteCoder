@@ -341,7 +341,7 @@ describe("native conversation sidebar projection", () => {
     const a = thread("a", now - 50),
       b = thread("b", now - 5);
     const input = host([a, b]);
-    const layout = captureDrawerLayout([input], now);
+    const layout = captureDrawerLayout([input], now, new Map(), "held");
     const changed = host([a, b], {
       activity: new Map([["a", "working"]]),
       marks: { ...marks, threads: { a: { revision: 2, markedUnread: true } } },

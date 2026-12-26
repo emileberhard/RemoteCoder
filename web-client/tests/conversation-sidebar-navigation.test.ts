@@ -81,20 +81,20 @@ test("a selection outside the list starts at the top or bottom with exact host a
   ).toEqual(address("a"));
 });
 
-test("attention prefers the next pending question and then unread completions, wrapping around", () => {
+test("attention prefers unresolved input and then unread completions, wrapping around", () => {
   const rows = [
     row("a", { isUnread: true }),
     row("b"),
-    row("c", { questionCount: 1 }),
+    row("c", { needsInput: true }),
     row("d", { isUnread: true }),
-    row("e", { questionCount: 2 }),
+    row("e", { questionCount: 2, needsInput: true }),
   ];
   expect(nextNeedingAttention(address("b"), rows)).toEqual(address("c"));
   expect(nextNeedingAttention(address("c"), rows)).toEqual(address("e"));
   expect(nextNeedingAttention(address("e"), rows)).toEqual(address("c"));
   expect(nextNeedingAttention(undefined, rows)).toEqual(address("c"));
   expect(nextNeedingAttention(address("other"), rows)).toEqual(address("c"));
-  const answered = rows.map((entry) => ({ ...entry, questionCount: 0 }));
+  const answered = rows.map((entry) => ({ ...entry, needsInput: false }));
   expect(nextNeedingAttention(address("d"), answered)).toEqual(address("a"));
   expect(nextNeedingAttention(address("a"), answered)).toEqual(address("d"));
 });

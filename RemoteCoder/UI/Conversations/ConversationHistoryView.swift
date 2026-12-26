@@ -24,7 +24,6 @@ struct ConversationHistoryView: View {
     @State private var undo: DrawerUndo?
     @State private var renamingChat: ChatRenameRequest?
     @State private var windowActivations = 0
-    @State private var capturedWindowActivation: Int?
     @Environment(\.scenePhase) private var scenePhase
     @State private var visibility = SurfaceVisibilityState(isVisible: false)
 
@@ -50,21 +49,23 @@ struct ConversationHistoryView: View {
             .chatRenamePrompt($renamingChat, workspace: workspace)
             .modifier(WindowActivations(count: $windowActivations))
             .task(id: Arrangement(isVisible: isArranging, windowActivations: windowActivations)) {
-                guard isArranging else { capturedWindowActivation = nil; return }
-                let activation = windowActivations
+                history.layout = nil
                 pending = nil
                 isInteracting = false
-                for await arranged in Observations({ @MainActor [workspace, window] in
-                    let current = capturedWindowActivation == activation ? history.layout : nil
-                    return workspace.arrangeSidebar(by: current, at: .now, in: window)
+                guard isArranging else { return }
+                for await arranged in Observations({ @MainActor [workspace, window, history] in
+                    workspace.arrangeSidebar(by: history.layout, at: .now, in: window)
                 }) {
                     guard !Task.isCancelled else { return }
-                    let isOpening = capturedWindowActivation == nil
-                    if capturedWindowActivation != activation { capturedWindowActivation = activation }
-                    if arranged.admittedLayout != history.layout { history.layout = arranged.admittedLayout }
+                    let isOpening = history.layout == nil
+                    history.layout = arranged.admittedLayout
                     receive(arranged.snapshot, animated: !isOpening)
                 }
             }
+            #if os(macOS)
+            .onChange(of: history.isNavigating) { flushPending() }
+            .onDisappear { history.endNavigation() }
+            #endif
             .task(id: canSearch) {
                 guard canSearch else { window.search.suspend(); return }
                 window.search.resume()
@@ -121,7 +122,9 @@ struct ConversationHistoryView: View {
     private var historyList: some View {
         #if os(macOS)
         ConversationHistoryList(workspace: workspace, window: window, snapshot: presented, notice: history.notice, undo: undo,
-                                actions: actions, onUndo: performUndo, onInteractionChanged: interactionChanged)
+                                actions: actions, onUndo: performUndo, onInteractionChanged: interactionChanged,
+                                history: history)
+            .equatable()
         #else
         ConversationHistoryList(workspace: workspace, window: window, snapshot: presented, notice: history.notice, undo: undo,
                                 actions: actions, onUndo: performUndo, risingRowIDs: rising, onInteractionChanged: interactionChanged)
@@ -131,7 +134,7 @@ struct ConversationHistoryView: View {
 
     private func receive(_ snapshot: ConversationSidebarSnapshot, animated: Bool = true) {
         guard snapshot != history.snapshot else { pending = nil; return }
-        if isInteracting, let sidebar = history.snapshot, sidebar.items.map(\.id) != snapshot.items.map(\.id) {
+        if holdsOrder, let sidebar = history.snapshot, sidebar.items.map(\.id) != snapshot.items.map(\.id) {
             pending = snapshot
             apply(snapshot.heldInLayout(of: sidebar), animated: true)
         } else {
@@ -140,9 +143,21 @@ struct ConversationHistoryView: View {
         }
     }
 
+    private var holdsOrder: Bool {
+        #if os(macOS)
+        isInteracting || history.isNavigating
+        #else
+        isInteracting
+        #endif
+    }
+
     private func interactionChanged(_ interacting: Bool) {
         isInteracting = interacting
-        guard !interacting, let pending else { return }
+        flushPending()
+    }
+
+    private func flushPending() {
+        guard !holdsOrder, let pending else { return }
         self.pending = nil
         apply(pending, animated: true)
     }
@@ -282,7 +297,12 @@ extension ConversationHistoryView {
 
     private func rearrange(_ change: () -> Void) {
         change()
+        #if os(macOS)
+        pending = nil
+        apply(workspace.sidebarSnapshot(arrangedBy: history.layout ?? .live(at: .now), in: window), animated: false)
+        #else
         if let layout = history.layout { receive(workspace.sidebarSnapshot(arrangedBy: layout, in: window)) }
+        #endif
     }
 }
 
@@ -310,8 +330,38 @@ struct HostStatusText: View {
 @Observable
 final class DrawerHistory {
     var snapshot: ConversationSidebarSnapshot?
-    var layout: ConversationDrawerLayout?
+    @ObservationIgnored var layout: ConversationDrawerLayout?
     var notice: DrawerNotice?
+
+    func markAllRead(in workspace: ChatWorkspaceModel) {
+        layout = nil
+        workspace.markAllRead()
+    }
+
+    func navigationItems(in window: ChatWindowModel, workspace: ChatWorkspaceModel) -> [ConversationSidebarItem] {
+        if window.drawer.isOpen, let snapshot { return snapshot.items }
+        return workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window).items
+    }
+
+    #if os(macOS)
+    private(set) var isNavigating = false
+    @ObservationIgnored private var pause: Task<Void, Never>?
+
+    func pauseForNavigation() {
+        pause?.cancel()
+        isNavigating = true
+        pause = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            self?.endNavigation()
+        }
+    }
+
+    func endNavigation() {
+        pause?.cancel()
+        pause = nil
+        isNavigating = false
+    }
+    #endif
 }
 
 struct DrawerNotice: Equatable {

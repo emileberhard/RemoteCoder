@@ -27,6 +27,7 @@ struct RemoteCoderMacApp: App {
         .defaultSize(width: 1100, height: 760)
         .handlesExternalEvents(matching: ["*"])
         .commands {
+            ToolbarCommands()
             ChatCommands(shortcuts: delegate.shortcuts)
             InterfaceZoomCommands(zoom: delegate.zoom)
         }

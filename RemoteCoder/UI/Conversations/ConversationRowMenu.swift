@@ -22,7 +22,7 @@ struct ConversationHistoryActions {
     let discardDraft: (UnsentDraftAddress) -> Void
     let startNew: (UUID) -> Void
     let showSettings: () -> Void
-    let focusComposer: () -> Void
+    let focusComposer: @MainActor () -> Void
 
     func open(_ address: ConversationAddress) -> ChatWorkspaceModel.ConversationSwitchOutcome {
         select(address, .selection)

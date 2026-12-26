@@ -107,6 +107,7 @@ final class TranscriptReadingPosition {
     private var owners: [UUID: WeakOwner] = [:]
     private weak var retention: TranscriptSurfaceRetention?
     private var sourceRevision: UInt64?
+    var topAlignedTurn: String?
     private(set) var isFollowingLatest = true
     private(set) var anchor: TranscriptReadingAnchor?
     private(set) var lastRestorationOutcome: TranscriptReadingRestoration.Result?

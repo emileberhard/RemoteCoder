@@ -219,7 +219,6 @@ private struct ChatScreen: View {
     @SceneStorage("chat.inspectorContent") private var inspectorContent: ConversationInspectorContent?
     #endif
     @State private var reviews = ReviewPresentation()
-    private var changeReview: ChangeReviewModel? { reviews.model }
     #if os(iOS)
     @State private var isReviewingChanges = false
     private let isInspectorPresented = false
@@ -228,23 +227,19 @@ private struct ChatScreen: View {
         get { inspectorContent != nil || screen.viewer.presented != nil }
         nonmutating set {
             if newValue {
-                if inspectorContent == nil { inspectorContent = .details }
+                if !isInspectorPresented { inspectorContent = .details }
             } else {
                 inspectorContent = nil
                 screen.closeVisual()
+                reviews.model?.stop()
             }
         }
     }
+
     private var isReviewingChanges: Bool {
-        get { inspectorContent == .changeReview && screen.viewer.presented == nil }
-        nonmutating set {
-            if newValue {
-                screen.closeVisual()
-                inspectorContent = .changeReview
-            } else if inspectorContent == .changeReview {
-                inspectorContent = nil
-            }
-        }
+        guard inspectorContent == .changeReview, screen.viewer.presented == nil, reviews.file == nil,
+              let model = reviews.visibleReview(for: screen) else { return false }
+        return model.turnID == latestReviewTurnID
     }
     #endif
     #if os(iOS)
@@ -283,13 +278,13 @@ private struct ChatScreen: View {
             historyDrawer
         }
         #if os(macOS)
-        .defaultFocus($inputFocused, true)
+        .defaultFocus($inputFocused, commandPalette == nil)
         #endif
         .modifier(conversationDetails)
         .overlay { HostEdgeGlow(target: screen.target) }
         .overlay {
             if let commandPalette {
-                CommandPalette(catalog: commandPalette, dismiss: { self.commandPalette = nil })
+                CommandPalette(catalog: commandPalette, cancel: dismissPalette, dismiss: { self.commandPalette = nil })
             }
         }
         .chatRenamePrompt($renamingChat, workspace: workspace)
@@ -310,9 +305,8 @@ private struct ChatScreen: View {
         .onChange(of: reviews.request?.id) { _, _ in
             guard let request = reviews.request else { return }
             reviews.request = nil
-            guard screen.hostID == request.hostID, screen.activeSessionID == request.threadID,
-                  let conversation = request.threadID else { return }
-            showChangeReview(of: conversation, turnID: request.footprint.turnID, file: request.file.map {
+            guard screen.hostID == request.hostID, screen.activeSessionID == request.threadID else { return }
+            showChangeReview(turnID: request.footprint.turnID, file: request.file.map {
                 ReviewPresentation.OpenFile(footprint: request.footprint, file: $0)
             })
         }
@@ -324,7 +318,7 @@ private struct ChatScreen: View {
                 window: window,
                 screen: screen,
                 find: find,
-                drawerLayout: history.layout,
+                history: history,
                 isSidebarOpen: window.drawer.isOpen,
                 isInspectorOpen: isInspectorPresented,
                 isReviewingChanges: isReviewingChanges,
@@ -337,7 +331,7 @@ private struct ChatScreen: View {
                 focusComposer: { inputFocused = true },
                 chooseFolder: openDirectoryPickerFromHeader,
                 returnToParent: returnToAgentParent,
-                selectConversation: { selectConversation($0) },
+                selectConversation: selectFromCommand,
                 fork: forkConversation,
                 renameChat: { renamingChat = ChatRenameRequest(address: $0, title: screen.openConversationTitle) },
                 regenerateName: { address in
@@ -345,9 +339,7 @@ private struct ChatScreen: View {
                 },
                 toggleAgents: toggleAgents,
                 attachFile: { fileImportRequest += 1 },
-                toggleCommandPalette: { actions in
-                    commandPalette = commandPalette == nil ? CommandPaletteCatalog(actions: actions) : nil
-                }
+                toggleCommandPalette: togglePalette
             ))
         }
         #endif
@@ -358,7 +350,9 @@ private struct ChatScreen: View {
         }
         #endif
         return surface
+        #if os(iOS)
         .onChange(of: usesPersistentSidebar, initial: true) { _, persistent in window.drawer.isOpen = persistent }
+        #endif
         .onAppear {
             VoiceModeDiagnostics.log("chat screen appeared")
             #if os(iOS)
@@ -369,12 +363,24 @@ private struct ChatScreen: View {
             logger.notice("chat screen presents view=\(viewID) window=\(window.logID) target=\(screen.executionTarget.id) thread=\(screen.activeSessionID ?? "none")")
         }
         .background {
-            ChatNavigationKeys { key in
+            ChatNavigationKeys(model: window) { key in
                 guard !blocksChatNavigation, !(historyCover.showsHistory && window.search.isActive) else { return false }
+                #if os(macOS)
+                history.pauseForNavigation()
+                let items = history.navigationItems(in: window, workspace: workspace)
+                let current = window.navigationAddress
+                #else
                 let visible = historyCover.showsHistory ? history.snapshot : nil
-                let snapshot = visible ?? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window)
-                if let address = key.destination(from: screen.openAddress, in: snapshot.items) {
+                let items = (visible ?? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window)).items
+                let current = screen.openAddress
+                #endif
+                if let address = key.destination(from: current, in: items) {
+                    #if os(macOS)
+                    if inputFocused { selectFromCommand(address) }
+                    else { selectConversation(address) }
+                    #else
                     selectConversation(address)
+                    #endif
                 }
                 return true
             }
@@ -543,6 +549,9 @@ private struct ChatScreen: View {
                         safeAreaOverlap: composerSafeAreaOverlap
                     )
                     .environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))
+                    #if os(macOS)
+                    .disabled(commandPalette != nil)
+                    #endif
                 }
                 .composerAttachmentDrop(screen: screen)
                 .modifier(ChatScreenChrome(
@@ -647,12 +656,15 @@ private struct ChatScreen: View {
 
     private var conversationDetails: ConversationDetailsPresentation {
         #if os(macOS)
-        ConversationDetailsPresentation(workspace: workspace, screen: screen,
-            inspector: Binding(get: { screen.viewer.presented == nil ? inspectorContent : .visual },
-                set: { value in
-                    inspectorContent = value
-                    if value != .visual { screen.closeVisual() }
-                }), reviews: reviews, onAddReviewComments: addReviewComments)
+        ConversationDetailsPresentation(screen: screen,
+            isPresented: Binding(get: { isInspectorPresented }, set: { isInspectorPresented = $0 }),
+            selection: Binding(get: { inspectorContent ?? .details }, set: { mode in
+                if mode == .changeReview, screen.canReviewChanges, reviews.visibleReview(for: screen) == nil {
+                    reviewChanges()
+                } else {
+                    inspectorContent = mode
+                }
+            }), reviews: reviews, reviewChanges: reviewChanges, onAddReviewComments: addReviewComments)
         #else
         ConversationDetailsPresentation(screen: screen, reviews: reviews,
             isReviewingChanges: $isReviewingChanges, onAddReviewComments: addReviewComments)
@@ -755,9 +767,29 @@ private struct ChatScreen: View {
         layoutRecorder?.drawerChanged(open)
         #endif
         if open {
+            #if os(iOS)
             dismissComposerFocus()
+            #endif
             window.collapseDrawerReveals()
         }
+    }
+
+    private func selectFromCommand(_ address: ConversationAddress) {
+        guard selectConversation(address) != .refusedWhileDictating else { return }
+        window.focusAfterOpening(.conversation(address), perform: actions.focusComposer)
+    }
+
+    private func togglePalette(_ actions: ChatWindowActions) {
+        guard commandPalette == nil else { return dismissPalette() }
+        let catalog = CommandPaletteCatalog(actions: actions, restoresComposerFocus: inputFocused)
+        dismissComposerFocus()
+        commandPalette = catalog
+    }
+
+    private func dismissPalette() {
+        let restore = commandPalette?.restoresComposerFocus == true
+        commandPalette = nil
+        if restore { requestKeyboard(for: screen) }
     }
 
     private func dismissComposerFocus() {
@@ -880,7 +912,9 @@ private struct ChatScreen: View {
 
     private func toggleHistory() {
         guard !usesPersistentSidebar else {
+            #if os(iOS)
             dismissComposerFocus()
+            #endif
             window.drawer.isOpen.toggle()
             return
         }
@@ -893,47 +927,40 @@ private struct ChatScreen: View {
         #endif
     }
 
+    private var latestReviewTurnID: String? {
+        screen.changes.isVisible ? screen.changes.edits?.turnId : nil
+    }
+
     private func reviewChanges() {
-        let turnID = screen.changes.isVisible ? screen.changes.edits?.turnId : nil
         #if os(macOS)
-        if isReviewingChanges, reviews.file == nil, changeReview?.turnID == turnID {
-            isInspectorPresented = false
+        if isReviewingChanges {
+            toggleInspector()
             return
         }
         #endif
-        guard let conversation = screen.activeSessionID else { return }
-        showChangeReview(of: conversation, turnID: turnID)
+        showChangeReview(turnID: latestReviewTurnID, file: nil)
     }
 
-    private func showChangeReview(of conversation: String, turnID: String?, file: ReviewPresentation.OpenFile? = nil) {
+    private func showChangeReview(turnID: String?, file: ReviewPresentation.OpenFile?) {
+        guard reviews.open(on: screen, turnID: turnID, file: file) else { return }
         dismissComposerFocus()
-        let client = screen.target.gatewayClient
-        let model: ChangeReviewModel
-        if let current = changeReview, current.reviews(conversation: conversation, through: client) {
-            model = current
-        } else {
-            changeReview?.stop()
-            model = ChangeReviewModel(conversation: conversation, client: client)
-            reviews.model = model
-        }
-        reviews.file = file
-        model.open(turnID: turnID, file: file?.file)
+        #if os(macOS)
+        screen.closeVisual()
+        inspectorContent = .changeReview
+        #else
         isReviewingChanges = true
+        #endif
     }
 
     private func followChangeReview() {
-        guard let model = changeReview, !reviewsCurrentConversation(model) else { return }
-        model.stop()
-        if model.writtenNoteCount == 0 { reviews.model = nil }
-        isReviewingChanges = false
-    }
-
-    private func reviewsCurrentConversation(_ model: ChangeReviewModel) -> Bool {
-        model.reviews(conversation: screen.activeSessionID, through: screen.target.gatewayClient)
+        reviews.follow(screen)
+        #if os(iOS)
+        if reviews.model == nil { isReviewingChanges = false }
+        #endif
     }
 
     private func addReviewComments(_ comments: String) -> Bool {
-        guard let changeReview, reviewsCurrentConversation(changeReview), screen.insertReviewComments(comments) else { return false }
+        guard reviews.visibleReview(for: screen) != nil, screen.insertReviewComments(comments) else { return false }
         #if os(iOS)
         isReviewingChanges = false
         #endif

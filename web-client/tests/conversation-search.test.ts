@@ -53,7 +53,7 @@ function fixture(handlers: Record<string, NonNullable<Harness["handler"]>>, stor
       .map((call) => call.params);
   const rows = (kind: "titles" | "messages" | "meaning") =>
     workspace.getSnapshot().search.sections.find((section) => section.kind === kind)?.rows ?? [];
-  workspace.openDrawer();
+  workspace.openDrawer("drawer");
   return { workspace, requests, rows };
 }
 
@@ -280,7 +280,7 @@ test("suspending search keeps settled rows and resumes an interrupted query once
   await advance(600);
   workspace.closeDrawer();
   expect(rows("messages").map((row) => row.address.threadId)).toEqual(["initial"]);
-  workspace.openDrawer();
+  workspace.openDrawer("drawer");
   await advance(600);
   expect(requests("mini", keyword)).toHaveLength(1);
   expect(requests("mini", meaning)).toHaveLength(1);
@@ -292,7 +292,7 @@ test("suspending search keeps settled rows and resumes an interrupted query once
   await advance(600);
   expect(rows("messages")).toEqual([]);
   replace = true;
-  workspace.openDrawer();
+  workspace.openDrawer("drawer");
   await advance(600);
   expect(requests("mini", keyword)).toEqual(
     ["initial", "pending", "pending"].map((query) => ({ query, limit: 50 })),

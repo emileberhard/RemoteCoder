@@ -1541,8 +1541,12 @@ Only user-owned geometry movement leaves following. Tracking without displacemen
 keeps it; layout changes do not change follow mode. No single automatic update
 mounts the whole transcript. An explicit row request prioritizes its own target
 and waits for its current measurement before positioning.
-The transcript owns viewport and bottom-bar heights. A new transcript identity
-replaces the content instantly on the Mac. On iOS each conversation has its own
+The transcript owns viewport and bottom-bar heights. On Mac a retained
+destination appears immediately. On a cold switch the viewport can cover the
+incoming layout with an inert image of the outgoing clip for up to 120 ms.
+The first fully placed visible rows, a replacement switch, an empty result,
+a resize or teardown end that handoff. A cold open without a picture or a
+longer load shows the system progress indicator. On iOS each conversation has its own
 page, a hosting controller owned by `TranscriptPager`. The five chats shown most
 recently keep their pages, detached from the window, so a return attaches a
 finished view tree instead of building one. A memory warning drops all but the
@@ -1607,8 +1611,12 @@ releases the flags. Surface-private adapters own focus/confirmation/diagram pins
 and their callbacks. Flag mutation evicts detached roots before notifying
 Observation, while another window keeps its live viewport.
 
-The workspace retains at most three detached Mac surfaces in
+The workspace retains at most three inactive Mac surfaces in
 `TranscriptSurfaceRetention`, keyed by session position and screen scope.
+`AppKitTranscriptViewport` remains in the window and sizes only the active
+child. Inactive children are hidden in place and detached from input and
+observation. Eviction removes the child from its superview. Closing the
+viewport retires its children and releases their retention entries.
 An unchanged return takes the native container,
 row hosts and stable follow, visibility, code-export and row-projection owners synchronously.
 The native presentation retains its projection across detach, so unchanged source
@@ -1623,7 +1631,12 @@ image/diagram preparation and active interaction
 remain outside this retention scope and rebuild from the saved session position.
 Releasing the session position also releases its detached native surface.
 
-The Mac transcript view is keyed by `transcriptIdentity`. On iOS the content
+The Mac visit is keyed by screen scope and `transcriptIdentity`. Its sheets,
+history demand and native presentation change together. Rebinding the session
+reading owner within a visit keeps the container and restores its bookmark.
+On Mac the screen consumes each accepted scroll token once. Search highlighting
+survives consumption independently, so a remount cannot replay a send or Find.
+On iOS the content
 is keyed by the visit’s reading owner. Both change only on
 explicit switches (resume, fork, new chat) and never when a draft gains a
 session id mid-turn; a switch publishes identity and items in one main-actor
@@ -1739,8 +1752,10 @@ even when the user has scrolled into history. At scroll rest, it checks the
 measured gap once and smoothly closes any remainder. Touching the
 moving transcript cancels it. While following, a commit that changes the content's
 height also moves the offset to the new end. The transcript reserves no
-extra space under the sent turn. The Mac keeps its top-anchored send and
-uses `TranscriptLayout.tailPadding` to reserve the missing latest-turn height.
+extra space under the sent turn. The Mac reserves space for a top-aligned send only while it is the
+latest turn in that viewport. `TranscriptLayout.tailPadding` counts the gap and
+footer so the prompt stays fully visible. Opening a chat without a send shows
+preceding context instead of reserving an empty screen below a short reply.
 
 When an iOS drag ends at the tail, the transcript follows immediately. If
 the down arrow is visible it stays in reading mode. Between these points,
@@ -3228,7 +3243,7 @@ done"; live rows and Settled-shelf rows do not. The suggestion is only that
 badge: it never changes a row's rank, because a wrong suggestion that moved a
 row down lost it among the others. The badge updates immediately.
 
-Ranks are captured when the drawer comes to rest open and held until the next
+On iOS, ranks are captured when the drawer comes to rest open and held until the next
 opening, so a completing turn or a changing badge never moves a row under the
 finger. While the drawer slides open it shows the rows it prepared when it last
 came to rest closed, ranked as of then; a rank change since then reorders once
@@ -3239,15 +3254,21 @@ rank. Order
 changes wait until scrolling and swipe actions are idle; content changes apply
 immediately. The iOS drawer uses opaque content surfaces, with rising rows above
 their neighbours during a smooth reorder. Reduce Motion disables that motion.
-The Mac source list applies updates without animation. On macOS 27, removing a
+The Mac source list recomputes rank on each observed change while visible.
+During scrolling, menu tracking or a navigation burst it keeps row content
+current and holds one latest order until idle. Explicit pin and settlement
+edits apply immediately. On macOS 27, removing a
 row while its project section moves offscreen can leave an orphaned native table
 row over the section that replaces it. The list clears the inherited animation
 transaction; its bottom status bar keeps its own animation.
 Date labels are projected once per snapshot using a day-keyed cache bounded to
 2,048 entries.
-Unread Only keeps rows unread at opening or since, plus the selected row, so a row read in the meantime does not vanish. A row captured as settled that turns unread shows in Chats at its captured rank; other settled rows stay hidden. The Mac sidebar is open whenever it is
-visible and recaptures each time its window becomes key or returns from
-occlusion.
+Unread Only keeps rows unread at opening or since, plus the selected row.
+On Mac, membership starts when the filter is enabled and resets on window
+activation, reopening, filter removal or Mark All as Read. Ranks stay live.
+An explicit settlement change invalidates that row’s prior membership.
+On iOS a row captured as settled that turns unread shows in Chats at its
+captured rank. Other settled rows stay hidden.
 
 Rows whose purpose is `probe` are hidden unless live or selected. Unpinned
 `automation` rows appear in their own collapsible Automations section after

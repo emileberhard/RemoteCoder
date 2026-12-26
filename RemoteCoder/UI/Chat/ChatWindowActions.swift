@@ -247,7 +247,7 @@ struct ChatWindowActionContext {
     let window: ChatWindowModel
     let screen: ChatScreenModel
     let find: TranscriptFind
-    let drawerLayout: ConversationDrawerLayout?
+    let history: DrawerHistory
     let isSidebarOpen: Bool
     let isInspectorOpen: Bool
     let isReviewingChanges: Bool
@@ -293,7 +293,7 @@ struct ChatWindowActionContext {
         if !acceptsComposerAttachments { enabled.remove(.attachFile) }
         if fastModel == nil { enabled.remove(.toggleFastMode) }
         if (screen.conversationAgents?.roster.count ?? 0) == 0 { enabled.remove(.showAgents) }
-        if conversation.map({ screen.target.supports(.changes, threadID: $0.threadID) }) != true { enabled.remove(.reviewChanges) }
+        if !screen.canReviewChanges { enabled.remove(.reviewChanges) }
         if conversation.map({ screen.target.supports(.fork, threadID: $0.threadID) }) != true { enabled.remove(.fork) }
         if screen.agentParent == nil { enabled.remove(.returnToParent) }
         let canSettle = settlement == .unsettled && conversation.map { workspace.isRunning($0) } == false
@@ -375,13 +375,13 @@ struct ChatWindowActionContext {
         case .markUnread:
             if let address = screen.openAddress { workspace.markUnread(address) }
         case .unreadOnly: workspace.drawerPreferences.unreadOnly.toggle()
-        case .markAllRead: workspace.markAllRead()
+        case .markAllRead: history.markAllRead(in: workspace)
         case .collapseAllSections: workspace.setAllSectionsFolded(true, in: window)
         case .expandAllSections: workspace.setAllSectionsFolded(false, in: window)
         case .previousConversation: goToConversation(.previous)
         case .nextConversation: goToConversation(.next)
         case .nextNeedingAttention:
-            if let address = ConversationSidebarNavigation.nextNeedingAttention(after: screen.openAddress,
+            if let address = ConversationSidebarNavigation.nextNeedingAttention(after: window.navigationAddress,
                                                                                 in: unfoldedConversationRows()) {
                 selectConversation(address)
             }
@@ -398,13 +398,14 @@ struct ChatWindowActionContext {
     func selectHost(_ id: UUID) { workspace.select(hostID: id) }
 
     func unfoldedConversationRows() -> [ConversationSidebarRow] {
-        workspace.unfoldedSidebarRows(arrangedBy: drawerLayout ?? .live(at: .now), in: window)
+        workspace.unfoldedSidebarRows(arrangedBy: history.layout ?? .live(at: .now), in: window)
     }
 
     private func conversationRows() -> [ConversationSidebarRow] {
-        ConversationSidebarNavigation.rows(
-            of: workspace.sidebarSnapshot(arrangedBy: drawerLayout ?? .live(at: .now), in: window).items
-        )
+        #if os(macOS)
+        history.pauseForNavigation()
+        #endif
+        return ConversationSidebarNavigation.rows(of: history.navigationItems(in: window, workspace: workspace))
     }
 
     func goToConversation(atPosition position: Int) {
@@ -414,14 +415,14 @@ struct ChatWindowActionContext {
     }
 
     private func goToConversation(_ direction: ConversationSidebarNavigation.Direction) {
-        if let address = ConversationSidebarNavigation.neighbor(direction, of: screen.openAddress, in: conversationRows()) {
+        if let address = ConversationSidebarNavigation.neighbor(direction, of: window.navigationAddress, in: conversationRows()) {
             selectConversation(address)
         }
     }
 
     private func conversationSettlement(_ address: ConversationAddress?) -> ConversationSidebarRow.Settlement {
         guard let address else { return .unavailable }
-        return workspace.settlement(of: address, capturedIn: isSidebarOpen ? drawerLayout : nil)
+        return workspace.settlement(of: address)
     }
 
     private var showsModelPicker: Bool {

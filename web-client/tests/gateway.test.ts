@@ -217,7 +217,7 @@ test("search reads host info once per connection and reruns only for an owner re
     await advance(0);
     expect(count("mini", "host/info")).toBe(1);
     expect(count("linux", "host/info")).toBe(1);
-    workspace.openDrawer();
+    workspace.openDrawer("drawer");
     workspace.setDrawerQuery("gateway");
     await advance(600);
     expect(count("mini", keyword)).toBe(1);
@@ -246,7 +246,7 @@ test("search reads host info once per connection and reruns only for an owner re
     expect(count("mini", keyword)).toBe(1);
     expect(count("mini", meaning)).toBe(1);
 
-    workspace.openDrawer();
+    workspace.openDrawer("drawer");
     await advance(600);
     expect(count("mini", keyword)).toBe(1);
     expect(count("mini", meaning)).toBe(1);

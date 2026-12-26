@@ -10,7 +10,10 @@ struct ConversationDrawerArrangement: Equatable, Sendable {
     static let settledRowsRevealedPerStep = 25
     static let initialAutomationRowLimit = 5
 
+    enum Ranking: Sendable { case captured, live }
+
     var mode: ConversationDrawerMode = .priority
+    var ranking: Ranking = .captured
     var unreadOnly = false
     var isPinnedFolded = false
     var isAutomationsFolded = false

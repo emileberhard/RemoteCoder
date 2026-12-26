@@ -8,11 +8,11 @@ enum TranscriptLayout {
         latestEnd - visibleBottom > viewportHeight / 2
     }
 
-    static func tailPadding(heights: [CGFloat], latestTurnIndex: Int?, minimumTurnHeight: CGFloat) -> CGFloat {
+    static func tailPadding(heights: [CGFloat], latestTurnIndex: Int?, viewportHeight: CGFloat) -> CGFloat {
         guard let start = latestTurnIndex, start < heights.count - 1 else { return 0 }
-        let turn = heights[start..<(heights.count - 1)]
-        let height = turn.reduce(0, +) + Self.spacing * CGFloat(max(0, turn.count - 1))
-        return max(0, minimumTurnHeight - height)
+        let throughFooter = heights[start...]
+        let height = throughFooter.reduce(0, +) + spacing * CGFloat(throughFooter.count - 1)
+        return max(0, viewportHeight - height)
     }
 }
 

@@ -2,67 +2,125 @@
 import SwiftUI
 
 enum ConversationInspectorContent: String {
-    case details, changeReview, visual
+    case details, changeReview
 }
 
 struct ConversationDetailsPresentation: ViewModifier {
-    let workspace: ChatWorkspaceModel
     let screen: ChatScreenModel
-    @Binding var inspector: ConversationInspectorContent?
+    @Binding var isPresented: Bool
+    @Binding var selection: ConversationInspectorContent
     let reviews: ReviewPresentation
+    let reviewChanges: () -> Void
     let onAddReviewComments: (String) -> Bool
 
     func body(content: Content) -> some View {
-        content.inspector(isPresented: Binding(get: { inspector != nil }, set: { if !$0 { inspector = nil } })) {
-            switch inspector {
-            case .visual:
-                VisualViewerInspector(screen: screen)
-                    .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
-            case .changeReview:
-                if let model = reviews.model {
-                    VStack(spacing: 0) {
-                        if let open = reviews.file {
-                            ChangedFileView(model: model, footprint: open.footprint, fileID: open.file, show: reviews.show,
-                                            canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments, close: nil)
-                        } else {
-                            ChangeReviewView(model: model, remoteHomePath: screen.target.remoteHomePath,
-                                             canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments)
-                        }
+        content.inspector(isPresented: $isPresented) {
+            VStack(spacing: 0) {
+                if screen.viewer.presented != nil {
+                    VisualViewerInspector(screen: screen).htmlVisualEnvironment()
+                } else {
+                    Picker("Inspector", selection: $selection) {
+                        Text("Details").tag(ConversationInspectorContent.details)
+                        Text("Changes").tag(ConversationInspectorContent.changeReview)
                     }
-                    .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
-                    .onDisappear { model.stop() }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .padding(12)
+                    .accessibilityIdentifier("inspector-mode")
+                    Divider()
+                    switch selection {
+                    case .details:
+                        ConversationInspector(screen: screen)
+                    case .changeReview:
+                        changes
+                    }
                 }
-            case .details, nil:
-                ConversationInspector(workspace: workspace, screen: screen)
-                    .inspectorColumnWidth(min: 240, ideal: 300, max: 420)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .inspectorColumnWidth(min: 280, ideal: 380, max: 1_000)
+        }
+        .onDisappear { reviews.model?.stop() }
+    }
+
+    @ViewBuilder private var changes: some View {
+        if let model = reviews.visibleReview(for: screen) {
+            if let open = reviews.file {
+                ChangedFileView(model: model, footprint: open.footprint, fileID: open.file, show: reviews.show,
+                                canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments, close: nil)
+            } else {
+                ChangeReviewView(model: model, remoteHomePath: screen.target.remoteHomePath,
+                                 canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments)
+            }
+        } else if screen.canReviewChanges {
+            VStack(spacing: 12) {
+                if screen.changes.isVisible, let edits = screen.changes.edits {
+                    if !edits.files.isEmpty { ChangeReviewSummary(totals: edits.totals) }
+                    Button("Review This Turn", action: reviewChanges)
+                } else {
+                    Button("Review Whole Chat", action: reviewChanges)
+                }
+            }
+            .padding()
+            .frame(maxHeight: .infinity)
+        } else {
+            ContentUnavailableView(screen.activeSessionID == nil ? "No Conversation" : "Changes Unavailable",
+                                   systemImage: "plus.forwardslash.minus")
         }
     }
 }
 
 private struct ConversationInspector: View {
-    let workspace: ChatWorkspaceModel
     let screen: ChatScreenModel
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Conversation") {
-                    LabeledContent("Host", value: screen.target.hostDisplayName)
-                    LabeledContent("Folder") {
-                        Text(folder).textSelection(.enabled)
+        Form {
+            Section("Workspace") {
+                field("Host", screen.target.hostDisplayName)
+                field("Folder", folder)
+            }
+            Section("Conversation") {
+                let settings = self.settings
+                field("Model", settings.model)
+                field("Reasoning", settings.reasoning)
+                if let usage = screen.contextWindowUsage {
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("Context") { Text(usage.usedFraction, format: .percent.precision(.fractionLength(0))) }
+                        Gauge(value: usage.usedFraction) { Text("Context window") }
+                            .gaugeStyle(.accessoryLinearCapacity)
+                            .labelsHidden()
+                            .accessibilityHidden(true)
+                        Text("\(usage.usedTokens.formatted()) of \(usage.availableTokens.formatted()) tokens")
+                            .scaledFont(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
-                    LabeledContent("Model", value: settings.model)
-                    LabeledContent("Reasoning", value: settings.reasoning)
-                    LabeledContent("Context", value: context)
+                    .accessibilityElement(children: .combine)
+                } else {
+                    field("Context", "Unknown")
                 }
             }
-            .formStyle(.grouped)
+            if !screen.visuals.visuals.isEmpty {
+                Section("Visuals") {
+                    ForEach(screen.visuals.visuals.reversed()) { visual in
+                        VisualListRow(visual: visual, isComplete: screen.visuals.isComplete, onOpen: screen.openLatestVisual)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scaledFont(.body)
+    }
+
+    private func field(_ title: LocalizedStringKey, _ value: String) -> some View {
+        LabeledContent(title) {
+            Text(value)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var folder: String {
-        guard let path = screen.workingDirectory else { return "Not chosen" }
+        guard let path = screen.conversationDirectory else { return screen.activeSessionID == nil ? "Not chosen" : "Unknown" }
         return WorkingDirectoryPathFormatter.displayPath(path, remoteHomePath: screen.target.remoteHomePath)
     }
 
@@ -70,11 +128,6 @@ private struct ConversationInspector: View {
         if screen.isLoadingConversationSettings { return ("Loading…", "Loading…") }
         guard screen.areConversationSettingsReady, let model = screen.selectedModel else { return ("Unknown", "Unknown") }
         return (model.displayName, screen.reasoningSelection.label)
-    }
-
-    private var context: String {
-        guard let usage = screen.contextWindowUsage else { return "Unknown" }
-        return "\(usage.usedPercent)% · \(usage.tokensText)"
     }
 }
 #endif

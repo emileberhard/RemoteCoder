@@ -3,7 +3,7 @@ import SwiftUI
 struct ComposerSendControl: View {
     let screen: ChatScreenModel
     let send: () -> Void
-    let queue: () -> Void
+    let queue: (() -> Void)?
 
     var body: some View {
         let input = screen.composerControlInput

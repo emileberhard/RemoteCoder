@@ -28,12 +28,15 @@ struct ChatScreenChrome: ViewModifier {
                 ToolbarItem(id: "return-to-parent", placement: .navigation) { returnToParentButton }
                     .hidden(screen.agentParent == nil)
                 ToolbarItem(id: "folder", placement: .primaryAction) { folderMenu }
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-                ToolbarItem(id: "stop", placement: .primaryAction) { stopButton }
+                    .visibilityPriority(.low)
                 ToolbarItem(id: "new-chat", placement: .primaryAction) { newChatMenu }
+                    .visibilityPriority(.high)
+                ToolbarItem(id: "stop", placement: .primaryAction) { stopButton }
+                    .defaultCustomization(.hidden)
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(id: "changes", placement: .primaryAction) { changesButton }
                 ToolbarItem(id: "inspector", placement: .primaryAction) { inspectorButton }
+                    .visibilityPriority(.high)
             }
     }
 
@@ -47,7 +50,7 @@ struct ChatScreenChrome: ViewModifier {
     }
 
     private var folderTitle: String {
-        guard let path = screen.workingDirectory else { return "Choose Folder" }
+        guard let path = screen.conversationDirectory else { return screen.openThreadID == nil ? "Choose Folder" : "Unknown Folder" }
         let condensed = WorkingDirectoryPathFormatter.condensedPath(path, remoteHomePath: screen.target.remoteHomePath)
         return condensed == "~" ? "Home" : condensed
     }
@@ -80,26 +83,21 @@ struct ChatScreenChrome: ViewModifier {
             onChooseFolder()
         }
         .help("Choose the working folder or open a favorite")
-        .accessibilityValue(screen.workingDirectory.map {
+        .accessibilityValue(screen.conversationDirectory.map {
             WorkingDirectoryPathFormatter.displayPath($0, remoteHomePath: remoteHomePath)
-        } ?? "Not chosen")
+        } ?? folderTitle)
         .accessibilityIdentifier("active-host")
     }
 
     private var stopButton: some View {
         let state = screen.composerStopState
         return Button("Stop", systemImage: "stop.fill") {
-            if case .ready(let turn) = screen.composerStopState { screen.stopTurn(turn) }
+            if let turn = screen.composerStopState.readyTurn { screen.stopTurn(turn) }
         }
-        .disabled(!canStop(state))
+        .disabled(state.readyTurn == nil)
         .help("Stop the running turn")
         .accessibilityLabel(state == .stopping ? "Stopping" : "Stop")
         .accessibilityIdentifier("toolbar-stop")
-    }
-
-    private func canStop(_ state: ComposerStopState) -> Bool {
-        if case .ready = state { return true }
-        return false
     }
 
     private var newChatMenu: some View {
@@ -123,8 +121,8 @@ struct ChatScreenChrome: ViewModifier {
     private var changesButton: some View {
         let showing = isInspectorOpen && isReviewingChanges
         return Button("Changes", systemImage: "plus.forwardslash.minus", action: reviewChanges)
-            .disabled(screen.workingDirectory == nil)
-            .help(showing ? "Hide the changes" : "Review the folder’s Git changes")
+            .disabled(!screen.canReviewChanges)
+            .help(showing ? "Hide the changes" : "Review changes made in this conversation")
             .accessibilityLabel(showing ? "Hide Changes" : "Review Changes")
             .accessibilityIdentifier("toolbar-review-changes")
     }

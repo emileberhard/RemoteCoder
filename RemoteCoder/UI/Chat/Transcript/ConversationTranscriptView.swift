@@ -41,20 +41,19 @@ struct ConversationTranscriptView: View {
             HTMLVisualPreparationHost()
             transcript
                 .tint(themeStore.theme.colors.accentTint)
-                #if os(macOS)
-                .id(transcriptIdentity)
-                #endif
                 #if os(macOS) && RC_PERF_HARNESS
                 .environment(\.perfTranscriptAddress, screen.activeSessionID.map {
                     ConversationAddress(hostID: screen.hostID, threadID: $0)
                 })
                 #endif
+            #if os(iOS)
             if screen.isLoadingPresentedTranscript {
                 LateContent { ProgressView().accessibilityLabel("Loading conversation") }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
                     .id(transcriptIdentity)
             }
+            #endif
         }
         .background { GalleryPresentation(gallery: Bindable(screen).gallery) }
         .environment(\.openURL, openURLAction)
@@ -132,7 +131,7 @@ struct ConversationTranscriptView: View {
             onLoadHistory: screen.historyEdges.load,
             onShowLatest: screen.historyEdges.showLatest,
             onFirstContent: screen.markTranscriptFirstAppear,
-            bottomBar: statusPills
+            bottomBar: statusPills, screen: screen
         )
     }
 

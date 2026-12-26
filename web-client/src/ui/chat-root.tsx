@@ -215,7 +215,8 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
           )}
           <HistorySidebar
             canSignOut={canSignOut}
-            hidden={compact ? !drawer : sidebarHidden}
+            hidden={!sidebarOpen}
+            presentation={compact ? "drawer" : "sidebar"}
             onNavigate={() => setDrawer(false)}
             openSettings={(tab) => setModal({ kind: "settings", tab })}
             renameChat={chatWindow.renameChat}

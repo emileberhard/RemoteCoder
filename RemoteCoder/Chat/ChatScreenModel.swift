@@ -110,6 +110,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private(set) var pendingQuestion: QuestionPrompt?
     private(set) var questionPrompts: [String: QuestionPrompt] = [:]
     private(set) var pendingTranscriptRequest: TranscriptRowRequest?
+    private(set) var highlightedTranscriptRowID: String?
     private(set) var searchFindRequest: TranscriptSearchFindRequest?
     @ObservationIgnored private(set) var selectedConversation: ConversationSession?
     @ObservationIgnored private var presentedRevision: UInt64 = 0
@@ -246,13 +247,26 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         requestTranscriptRow(rowID, anchor: .center, motion: .instant, highlighted: highlighted)
     }
 
+    func clearTranscriptHighlight() {
+        highlightedTranscriptRowID = nil
+    }
+
     func consumeSearchFindRequest(_ id: UUID) {
         if searchFindRequest?.id == id { searchFindRequest = nil }
     }
 
     func requestTranscriptRow(_ rowID: String, anchor: UnitPoint, motion: TranscriptRowRequest.Motion, highlighted: Bool = false) {
-        pendingTranscriptRequest = TranscriptRowRequest(rowID: rowID, anchor: anchor, motion: motion, highlighted: highlighted)
+        highlightedTranscriptRowID = highlighted ? rowID : nil
+        pendingTranscriptRequest = TranscriptRowRequest(rowID: rowID, anchor: anchor, motion: motion)
     }
+
+    #if os(macOS)
+    func consumeTranscriptRequest(_ token: UUID) -> Bool {
+        guard pendingTranscriptRequest?.token == token else { return false }
+        pendingTranscriptRequest = nil
+        return true
+    }
+    #endif
 
     /// Internal so busy-state tests can place the conversation the user has open.
     func setActiveSessionID(_ sessionID: String?) {
@@ -348,6 +362,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         changes.show(nil, threadID: nil)
         compaction = nil
         pendingTranscriptRequest = nil
+        highlightedTranscriptRowID = nil
         messages = []
         projectedForkBoundaries = [:]
         projectedEditBases = [:]
@@ -1343,6 +1358,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     #if os(iOS)
     func beginTranscriptVisit() {
         pendingTranscriptRequest = nil
+        highlightedTranscriptRowID = nil
         searchFindRequest = nil
         transcriptReadingPosition = TranscriptReadingPosition()
         if loadingTranscriptID == nil, endsAtNewerHistoryEdge { historyEdges.showLatest() }
@@ -1369,7 +1385,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         showKnownSettings(of: thread)
         if transcriptIdentity != identity { showTranscript(identity: identity, threadID: thread.id) }
         searchFindRequest = nil
-        if pendingTranscriptRequest?.highlighted == true { pendingTranscriptRequest = nil }
+        if highlightedTranscriptRowID != nil {
+            pendingTranscriptRequest = nil
+            highlightedTranscriptRowID = nil
+        }
         let loadID = beginResumeLoad(threadID: thread.id)
         searchResumeID = opening == nil ? nil : loadID
         if !thread.cwd.isEmpty { updateWorkingDirectory(thread.cwd) }
@@ -3114,7 +3133,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let cwd: String
         if let path = command.cwd, path.hasPrefix("/") {
             cwd = path
-        } else if let folder = visualCommandDirectory {
+        } else if let folder = conversationDirectory {
             cwd = command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
                 ?? folder
         } else {
@@ -3125,7 +3144,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             finishOnDisconnect: command.finishOnDisconnect)
     }
 
-    private var visualCommandDirectory: String? {
+    var canReviewChanges: Bool {
+        guard let activeSessionID else { return false }
+        return target.supports(.changes, threadID: activeSessionID)
+    }
+
+    var conversationDirectory: String? {
         guard let activeConversation else { return workingDirectory }
         guard activeConversation.id == openThreadID, !activeConversation.cwd.isEmpty else { return nil }
         return activeConversation.cwd

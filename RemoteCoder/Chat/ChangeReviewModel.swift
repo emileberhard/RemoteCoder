@@ -42,11 +42,21 @@ final class ChangeReviewModel {
         self.conversation == conversation && self.client === client
     }
 
-    func open(turnID: String?, file: TurnEdits.File.ID? = nil) {
+    func open(turnID: String?, file: TurnEdits.File.ID?) {
         self.turnID = turnID
-        openedFile = file
+        selectFile(file)
         focusedNote = nil
         show(turnID.map(Scope.turn) ?? .chat)
+    }
+
+    func selectFile(_ id: TurnEdits.File.ID?) {
+        openedFile = id
+        if let id { collapsedFiles[id] = false }
+    }
+
+    var needsRead: Bool {
+        if case .loading = state { return !isRefreshing }
+        return false
     }
 
     var selectedScope: Scope {
@@ -92,8 +102,6 @@ final class ChangeReviewModel {
         isRefreshing = false
         refreshFailed = false
         switch (state, result) {
-        case (.loading, .ready):
-            if let openedFile { collapsedFiles[openedFile] = false }
         case (.ready, .failed(let message)):
             logger.notice("Refreshing changes failed: \(message)")
             refreshFailed = true
@@ -107,6 +115,7 @@ final class ChangeReviewModel {
     }
 
     func stop() {
+        focusedNote = nil
         loading?.cancel()
         loading = nil
         isRefreshing = false
