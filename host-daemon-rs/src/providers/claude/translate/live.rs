@@ -179,7 +179,7 @@ impl TurnTranslator {
                     id,
                     &pending.tool_name,
                     &pending.input,
-                    &self.cwd,
+                    pending.folder.as_deref().unwrap_or_default(),
                     super::tools::ToolOutcome::InProgress,
                 ),
             );

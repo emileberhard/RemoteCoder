@@ -1,7 +1,7 @@
 use super::{
     ClaudeNotification, ClaudeRuntime, ClaudeRuntimeSettings, ClaudeSupervisor, RuntimeTurn,
     STDERR_RING_CAPACITY, TurnPhase, TurnStartError, annotate_agent_initiated,
-    is_background_tasks_change, opens_turn, wake_reason,
+    is_background_tasks_change, opens_turn, wake_reason, work_reports,
 };
 use crate::agents::tools::{COMPACT_CONTEXT, NAMESPACE};
 use crate::ids::new_session_uuid;
@@ -323,6 +323,12 @@ impl ClaudeSupervisor {
         stdout: ChildStdout,
         shutdown: CancellationToken,
     ) {
+        let replies = self
+            .runtimes
+            .lock()
+            .await
+            .get(&thread_id)
+            .map(|runtime| runtime.input.replies());
         let mut reader = BufReader::new(stdout);
         let mut bytes = Vec::new();
         let stream_failure = loop {
@@ -370,6 +376,17 @@ impl ClaudeSupervisor {
                     continue;
                 }
             };
+            if work_reports::is_report(&value)
+                && let Some(replies) = &replies
+            {
+                work_reports::answer(replies, &value);
+            }
+            if self
+                .report_agent_work(&thread_id, process_group_id, &value)
+                .await
+            {
+                continue;
+            }
             let is_initialization = value.get("type").and_then(Value::as_str) == Some("system")
                 && value.get("subtype").and_then(Value::as_str) == Some("init");
 
@@ -443,7 +460,12 @@ impl ClaudeSupervisor {
                 let evidence = evidence.iter().map(String::as_str).collect::<Vec<_>>();
                 if value.get("type").and_then(Value::as_str) == Some("control_response") {
                     let response = &value["response"];
-                    if let Some(sender) = response["request_id"]
+                    if response["request_id"] == work_reports::REGISTRATION {
+                        runtime.reports_work = work_reports::is_registered(response);
+                        if !runtime.reports_work {
+                            warn!(%thread_id, "Claude does not report where its commands run");
+                        }
+                    } else if let Some(sender) = response["request_id"]
                         .as_str()
                         .and_then(|id| runtime.pending_controls.remove(id))
                     {
@@ -458,6 +480,13 @@ impl ClaudeSupervisor {
                         let _ = sender.send(result);
                     }
                     continue;
+                }
+                if is_initialization {
+                    let folder = value["cwd"].as_str().filter(|_| runtime.reports_work);
+                    runtime.folder = folder.map(str::to_owned);
+                    if let Some(active) = &mut runtime.active_turn {
+                        active.translator.set_folder(runtime.folder.clone());
+                    }
                 }
                 if runtime
                     .active_turn
@@ -563,6 +592,7 @@ impl ClaudeSupervisor {
         if let Some(settings) = &runtime.settings {
             translator.set_turn_selection(&settings.observed);
         }
+        translator.set_folder(runtime.folder.clone());
         let mut started = translator.turn_started();
         annotate_agent_initiated(&mut started, wake_reason(value).as_ref());
         // The idle timer armed when the previous turn finished must not retire a

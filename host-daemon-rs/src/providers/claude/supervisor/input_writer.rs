@@ -123,6 +123,7 @@ impl UnconsumedInputs {
 enum Frame {
     Input(Arc<PreparedInput>),
     Control(PreparedControl),
+    Reply(Vec<u8>),
     Close,
 }
 
@@ -159,6 +160,10 @@ impl InputWriter {
             unconsumed,
             _owner: Arc::new(cancel.drop_guard()),
         }
+    }
+
+    pub(super) fn replies(&self) -> Replies {
+        Replies(self.submissions.clone())
     }
 
     pub(super) fn unconsumed(&self) -> &UnconsumedInputs {
@@ -269,6 +274,16 @@ impl InputWriter {
     }
 }
 
+pub(super) struct Replies(mpsc::Sender<Submission>);
+
+impl Replies {
+    pub(super) fn send(&self, frame: &Value) {
+        let (written, _) = oneshot::channel();
+        let frame = Frame::Reply(format!("{frame}\n").into_bytes());
+        let _ = self.0.try_send(Submission { frame, written });
+    }
+}
+
 pub(super) struct InputSlot {
     permit: mpsc::OwnedPermit<Submission>,
     unconsumed: UnconsumedInputs,
@@ -284,8 +299,7 @@ impl InputSlot {
         let (written, outcome) = oneshot::channel();
         let input = match &frame {
             Frame::Input(prepared) => Some(prepared.input.clone()),
-            Frame::Control(_) => None,
-            Frame::Close => None,
+            Frame::Control(_) | Frame::Reply(_) | Frame::Close => None,
         };
         let permit = self.permit;
         self.unconsumed.queue(input, || {
@@ -461,6 +475,7 @@ impl<W: AsyncWrite + Unpin> FramedInput<W> {
                 written
             }
             Frame::Control(prepared) => self.write_raw(&prepared.raw).await,
+            Frame::Reply(raw) => self.write_raw(raw).await,
             Frame::Close => self.writer.shutdown().await,
         }
     }
