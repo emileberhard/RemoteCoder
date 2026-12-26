@@ -116,8 +116,8 @@ struct MarkdownBlockView: View, Equatable {
 
         case .table(let headers, let alignments, let rows, let columnCharacterCounts):
             let _ = PerfBuild.count("block.body.table")
-            MarkdownTableView(headers: headers, alignments: alignments, rows: rows,
-                              columnCharacterCounts: columnCharacterCounts)
+            MarkdownTableView(headers: headers, rows: rows,
+                              columns: MarkdownTableColumns(alignments: alignments, characterCounts: columnCharacterCounts))
                 .streamingRevealCover(begin: reveal.cover)
 
         case .paragraph(let text):
@@ -170,9 +170,8 @@ struct MarkdownBlockView: View, Equatable {
 
 private struct MarkdownTableView: View {
     let headers: [RenderedMarkdownText]
-    let alignments: [TableAlignment]
     let rows: [[RenderedMarkdownText]]
-    let columnCharacterCounts: [Int]
+    let columns: MarkdownTableColumns
     #if os(macOS)
     @State private var idealWidth: CGFloat?
     #else
@@ -180,8 +179,8 @@ private struct MarkdownTableView: View {
 
     private var mayFit: Bool {
         guard let width = rowVisibility?.columnWidth, width > 0 else { return true }
-        return columnCharacterCounts.indices.reduce(CGFloat.zero) {
-            $0 + columnMinWidth(for: $1) + 2 * cellInset
+        return columns.characterCounts.indices.reduce(CGFloat.zero) {
+            $0 + columns.minWidth(for: $1) + 2 * columns.cellInset
         } <= width
     }
     #endif
@@ -205,8 +204,6 @@ private struct MarkdownTableView: View {
         #endif
     }
 
-    private let cellInset: CGFloat = 10
-
     private var table: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Header row
@@ -217,10 +214,10 @@ private struct MarkdownTableView: View {
                         .fontWeight(.semibold)
                         .foregroundStyle(.primary)
                         .frame(
-                            minWidth: columnMinWidth(for: colIdx),
-                            alignment: alignment(for: colIdx)
+                            minWidth: columns.minWidth(for: colIdx),
+                            alignment: columns.alignment(for: colIdx)
                         )
-                        .padding(.horizontal, cellInset)
+                        .padding(.horizontal, columns.cellInset)
                         .padding(.vertical, 7)
                 }
             }
@@ -231,21 +228,10 @@ private struct MarkdownTableView: View {
             Divider().opacity(0.4)
 
             // Data rows
-            ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                HStack(spacing: 0) {
-                    ForEach(Array(row.enumerated()), id: \.offset) { colIdx, cell in
-                        inlineText(cell, reveal: [])
-                            .scaledFont(.caption)
-                            .foregroundStyle(.primary)
-                            .frame(
-                                minWidth: columnMinWidth(for: colIdx),
-                                alignment: alignment(for: colIdx)
-                            )
-                            .padding(.horizontal, cellInset)
-                            .padding(.vertical, 6)
-                    }
-                }
-                .background(rowIdx.isMultiple(of: 2) ? Color.clear : .appSubtleFill)
+            ForEach(rows.indices, id: \.self) { rowIdx in
+                MarkdownTableRow(cells: rows[rowIdx], columns: columns)
+                    .equatable()
+                    .background(rowIdx.isMultiple(of: 2) ? Color.clear : .appSubtleFill)
 
                 if rowIdx < rows.count - 1 {
                     Divider().opacity(0.15)
@@ -253,8 +239,35 @@ private struct MarkdownTableView: View {
             }
         }
     }
+}
 
-    private func alignment(for colIdx: Int) -> Alignment {
+private struct MarkdownTableRow: View, Equatable {
+    let cells: [RenderedMarkdownText]
+    let columns: MarkdownTableColumns
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(cells.indices, id: \.self) { colIdx in
+                inlineText(cells[colIdx], reveal: [])
+                    .scaledFont(.caption)
+                    .foregroundStyle(.primary)
+                    .frame(
+                        minWidth: columns.minWidth(for: colIdx),
+                        alignment: columns.alignment(for: colIdx)
+                    )
+                    .padding(.horizontal, columns.cellInset)
+                    .padding(.vertical, 6)
+            }
+        }
+    }
+}
+
+private struct MarkdownTableColumns: Equatable {
+    let alignments: [TableAlignment]
+    let characterCounts: [Int]
+    let cellInset: CGFloat = 10
+
+    func alignment(for colIdx: Int) -> Alignment {
         guard colIdx < alignments.count else { return .leading }
         switch alignments[colIdx] {
         case .leading: return .leading
@@ -263,9 +276,9 @@ private struct MarkdownTableView: View {
         }
     }
 
-    private func columnMinWidth(for colIdx: Int) -> CGFloat {
-        guard colIdx < columnCharacterCounts.count else { return 50 }
-        return min(max(CGFloat(columnCharacterCounts[colIdx]) * 7.5 + 20, 50), 220)
+    func minWidth(for colIdx: Int) -> CGFloat {
+        guard colIdx < characterCounts.count else { return 50 }
+        return min(max(CGFloat(characterCounts[colIdx]) * 7.5 + 20, 50), 220)
     }
 }
 
