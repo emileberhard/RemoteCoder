@@ -698,7 +698,7 @@ struct ChatWorkspaceModelTests {
         let next = opened.addingTimeInterval(120)
         #expect(workspace.arrangeSidebar(by: first, at: next, in: workspace.keyWindow).admittedLayout == first)
         let reopened = workspace.arrangeSidebar(by: nil, at: next, in: workspace.keyWindow).admittedLayout
-        #expect(reopened.ranks(on: mini.executionTarget)["shared"]?.recency == now - 30)
+        #expect(reopened[mini.executionTarget]?["shared"]?.recency == now - 30)
     }
 
     @Test func eachWindowHasItsOwnScreensAndNewChatDraft() async throws {

@@ -1125,7 +1125,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     }
 
     func sidebarSnapshot(arrangedBy layout: ConversationDrawerLayout, in window: ChatWindowModel) -> ConversationSidebarSnapshot {
-        sidebarRequest(at: .now, in: window).snapshot(arrangedBy: layout, condensedPaths: condensedPaths, dateLabels: sidebarDateLabels)
+        arrangeSidebar(by: layout, at: .now, in: window).snapshot
     }
 
     func preparedSidebarSnapshot(in window: ChatWindowModel) async -> ConversationSidebarSnapshot {
@@ -1134,10 +1134,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
 
     func arrangeSidebar(by layout: ConversationDrawerLayout?, at now: Date, in window: ChatWindowModel)
         -> (snapshot: ConversationSidebarSnapshot, admittedLayout: ConversationDrawerLayout) {
-        let request = sidebarRequest(at: now, in: window)
-        let admitted = layout.map { ConversationSidebarProjection.admittingLayout(hosts: request.hosts, layout: $0) }
-            ?? ConversationSidebarProjection.layout(hosts: request.hosts, at: now)
-        return (request.snapshot(arrangedBy: admitted, condensedPaths: condensedPaths, dateLabels: sidebarDateLabels), admitted)
+        sidebarRequest(at: now, in: window).arrange(by: layout ?? .capturing(at: now), condensedPaths: condensedPaths,
+                                                    dateLabels: sidebarDateLabels)
     }
 
     private func sidebarRequest(at now: Date, in window: ChatWindowModel) -> ConversationSidebarRequest {
@@ -1151,9 +1149,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
 
     func unfoldedSidebarRows(arrangedBy layout: ConversationDrawerLayout, in window: ChatWindowModel) -> [ConversationSidebarRow] {
         let inputs = sidebarInputs(in: window)
-        let admitted = ConversationSidebarProjection.admittingLayout(hosts: inputs, layout: layout)
         return ConversationSidebarNavigation.rows(
-            of: sidebarItems(inputs, in: window, layout: admitted, arrangement: unfoldedArrangement(in: window), now: .now)
+            of: sidebarItems(inputs, in: window, layout: layout, arrangement: unfoldedArrangement(in: window), now: .now)
         )
     }
 
@@ -1237,9 +1234,9 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     private func sidebarItems(_ inputs: [ConversationSidebarHostInput], in window: ChatWindowModel,
                               layout: ConversationDrawerLayout,
                               arrangement: ConversationDrawerArrangement, now: Date) -> [ConversationSidebarItem] {
-        ConversationSidebarProjection.items(hosts: inputs, selectedHostID: window.selectedTarget?.hostID,
+        ConversationSidebarProjection(hosts: inputs, selectedHostID: window.selectedTarget?.hostID,
             layout: layout, arrangement: arrangement,
-            condensedPaths: condensedPaths, now: now, dateLabels: sidebarDateLabels)
+            condensedPaths: condensedPaths, now: now, dateLabels: sidebarDateLabels).items
     }
 
     var conversationSearchRoutes: [ConversationSearchHost.Route] {
@@ -1348,7 +1345,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             questionAskTimes: owner.questionAskTimes(of: thread.id),
             waitingSince: owner.waitingSince(of: thread.id),
             settlementEdit: owner.conversationList.settlementEdits[thread.id] ?? 0,
-            captured: layout?.ranks(on: address.target)[thread.id],
+            captured: layout?[address.target]?[thread.id],
             at: layout?.capturedAt ?? Int64(Date.now.timeIntervalSince1970))
     }
 

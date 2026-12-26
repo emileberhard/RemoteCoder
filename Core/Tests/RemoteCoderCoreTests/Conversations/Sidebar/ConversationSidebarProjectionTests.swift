@@ -145,7 +145,7 @@ struct ConversationSidebarProjectionTests {
         // The unreachable host's cached row survives its failure.
         #expect(rows.contains { $0.address.hostID == book })
 
-        let states = ConversationSidebarProjection.hostStates(hosts: hosts)
+        let states = project(hosts).hostStates
         #expect(states.map(\.hostID) == [mini, book])
         #expect(states[0].status == nil)
         #expect(states[1].status == .problem("Couldn't load the chats from MacBook."))
@@ -191,7 +191,7 @@ struct ConversationSidebarProjectionTests {
     @Test func capturedRanksHoldUntilTheDrawerReopens() throws {
         let newer = try thread("newer", updatedAt: 200)
         let opened = [host(mini, name: "Mini", threads: [try thread("old", updatedAt: 100), newer, try thread("idle", updatedAt: 50)])]
-        let layout = ConversationSidebarProjection.layout(hosts: opened, at: openedAt)
+        let layout = project(opened).layout
         #expect(outline(opened, layout: layout) == ["newer", "old", "idle"])
 
         let finished = try thread("old", updatedAt: 1_000_000, preview: "Finished")
@@ -202,21 +202,21 @@ struct ConversationSidebarProjectionTests {
         #expect(held.last?.activity == .working)
         #expect(held.dropFirst().first?.title == "Finished")
 
-        let reopened = ConversationSidebarProjection.layout(hosts: changed, at: openedAt)
+        let reopened = project(changed).layout
         #expect(outline(changed, layout: reopened) == ["idle", "old", "newer"])
     }
 
     @Test func rowsThatArriveWhileOpenHoldTheirFirstPlace() throws {
         let captured = [try thread("a", updatedAt: 100), try thread("b", updatedAt: 300)]
-        let layout = ConversationSidebarProjection.layout(hosts: [host(mini, name: "Mini", threads: captured)], at: openedAt)
+        let layout = project([host(mini, name: "Mini", threads: captured)]).layout
         let arrived = captured + [try thread("c", updatedAt: 200), try thread("d", updatedAt: 50)]
         let hosts = [host(mini, name: "Mini", threads: arrived, activityByThreadID: ["d": .working])]
-        let admitted = ConversationSidebarProjection.admittingLayout(hosts: hosts, layout: layout)
+        let admitted = project(hosts, layout: layout).layout
         #expect(outline(hosts, layout: admitted) == ["d", "b", "c", "a"])
         let changed = [host(mini, name: "Mini", threads: captured + [
             try thread("c", updatedAt: 900), try thread("d", updatedAt: 10)
         ], activityByThreadID: ["c": .waiting])]
-        let readmitted = ConversationSidebarProjection.admittingLayout(hosts: changed, layout: admitted)
+        let readmitted = project(changed, layout: admitted).layout
         #expect(readmitted == admitted)
         #expect(outline(changed, layout: readmitted) == ["d", "b", "c", "a"])
         #expect(sidebarRows(hosts: changed, layout: readmitted).first { $0.address.threadID == "c" }?.activity == .waiting)
@@ -247,8 +247,8 @@ struct ConversationSidebarProjectionTests {
         let hosts = [host(mini, name: "Mini", threads: [try thread("a", updatedAt: Int64(start.timeIntervalSince1970))])]
         let dateLabels = ConversationSidebarDateCache()
         func row(on date: Date) throws -> ConversationSidebarRow {
-            let projected = ConversationSidebarProjection.items(hosts: hosts, selectedHostID: mini, layout: live,
-                arrangement: .init(), condensedPaths: CondensedPathCache(), now: date, dateLabels: dateLabels)
+            let projected = ConversationSidebarProjection(hosts: hosts, selectedHostID: mini, layout: live,
+                arrangement: .init(), condensedPaths: CondensedPathCache(), now: date, dateLabels: dateLabels).items
             return try #require(projected.compactMap { item in if case let .row(row) = item { row } else { nil } }.first)
         }
         #expect(try row(on: start).dateLabel != "Yesterday")
@@ -257,7 +257,7 @@ struct ConversationSidebarProjectionTests {
 
     @Test func pinsMoveImmediatelyAndUnpinnedRowsReturnToTheirCapturedPlace() throws {
         let threads = [try thread("x", updatedAt: 100), try thread("y", updatedAt: 200), try thread("z", updatedAt: 300)]
-        let layout = ConversationSidebarProjection.layout(hosts: [host(mini, name: "Mini", threads: threads)], at: openedAt)
+        let layout = project([host(mini, name: "Mini", threads: threads)]).layout
 
         let pinned = [host(mini, name: "Mini", threads: threads, marks: marks(pins: ["x": "Beta", "y": "alpha"]))]
         #expect(outline(pinned, layout: layout) == ["[pinned]", "y", "x", "[chats]", "z"])
@@ -463,7 +463,7 @@ struct ConversationSidebarProjectionTests {
         var expanded = ConversationDrawerArrangement()
         expanded.isSettledFolded = false
         let opened = [host(mini, name: "Mini", threads: threads, marks: marks(schemaVersion: 2))]
-        let layout = ConversationSidebarProjection.layout(hosts: opened, at: openedAt)
+        let layout = project(opened).layout
         #expect(outline(opened, layout: layout, arrangement: expanded) == ["b", "[settled]", "a"])
         #expect(try settlement(of: "a", on: opened[0], captured: layout) == .settled)
 
@@ -471,37 +471,36 @@ struct ConversationSidebarProjectionTests {
         #expect(outline(active, layout: layout, arrangement: expanded) == ["b", "[settled]", "a"])
         #expect(try settlement(of: "a", on: active[0], captured: layout) == .settled)
         #expect(try settlement(of: "a", on: active[0]) == .unsettled)
-        #expect(outline(active, layout: ConversationSidebarProjection.layout(hosts: active, at: openedAt),
+        #expect(outline(active, layout: project(active).layout,
                         arrangement: expanded) == ["a", "b"])
 
         let remote = marks(schemaVersion: 2, settlements: ["b": .settled(through: 900_000), "a": .active(through: 100)])
         let elsewhere = [host(mini, name: "Mini", threads: threads, marks: remote)]
-        let arrived = ConversationSidebarProjection.admittingLayout(hosts: elsewhere, layout: layout)
+        let arrived = project(elsewhere, layout: layout).layout
         #expect(outline(elsewhere, layout: layout, arrangement: expanded) == ["a", "[settled]", "b"])
         #expect(outline(elsewhere, layout: arrived, arrangement: expanded) == ["a", "[settled]", "b"])
-        #expect(ConversationSidebarProjection.admittingLayout(hosts: elsewhere, layout: arrived) == arrived)
+        #expect(project(elsewhere, layout: arrived).layout == arrived)
 
         let edited = [host(mini, name: "Mini", threads: threads, marks: remote, settlementEdits: ["a": 1, "b": 1])]
-        let admitted = ConversationSidebarProjection.admittingLayout(hosts: edited, layout: layout)
+        let admitted = project(edited, layout: layout).layout
         #expect(outline(edited, layout: layout, arrangement: expanded) == ["a", "[settled]", "b"])
         #expect(outline(edited, layout: admitted, arrangement: expanded) == ["a", "[settled]", "b"])
-        #expect(ConversationSidebarProjection.admittingLayout(hosts: edited, layout: admitted) == admitted)
+        #expect(project(edited, layout: admitted).layout == admitted)
 
         let pinnedSettled = marks(schemaVersion: 2, pins: ["a": "Kept"], settlements: ["a": .settled(through: 100)])
-        let pinnedLayout = ConversationSidebarProjection.layout(
-            hosts: [host(mini, name: "Mini", threads: threads, marks: pinnedSettled)], at: openedAt)
+        let pinnedLayout = project([host(mini, name: "Mini", threads: threads, marks: pinnedSettled)]).layout
         let resettled = marks(schemaVersion: 2, settlements: ["a": .settled(through: 100)])
         for edits in [["a": 1], [:]] {
             let resettledAnywhere = [host(mini, name: "Mini", threads: threads, marks: resettled, settlementEdits: edits)]
             #expect(try settlement(of: "a", on: resettledAnywhere[0], captured: pinnedLayout) == .settled)
-            #expect(outline(resettledAnywhere, layout: ConversationSidebarProjection.admittingLayout(
-                hosts: resettledAnywhere, layout: pinnedLayout), arrangement: expanded) == ["b", "[settled]", "a"])
+            let admitted = project(resettledAnywhere, layout: pinnedLayout).layout
+            #expect(outline(resettledAnywhere, layout: admitted, arrangement: expanded) == ["b", "[settled]", "a"])
         }
 
         let legacy = host(mini, name: "Mini", threads: threads, marks: marks())
         #expect(try settlement(of: "a", on: legacy, captured: layout) == .unavailable)
-        let openedBeforeMarks = ConversationSidebarProjection.layout(hosts: [legacy], at: openedAt)
-        #expect(outline(opened, layout: ConversationSidebarProjection.admittingLayout(hosts: opened, layout: openedBeforeMarks),
+        let openedBeforeMarks = project([legacy]).layout
+        #expect(outline(opened, layout: project(opened, layout: openedBeforeMarks).layout,
                         arrangement: expanded) == ["b", "[settled]", "a"])
         var child = try thread("child", updatedAt: 100)
         child.agentRelation = .init(parentThreadId: "a", parentAccountId: nil, agentId: "launcher:run")
@@ -511,11 +510,13 @@ struct ConversationSidebarProjectionTests {
     @Test func unreadOnlyShowsACapturedSettledRowThatTurnsUnreadInChats() throws {
         let threads = [try thread("a", updatedAt: 100), try thread("b", updatedAt: 900_000)]
         let opened = [host(mini, name: "Mini", threads: threads, marks: marks(schemaVersion: 2, readBaseline: 500_000))]
-        let layout = ConversationSidebarProjection.layout(hosts: opened, at: openedAt)
+        let layout = project(opened).layout
         var flagged = marks(schemaVersion: 2, readBaseline: 500_000)
         flagged.threads["a", default: ThreadMarks(revision: 1)].markedUnread = true
         let unread = [host(mini, name: "Mini", threads: threads, marks: flagged)]
 
+        #expect(items(unread, layout: layout).last == .settledHeader(ConversationSectionSummary(
+            fold: .folded, rowCount: 1, unreadCount: 1, liveActivity: nil)))
         #expect(outline(unread, layout: layout, arrangement: ConversationDrawerArrangement(unreadOnly: true)) == ["b", "a"])
         var expanded = ConversationDrawerArrangement()
         expanded.isSettledFolded = false
@@ -527,9 +528,9 @@ struct ConversationSidebarProjectionTests {
         let read = marks(schemaVersion: 2, readBaseline: 500_000, settlements: ["a": .settled(through: 100)])
         var flagged = read
         flagged.threads["a"]?.markedUnread = true
-        let layout = ConversationSidebarProjection.layout(hosts: [host(mini, name: "Mini", threads: threads, marks: flagged)], at: openedAt)
+        let layout = project([host(mini, name: "Mini", threads: threads, marks: flagged)]).layout
         let afterRead = [host(mini, name: "Mini", threads: threads, marks: read)]
-        #expect(outline(afterRead, layout: ConversationSidebarProjection.admittingLayout(hosts: afterRead, layout: layout),
+        #expect(outline(afterRead, layout: project(afterRead, layout: layout).layout,
                         arrangement: ConversationDrawerArrangement(unreadOnly: true)) == ["b", "a"])
     }
 
@@ -537,13 +538,13 @@ struct ConversationSidebarProjectionTests {
         let threads = [try thread("unread", updatedAt: 500), try thread("read", updatedAt: 300), try thread("open", updatedAt: 200)]
         let unread = [host(mini, name: "Mini", threads: threads, marks: marks(readBaseline: 400), activeThreadID: "open")]
         let filter = ConversationDrawerArrangement(unreadOnly: true)
-        let layout = ConversationSidebarProjection.layout(hosts: unread, at: openedAt)
+        let layout = project(unread).layout
         #expect(outline(unread, layout: layout, arrangement: filter) == ["unread", "open"])
 
         let seen = [host(mini, name: "Mini", threads: threads, marks: marks(readBaseline: 400, seen: ["unread": 500]),
                          activeThreadID: "open")]
         #expect(outline(seen, layout: layout, arrangement: filter) == ["unread", "open"])
-        #expect(outline(seen, layout: ConversationSidebarProjection.layout(hosts: seen, at: openedAt), arrangement: filter) == ["open"])
+        #expect(outline(seen, layout: project(seen).layout, arrangement: filter) == ["open"])
     }
 
     @Test func projectsMergeOneRemoteAcrossHostsAndOrderByLatestActivity() throws {
@@ -584,8 +585,7 @@ struct ConversationSidebarProjectionTests {
 
         var folded = limited
         folded.foldedProjects = [key]
-        let items = ConversationSidebarProjection.items(hosts: hosts, selectedHostID: mini, layout: live,
-                                                        arrangement: folded, condensedPaths: CondensedPathCache())
+        let items = self.items(hosts, arrangement: folded)
         #expect(items == [.project(ConversationProjectHeader(key: key, title: "~/app", hostName: nil, summary: ConversationSectionSummary(
             fold: .folded, rowCount: 7, unreadCount: 1, liveActivity: .working)))])
     }
@@ -666,14 +666,20 @@ struct ConversationSidebarProjectionTests {
 
     // MARK: - Fixtures
 
+    private func project(_ hosts: [ConversationSidebarHostInput], layout: ConversationDrawerLayout? = nil)
+        -> ConversationSidebarProjection {
+        ConversationSidebarProjection(hosts: hosts, selectedHostID: mini, layout: layout ?? .capturing(at: openedAt),
+                                      arrangement: .init(), condensedPaths: CondensedPathCache(), now: openedAt)
+    }
+
     private func items(
         _ hosts: [ConversationSidebarHostInput],
         layout: ConversationDrawerLayout? = nil,
         arrangement: ConversationDrawerArrangement = .init(),
         condensedPaths: CondensedPathCache = CondensedPathCache()
     ) -> [ConversationSidebarItem] {
-        ConversationSidebarProjection.items(hosts: hosts, selectedHostID: mini, layout: layout ?? live,
-                                            arrangement: arrangement, condensedPaths: condensedPaths)
+        ConversationSidebarProjection(hosts: hosts, selectedHostID: mini, layout: layout ?? live,
+                                      arrangement: arrangement, condensedPaths: condensedPaths).items
     }
 
     private func sidebarRows(
@@ -713,7 +719,7 @@ struct ConversationSidebarProjectionTests {
             of: thread, marks: host.marks, activity: host.activity(id),
             questionAskTimes: host.questionAskTimesByThreadID[id] ?? [], waitingSince: host.waitingSince(id),
             settlementEdit: host.settlementEdits[id] ?? 0,
-            captured: layout?.ranks(on: host.target)[id], at: layout?.capturedAt ?? Int64(openedAt.timeIntervalSince1970))
+            captured: layout?[host.target]?[id], at: layout?.capturedAt ?? Int64(openedAt.timeIntervalSince1970))
     }
 
     private func marks(

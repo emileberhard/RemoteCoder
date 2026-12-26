@@ -60,9 +60,21 @@ enum ConversationSectionFold: Equatable, Sendable {
 
 struct ConversationSectionSummary: Equatable, Sendable {
     var fold: ConversationSectionFold
-    let rowCount: Int
-    let unreadCount: Int
-    let liveActivity: CodexGatewayDaemon.ActivityState?
+    var rowCount = 0
+    var unreadCount = 0
+    var liveActivity: CodexGatewayDaemon.ActivityState?
+
+    fileprivate mutating func include(_ live: ConversationDrawerRank, activity: CodexGatewayDaemon.ActivityState?) {
+        rowCount += 1
+        if live.isUnread { unreadCount += 1 }
+        if live.tier == .needsYou {
+            liveActivity = .waiting
+        } else if activity == .working, liveActivity != .waiting {
+            liveActivity = .working
+        } else if activity == .unknown, liveActivity == nil {
+            liveActivity = .unknown
+        }
+    }
 }
 
 struct ConversationProjectHeader: Equatable, Sendable {
@@ -199,36 +211,12 @@ struct ConversationSidebarHostInput {
     var target: ExecutionTarget { ExecutionTarget(hostID: hostID) }
 }
 
-enum ConversationSidebarProjection {
+struct ConversationSidebarProjection {
+    let items: [ConversationSidebarItem]
+    let hostStates: [ConversationSidebarHostState]
+    let layout: ConversationDrawerLayout
+
     static func showsHostLabels(targetCount: Int) -> Bool { targetCount > 1 }
-
-    static func layout(hosts: [ConversationSidebarHostInput], at date: Date) -> ConversationDrawerLayout {
-        let capturedAt = Int64(date.timeIntervalSince1970)
-        var ranksByTarget: [ExecutionTarget: [String: ConversationDrawerRank]] = [:]
-        for host in hosts {
-            var ranks: [String: ConversationDrawerRank] = [:]
-            ranks.reserveCapacity(host.threads.count)
-            for thread in host.threads where !thread.isDelegatedAgent {
-                ranks[thread.id] = drawerRank(of: thread, on: host, at: capturedAt)
-            }
-            ranksByTarget[host.target] = ranks
-        }
-        return ConversationDrawerLayout(capturedAt: capturedAt, ranksByTarget: ranksByTarget)
-    }
-
-    static func admittingLayout(hosts: [ConversationSidebarHostInput], layout: ConversationDrawerLayout) -> ConversationDrawerLayout {
-        var arrivals: [ExecutionTarget: [String: ConversationDrawerRank]] = [:]
-        for host in hosts {
-            let captured = layout.ranks(on: host.target)
-            for thread in host.threads where !thread.isDelegatedAgent {
-                let edit = host.settlementEdits[thread.id] ?? 0
-                guard captured[thread.id]?.holdsSettlement(edit: edit, mark: .init(of: thread.id, in: host.marks)) != true
-                else { continue }
-                arrivals[host.target, default: [:]][thread.id] = drawerRank(of: thread, on: host, at: layout.capturedAt)
-            }
-        }
-        return arrivals.isEmpty ? layout : layout.admitting(arrivals)
-    }
 
     static func settlement(of thread: ConversationHeader, marks: ConversationMarks,
                            activity: CodexGatewayDaemon.ActivityState?, questionAskTimes: [Int64],
@@ -237,12 +225,8 @@ enum ConversationSidebarProjection {
         guard marks.offersSettlement, !thread.isDelegatedAgent else { return .unavailable }
         let live = ConversationDrawerRank(thread, activity: activity, questionAskTimes: questionAskTimes,
                                           waitingSince: waitingSince, marks: marks, settlementEdit: settlementEdit, at: now)
-        return !marks.isPinned(thread.id) && held(live, captured).isSettled ? .settled : .unsettled
-    }
-
-    private static func drawerRank(of thread: ConversationHeader, on host: ConversationSidebarHostInput,
-                                   at now: Int64) -> ConversationDrawerRank {
-        drawerRank(of: thread, activity: host.activity(thread.id), on: host, at: now)
+        let rank = captured.flatMap { $0.holdsSettlement(of: live) ? $0 : nil } ?? live
+        return !marks.isPinned(thread.id) && rank.isSettled ? .settled : .unsettled
     }
 
     private static func drawerRank(of thread: ConversationHeader, activity: CodexGatewayDaemon.ActivityState?,
@@ -251,11 +235,6 @@ enum ConversationSidebarProjection {
                                questionAskTimes: host.questionAskTimesByThreadID[thread.id] ?? [],
                                waitingSince: activity == .waiting ? host.waitingSince(thread.id) : nil, marks: host.marks,
                                settlementEdit: host.settlementEdits[thread.id] ?? 0, at: now)
-    }
-
-    private static func held(_ live: ConversationDrawerRank, _ captured: ConversationDrawerRank?) -> ConversationDrawerRank {
-        guard let captured, captured.holdsSettlement(edit: live.settlementEdit, mark: live.settlementMark) else { return live }
-        return captured
     }
 
     /// Pinned rows by name, then automation rows, then rows that need you,
@@ -267,7 +246,7 @@ enum ConversationSidebarProjection {
     /// settlement mark changes on any device, except that Unread Only lists a
     /// row that turns unread among the chats; a row the capture did not know
     /// keeps its first admitted rank.
-    static func items(
+    init(
         hosts: [ConversationSidebarHostInput],
         selectedHostID: UUID?,
         layout: ConversationDrawerLayout,
@@ -275,32 +254,49 @@ enum ConversationSidebarProjection {
         condensedPaths: CondensedPathCache,
         now: Date = .now,
         dateLabels: ConversationSidebarDateCache = ConversationSidebarDateCache()
-    ) -> [ConversationSidebarItem] {
-        let rows = RowBuilder(hosts: hosts, showsHostLabel: showsHostLabels(targetCount: hosts.count), condensedPaths: condensedPaths,
+    ) {
+        var layout = layout
+        var hostStates: [ConversationSidebarHostState] = []
+        var settled = ConversationSectionSummary(fold: Self.fold(isFolded: arrangement.isSettledFolded))
+        let rows = RowBuilder(hosts: hosts, showsHostLabel: Self.showsHostLabels(targetCount: hosts.count), condensedPaths: condensedPaths,
                               now: now, dateLabel: dateLabels.labeler(now: now, calendar: .current, locale: .current))
         var slots: [Slot] = []
         slots.reserveCapacity(hosts.reduce(0) { $0 + $1.threads.count })
         for (hostIndex, host) in hosts.enumerated() {
-            let captured = layout.ranks(on: host.target)
+            let captured = layout[host.target]
+            var ranks = captured
+            if ranks?.isEmpty == true { ranks?.reserveCapacity(host.threads.count) }
+            var rowCount = 0
             for (threadIndex, thread) in host.threads.enumerated() where !thread.isDelegatedAgent {
+                rowCount += 1
                 // Only the visible host's open conversation is "current";
                 // a hidden host's selection is its own business.
                 let isSelected = host.hostID == selectedHostID
                     && host.activeThreadID == thread.id
                 let activity = host.activity(thread.id)
-                let live = drawerRank(of: thread, activity: activity, on: host, at: layout.capturedAt)
-                let rank = held(live, captured[thread.id])
+                let live = Self.drawerRank(of: thread, activity: activity, on: host, at: layout.capturedAt)
+                let rank: ConversationDrawerRank
+                if let previous = captured?[thread.id], previous.holdsSettlement(of: live) {
+                    rank = previous
+                } else {
+                    ranks?[thread.id] = live
+                    rank = live
+                }
                 let purpose = host.marks.purpose(of: thread.id)
                 if purpose == .probe, !live.isLive, !isSelected { continue }
                 let isPinned = host.marks.isPinned(thread.id)
                 let isAutomation = purpose == .automation
                 let isSettled = !isPinned && rank.isSettled && !(arrangement.unreadOnly && live.isUnread)
                 if arrangement.unreadOnly, !isSelected, isSettled || (!live.isUnread && !rank.isUnread) { continue }
+                if isSettled && !isAutomation {
+                    settled.include(live, activity: activity)
+                    if arrangement.isSettledFolded && !isSelected { continue }
+                }
                 slots.append(Slot(
                     host: hostIndex,
                     thread: threadIndex,
                     address: ConversationAddress(hostID: host.hostID, threadID: thread.id),
-                    pinnedTitle: isPinned ? title(for: thread, pinnedName: host.marks.pinName(for: thread.id)) : nil,
+                    pinnedTitle: isPinned ? Self.title(for: thread, pinnedName: host.marks.pinName(for: thread.id)) : nil,
                     live: live,
                     rank: rank,
                     activity: activity,
@@ -308,9 +304,21 @@ enum ConversationSidebarProjection {
                     isAutomation: isAutomation,
                     isSettled: isSettled,
                     project: arrangement.mode == .projects && !isPinned && !isSettled && !isAutomation
-                        ? project(of: thread, on: host, condensedPaths: condensedPaths) : nil
+                        ? Self.project(of: thread, on: host, condensedPaths: condensedPaths) : nil
                 ))
             }
+            layout[host.target] = ranks
+            hostStates.append(ConversationSidebarHostState(
+                hostID: host.hostID,
+                hostName: host.hostName,
+                isLoading: host.isLoading,
+                status: host.presentation?.drawerStatus,
+                rowCount: rowCount,
+                canLoadMore: host.canLoadMore,
+                hasDiscardedHeaders: host.hasDiscardedHeaders,
+                unloadedPins: host.unloadedPins,
+                showsHostLabel: rows.showsHostLabel
+            ))
         }
         slots.sort { $0.precedes($1) }
 
@@ -318,23 +326,32 @@ enum ConversationSidebarProjection {
         items.reserveCapacity(slots.count + 8)
         let pinned = slots.prefix(while: \.isPinned)
         if !pinned.isEmpty {
-            let fold = fold(isFolded: arrangement.isPinnedFolded)
-            items.append(.pinnedHeader(summary(of: pinned, fold: fold)))
+            let fold = Self.fold(isFolded: arrangement.isPinnedFolded)
+            items.append(.pinnedHeader(Self.summary(of: pinned, fold: fold)))
             if fold != .folded { items.append(contentsOf: pinned.map(rows.item)) }
         }
         let unpinned = slots.dropFirst(pinned.count)
         let automations = unpinned.prefix(while: \.isAutomation)
-        appendAutomations(automations, to: &items, arrangement: arrangement, rows: rows)
+        Self.appendAutomations(automations, to: &items, arrangement: arrangement, rows: rows)
         let remaining = unpinned.dropFirst(automations.count)
         let chats = remaining.prefix { !$0.isSettled }
         if arrangement.mode == .projects {
-            appendProjects(of: chats, to: &items, arrangement: arrangement, rows: rows)
+            Self.appendProjects(of: chats, to: &items, arrangement: arrangement, rows: rows)
         } else {
             if !items.isEmpty, !chats.isEmpty { items.append(.chatsHeader) }
             items.append(contentsOf: chats.map(rows.item))
         }
-        appendSettled(remaining.dropFirst(chats.count), to: &items, arrangement: arrangement, rows: rows)
-        return items
+        if settled.rowCount > 0 {
+            items.append(.settledHeader(settled))
+            let shown = Self.limited(remaining.dropFirst(chats.count), to: arrangement.settledRowLimit)
+            items.append(contentsOf: shown.map(rows.item))
+            if settled.fold == .expanded, settled.rowCount > shown.count {
+                items.append(.moreSettled(hiddenCount: settled.rowCount - shown.count))
+            }
+        }
+        self.items = items
+        self.hostStates = hostStates
+        self.layout = layout
     }
 
     private static func appendAutomations(_ automations: ArraySlice<Slot>, to items: inout [ConversationSidebarItem],
@@ -383,39 +400,15 @@ enum ConversationSidebarProjection {
         }
     }
 
-    private static func appendSettled(_ settled: ArraySlice<Slot>, to items: inout [ConversationSidebarItem],
-                                      arrangement: ConversationDrawerArrangement, rows: RowBuilder) {
-        guard !settled.isEmpty else { return }
-        let fold = fold(isFolded: arrangement.isSettledFolded)
-        items.append(.settledHeader(summary(of: settled, fold: fold)))
-        let limit: Int? = switch fold {
-        case .folded: 0
-        case .expanded: arrangement.settledRowLimit
-        }
-        let shown = limited(settled, to: limit)
-        items.append(contentsOf: shown.map(rows.item))
-        if fold == .expanded, settled.count > shown.count {
-            items.append(.moreSettled(hiddenCount: settled.count - shown.count))
-        }
-    }
-
     private static func limited(_ slots: ArraySlice<Slot>, to limit: Int?) -> [Slot] {
         guard let limit else { return Array(slots) }
         return slots.enumerated().filter { $0.offset < limit || $0.element.isSelected }.map(\.element)
     }
 
     private static func summary(of slots: some Collection<Slot>, fold: ConversationSectionFold) -> ConversationSectionSummary {
-        let liveActivity: CodexGatewayDaemon.ActivityState? = if slots.contains(where: \.needsInput) {
-            .waiting
-        } else if slots.contains(where: { $0.activity == .working }) {
-            .working
-        } else if slots.contains(where: { $0.activity == .unknown }) {
-            .unknown
-        } else {
-            nil
+        slots.reduce(into: ConversationSectionSummary(fold: fold)) { summary, slot in
+            summary.include(slot.live, activity: slot.activity)
         }
-        return ConversationSectionSummary(fold: fold, rowCount: slots.count, unreadCount: slots.count(where: \.live.isUnread),
-                                          liveActivity: liveActivity)
     }
 
     private static func fold(isFolded: Bool) -> ConversationSectionFold {
@@ -526,22 +519,6 @@ enum ConversationSidebarProjection {
                 canChooseInferenceProvider: host.providers?.offersChoice(for: thread) == true,
                 switchedProvider: thread.switching?.switched == true ? thread.agentProvider : nil
             ))
-        }
-    }
-
-    static func hostStates(hosts: [ConversationSidebarHostInput]) -> [ConversationSidebarHostState] {
-        hosts.map { host in
-            ConversationSidebarHostState(
-                hostID: host.hostID,
-                hostName: host.hostName,
-                isLoading: host.isLoading,
-                status: host.presentation?.drawerStatus,
-                rowCount: host.threads.filter { !$0.isDelegatedAgent }.count,
-                canLoadMore: host.canLoadMore,
-                hasDiscardedHeaders: host.hasDiscardedHeaders,
-                unloadedPins: host.unloadedPins,
-                showsHostLabel: showsHostLabels(targetCount: hosts.count)
-            )
         }
     }
 

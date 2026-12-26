@@ -74,33 +74,25 @@ struct ConversationDrawerRank: Equatable, Sendable {
 
     var isLive: Bool { tier == .needsYou || tier == .running }
 
-    func holdsSettlement(edit: Int, mark: SettlementMark) -> Bool {
-        settlementEdit == edit && settlementMark == mark
+    func holdsSettlement(of live: Self) -> Bool {
+        settlementEdit == live.settlementEdit && settlementMark == live.settlementMark
     }
 }
 
 struct ConversationDrawerLayout: Equatable, Sendable {
     let capturedAt: Int64
-    private let ranksByTarget: [ExecutionTarget: [String: ConversationDrawerRank]]
-
-    init(capturedAt: Int64, ranksByTarget: [ExecutionTarget: [String: ConversationDrawerRank]]) {
-        self.capturedAt = capturedAt
-        self.ranksByTarget = ranksByTarget
-    }
+    private var ranksByTarget: [ExecutionTarget: [String: ConversationDrawerRank]]?
 
     static func live(at date: Date) -> Self {
+        Self(capturedAt: Int64(date.timeIntervalSince1970), ranksByTarget: nil)
+    }
+
+    static func capturing(at date: Date) -> Self {
         Self(capturedAt: Int64(date.timeIntervalSince1970), ranksByTarget: [:])
     }
 
-    func admitting(_ arrivals: [ExecutionTarget: [String: ConversationDrawerRank]]) -> Self {
-        var ranks = ranksByTarget
-        for (target, arriving) in arrivals {
-            ranks[target, default: [:]].merge(arriving) { _, admitted in admitted }
-        }
-        return Self(capturedAt: capturedAt, ranksByTarget: ranks)
-    }
-
-    func ranks(on target: ExecutionTarget) -> [String: ConversationDrawerRank] {
-        ranksByTarget[target] ?? [:]
+    subscript(target: ExecutionTarget) -> [String: ConversationDrawerRank]? {
+        get { ranksByTarget?[target, default: [:]] }
+        set { ranksByTarget?[target] = newValue }
     }
 }

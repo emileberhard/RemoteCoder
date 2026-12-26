@@ -8,14 +8,12 @@ struct ConversationSidebarRequest: Sendable {
     let hiddenDraftCount: Int
     let now: Date
 
-    func snapshot(arrangedBy layout: ConversationDrawerLayout, condensedPaths: CondensedPathCache,
-                  dateLabels: ConversationSidebarDateCache) -> ConversationSidebarSnapshot {
-        ConversationSidebarSnapshot(
-            drafts: drafts, hiddenDraftCount: hiddenDraftCount,
-            items: ConversationSidebarProjection.items(hosts: hosts, selectedHostID: selectedHostID, layout: layout, arrangement: arrangement,
-                                                       condensedPaths: condensedPaths, now: now, dateLabels: dateLabels),
-            hostStates: ConversationSidebarProjection.hostStates(hosts: hosts)
-        )
+    func arrange(by layout: ConversationDrawerLayout, condensedPaths: CondensedPathCache, dateLabels: ConversationSidebarDateCache)
+        -> (snapshot: ConversationSidebarSnapshot, admittedLayout: ConversationDrawerLayout) {
+        let result = ConversationSidebarProjection(hosts: hosts, selectedHostID: selectedHostID, layout: layout,
+            arrangement: arrangement, condensedPaths: condensedPaths, now: now, dateLabels: dateLabels)
+        return (ConversationSidebarSnapshot(drafts: drafts, hiddenDraftCount: hiddenDraftCount, items: result.items,
+                                            hostStates: result.hostStates), result.layout)
     }
 }
 
@@ -24,6 +22,6 @@ actor ConversationSidebarPreparer {
     private let dateLabels = ConversationSidebarDateCache()
 
     func snapshot(of request: ConversationSidebarRequest) -> ConversationSidebarSnapshot {
-        request.snapshot(arrangedBy: .live(at: request.now), condensedPaths: condensedPaths, dateLabels: dateLabels)
+        request.arrange(by: .live(at: request.now), condensedPaths: condensedPaths, dateLabels: dateLabels).snapshot
     }
 }
