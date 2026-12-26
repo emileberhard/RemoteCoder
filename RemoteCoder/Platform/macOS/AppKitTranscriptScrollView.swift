@@ -338,6 +338,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
 
     fileprivate func reactivate(_ position: TranscriptReadingPosition) {
         presentation.activity.state = .mounted
+        for host in rowHosts.values { host.view.resumeLayout() }
         position.attach(self, scope: readingScope)
         presentation.restoreFollowing(position.isFollowingLatest)
         restoreSavedReadingPosition(position)
@@ -868,7 +869,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             }
             let admissionStarted = CACurrentMediaTime()
             admissionsThisFrame += 1
-            let host = TranscriptRowHost(inputs: row.inputs)
+            let host = TranscriptRowHost(inputs: row.inputs, activity: presentation.activity)
             #if RC_PERF_HARNESS
             if let indexedRow = index.row(for: id) {
                 host.admissionForBench = .init(row: CGRect(x: viewport.minX, y: indexedRow.minY,
@@ -876,7 +877,6 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                     viewport: viewport, required: required.contains(id))
             }
             #endif
-            host.surfaceActivity = presentation.activity
             rowHosts[id] = host
             host.onMeasurement = { [weak self, weak host] in
                 guard let self, let host, self.rowHosts[id] === host, let row = self.logicalRows[id],
