@@ -5,45 +5,32 @@ struct VisualViewerInspector: View {
     let screen: ChatScreenModel
 
     var body: some View {
-        Group { viewerContent }.htmlVisualEnvironment()
-    }
-
-    @ViewBuilder private var viewerContent: some View {
         if let presented = screen.viewer.presented, let selection = presented.selection(in: screen.visuals) {
-            VStack(spacing: 0) {
-                HStack {
-                    Button("Close", systemImage: "chevron.down") { screen.closeVisual() }
-                        .labelStyle(.iconOnly)
-                    Spacer()
-                    if selection.visual.versions.count > 1 || presented.pinnedVersion != nil {
-                        AppMenu {
-                            Button(screen.visuals.coversNewestHistory ? "Latest" : "Newest loaded") {
-                                screen.viewer.show(version: nil)
-                            }
-                            ForEach(Array(selection.visual.earlier.enumerated()), id: \.element) { index, version in
-                                Button("Version \(index + 1)") { screen.viewer.show(version: version) }
-                            }
-                        } label: {
-                            Label(selection.visual.title, systemImage: "chevron.down")
-                                .lineLimit(1)
-                        }
-                    } else { Text(selection.visual.title).scaledFont(.headline).lineLimit(1) }
-                    Spacer()
-                    let pointing = presented.pointing
-                    Button("Point", systemImage: pointing ? "scope" : "viewfinder") {
-                        screen.viewer.setPointing(!pointing)
-                        HapticService.shared.play(pointing ? .toggleOff : .toggleOn)
-                    }
-                    .labelStyle(.iconOnly)
-                    .tint(pointing ? .accentColor : .secondary)
-                    .accessibilityAddTraits(pointing ? .isSelected : [])
-                    VisualShare(documents: screen.htmlVisualDocuments, version: selection.version, title: selection.visual.title)
-                }
-                .padding(12)
-                .buttonStyle(.borderless)
-                VisualViewerContent(screen: screen, visual: presented.visual, version: selection.version,
-                                    pointing: presented.pointing)
+            HStack(spacing: 10) {
+                Button("Close Visual", systemImage: "xmark", action: screen.closeVisual)
+                    .help("Close visual")
+                    .accessibilityIdentifier("visual-viewer-close")
+                Text(selection.visual.title)
+                    .scaledFont(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(selection.visual.title)
+                Spacer(minLength: 0)
+                VisualVersionMenu(screen: screen, visual: selection.visual, pinnedVersion: presented.pinnedVersion)
+                    .help("Choose version")
+                VisualPointToggle(viewer: screen.viewer, pointing: presented.pointing)
+                    .toggleStyle(.button)
+                    .help("Point at the visual")
+                VisualShare(documents: screen.htmlVisualDocuments, version: selection.version, title: selection.visual.title)
+                    .help("Share visual")
             }
+            .padding(12)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            Divider()
+            VisualViewerContent(screen: screen, visual: presented.visual, version: selection.version,
+                                pointing: presented.pointing)
+                .id(presented.visual)
         }
     }
 }

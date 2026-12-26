@@ -1120,14 +1120,16 @@ entrypoint linked above.
     `ToolbarSpacer`, on system toolbar glass. `AppMenu(trigger: .toolbarItem)`
     leaves a toolbar menu in the system style. The connection edge glow appears
     only while not connected. Find spans the detail column below the toolbar.
-- **Conversation details.** `ConversationDetailsPresentation` presents change
-  review: a sheet on iOS, and on the Mac a full-height trailing inspector,
-  applied outside the split view. The Mac inspector's details show the host,
-  folder, model, reasoning and context usage; an unread value reads Unknown. Its
-  open state is per window (`@SceneStorage`), and `ChatWindowActions` publishes
-  it to the View menu (⌥⌘B by default). Review Changes (⇧⌘D) switches the
-  inspector to the change review, wider than the details; the inspector
-  toggle reopens the details.
+- **Conversation details.** `ConversationDetailsPresentation` uses the iOS
+  review sheet or one resizable Mac inspector outside the split view. Its
+  Details and Changes selection is per window (`@SceneStorage`). Keep the
+  width and selection across chat switches. Details reads the active chat's
+  folder, model, reasoning, context and loaded visuals. A visual takes over
+  the column until closed, preserving the previous selection or hidden state.
+  ⌥⌘B toggles the inspector. ⇧⌘D opens or hides review. Passive navigation
+  shows cached change counts without fetching patches. `ReviewPresentation`
+  matches both conversation and client before displaying or inserting notes.
+  Cancel reads on dismissal and owner changes, never on tab or visual changes.
 - **Subagents.** The subagents pill toggles `AgentRoster`, a short glass list
   that opens in place above the pills on both platforms, with Active and Done
   sections ([Conversation agents](../docs/conversation-agents.md)). A row opens

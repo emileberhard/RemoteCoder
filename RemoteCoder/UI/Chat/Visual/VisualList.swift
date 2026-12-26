@@ -42,7 +42,7 @@ struct VisualList: View {
     }
 }
 
-private struct VisualListRow: View {
+struct VisualListRow: View {
     let visual: Visual
     let isComplete: Bool
     let onOpen: (_ title: String, _ source: String) -> Void

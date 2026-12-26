@@ -182,7 +182,7 @@ private struct ChangeReviewHeader: View {
     }
 }
 
-private struct ChangeReviewSummary: View {
+struct ChangeReviewSummary: View {
     let totals: ChangeTotals
 
     var body: some View {

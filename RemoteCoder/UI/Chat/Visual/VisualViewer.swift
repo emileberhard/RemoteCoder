@@ -248,6 +248,48 @@ struct VisualViewerPage: View {
     }
 }
 
+struct VisualVersionMenu: View {
+    let screen: ChatScreenModel
+    let visual: Visual
+    let pinnedVersion: VisualVersion?
+
+    var body: some View {
+        if !visual.earlier.isEmpty || pinnedVersion != nil {
+            AppMenu(trigger: .toolbarItem) {
+                Picker("Version", selection: Binding(get: { pinnedVersion },
+                                                     set: { screen.viewer.show(version: $0) })) {
+                    Text(screen.visuals.coversNewestHistory ? "Latest" : "Newest loaded").tag(VisualVersion?.none)
+                    ForEach(Array(visual.earlier.enumerated()), id: \.element) { index, version in
+                        Text("Version \(index + 1)").tag(Optional(version))
+                    }
+                    if let pinned = pinnedVersion, !visual.earlier.contains(pinned) {
+                        Text("Earlier version").tag(Optional(pinned))
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label("Version", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+            }
+            .accessibilityIdentifier("visual-viewer-versions")
+        }
+    }
+}
+
+struct VisualPointToggle: View {
+    let viewer: VisualViewerModel
+    let pointing: Bool
+
+    var body: some View {
+        Toggle("Point", systemImage: "scope", isOn: Binding(
+            get: { pointing },
+            set: { pointing in
+                viewer.setPointing(pointing)
+                HapticService.shared.play(pointing ? .toggleOn : .toggleOff)
+            }))
+            .accessibilityIdentifier("visual-viewer-point")
+    }
+}
+
 struct VisualShare: View {
     let documents: HTMLVisualDocumentStore
     let version: VisualVersion

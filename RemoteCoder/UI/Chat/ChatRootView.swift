@@ -219,7 +219,6 @@ private struct ChatScreen: View {
     @SceneStorage("chat.inspectorContent") private var inspectorContent: ConversationInspectorContent?
     #endif
     @State private var reviews = ReviewPresentation()
-    private var changeReview: ChangeReviewModel? { reviews.model }
     #if os(iOS)
     @State private var isReviewingChanges = false
     private let isInspectorPresented = false
@@ -228,23 +227,19 @@ private struct ChatScreen: View {
         get { inspectorContent != nil || screen.viewer.presented != nil }
         nonmutating set {
             if newValue {
-                if inspectorContent == nil { inspectorContent = .details }
+                if !isInspectorPresented { inspectorContent = .details }
             } else {
                 inspectorContent = nil
                 screen.closeVisual()
+                reviews.model?.stop()
             }
         }
     }
+
     private var isReviewingChanges: Bool {
-        get { inspectorContent == .changeReview && screen.viewer.presented == nil }
-        nonmutating set {
-            if newValue {
-                screen.closeVisual()
-                inspectorContent = .changeReview
-            } else if inspectorContent == .changeReview {
-                inspectorContent = nil
-            }
-        }
+        guard inspectorContent == .changeReview, screen.viewer.presented == nil, reviews.file == nil,
+              let model = reviews.visibleReview(for: screen) else { return false }
+        return model.turnID == latestReviewTurnID
     }
     #endif
     #if os(iOS)
@@ -310,9 +305,8 @@ private struct ChatScreen: View {
         .onChange(of: reviews.request?.id) { _, _ in
             guard let request = reviews.request else { return }
             reviews.request = nil
-            guard screen.hostID == request.hostID, screen.activeSessionID == request.threadID,
-                  let conversation = request.threadID else { return }
-            showChangeReview(of: conversation, turnID: request.footprint.turnID, file: request.file.map {
+            guard screen.hostID == request.hostID, screen.activeSessionID == request.threadID else { return }
+            showChangeReview(turnID: request.footprint.turnID, file: request.file.map {
                 ReviewPresentation.OpenFile(footprint: request.footprint, file: $0)
             })
         }
@@ -647,12 +641,15 @@ private struct ChatScreen: View {
 
     private var conversationDetails: ConversationDetailsPresentation {
         #if os(macOS)
-        ConversationDetailsPresentation(workspace: workspace, screen: screen,
-            inspector: Binding(get: { screen.viewer.presented == nil ? inspectorContent : .visual },
-                set: { value in
-                    inspectorContent = value
-                    if value != .visual { screen.closeVisual() }
-                }), reviews: reviews, onAddReviewComments: addReviewComments)
+        ConversationDetailsPresentation(screen: screen,
+            isPresented: Binding(get: { isInspectorPresented }, set: { isInspectorPresented = $0 }),
+            selection: Binding(get: { inspectorContent ?? .details }, set: { mode in
+                if mode == .changeReview, screen.canReviewChanges, reviews.visibleReview(for: screen) == nil {
+                    reviewChanges()
+                } else {
+                    inspectorContent = mode
+                }
+            }), reviews: reviews, reviewChanges: reviewChanges, onAddReviewComments: addReviewComments)
         #else
         ConversationDetailsPresentation(screen: screen, reviews: reviews,
             isReviewingChanges: $isReviewingChanges, onAddReviewComments: addReviewComments)
@@ -893,47 +890,40 @@ private struct ChatScreen: View {
         #endif
     }
 
+    private var latestReviewTurnID: String? {
+        screen.changes.isVisible ? screen.changes.edits?.turnId : nil
+    }
+
     private func reviewChanges() {
-        let turnID = screen.changes.isVisible ? screen.changes.edits?.turnId : nil
         #if os(macOS)
-        if isReviewingChanges, reviews.file == nil, changeReview?.turnID == turnID {
-            isInspectorPresented = false
+        if isReviewingChanges {
+            toggleInspector()
             return
         }
         #endif
-        guard let conversation = screen.activeSessionID else { return }
-        showChangeReview(of: conversation, turnID: turnID)
+        showChangeReview(turnID: latestReviewTurnID, file: nil)
     }
 
-    private func showChangeReview(of conversation: String, turnID: String?, file: ReviewPresentation.OpenFile? = nil) {
+    private func showChangeReview(turnID: String?, file: ReviewPresentation.OpenFile?) {
+        guard reviews.open(on: screen, turnID: turnID, file: file) else { return }
         dismissComposerFocus()
-        let client = screen.target.gatewayClient
-        let model: ChangeReviewModel
-        if let current = changeReview, current.reviews(conversation: conversation, through: client) {
-            model = current
-        } else {
-            changeReview?.stop()
-            model = ChangeReviewModel(conversation: conversation, client: client)
-            reviews.model = model
-        }
-        reviews.file = file
-        model.open(turnID: turnID, file: file?.file)
+        #if os(macOS)
+        screen.closeVisual()
+        inspectorContent = .changeReview
+        #else
         isReviewingChanges = true
+        #endif
     }
 
     private func followChangeReview() {
-        guard let model = changeReview, !reviewsCurrentConversation(model) else { return }
-        model.stop()
-        if model.writtenNoteCount == 0 { reviews.model = nil }
-        isReviewingChanges = false
-    }
-
-    private func reviewsCurrentConversation(_ model: ChangeReviewModel) -> Bool {
-        model.reviews(conversation: screen.activeSessionID, through: screen.target.gatewayClient)
+        reviews.follow(screen)
+        #if os(iOS)
+        if reviews.model == nil { isReviewingChanges = false }
+        #endif
     }
 
     private func addReviewComments(_ comments: String) -> Bool {
-        guard let changeReview, reviewsCurrentConversation(changeReview), screen.insertReviewComments(comments) else { return false }
+        guard reviews.visibleReview(for: screen) != nil, screen.insertReviewComments(comments) else { return false }
         #if os(iOS)
         isReviewingChanges = false
         #endif
@@ -1042,6 +1032,7 @@ private struct ReviewedConversationChange: ViewModifier {
         content
             .onChange(of: screen.activeSessionID) { action() }
             .onChange(of: ObjectIdentifier(screen.target.gatewayClient)) { action() }
+            .onChange(of: screen.canReviewChanges) { action() }
     }
 }
 

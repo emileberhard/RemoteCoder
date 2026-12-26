@@ -195,6 +195,9 @@ path.
 - `ChangeReviewModel` owns one review: its conversation, scope, load task,
   collapsed files and comments. A newer read supersedes an older one. The pill
   opens This Turn, and ⇧⌘D opens Whole Chat when the newest turn has no record.
+- On Mac the Changes tab stays open across chat switches. It shows the new
+  conversation’s loaded counts when available. Choose Review to fetch patches.
+  Details and visuals can temporarily replace an open review without interrupting it.
 - The review reads when it opens, when the scope changes and on Refresh. It
   never refreshes by itself, so the diff doesn't move while someone reads it. A
   failed refresh keeps the last review with the time it was read.
