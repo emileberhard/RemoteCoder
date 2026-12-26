@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::Gateway;
 use super::rpc_methods::decode_params;
 use super::transport::ClientFrame;
-use crate::edits::{Edits, Moment, SharedPage, Source, Surroundings, TurnEdits, Work};
+use crate::edits::{Edits, SharedPage, Source, Surroundings, TurnEdits, Work};
 use crate::notifications::history::NotificationOrigin;
 use crate::rpc::RpcResult;
 use crate::turns::TurnKey;
@@ -49,13 +49,15 @@ impl Surroundings for Conversations {
         }
     }
 
-    fn turn_ended(&self, turn: TurnKey, began: Moment) {
+    fn turn_ended(&self, turn: TurnKey, began_ms: i64) {
         if let Some(gateway) = self.0.upgrade() {
             let edits = Arc::clone(&gateway);
             gateway
                 .edit_tasks
                 .spawn("edits on other hosts", async move {
-                    edits.gather_edits(&turn, began, TURN_END_WAIT, true).await;
+                    edits
+                        .gather_edits(&turn, began_ms, TURN_END_WAIT, true)
+                        .await;
                     Ok(())
                 });
         }
@@ -276,9 +278,9 @@ impl Gateway {
         let Read { thread_id, turn_id } = decode_params(params)?;
         let thread = self.public_thread(&thread_id);
         let edits = &self.turn_edits.edits;
-        let (turn, began) = edits.current(thread.clone()).await?;
+        let (turn, began_ms) = edits.current(thread.clone()).await?;
         let gathered = turn_id.as_deref().is_some_and(|id| id != turn.turn_id())
-            || self.gather_edits(&turn, began, REVIEW_WAIT, false).await;
+            || self.gather_edits(&turn, began_ms, REVIEW_WAIT, false).await;
         let mut review = edits.review(thread, turn_id).await?;
         review.complete &= gathered;
         Ok(json!(review))
@@ -312,7 +314,7 @@ impl Gateway {
     async fn gather_edits(
         &self,
         turn: &TurnKey,
-        began: Moment,
+        began_ms: i64,
         wait: Duration,
         is_final: bool,
     ) -> bool {
@@ -330,7 +332,7 @@ impl Gateway {
         };
         let parents = &parents;
         let reads = hosts.into_iter().map(|(host, launched_at_ms)| async move {
-            let read = self.read_host_edits(turn, began, parents, &host);
+            let read = self.read_host_edits(turn, began_ms, parents, &host);
             let error = match tokio::time::timeout(wait, read).await {
                 Ok(Ok(())) => return true,
                 Ok(Err(error)) => format!("{error:#}"),
@@ -338,7 +340,7 @@ impl Gateway {
             };
             let edits = &self.turn_edits.edits;
             let known = edits.position(turn.thread_id().to_owned(), host.clone()).await;
-            let may_miss = Moment::from(launched_at_ms) * 1_000_000 >= began
+            let may_miss = launched_at_ms >= began_ms
                 || known.map_or(true, |known| known.is_some_and(|position| position.working));
             if may_miss && is_final {
                 tracing::warn!(%host, %error, "a turn goes without its agents' edits on another host");
@@ -346,7 +348,7 @@ impl Gateway {
                     name: host.clone(),
                     host,
                 };
-                let _ = edits.receive(turn.clone(), began, source, None).await;
+                let _ = edits.receive(turn.clone(), began_ms, source, None).await;
             }
             !may_miss
         });
@@ -383,7 +385,7 @@ impl Gateway {
     async fn read_host_edits(
         &self,
         turn: &TurnKey,
-        began: Moment,
+        began_ms: i64,
         parents: &[String],
         host: &str,
     ) -> Result<()> {
@@ -409,7 +411,7 @@ impl Gateway {
                 name: name.clone(),
             };
             edits
-                .receive(turn.clone(), began, source, Some(page))
+                .receive(turn.clone(), began_ms, source, Some(page))
                 .await?;
             if !more {
                 return Ok(());

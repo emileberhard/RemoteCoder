@@ -820,7 +820,7 @@ impl Surroundings for Alone {
         self.0.send((Instant::now(), edits)).unwrap();
     }
 
-    fn turn_ended(&self, _: TurnKey, _: Moment) {}
+    fn turn_ended(&self, _: TurnKey, _: i64) {}
 }
 
 #[tokio::test(start_paused = true)]

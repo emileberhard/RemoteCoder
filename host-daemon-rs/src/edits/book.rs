@@ -174,11 +174,12 @@ impl Book {
             .is_some_and(|active| active.turn == turn.turn_id())
     }
 
-    pub(super) fn current(&self, thread: &str) -> (TurnKey, Moment) {
-        match self.active.get(thread) {
-            Some(active) => (TurnKey::new(thread, &active.turn), active.began),
-            None => (TurnKey::new(thread, ""), Moment::MAX),
-        }
+    pub(super) fn current(&self, thread: &str) -> (TurnKey, i64) {
+        let began = self.active.get(thread).map(|active| {
+            let began = i64::try_from(active.began.div_euclid(1_000_000)).unwrap_or(i64::MAX);
+            (TurnKey::new(thread, &active.turn), began)
+        });
+        began.unwrap_or_else(|| (TurnKey::new(thread, ""), i64::MAX))
     }
 
     fn credits(&self, turn: &TurnKey, ancestors: &[String]) -> Vec<TurnKey> {
@@ -190,7 +191,7 @@ impl Book {
     pub(super) fn receive(
         &mut self,
         turn: &TurnKey,
-        began: Moment,
+        began_ms: i64,
         ancestors: &[String],
         source: &Source,
         page: Option<SharedPage>,
@@ -198,7 +199,7 @@ impl Book {
         let credits = self.credits(turn, ancestors);
         let complete = page.as_ref().is_some_and(|page| page.complete);
         let found = match page {
-            Some(page) => self.store.receive(&credits, began, source, page)?,
+            Some(page) => self.store.receive(&credits, began_ms, source, page)?,
             None => {
                 let position = self.store.position(turn.thread_id(), &source.host)?;
                 let working = Position {

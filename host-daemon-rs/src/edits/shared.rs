@@ -4,7 +4,6 @@ use base64::engine::general_purpose::STANDARD;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::book::Moment;
 use super::content::Content;
 use super::store::{Key, Row, Store};
 use crate::turns::TurnKey;
@@ -163,7 +162,7 @@ impl Store {
     pub(super) fn receive(
         &mut self,
         credits: &[TurnKey],
-        began: Moment,
+        began_ms: i64,
         source: &Source,
         page: SharedPage,
     ) -> Result<bool> {
@@ -180,7 +179,7 @@ impl Store {
             }
             position.after = row.id;
             let mut credits = credits.to_vec();
-            if Moment::from(row.at_ms) * 1_000_000 < began {
+            if row.at_ms < began_ms {
                 credits[0] = TurnKey::new(turn.thread_id(), "");
             }
             rows.push(Row {

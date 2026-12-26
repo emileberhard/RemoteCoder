@@ -25,7 +25,7 @@ const REST_FACTOR: u32 = 3;
 pub(crate) trait Surroundings: Send + Sync + 'static {
     fn ancestors(&self, thread: &str) -> impl Future<Output = Vec<String>> + Send;
     fn publish(&self, thread: &str, edits: TurnEdits) -> impl Future<Output = ()> + Send;
-    fn turn_ended(&self, turn: TurnKey, began: Moment);
+    fn turn_ended(&self, turn: TurnKey, began_ms: i64);
 }
 
 pub(super) enum Event {
@@ -54,11 +54,11 @@ pub(super) enum Event {
     },
     Asked {
         thread: String,
-        current: oneshot::Sender<(TurnKey, Moment)>,
+        current: oneshot::Sender<(TurnKey, i64)>,
     },
     Received {
         turn: TurnKey,
-        began: Moment,
+        began_ms: i64,
         source: Source,
         page: Option<SharedPage>,
         kept: oneshot::Sender<()>,
@@ -213,14 +213,14 @@ impl<S: Surroundings> Owner<S> {
             }
             Event::Received {
                 turn,
-                began,
+                began_ms,
                 source,
                 page,
                 kept,
             } => {
                 let ancestors = self.surroundings.ancestors(turn.thread_id()).await;
                 let turns = self
-                    .book(move |book| book.receive(&turn, began, &ancestors, &source, page))
+                    .book(move |book| book.receive(&turn, began_ms, &ancestors, &source, page))
                     .await;
                 self.changed(turns);
                 let _ = kept.send(());

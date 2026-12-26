@@ -20,13 +20,13 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use book::{Moment, Work};
+pub(crate) use book::Work;
 pub(crate) use owner::Surroundings;
 pub(crate) use shared::{Position, SharedPage, Source};
 pub(crate) use store::{Review, TurnEdits};
 
 use crate::turns::TurnKey;
-use book::Book;
+use book::{Book, Moment};
 use owner::{Event, Owner};
 use store::Store;
 
@@ -210,7 +210,7 @@ impl Edits {
         true
     }
 
-    pub(crate) async fn current(&self, thread: String) -> Result<(TurnKey, Moment)> {
+    pub(crate) async fn current(&self, thread: String) -> Result<(TurnKey, i64)> {
         let (current, answer) = oneshot::channel();
         self.ask(Event::Asked { thread, current }).await?;
         Ok(answer.await?)
@@ -219,14 +219,14 @@ impl Edits {
     pub(crate) async fn receive(
         &self,
         turn: TurnKey,
-        began: Moment,
+        began_ms: i64,
         source: Source,
         page: Option<SharedPage>,
     ) -> Result<()> {
         let (kept, answer) = oneshot::channel();
         self.ask(Event::Received {
             turn,
-            began,
+            began_ms,
             source,
             page,
             kept,
