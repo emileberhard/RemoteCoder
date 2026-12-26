@@ -161,8 +161,8 @@ private extension RenderedMarkdownBlock.Content {
 
     var revealTexts: [AttributedString]? {
         switch self {
-        case .heading(_, let content), .paragraph(let content), .quote(let content): [content]
-        case .bulletList(let items): items.map(\.content)
+        case .heading(_, let content), .paragraph(let content), .quote(let content): [content.text]
+        case .bulletList(let items): items.map(\.content.text)
         case .images, .codeBlock, .mermaid, .table: nil
         }
     }

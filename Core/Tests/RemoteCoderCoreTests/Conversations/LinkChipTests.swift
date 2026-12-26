@@ -24,17 +24,15 @@ struct LinkChipTests {
         #expect(LinkChip(url: try #require(URL(string: link))) == expected)
     }
 
-    @Test func annotatesEveryLinkAndShortensOnlyBareURLs() throws {
-        let text = MarkdownInlineRendering.parse(
-            "See [#4636](https://github.com/example/project/pull/4636), https://github.com/openai/codex/blob/main/codex-rs/README.md, https://www.example.com/, http://localhost:3000/ and https://github.com/openai/codex/blob/main/codex-rs/lib.rs#L10-L20 too.")
-            .annotatingLinkChips()
-        let chips = text.runs[LinkChipAttribute.self].compactMap { style, range in
-            style.map { (String(text[range].characters), $0) }
-        }
-        #expect(chips.map(\.0) == ["#4636", "https://github.com/openai/codex/blob/main/codex-rs/README.md", "https://www.example.com/",
+    @Test func preparesEveryLinkAndShortensOnlyBareURLs() throws {
+        let content = RenderedMarkdownText(MarkdownInlineRendering.parse(
+            "Résumé [#4636](https://github.com/example/project/pull/4636), https://github.com/openai/codex/blob/main/codex-rs/README.md, https://www.example.com/, http://localhost:3000/ and https://github.com/openai/codex/blob/main/codex-rs/lib.rs#L10-L20 too."))
+        let chips = content.chips
+        #expect(chips.first?.url.absoluteString == "https://github.com/example/project/pull/4636")
+        #expect(chips.map { String(content.text[$0.range].characters) } == ["#4636", "https://github.com/openai/codex/blob/main/codex-rs/README.md", "https://www.example.com/",
             "http://localhost:3000/", "https://github.com/openai/codex/blob/main/codex-rs/lib.rs#L10-L20"])
-        #expect(chips.map(\.1.shortLabel) == [nil, "github.com/…/codex-rs/README.md", "example.com", "localhost:3000", "github.com/…/codex-rs/lib.rs#L10-L20"])
-        #expect(chips.map(\.1.chip) == [.web(iconHost: "github.com"), .web(iconHost: "github.com"), .web(iconHost: "www.example.com"),
+        #expect(chips.map(\.shortLabel) == [nil, "github.com/…/codex-rs/README.md", "example.com", "localhost:3000", "github.com/…/codex-rs/lib.rs#L10-L20"])
+        #expect(chips.map(\.kind) == [.web(iconHost: "github.com"), .web(iconHost: "github.com"), .web(iconHost: "www.example.com"),
             .web(iconHost: nil), .web(iconHost: "github.com")])
     }
 }

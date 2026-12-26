@@ -1673,7 +1673,8 @@ block unmounting. The Mac file-preview sheet uses the same presentation modifier
 for its rendered blocks. Code, table and Mermaid cards share the themed content
 surface.
 
-Blocks contain prepared attributed strings. A streamed revision re-splits only
+Blocks contain prepared attributed strings and their link spans. Settled text
+without links goes directly to `Text`. A streamed revision re-splits only
 from the start of the previous second-to-last block, when the text before the
 previous last block is unchanged, and reuses every earlier block whose source
 and kind did not change; any other edit splits the whole message. Lines are

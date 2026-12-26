@@ -8,21 +8,21 @@ enum TableAlignment: Sendable, Equatable {
 }
 
 struct RenderedListItem: Sendable, Equatable {
-    let content: AttributedString
+    let content: RenderedMarkdownText
     let level: Int
 }
 
 struct RenderedMarkdownBlock: Sendable, Equatable {
     enum Content: Sendable, Equatable {
-        case heading(level: Int, content: AttributedString)
+        case heading(level: Int, content: RenderedMarkdownText)
         case images([MarkdownImage])
         case bulletList(items: [RenderedListItem])
         case codeBlock(language: String?, code: String, presentation: RenderedCodePresentation)
         case mermaid(source: String, isComplete: Bool)
-        case table(headers: [AttributedString], alignments: [TableAlignment], rows: [[AttributedString]],
+        case table(headers: [RenderedMarkdownText], alignments: [TableAlignment], rows: [[RenderedMarkdownText]],
                    columnCharacterCounts: [Int])
-        case paragraph(content: AttributedString)
-        case quote(content: AttributedString)
+        case paragraph(content: RenderedMarkdownText)
+        case quote(content: RenderedMarkdownText)
     }
 
     let content: Content
@@ -155,8 +155,8 @@ enum MarkdownRendering {
             let source = optimistic ? StreamingMarkdownTail.closing(text) : text
             return MarkdownInlineRendering.parse(source)
         }
-        func inline(_ text: String) -> AttributedString {
-            linkingImages(parsed(text)).annotatingLinkChips()
+        func inline(_ text: String) -> RenderedMarkdownText {
+            RenderedMarkdownText(linkingImages(parsed(text)))
         }
         switch block {
         case .heading(let level, let text):
@@ -164,7 +164,7 @@ enum MarkdownRendering {
         case .paragraph(let text):
             let content = parsed(text)
             if let images = MarkdownInlineRendering.standaloneImages(content) { return .images(images) }
-            return .paragraph(content: linkingImages(content).annotatingLinkChips())
+            return .paragraph(content: RenderedMarkdownText(linkingImages(content)))
         case .quote(let text):
             return .quote(content: inline(text))
         case .bulletList(let items):
@@ -180,8 +180,8 @@ enum MarkdownRendering {
                 isStreaming: !isSettled, highlighting: &highlighting)
             return .codeBlock(language: language, code: code, presentation: presentation)
         case .table(let headers, let alignments, let rows):
-            let renderedHeaders: [AttributedString]
-            let renderedRows: [[AttributedString]]
+            let renderedHeaders: [RenderedMarkdownText]
+            let renderedRows: [[RenderedMarkdownText]]
             if let previous,
                case .table(let oldHeaders, _, let oldRows) = previous.block,
                case .table(let oldRenderedHeaders, _, let oldRenderedRows, _) = previous.content {
@@ -210,11 +210,11 @@ enum MarkdownRendering {
         return content
     }
 
-    private static func columnCharacterCounts(_ rows: [[AttributedString]]) -> [Int] {
+    private static func columnCharacterCounts(_ rows: [[RenderedMarkdownText]]) -> [Int] {
         var counts: [Int] = []
         for row in rows {
             for (column, cell) in row.enumerated() {
-                let count = cell.characters.count
+                let count = cell.text.characters.count
                 if column < counts.count { counts[column] = max(counts[column], count) } else { counts.append(count) }
             }
         }

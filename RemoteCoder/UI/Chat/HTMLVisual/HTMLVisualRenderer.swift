@@ -336,6 +336,7 @@ final class HTMLVisualRenderer {
         guard !Task.isCancelled else { return nil }
         let task = sharpWork[rasterKey] ?? startSharpDecode(pdf, as: rasterKey, above: reservation.scale)
         let raster = await task.value
+        if sharpWork[rasterKey] == task { sharpWork[rasterKey] = nil }
         #if DEBUG
         Self.logger.notice("html visual sharp digest=\(base.key.digest.prefix(8)) revision=\(base.revision) base=\(reservation.scale) granted=\(raster?.reservation.scale ?? 0) cancelled=\(Task.isCancelled)")
         #endif
@@ -376,10 +377,6 @@ final class HTMLVisualRenderer {
             await sharpBudget.rasterize(pdf, displayScale: rasterKey.scale, minimumScale: scale.nextUp)
         }
         sharpWork[rasterKey] = task
-        Task { [weak self] in
-            _ = await task.value
-            if self?.sharpWork[rasterKey] == task { self?.sharpWork[rasterKey] = nil }
-        }
         return task
     }
 

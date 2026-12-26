@@ -53,9 +53,9 @@ private extension RenderedMarkdownBlock.Content {
     var plainText: String {
         switch self {
         case .heading(_, let content), .paragraph(let content), .quote(let content):
-            String(content.characters)
+            String(content.text.characters)
         case .bulletList(let items):
-            items.map { String(repeating: "  ", count: $0.level) + "• " + String($0.content.characters) }
+            items.map { String(repeating: "  ", count: $0.level) + "• " + String($0.content.text.characters) }
                 .joined(separator: "\n")
         case .images(let images):
             images.map(\.alt).joined(separator: "\n")
@@ -64,7 +64,7 @@ private extension RenderedMarkdownBlock.Content {
         case .mermaid(let source, _):
             source
         case .table(let headers, _, let rows, _):
-            ([headers] + rows).map { $0.map { String($0.characters) }.joined(separator: "\t") }
+            ([headers] + rows).map { $0.map { String($0.text.characters) }.joined(separator: "\t") }
                 .joined(separator: "\n")
         }
     }

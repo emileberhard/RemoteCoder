@@ -50,26 +50,25 @@ enum LinkChip: Hashable, Sendable {
     }
 }
 
-struct LinkChipStyle: Hashable, Sendable {
-    let chip: LinkChip
+struct LinkChipSpan: Equatable, Sendable {
+    let range: Range<AttributedString.Index>
+    let url: URL
+    let kind: LinkChip
     let shortLabel: String?
 }
 
-enum LinkChipAttribute: AttributedStringKey {
-    typealias Value = LinkChipStyle
-    static let name = "RemoteCoder.linkChip"
-}
+struct RenderedMarkdownText: Equatable, Sendable {
+    let text: AttributedString
+    let chips: [LinkChipSpan]
 
-extension AttributedString {
-    func annotatingLinkChips() -> AttributedString {
-        var text = self
-        for (url, range) in runs[\.link].reversed() {
-            guard let url else { continue }
-            let label = String(self[range].characters)
-            text[range][LinkChipAttribute.self] = LinkChipStyle(chip: LinkChip(url: url),
+    init(_ text: AttributedString) {
+        self.text = text
+        chips = text.runs[\.link].compactMap { url, range in
+            guard let url else { return nil }
+            let label = String(text[range].characters)
+            return LinkChipSpan(range: range, url: url, kind: LinkChip(url: url),
                 shortLabel: label == url.absoluteString ? Self.shortLabel(for: url) : nil)
         }
-        return text
     }
 
     private static func shortLabel(for url: URL) -> String? {

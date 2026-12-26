@@ -215,13 +215,13 @@ struct StreamingRenderingTests {
         #expect(items.map(\.level) == [0, 1])
         #expect(language == "swift")
         #expect(code == "let first = 1\nlet second = 2")
-        #expect(headers.map { String($0.characters) } == ["Name", "Value"])
+        #expect(headers.map { String($0.text.characters) } == ["Name", "Value"])
         #expect(alignments == [.leading, .leading])
-        #expect(rows.map { $0.map { String($0.characters) } } == [["One", "Two"]])
+        #expect(rows.map { $0.map { String($0.text.characters) } } == [["One", "Two"]])
         #expect(columnCharacterCounts == [4, 5])
         #expect(blocks.compactMap { block -> String? in
             guard case .paragraph(let content) = block.content else { return nil }
-            return String(content.characters)
+            return String(content.text.characters)
         } == ["Intro continued", "More prose continued", "After the list continued", "Before the table continued", "After the table continued"])
     }
 
@@ -311,9 +311,9 @@ struct StreamingRenderingTests {
             Issue.record("Expected a table")
             return
         }
-        #expect(headers.map { String($0.characters) } == ["Label", "Value"])
-        #expect(rows.map { $0.map { String($0.characters) } } == [["New", "**unfinished"]])
-        #expect(rows[0][1].runs.allSatisfy { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) != true })
+        #expect(headers.map { String($0.text.characters) } == ["Label", "Value"])
+        #expect(rows.map { $0.map { String($0.text.characters) } } == [["New", "**unfinished"]])
+        #expect(rows[0][1].text.runs.allSatisfy { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) != true })
     }
 
     @Test func openFenceStaysPlainWhileStreamingAndHighlightsOnceSettled() {
@@ -491,11 +491,11 @@ struct StreamingRenderingTests {
 extension RenderedMarkdownBlock {
     var inlines: [AttributedString] {
         switch content {
-        case .heading(_, let content), .paragraph(let content), .quote(let content): [content]
+        case .heading(_, let content), .paragraph(let content), .quote(let content): [content.text]
         case .codeBlock(_, _, let presentation): [presentation.content]
         case .images, .mermaid: []
-        case .bulletList(let items): items.map(\.content)
-        case .table(let headers, _, let rows, _): headers + rows.flatMap { $0 }
+        case .bulletList(let items): items.map(\.content.text)
+        case .table(let headers, _, let rows, _): (headers + rows.flatMap { $0 }).map(\.text)
         }
     }
 }
