@@ -3,6 +3,7 @@ use serde_json::Value;
 pub(crate) enum Audience<'a> {
     Global,
     Thread(&'a str),
+    Followers(&'a str),
     Invalid(&'static str),
 }
 
@@ -36,7 +37,13 @@ pub(crate) fn audience(message: &Value) -> Audience<'_> {
     ) {
         return Audience::Global;
     }
-    let thread = message.pointer("/params/threadId").and_then(Value::as_str);
+    let thread = message
+        .pointer("/params/threadId")
+        .and_then(Value::as_str)
+        .filter(|thread| !thread.is_empty());
+    if method == "edits/updated" {
+        return thread.map_or(Audience::Invalid("missingThreadId"), Audience::Followers);
+    }
     if method == "gateway/warning" && thread.is_none() {
         return Audience::Global;
     }
@@ -45,7 +52,6 @@ pub(crate) fn audience(message: &Value) -> Audience<'_> {
             method,
             "turn/plan/updated"
                 | "turn/diff/updated"
-                | "edits/updated"
                 | "thread/tokenUsage/updated"
                 | "thread/queue/changed"
                 | "error"
@@ -53,9 +59,7 @@ pub(crate) fn audience(message: &Value) -> Audience<'_> {
                 | "gateway/warning"
         )
     {
-        return thread
-            .filter(|thread| !thread.is_empty())
-            .map_or(Audience::Invalid("missingThreadId"), Audience::Thread);
+        return thread.map_or(Audience::Invalid("missingThreadId"), Audience::Thread);
     }
     Audience::Invalid("unsupportedMethod")
 }
