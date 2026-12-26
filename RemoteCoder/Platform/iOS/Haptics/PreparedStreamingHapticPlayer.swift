@@ -16,49 +16,67 @@ final class PreparedStreamingHapticPlayer: HapticStreamingPlaying {
     func prepare(canPlay: @escaping @MainActor () -> Bool) {
         self.canPlay = canPlay
         guard state == .stopped, canPlay() else { return }
-        do {
-            let engine = try self.engine ?? CHHapticEngine()
-            engine.playsHapticsOnly = true
-            engine.isAutoShutdownEnabled = true
-            self.engine = engine
-            let generation = generation
-            engine.stoppedHandler = { [weak self] reason in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == generation else { return }
-                    if reason == .idleTimeout {
-                        self.generation = UUID()
-                        self.state = .stopped
-                        self.player = nil
-                    } else {
-                        self.discardEngine()
-                    }
-                }
+        state = .starting
+        if let engine {
+            start(engine)
+            return
+        }
+        Task.immediate { [weak self, generation] in
+            do {
+                let engine = try await Self.makeEngine()
+                guard let self, self.generation == generation else { return }
+                guard self.canPlay() else { return self.cancel() }
+                self.engine = engine
+                self.start(engine)
+            } catch {
+                guard let self, self.generation == generation else { return }
+                self.logger.notice("Streaming haptic preparation failed: \(error.localizedDescription)")
+                self.cancel()
             }
-            engine.resetHandler = { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == generation else { return }
-                    let canPlay = self.canPlay
+        }
+    }
+
+    @concurrent private static func makeEngine() async throws -> sending CHHapticEngine {
+        let engine = try CHHapticEngine()
+        engine.playsHapticsOnly = true
+        engine.isAutoShutdownEnabled = true
+        return engine
+    }
+
+    private func start(_ engine: CHHapticEngine) {
+        let generation = generation
+        engine.stoppedHandler = { [weak self] reason in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == generation else { return }
+                if reason == .idleTimeout {
+                    self.generation = UUID()
+                    self.state = .stopped
+                    self.player = nil
+                } else {
                     self.discardEngine()
-                    if canPlay() { self.prepare(canPlay: canPlay) }
                 }
             }
-            state = .starting
-            signposter.emitEvent("streaming-engine-start")
-            engine.start { [weak self] error in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == generation else { return }
-                    guard error == nil else {
-                        if let error { self.logger.notice("Streaming haptic start failed: \(error.localizedDescription)") }
-                        self.cancel()
-                        return
-                    }
-                    self.state = .ready
-                    self.signposter.emitEvent("streaming-engine-ready")
-                }
+        }
+        engine.resetHandler = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == generation else { return }
+                let canPlay = self.canPlay
+                self.discardEngine()
+                if canPlay() { self.prepare(canPlay: canPlay) }
             }
-        } catch {
-            logger.notice("Streaming haptic preparation failed: \(error.localizedDescription)")
-            cancel()
+        }
+        signposter.emitEvent("streaming-engine-start")
+        engine.start { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == generation else { return }
+                guard error == nil else {
+                    if let error { self.logger.notice("Streaming haptic start failed: \(error.localizedDescription)") }
+                    self.cancel()
+                    return
+                }
+                self.state = .ready
+                self.signposter.emitEvent("streaming-engine-ready")
+            }
         }
     }
 
