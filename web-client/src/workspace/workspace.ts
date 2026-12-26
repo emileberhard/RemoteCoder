@@ -203,7 +203,10 @@ export class Workspace {
     uploadTransport: UploadTransport = bridgeUploads,
   ) {
     this.storage = storage;
-    this.gateways = new GatewayIdentities(storage, () => this.search.routesChanged());
+    this.gateways = new GatewayIdentities(storage, () => {
+      this.search.routesChanged();
+      this.publish(true);
+    });
     this.search = new ConversationSearch(
       () => this.hosts.snapshot.map((state) => ({ state, marks: this.sidebar.marks(state.target).marks })),
       this.gateways,
@@ -867,32 +870,33 @@ export class Workspace {
     this.presentConversation(child, { parent, child });
     this.seedConversationDraft(child);
   }
+  get selectedAgentParent() {
+    const { selected, agentNavigation } = this.state;
+    if (!selected) return undefined;
+    if (
+      agentNavigation &&
+      addressKey(selected) === addressKey(agentNavigation.child) &&
+      sameBinding(selected, agentNavigation.child)
+    )
+      return agentNavigation.parent;
+    return this.agentParent(selected);
+  }
   async returnToAgentParent() {
     const recorded = this.state.agentNavigation;
-    const selected = this.state.selected;
-    const derived = selected && this.agentParent(selected);
-    const navigation =
-      recorded && selected && addressKey(selected) === addressKey(recorded.child)
-        ? recorded
-        : selected && derived
-          ? { parent: derived, child: selected }
-          : undefined;
-    if (!navigation) return;
+    const child = this.state.selected;
+    const parent = this.selectedAgentParent;
+    if (!child || !parent) return;
     const fence = this.supersedePendingNavigation();
-    if (
-      !(await this.loadNavigationConversation(navigation.parent, fence)) ||
-      fence !== this.selection ||
-      this.disposed
-    )
+    if (!(await this.loadNavigationConversation(parent, fence)) || fence !== this.selection || this.disposed)
       return;
     if (
       this.state.agentNavigation !== recorded ||
       !this.state.selected ||
-      addressKey(this.state.selected) !== addressKey(navigation.child)
+      addressKey(this.state.selected) !== addressKey(child)
     )
       return;
-    this.presentConversation(navigation.parent, undefined);
-    this.seedConversationDraft(navigation.parent);
+    this.presentConversation(parent, undefined);
+    this.seedConversationDraft(parent);
   }
   agentSender(sender: Address) {
     const host = this.gateways.resolve(sender.hostId);
@@ -901,15 +905,41 @@ export class Workspace {
     const header = this.knownHeader(address);
     return { address, title: header && this.headerTitle(address, header) };
   }
-  agentParent(address: Address): Address | undefined {
+  get agentRosterHosts() {
+    return this.agentCoverage.map((member) => {
+      const host = this.hosts.get(member.hostId);
+      const id = this.gateways.retainedId(host);
+      const gatewayId = id && this.gateways.connectedHost(id) === host ? id : undefined;
+      return { ...member, gatewayId };
+    });
+  }
+  agentTarget(local: ExecutionTarget, gatewayId?: string, accountId?: string | null) {
+    const owner = gatewayId ? this.gateways.connectedHost(gatewayId)?.target : local;
+    if (!owner) return;
+    const target = owner.hostId === local.hostId ? local : owner;
+    if (accountId && accountId.toLowerCase() !== target.enrollment?.accountId.toLowerCase()) return;
+    return target;
+  }
+  private agentParent(address: Address): Address | undefined {
     const header = this.knownHeader(address);
-    const parent = header && agentParentThreadId(header);
-    return parent ? conversationAddress(address, parent) : undefined;
+    if (!header) return;
+    const threadId = agentParentThreadId(header);
+    if (!threadId) return;
+    const relation =
+      header.agentClassification.kind === "child" ? header.agentClassification.relation : undefined;
+    const target = this.agentTarget(
+      address,
+      relation ? relation.parentHostID : header.nativeParentHostId,
+      relation?.parentAccountId,
+    );
+    if (!target) return;
+    const parent = conversationAddress(target, threadId);
+    return addressKey(parent) === addressKey(address) ? undefined : parent;
   }
   get subagentContext() {
     const child = this.state.selected;
     const header = child && this.knownHeader(child);
-    const parent = child && this.agentParent(child);
+    const parent = this.selectedAgentParent;
     if (!child || !header || !parent) return undefined;
     const parentHeader = this.knownHeader(parent);
     return {

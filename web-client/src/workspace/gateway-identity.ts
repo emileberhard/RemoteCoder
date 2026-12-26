@@ -149,10 +149,15 @@ export class GatewayIdentities {
     await Promise.all([this.prepareSearch(), ...this.searchCatalogs.map(({ read }) => read)]);
   }
 
-  linkedHost(id: string) {
+  connectedHost(id: string) {
     const host = this.resolve(id);
     const entry = host && this.searchGateways.get(host);
-    if (!host || !entry?.online || entry.info?.gatewayId !== id || this.isOffline(host))
+    return host && entry?.online && entry.info?.gatewayId === id && !this.isOffline(host) ? host : undefined;
+  }
+
+  linkedHost(id: string) {
+    const host = this.connectedHost(id);
+    if (!host)
       throw new Error("This link needs a unique, connected gateway. Check your hosts and reopen the link.");
     return host;
   }
