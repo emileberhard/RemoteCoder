@@ -5,10 +5,12 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
 from .app_telemetry_builds import RunSpan, parse_instant
+from .app_telemetry_moments import LONG_DICTATION_MS
 
 WAITS = {
     "drawerSwipe": "longest pause under the finger while swiping the drawer open",
-    "dictation": "from stopping a dictation to its text",
+    "dictation": f"from stopping a dictation under {LONG_DICTATION_MS // 1000} seconds to its text",
+    "longDictation": f"from stopping a dictation of {LONG_DICTATION_MS // 1000} seconds or more to its text",
     "chatOpen": "from choosing a chat the app has to build to its messages on screen",
     "chatReturn": "from choosing a chat the app still keeps built to its messages on screen",
 }

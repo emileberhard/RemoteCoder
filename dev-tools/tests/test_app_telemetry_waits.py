@@ -67,9 +67,11 @@ def test_only_the_waits_a_person_notices_are_read_from_the_logs():
         "from=open end=closed dragUs=33061 dragUpdates=4 dragGapUs=16700",
         "from=closed end=open dragUs=48967 dragUpdates=4 dragGapUs=39800",
         "dictation transcribed route=saved audio_ms=3996 stop_to_text_ms=353 characters=75",
+        "dictation transcribed route=saved audio_ms=8000 stop_to_text_ms=420 characters=140",
+        "dictation transcribed route=saved audio_ms=unknown stop_to_text_ms=420 characters=140",
         "Conversation observation merged source=gateway rows=3",
     ]
-    assert [moment(line) for line in lines] == [None, ("drawerSwipe", 39.8), ("dictation", 353.0), None]
+    assert [moment(line) for line in lines] == [None, ("drawerSwipe", 39.8), ("dictation", 353.0), ("longDictation", 420.0), None, None]
 
 
 def test_an_opening_is_read_apart_for_a_chat_to_build_and_one_still_kept():
