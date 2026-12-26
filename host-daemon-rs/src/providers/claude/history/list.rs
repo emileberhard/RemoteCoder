@@ -94,7 +94,7 @@ impl ThreadListQuery {
                 has_more = true;
                 break;
             }
-            data.push(header.clone());
+            data.push(header);
         }
         let next_cursor = if has_more {
             let last = data.last().ok_or_else(|| invalid_header("empty page"))?;

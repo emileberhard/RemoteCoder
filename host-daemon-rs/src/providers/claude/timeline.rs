@@ -31,27 +31,26 @@ pub(super) struct SessionFiles {
 }
 
 impl SessionFiles {
-    pub(super) fn register(&mut self, path: &Path) -> Result<bool> {
+    pub(super) fn register(&mut self, path: &Path) -> Result<Option<std::fs::Metadata>> {
         let name = path
             .file_name()
             .context("Claude session path has no file name")?
             .to_owned();
         let metadata = match path.metadata() {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         let identity = (metadata.dev(), metadata.ino());
-        if let Some(previous) = self.identities.get(&name) {
+        if let Some(previous) = self.identities.insert(name, identity) {
             anyhow::ensure!(
-                *previous == identity,
+                previous == identity,
                 "duplicate Claude session UUID {}",
                 path.file_stem().unwrap_or_default().to_string_lossy()
             );
-            return Ok(false);
+            return Ok(None);
         }
-        self.identities.insert(name, identity);
-        Ok(true)
+        Ok(Some(metadata))
     }
 }
 
@@ -80,7 +79,7 @@ pub(crate) fn find_session_path(session_uuid: &str, claude_home: &Path) -> Resul
                 continue;
             }
         }
-        if files.register(&candidate)? {
+        if files.register(&candidate)?.is_some() {
             let path = contained_session_path(&candidate, claude_home)?;
             if path.file_name() == Some(file_name.as_ref()) {
                 found = Some(path);
@@ -390,7 +389,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let candidate = write_session(home.path(), "/repo", "vanished", &[json!({"type":"user"})]);
         fs::remove_file(&candidate).unwrap();
-        assert!(!SessionFiles::default().register(&candidate).unwrap());
+        assert!(
+            SessionFiles::default()
+                .register(&candidate)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(find_session_path("vanished", home.path()).unwrap(), None);
     }
 

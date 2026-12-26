@@ -2286,7 +2286,7 @@ Concurrent full scans coalesce into one worker with at most 64 waiting readers.
 Single-header reads snapshot one cached entry, read independently, then merge
 under an identity fence. A completed full scan merges under a generation fence
 and preserves headers changed by concurrent reads. The changed-path set is
-bounded by the header cache's 4,096-entry limit; overflow discards that scan's
+bounded by the header cache's 8,192-entry limit. Overflow discards that scan's
 cache changes while retaining its response. Four pagination workers have a
 separate permit budget, retained by each blocking closure after caller
 cancellation, so repeated cancelled searches cannot retain unbounded snapshots.

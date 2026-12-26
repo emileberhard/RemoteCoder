@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 use std::collections::HashSet;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -114,7 +114,7 @@ impl ClaudeHistory {
         hidden: impl Fn(&str) -> bool + Send + 'static,
     ) -> Result<Value, HistoryError> {
         let headers = self.index.list(self.home.clone()).await?;
-        self.paginate(move || query.page(headers.iter(), hidden))
+        self.paginate(move || query.page(headers.iter().map(Arc::as_ref), hidden))
             .await
     }
 
@@ -204,9 +204,11 @@ impl ClaudeHistory {
 const MAX_HEADER_CACHE_BYTES: usize = 32 << 20;
 const MAX_HEADER_CACHE_ENTRIES: usize = 8_192;
 
+type HeaderList = Vec<Arc<Value>>;
+
 struct CachedHeader {
     source: SampledRevision,
-    header: Option<Value>,
+    header: Option<Arc<Value>>,
     bytes: usize,
 }
 
@@ -225,7 +227,7 @@ enum CacheAdmission {
 }
 
 impl HistoryIndex {
-    pub(crate) fn list_threads(&mut self, home: &Path, limit: usize) -> Result<Vec<Value>> {
+    pub(crate) fn list_threads(&mut self, home: &Path, limit: usize) -> Result<HeaderList> {
         let projects = home.join("projects");
         if !projects.exists() {
             self.entries.clear();
@@ -238,7 +240,12 @@ impl HistoryIndex {
         anyhow::ensure!(projects.is_dir(), "Claude projects path is not a directory");
         let mut session_files = super::timeline::SessionFiles::default();
         let scans_before = self.header_scans;
-        let mut paths = Vec::new();
+        let mut seen = HashSet::with_capacity(self.entries.len());
+        let mut unread = Vec::new();
+        let mut threads = Vec::with_capacity(self.entries.len());
+        let mut include = |header: Arc<Value>| {
+            threads.push((header["updatedAt"].as_i64(), header));
+        };
         for entry in WalkDir::new(&projects).min_depth(2).max_depth(2) {
             let entry = entry.context("Could not enumerate Claude sessions")?;
             let path = entry.path();
@@ -247,23 +254,28 @@ impl HistoryIndex {
             {
                 continue;
             }
-            if session_files.register(path)? {
-                paths.push(entry.into_path());
+            let Some(metadata) = session_files.register(path)? else {
+                continue;
+            };
+            if let Some(entry) = self.cached(path, metadata) {
+                if let Some(header) = &entry.header {
+                    include(Arc::clone(header));
+                }
+            } else {
+                unread.push(path.to_owned());
             }
+            seen.insert(entry.into_path());
         }
-        let mut threads = Vec::new();
-        for (path, indexed) in paths.iter().zip(self.look_up_all(&paths)) {
+        for (path, indexed) in unread.iter().zip(Self::read_all(&unread)) {
             if let Some(header) = self.admit(path, indexed?, CacheAdmission::Scan) {
-                threads.push(header);
+                include(header);
             }
         }
-        let seen: HashSet<_> = paths.into_iter().collect();
         self.entries.retain(|path, _| seen.contains(path));
         self.cache_bytes = self.entries.values().map(|entry| entry.bytes).sum();
-        threads.sort_by(|a, b| {
-            b["updatedAt"]
-                .as_i64()
-                .cmp(&a["updatedAt"].as_i64())
+        threads.sort_unstable_by(|(a_time, a), (b_time, b)| {
+            b_time
+                .cmp(a_time)
                 .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
         });
         // Imported or rewritten files can have arbitrarily new mtimes. Every
@@ -274,8 +286,11 @@ impl HistoryIndex {
             cached_headers = self.entries.len(),
             "Claude header scan"
         );
-        threads.truncate(limit);
-        Ok(threads)
+        Ok(threads
+            .into_iter()
+            .take(limit)
+            .map(|(_, header)| header)
+            .collect())
     }
 
     fn remove_cached_header(&mut self, path: &Path) {
@@ -313,33 +328,50 @@ impl HistoryIndex {
     }
 
     fn header(&mut self, path: &Path) -> Result<Option<Value>> {
-        let indexed = self.look_up(path)?;
-        Ok(self.admit(path, indexed, CacheAdmission::Read))
+        let indexed = match path.metadata() {
+            Ok(metadata) => {
+                if let Some(entry) = self.cached(path, metadata) {
+                    return Ok(entry.header.as_deref().cloned());
+                }
+                read_session(path)?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Indexed::Missing,
+            Err(error) => {
+                return Err(error).with_context(|| format!("Could not open {}", path.display()));
+            }
+        };
+        Ok(self
+            .admit(path, indexed, CacheAdmission::Read)
+            .map(Arc::unwrap_or_clone))
     }
 
-    fn look_up_all(&self, paths: &[PathBuf]) -> Vec<Result<Indexed>> {
-        let mut results: Vec<_> = paths
-            .iter()
-            .map(|path| self.resolved_without_reading(path))
-            .collect();
-        let unresolved: Vec<_> = results
-            .iter()
-            .enumerate()
-            .filter_map(|(position, result)| result.is_none().then_some(position))
-            .collect();
+    fn cached(&self, path: &Path, metadata: Metadata) -> Option<&CachedHeader> {
+        let entry = self.entries.get(path)?;
+        entry
+            .source
+            .still_describes(&FileRevision::from(metadata))
+            .then_some(entry)
+    }
+
+    fn read_all(paths: &[PathBuf]) -> Vec<Result<Indexed>> {
+        if paths.len() <= 1 {
+            return paths.iter().map(|path| read_session(path)).collect();
+        }
         let workers = std::thread::available_parallelism()
             .map_or(1, |cores| cores.get() / 2)
-            .clamp(1, unresolved.len().max(1));
+            .clamp(1, paths.len());
         let next = AtomicUsize::new(0);
         let read: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..workers)
                 .map(|_| {
                     scope.spawn(|| {
                         let mut read = Vec::new();
-                        while let Some(&position) =
-                            unresolved.get(next.fetch_add(1, Ordering::Relaxed))
-                        {
-                            read.push((position, read_session(&paths[position])));
+                        loop {
+                            let position = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(path) = paths.get(position) else {
+                                break;
+                            };
+                            read.push((position, read_session(path)));
                         }
                         read
                     })
@@ -354,6 +386,7 @@ impl HistoryIndex {
                 })
                 .collect()
         });
+        let mut results: Vec<_> = (0..paths.len()).map(|_| None).collect();
         for (position, indexed) in read {
             results[position] = Some(indexed);
         }
@@ -363,35 +396,11 @@ impl HistoryIndex {
             .collect()
     }
 
-    fn look_up(&self, path: &Path) -> Result<Indexed> {
-        self.resolved_without_reading(path)
-            .unwrap_or_else(|| read_session(path))
-    }
-
-    fn resolved_without_reading(&self, path: &Path) -> Option<Result<Indexed>> {
-        let metadata = match std::fs::metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Some(Ok(Indexed::Missing));
-            }
-            Err(error) => {
-                return Some(
-                    Err(error).with_context(|| format!("Could not open {}", path.display())),
-                );
-            }
-        };
-        let entry = self.entries.get(path)?;
-        entry
-            .source
-            .still_describes(&FileRevision::from(metadata))
-            .then(|| Ok(Indexed::Cached(entry.header.clone())))
-    }
-
     fn cache_header(
         &mut self,
         path: &Path,
         source: SampledRevision,
-        header: Option<Value>,
+        header: Option<Arc<Value>>,
         admission: CacheAdmission,
     ) {
         let bytes = header
@@ -411,13 +420,17 @@ impl HistoryIndex {
         );
     }
 
-    fn admit(&mut self, path: &Path, indexed: Indexed, admission: CacheAdmission) -> Option<Value> {
+    fn admit(
+        &mut self,
+        path: &Path,
+        indexed: Indexed,
+        admission: CacheAdmission,
+    ) -> Option<Arc<Value>> {
         match indexed {
             Indexed::Missing => {
                 self.remove_cached_header(path);
                 None
             }
-            Indexed::Cached(header) => header,
             Indexed::Read {
                 source,
                 header,
@@ -452,7 +465,8 @@ fn read_session(path: &Path) -> Result<Indexed> {
     // An append-only cursor cannot safely represent Claude's mutable logs.
     let header = read_header(&file, source.revision().length)
         .with_context(|| format!("Could not index {}", path.display()))?
-        .thread(path);
+        .thread(path)
+        .map(Arc::new);
     let unchanged = FileRevision::from(file.metadata()?) == *source.revision();
     Ok(Indexed::Read {
         source,
@@ -463,10 +477,9 @@ fn read_session(path: &Path) -> Result<Indexed> {
 
 enum Indexed {
     Missing,
-    Cached(Option<Value>),
     Read {
         source: SampledRevision,
-        header: Option<Value>,
+        header: Option<Arc<Value>>,
         unchanged: bool,
     },
 }
@@ -1253,7 +1266,7 @@ mod tests {
                 .await
                 .unwrap()
                 .as_slice(),
-            [header]
+            [Arc::new(header)]
         );
     }
 
