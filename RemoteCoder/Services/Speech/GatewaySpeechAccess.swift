@@ -42,7 +42,7 @@ struct GatewaySpeechAccess: Sendable {
             configure: { $0.waitsForConnectivity = false },
             uploadLog: { message in
                 VoiceModeDiagnostics.log(message)
-                Task { await DiagnosticsOutbox.shared.persistPending() }
+                Task { await DiagnosticsOutbox.shared.persistPending(.speech) }
             }
         )
     }

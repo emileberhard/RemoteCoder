@@ -474,13 +474,15 @@ took a third of the app's CPU in the field while RemoteCoder's own records were
 own log where the app handles it, for example a thrown SpeechKit error.
 
 Dictation stop and outcome records include the recording UUID, configured
-router origin when cached, audio duration and outcome, and are flushed to the
-existing on-device outbox in the background, so the flush never delays
-stop-to-text. A first capture before credential delivery reports
-an unknown origin. SpeechKit's upload metrics report the actual origin,
-body bytes, connect/TLS completion
-and first-byte time through the transport's uploadLog callback, which persists
-them immediately. No transcript, request headers or credentials enter these
+router origin when cached, audio duration and outcome. A first capture before
+credential delivery reports an unknown origin. SpeechKit's `uploadLog` callback
+reports the actual origin, body bytes, connect/TLS completion and first-byte
+time. Each event immediately asks the outbox to write queued logs to disk
+without delaying stop-to-text. The write's `persist` cost reports zero
+`flushedRecords` because it measures log persistence. The cost and samples
+normally wait for the next drain, Mac quit or Settings export. A crash before
+then can lose those telemetry rows while the written logs survive.
+No transcript, request headers or credentials enter these
 records. A failed live dictation followed by a failed saved-audio attempt retains
 the recording and shows its retry tile immediately.
 
@@ -819,9 +821,14 @@ only, never WebKit's processes, and it cannot apportion battery to a feature.
   scanned and kept, bytes, the footprint before, after the scan and after the
   upload (`footprintSampledMax` is the largest of those three, not the peak,
   which needs Instruments), and the whole-process CPU during the drain. Up to
-  256 records wait in the buffer; a batch is written before each drain's log
-  scan and after its export record, so an abrupt kill normally loses at most
-  the last drain interval. An overflow keeps the newest and writes a `loss` line.
+  256 records wait in the buffer. A drain writes pending telemetry after the
+  log segments and before upload, then persists its own export record after
+  upload. When a speech cost fills at least half the buffer, the outbox writes
+  the batch immediately. If already full, it takes the batch before appending
+  the cost. While speech costs wait, another producer reaching half capacity
+  requests one early drain from the active pump. Failed writes restore the
+  batch without requesting another drain. An overflow keeps the newest and
+  writes a `loss` line.
 - **Reading.** `just app-telemetry timeline` merges sample intervals into
   stretches of unchanged state; `activity` sums them per state. Both split on
   `composing` by default, separating editing from unfocused chat and older

@@ -221,6 +221,7 @@ final class TelemetryBuffer: Sendable {
         var lines: [TelemetryLine] = []
         var nextSeq: UInt64 = 1
         var dropped = 0
+        var onHighWater: (@Sendable () -> Void)?
     }
 
     let runID: String
@@ -233,32 +234,49 @@ final class TelemetryBuffer: Sendable {
     }
 
     func record(_ record: TelemetryRecord) {
-        let at = Date.now
-        let monoNs = MachTime.continuousNanoseconds()
-        state.withLock { state in
+        let signal = state.withLock { state -> (@Sendable () -> Void)? in
             if state.lines.count >= capacity {
                 state.lines.removeFirst()
                 state.dropped += 1
             }
-            state.lines.append(TelemetryLine(runID: runID, seq: state.nextSeq, at: at, monoNs: monoNs, record: record))
-            state.nextSeq += 1
+            append(record, to: &state)
+            guard state.lines.count >= capacity / 2 else { return nil }
+            defer { state.onHighWater = nil }
+            return state.onHighWater
+        }
+        signal?()
+    }
+
+    func recordPersist(_ cost: ExportCost, onHighWater: @escaping @Sendable () -> Void) -> [TelemetryLine] {
+        state.withLock { state in
+            let fullBatch = state.lines.count >= capacity ? take(&state) : []
+            append(.export(cost), to: &state)
+            if fullBatch.isEmpty && state.lines.count >= capacity / 2 { return take(&state) }
+            state.onHighWater = onHighWater
+            return fullBatch
         }
     }
 
+    private func append(_ record: TelemetryRecord, to state: inout State) {
+        state.lines.append(TelemetryLine(runID: runID, seq: state.nextSeq, at: .now,
+                                         monoNs: MachTime.continuousNanoseconds(), record: record))
+        state.nextSeq += 1
+    }
+
     func take() -> [TelemetryLine] {
-        let at = Date.now
-        let monoNs = MachTime.continuousNanoseconds()
-        return state.withLock { state in
-            var lines = state.lines
-            if state.dropped > 0 {
-                lines.append(TelemetryLine(runID: runID, seq: state.nextSeq, at: at, monoNs: monoNs, record: .loss(
-                    TelemetryLoss(what: .telemetryRecords, count: state.dropped, bytes: nil, reason: "memory buffer full"))))
-                state.nextSeq += 1
-                state.dropped = 0
-            }
-            state.lines.removeAll(keepingCapacity: true)
-            return lines
+        state.withLock { take(&$0) }
+    }
+
+    private func take(_ state: inout State) -> [TelemetryLine] {
+        if state.dropped > 0 {
+            append(.loss(TelemetryLoss(what: .telemetryRecords, count: state.dropped, bytes: nil,
+                                       reason: "memory buffer full")), to: &state)
+            state.dropped = 0
         }
+        let lines = state.lines
+        state.lines.removeAll(keepingCapacity: true)
+        state.onHighWater = nil
+        return lines
     }
 
     func restore(_ lines: [TelemetryLine]) {
@@ -267,6 +285,7 @@ final class TelemetryBuffer: Sendable {
             let overflow = max(0, merged.count - capacity)
             state.lines = Array(merged.dropFirst(overflow))
             state.dropped += overflow
+            state.onHighWater = nil
         }
     }
 }
