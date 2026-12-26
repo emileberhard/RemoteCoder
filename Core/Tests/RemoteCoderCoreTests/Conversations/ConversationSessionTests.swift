@@ -355,6 +355,34 @@ struct ConversationSessionTests: ConversationHistoryFixtures {
         #expect(await waitUntil { metrics.snapshot()[.checkpoints]?.writes == 1 })
     }
 
+    @Test(.timeLimit(.minutes(1))) func aChangeDuringHistoryProjectionStillReachesObservers() async throws {
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let session = await ConversationSession.make(conversationID: UUID(), threadID: "thread",
+            checkpoints: ConversationCheckpointStore(hostID: UUID(), storage: temporary.storage,
+                primaryBudgetBytes: 512 * 1_024 * 1_024))
+        var snapshots = await session.snapshots().makeAsyncIterator()
+        try #require(await snapshots.next() != nil)
+        let page = GatewayHistoryService.ConversationSnapshot.fixture(wire:
+            entries([.agentMessage(id: "reply", text: "Earlier")], turnID: "earlier"))
+
+        func mergeAndRequestCompaction(on session: isolated ConversationSession) async -> ConversationSnapshot {
+            let read = await session.beginHistoryRead()
+            let merge = Task.immediate { await session.merge(page, read: read) }
+            _ = await session.beginCompaction(UUID())
+            return await merge.value
+        }
+
+        let merged = await mergeAndRequestCompaction(on: session)
+        #expect(merged.messages.map(\.text) == ["Earlier"])
+        #expect(merged.compaction == nil)
+        var published = try #require(await snapshots.next())
+        if published.revision == merged.revision { published = try #require(await snapshots.next()) }
+        #expect(published.revision > merged.revision)
+        #expect(published.messages.map(\.text) == ["Earlier"])
+        #expect(published.compaction?.phase == .requesting)
+    }
+
     @Test(.timeLimit(.minutes(1))) func streamedDeltasPublishOncePerIntervalAndTheirCompletionAlwaysPublishes() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

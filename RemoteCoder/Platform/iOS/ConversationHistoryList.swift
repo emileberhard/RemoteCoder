@@ -176,42 +176,9 @@ struct ConversationHistoryList: View, Equatable {
 
     @ViewBuilder
     private func rowView(_ row: ConversationSidebarRow) -> some View {
-        let isSelecting = selection != nil
         ConversationRow(row: row, actions: actions, contextMenu: rowMenu,
                         selection: selection.map { $0.contains(row.address) },
-                        toggleSelection: { toggleSelection(row.address) })
-            .equatable()
-            // Host-qualified, so automation and VoiceOver can name
-            // the exact row on the exact gateway.
-            .accessibilityIdentifier("conversation-row-\(row.id)")
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                if !isSelecting {
-                    let toggle = actions.readToggle(for: row)
-                    Button(action: toggle.perform) {
-                        Label(row.isUnread ? "Read" : "Unread", systemImage: toggle.systemImage)
-                    }
-                    .tint(themeStore.theme.colors.accentTint)
-                }
-            } onPresentationChanged: { shown in
-                swipeChanged(row.id + "|leading", shown: shown)
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                if isSelecting {
-                    EmptyView()
-                } else if row.isSettled {
-                    Button { actions.unsettle([row.address]) } label: {
-                        Label("Unsettle", systemImage: ConversationSettlementSymbol.unsettle)
-                    }
-                    .tint(.indigo)
-                } else if row.canSettle {
-                    Button { actions.settle([row.address]) } label: {
-                        Label("Settle", systemImage: ConversationSettlementSymbol.settle)
-                    }
-                    .tint(.green)
-                }
-            } onPresentationChanged: { shown in
-                swipeChanged(row.id + "|trailing", shown: shown)
-            }
+                        toggleSelection: { toggleSelection(row.address) }, onSwipeChanged: swipeChanged)
     }
 
     @ViewBuilder

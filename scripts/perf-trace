@@ -778,21 +778,29 @@ def render_metrics(trace: str, run: Run, windows: dict[str, list[tuple[float, fl
         totals = {name: Counter() for name in windows}
         weights = {name: Counter() for name in windows}
         invalid = {name: set() for name in windows}
+        owners = (("cpu", 0), ("display", 0), ("gpu", 2))
+        seen = set()
         for row in table_rows(trace, "ProcessSubsystemPowerImpact", {"start", "duration", "process", "row-kind", "cpu-impact", "gpu-impact", "display-impact"}):
             if process_name(row.get("process")) != APP:
+                continue
+            kind = trace_number(row.get("row-kind"))
+            if kind == 1:
                 continue
             start, duration = trace_number(row.get("start")), trace_number(row.get("duration"))
             if start is None or duration is None or duration <= 0:
                 for components in invalid.values():
                     components.update(("cpu", "gpu", "display"))
                 continue
-            kind = trace_number(row.get("row-kind"))
+            values = tuple(trace_number(row.get(f"{component}-impact")) for component, _ in owners)
+            sample = kind, start, duration, values
+            if sample in seen:
+                continue
+            seen.add(sample)
             for name, intervals in windows.items():
                 covered = overlap_ns(intervals, start, start + duration)
                 if not covered:
                     continue
-                for component, owner in (("cpu", 0), ("display", 0), ("gpu", 2)):
-                    value = trace_number(row.get(f"{component}-impact"))
+                for (component, owner), value in zip(owners, values):
                     if kind not in (0, 2) or (kind == owner and (value is None or value < 0)):
                         invalid[name].add(component)
                     elif kind == owner and value is not None and value >= 0:

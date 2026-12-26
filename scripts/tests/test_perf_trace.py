@@ -130,10 +130,13 @@ class RenderMetricsTests(HostStubTests):
                  "cpu-impact": value("impact", 2), "gpu-impact": value("impact", -0.000000001), "display-impact": value("impact", 0)},
                 {"process": app, "row-kind": value("kind", 0), "start": value("start", 20_000_000), "duration": value("duration", 20_000_000),
                  "cpu-impact": value("impact", 4), "gpu-impact": value("impact", -0.000000001), "display-impact": value("impact", 0)},
+                {"process": app, "row-kind": value("kind", 1), "start": value("start", 0), "duration": value("duration", 40_000_000)},
                 {"process": app, "row-kind": value("kind", 2), "start": value("start", 0), "duration": value("duration", 40_000_000),
                  "cpu-impact": value("impact", -0.000000001), "gpu-impact": value("impact", 3), "display-impact": value("impact", -0.000000001)},
             ],
         }
+        power = rows["ProcessSubsystemPowerImpact"]
+        power.insert(2, power[1].copy())
         run = trace.Run(1, "Time limit reached", "iOS", frozenset(rows), "", app_attached=True)
         with patch.object(trace, "table_rows", side_effect=lambda _trace, schema, _columns: iter(rows[schema])):
             result = trace.render_metrics("recording.trace", run, {"window": [(5_000_000, 35_000_000)]})["window"]
@@ -142,7 +145,7 @@ class RenderMetricsTests(HostStubTests):
         self.assertEqual(refresh["rates"]["60"]["seconds"], 0.017)
         self.assertEqual(refresh["unknownSeconds"], 0.002)
         self.assertEqual(result["backboardGpuChannelMs"], 20)
-        self.assertEqual(result["powerImpact"]["cpu"]["average"], 3)
+        self.assertEqual(result["powerImpact"]["cpu"], {"average": 3, "valueSeconds": 0.03})
         self.assertEqual(result["powerImpact"]["gpu"]["average"], 3)
         self.assertEqual(result["powerImpact"]["display"]["average"], 0)
         rows["ProcessSubsystemPowerImpact"].pop()

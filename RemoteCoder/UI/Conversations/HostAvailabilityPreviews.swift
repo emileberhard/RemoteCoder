@@ -48,7 +48,7 @@ private struct AvailabilityDrawerFixture: View {
                     VStack(spacing: 0) {
                         ForEach(rows) { row in
                             ConversationRow(row: row, actions: .preview, contextMenu: ScrollItemContextMenu<ConversationAddress>(),
-                                            selection: nil, toggleSelection: {})
+                                            selection: nil, toggleSelection: {}, onSwipeChanged: { _, _ in })
                         }
                     }
                 }

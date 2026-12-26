@@ -27,7 +27,7 @@ struct PerfJourney: Decodable {
 
 @MainActor
 final class PerfJourneyRun {
-    private enum Failure: Error { case notLoaded(String), noComposer, composerHasDraft, noRecording, drewNoFrame(String), noSwipe }
+    private enum Failure: Error { case notLoaded(String), noComposer, composerHasDraft, noRecording, drewNoFrame(String), noSwipe, excessiveDrawerRowUpdates(Int) }
 
     private let journey: PerfJourney
     private let harness: PerfHarness
@@ -87,9 +87,12 @@ final class PerfJourneyRun {
             try await moveSidebar(open: startsOpen)
         case .swipe:
             if harness.isSidebarOpen { _ = try await harness.performSidebarOpen(false) }
+            let initialBodies = PerfBuild.counters["drawer.rowBody", default: 0]
             harness.outdateSidebar()
             _ = await meter.rest(.milliseconds(300), limit: .seconds(2))
             try await swipeSidebar(open: true)
+            let updates = PerfBuild.counters["drawer.rowBody", default: 0] - initialBodies
+            guard round == 0 || updates <= 10 else { throw Failure.excessiveDrawerRowUpdates(updates) }
             try await swipeSidebar(open: false)
         case .open:
             for thread in journey.threads.dropFirst() + [journey.threads[0]] {
