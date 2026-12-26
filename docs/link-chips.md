@@ -23,8 +23,9 @@ reveals what the user linked to.
   selection, link hit-testing and accessibility remain SwiftUI's.
 - **Classification lives in Core.** `LinkChip` classifies a URL with the same
   `HostFileLink` rule the file opener uses, so a chip's icon never promises a
-  different action from its tap. `annotatingLinkChips()` marks link runs once,
-  in the render actor's existing Markdown pass, and shortens bare URL labels to
+  different action from its tap. In its existing Markdown pass the render actor
+  prepares `RenderedMarkdownText` with the original attributed text and the
+  ranges of its links. It shortens bare URL labels to
   `site[:port]/…/last-two-segments[#fragment]`.
 - **Icons are generic.** `SiteIconStore` fetches `LinkMetadata` for the site
   root `https://<host>/`, never the linked URL, so private paths, signed links

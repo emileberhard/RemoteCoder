@@ -1,14 +1,15 @@
 import SwiftUI
 
 struct InlineMarkdownText: View {
-    let text: AttributedString
+    let content: RenderedMarkdownText
     let reveal: [StreamingRevealSpan]
     @Environment(\.font) private var font
     @Environment(\.fontResolutionContext) private var fontContext
     @Environment(\.siteIcons) private var siteIcons
 
     var body: some View {
-        let chips = LinkChipSpan.spans(in: text)
+        let text = content.text
+        let chips = content.chips
         Group {
             if chips.isEmpty {
                 Text(text)
@@ -29,7 +30,7 @@ struct InlineMarkdownText: View {
     }
 
     private func icon(for chip: LinkChipSpan) -> LinkChipIcon {
-        switch chip.style.chip {
+        switch chip.kind {
         case .web(let host): .site(host.flatMap { siteIcons?.icon(for: $0).image })
         case .file(let symbol): .symbol(symbol)
         case .mail: .symbol("envelope")
@@ -48,7 +49,7 @@ struct InlineMarkdownText: View {
             var slot = AttributedString(LinkChipSpan.slot)
             slot.link = chip.url
             slot.kern = pointSize * LinkChipRenderer.slotKern
-            var label = chip.style.shortLabel.map(AttributedString.init) ?? AttributedString(text[chip.range])
+            var label = chip.shortLabel.map(AttributedString.init) ?? AttributedString(text[chip.range])
             label.link = chip.url
             if let last = label.characters.indices.last {
                 label[last..<label.endIndex].kern = pointSize * LinkChipRenderer.trailingPadding
@@ -64,28 +65,17 @@ struct InlineMarkdownText: View {
     }
 }
 
-private struct LinkChipSpan {
+private extension LinkChipSpan {
     static let slot = "\u{00A0}"
 
-    let range: Range<AttributedString.Index>
-    let url: URL
-    let style: LinkChipStyle
-
     var iconHost: String? {
-        if case .web(let host) = style.chip { host } else { nil }
+        if case .web(let host) = kind { host } else { nil }
     }
 
     func replacement(in text: AttributedString) -> StreamingRevealLayoutMap.Replacement {
         let start = text.utf16.distance(from: text.startIndex, to: range.lowerBound)
         let source = start..<(start + text.utf16.distance(from: range.lowerBound, to: range.upperBound))
-        return .init(source: source, length: Self.slot.utf16.count + (style.shortLabel?.utf16.count ?? source.count))
-    }
-
-    static func spans(in text: AttributedString) -> [LinkChipSpan] {
-        text.runs[AttributeScopes.FoundationAttributes.LinkAttribute.self, LinkChipAttribute.self].compactMap { url, style, range in
-            guard let url, let style else { return nil }
-            return LinkChipSpan(range: range, url: url, style: style)
-        }
+        return .init(source: source, length: Self.slot.utf16.count + (shortLabel?.utf16.count ?? source.count))
     }
 }
 

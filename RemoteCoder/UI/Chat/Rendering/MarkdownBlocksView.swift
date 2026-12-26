@@ -41,6 +41,15 @@ struct MarkdownBlocksView: View {
     }
 }
 
+@MainActor @ViewBuilder
+private func inlineText(_ content: RenderedMarkdownText, reveal: [StreamingRevealSpan]) -> some View {
+    if content.chips.isEmpty && reveal.isEmpty {
+        Text(content.text)
+    } else {
+        InlineMarkdownText(content: content, reveal: reveal)
+    }
+}
+
 struct MarkdownBlockView: View, Equatable {
     static let spacing: CGFloat = 14
     let block: RenderedMarkdownBlock
@@ -58,7 +67,7 @@ struct MarkdownBlockView: View, Equatable {
         switch block.content {
         case .heading(let level, let text):
             let _ = PerfBuild.count("block.body.other")
-            InlineMarkdownText(text: text, reveal: reveal.spans(slot: 0))
+            inlineText(text, reveal: reveal.spans(slot: 0))
                 .scaledFont(headingFont(for: level))
                 .fontWeight(.semibold)
                 .foregroundStyle(.primary)
@@ -84,7 +93,7 @@ struct MarkdownBlockView: View, Equatable {
                     HStack(alignment: .top, spacing: 6) {
                         bullet(revealedWith: spans)
                             .foregroundStyle(.secondary)
-                        InlineMarkdownText(text: item.content, reveal: spans)
+                        inlineText(item.content, reveal: spans)
                             .foregroundStyle(.primary)
                     }
                     .padding(.leading, CGFloat(item.level) * 16)
@@ -113,14 +122,14 @@ struct MarkdownBlockView: View, Equatable {
 
         case .paragraph(let text):
             let _ = PerfBuild.count("block.body.paragraph")
-            InlineMarkdownText(text: text, reveal: reveal.spans(slot: 0))
+            inlineText(text, reveal: reveal.spans(slot: 0))
                 .foregroundStyle(.primary)
                 .padding(.bottom, 2 * interfaceScale)
                 .transcriptTextSelection()
 
         case .quote(let text):
             let _ = PerfBuild.count("block.body.other")
-            InlineMarkdownText(text: text, reveal: reveal.spans(slot: 0))
+            inlineText(text, reveal: reveal.spans(slot: 0))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
@@ -160,9 +169,9 @@ struct MarkdownBlockView: View, Equatable {
 }
 
 private struct MarkdownTableView: View {
-    let headers: [AttributedString]
+    let headers: [RenderedMarkdownText]
     let alignments: [TableAlignment]
-    let rows: [[AttributedString]]
+    let rows: [[RenderedMarkdownText]]
     let columnCharacterCounts: [Int]
     #if os(macOS)
     @State private var idealWidth: CGFloat?
@@ -190,7 +199,7 @@ private struct MarkdownTableView: View {
             // Header row
             HStack(spacing: 0) {
                 ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, header in
-                    InlineMarkdownText(text: header, reveal: [])
+                    inlineText(header, reveal: [])
                         .scaledFont(.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(.primary)
@@ -212,7 +221,7 @@ private struct MarkdownTableView: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
                 HStack(spacing: 0) {
                     ForEach(Array(row.enumerated()), id: \.offset) { colIdx, cell in
-                        InlineMarkdownText(text: cell, reveal: [])
+                        inlineText(cell, reveal: [])
                             .scaledFont(.caption)
                             .foregroundStyle(.primary)
                             .frame(
