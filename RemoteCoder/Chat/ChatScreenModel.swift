@@ -1953,15 +1953,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         workingDirectory = nil
         chooseNewChatSetup()
         ownedTasks.start(.newChatHome) { [weak self] in
-            guard let self else { return }
-            let result: Result<String, Error>
-            do { result = .success(try await self.target.directories.resolveHomePath()) }
-            catch { result = .failure(error) }
-            guard !Task.isCancelled, self.shownNewChatDraft == draft, self.workingDirectory == nil else { return }
-            switch result {
-            case .success(let path): self.selectWorkingDirectory(path)
-            case .failure(let error): self.present(.conversation(error.localizedDescription))
-            }
+            guard let self, let info = await self.target.directories.resolveInformation(),
+                  !Task.isCancelled, self.shownNewChatDraft == draft, self.workingDirectory == nil else { return }
+            self.selectWorkingDirectory(info.homeDirectory)
         }
     }
 
