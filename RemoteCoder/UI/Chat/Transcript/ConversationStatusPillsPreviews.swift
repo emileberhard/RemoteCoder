@@ -77,6 +77,11 @@ private let sessionVisuals = PreviewFixtures.visuals([("Compact status pills", v
         .preferredColorScheme(.light)
 }
 
+#Preview("Largest text") {
+    StatusPillsFixture(samples: samples)
+        .dynamicTypeSize(.accessibility5)
+}
+
 #Preview("Visuals open") {
     StatusPillsFixture(samples: Array(samples.prefix(1)), showsVisualList: true)
         .preferredColorScheme(.dark)
