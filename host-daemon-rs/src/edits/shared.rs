@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::book::Moment;
@@ -157,18 +157,7 @@ impl Store {
     }
 
     pub(super) fn set_position(&self, thread: &str, host: &str, position: Position) -> Result<()> {
-        self.db.execute(
-            "INSERT OR REPLACE INTO remotes(thread, host, after, read_at, working)
-             VALUES(?, ?, ?, ?, ?)",
-            params![
-                thread,
-                host,
-                position.after,
-                position.read_at_ms,
-                position.working
-            ],
-        )?;
-        Ok(())
+        save_position(&self.db, thread, host, position)
     }
 
     pub(super) fn receive(
@@ -203,8 +192,24 @@ impl Store {
                 credits,
             });
         }
-        self.append(&rows)?;
-        self.set_position(turn.thread_id(), &source.host, position)?;
+        self.append_with(&rows, |transaction| {
+            save_position(transaction, turn.thread_id(), &source.host, position)
+        })?;
         Ok(!rows.is_empty())
     }
+}
+
+fn save_position(db: &Connection, thread: &str, host: &str, position: Position) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO remotes(thread, host, after, read_at, working)
+         VALUES(?, ?, ?, ?, ?)",
+        params![
+            thread,
+            host,
+            position.after,
+            position.read_at_ms,
+            position.working
+        ],
+    )?;
+    Ok(())
 }

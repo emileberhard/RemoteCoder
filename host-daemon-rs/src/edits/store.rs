@@ -253,6 +253,14 @@ impl Store {
         if rows.is_empty() {
             return Ok(());
         }
+        self.append_with(rows, |_| Ok(()))
+    }
+
+    pub(super) fn append_with(
+        &mut self,
+        rows: &[Row],
+        finish: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
         let now = crate::time::unix_millis();
         let transaction = self
             .db
@@ -307,6 +315,7 @@ impl Store {
                 |row| row.get(0),
             )?;
         }
+        finish(&transaction)?;
         transaction.commit()?;
         Ok(())
     }

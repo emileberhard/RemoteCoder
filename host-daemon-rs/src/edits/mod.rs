@@ -157,10 +157,7 @@ impl Edits {
         &self,
         work: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let directory = self
-            .directory
-            .clone()
-            .context("this gateway keeps no record of edits")?;
+        let directory = self.directory()?;
         let reader = Arc::clone(&self.reader);
         tokio::task::spawn_blocking(move || {
             let mut reader = reader.lock().expect("edit reader poisoned");
@@ -239,9 +236,7 @@ impl Edits {
     }
 
     async fn ask(&self, event: Event) -> Result<()> {
-        self.directory
-            .as_ref()
-            .context("this gateway keeps no record of edits")?;
+        self.directory()?;
         self.events
             .send((moment(), event))
             .await
@@ -264,7 +259,16 @@ impl Edits {
     }
 
     pub(crate) async fn review(&self, thread: String, turn: Option<String>) -> Result<Review> {
-        self.read(move |store| store.review(&thread, turn.as_deref()))
-            .await
+        let directory = self.directory()?;
+        tokio::task::spawn_blocking(move || {
+            Store::open(&directory)?.review(&thread, turn.as_deref())
+        })
+        .await?
+    }
+
+    fn directory(&self) -> Result<PathBuf> {
+        self.directory
+            .clone()
+            .context("this gateway keeps no record of edits")
     }
 }

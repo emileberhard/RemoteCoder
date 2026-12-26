@@ -339,7 +339,7 @@ impl Gateway {
             let edits = &self.turn_edits.edits;
             let known = edits.position(turn.thread_id().to_owned(), host.clone()).await;
             let may_miss = Moment::from(launched_at_ms) * 1_000_000 >= began
-                || known.is_ok_and(|known| known.is_some_and(|position| position.working));
+                || known.map_or(true, |known| known.is_some_and(|position| position.working));
             if may_miss && is_final {
                 tracing::warn!(%host, %error, "a turn goes without its agents' edits on another host");
                 let source = Source {
