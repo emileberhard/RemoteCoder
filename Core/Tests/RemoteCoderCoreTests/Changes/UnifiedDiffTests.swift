@@ -43,7 +43,7 @@ struct UnifiedDiffTests {
     }
 
     @Test func reviewNotesBecomeOnePromptGroupedByCheckout() {
-        func note(_ checkout: String = "/r", _ path: String, _ line: Int, _ side: DiffLine.Kind, _ excerpt: String, _ text: String) -> ReviewNote {
+        func note(_ path: String, _ line: Int, _ side: DiffLine.Kind, _ excerpt: String, _ text: String, in checkout: String = "/r") -> ReviewNote {
             ReviewNote(anchor: .init(file: .init(checkout: checkout, path: path), line: line, side: side, excerpt: excerpt), text: text)
         }
         let blank = note("c.swift", 1, .context, "x", "  ")
@@ -51,7 +51,7 @@ struct UnifiedDiffTests {
             note("a.swift", 12, .addition, "let x = 1", " Use a constant. "),
             note("b.swift", 3, .deletion, "old()", "Keep this call."),
             blank,
-            note("/notes", "d.js", 1, .addition, String(repeating: "x", count: 300), "Minified."),
+            note("d.js", 1, .addition, String(repeating: "x", count: 300), "Minified.", in: "/notes"),
         ]) == """
         Review comments on your changes in /r:
 

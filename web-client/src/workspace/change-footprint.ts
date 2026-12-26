@@ -108,7 +108,7 @@ const total = (lines: readonly (LineCounts | undefined)[]): LineCounts => ({
 
 export const fileCount = (count: number) => (count === 1 ? "1 file" : `${count} files`);
 
-export const footprintTitle = ({ count, complete }: ChangeFootprint) =>
+export const footprintTitle = ({ count, complete }: Pick<ChangeFootprint, "count" | "complete">) =>
   complete ? fileCount(count) : `${count}+ files`;
 
 export const footprintSummary = ({ count, complete, lines }: ChangeFootprint) =>

@@ -125,8 +125,9 @@ struct ChangesPill: View {
     var body: some View {
         StatusPill(action: action) {
             ViewThatFits(in: .horizontal) {
-                counts(compact: false)
-                counts(compact: true)
+                counts(isNamed: true, compact: false)
+                counts(isNamed: true, compact: true)
+                counts(isNamed: false, compact: true)
             }
             .monospacedDigit()
             .contentTransition(reduceMotion ? .identity : .numericText())
@@ -135,28 +136,30 @@ struct ChangesPill: View {
         .accessibilityIdentifier("review-changes")
     }
 
-    private func counts(compact: Bool) -> some View {
+    private func counts(isNamed: Bool, compact: Bool) -> some View {
         HStack(spacing: 6) {
-            Text("This Turn")
-                .foregroundStyle(.secondary)
+            if isNamed {
+                Text("This Turn").foregroundStyle(.secondary)
+            }
             if let model = reviews?.model, model.conversation == changes.threadID, model.writtenNoteCount > 0 {
                 Image(systemName: "text.bubble.fill").accessibilityLabel("Draft comments")
             }
             if let edits = changes.edits, !edits.files.isEmpty {
                 let totals = edits.totals
+                let files = FileCount(files: totals.files, isComplete: totals.isComplete)
                 if let lines = totals.lines, lines.additions + lines.deletions > 0 {
                     DiffCounts(additions: lines.additions, deletions: lines.deletions, compact: compact)
                         .accessibilityLabel { diff in
-                            FileCount(files: totals.files)
+                            files
                             diff
                         }
                 } else {
                     HStack(spacing: 4) {
                         Image(systemName: "doc")
-                        Text(totals.files, format: .number)
+                        Text(totals.isComplete ? "\(totals.files)" : "\(totals.files)+")
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(FileCount(files: totals.files).text)
+                    .accessibilityLabel(files.spoken)
                 }
             }
         }

@@ -10,12 +10,12 @@ import {
   RotateCw,
   Trash2,
 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { addressKey } from "../../../protocol/boundary";
 import {
   type ChangeFootprint,
   type FootprintFile,
-  fileCount,
+  footprintTitle,
   newestTurnEdits,
 } from "../../../workspace/change-footprint";
 import {
@@ -199,7 +199,10 @@ export const ChangesReview = memo(function ChangesReview({
           )}
           {review && (review.files.length > 0 || review.unlistedFiles > 0) && (
             <span className="changes-summary">
-              {fileCount(review.files.length + review.unlistedFiles)}
+              {footprintTitle({
+                count: review.files.length + review.unlistedFiles,
+                complete: review.complete,
+              })}
               {lines && <LineTotals lines={lines} />}
             </span>
           )}
@@ -260,10 +263,9 @@ export const ChangesReview = memo(function ChangesReview({
   );
 });
 
-function reviewNotice({ unlistedFiles, complete, files }: EditsReview) {
+function reviewNotice({ unlistedFiles }: EditsReview) {
   if (unlistedFiles === 1) return "1 more file isn’t shown.";
-  if (unlistedFiles) return `${unlistedFiles} more files aren’t shown.`;
-  return complete || !files.length ? undefined : "Some changes couldn’t be counted.";
+  return unlistedFiles ? `${unlistedFiles} more files aren’t shown.` : undefined;
 }
 
 function EmptyReview({ complete, scope }: { complete: boolean; scope: keyof typeof scopes }) {
