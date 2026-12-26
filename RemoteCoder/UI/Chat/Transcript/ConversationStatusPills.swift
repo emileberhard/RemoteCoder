@@ -1,7 +1,10 @@
 import SwiftUI
 
 enum StatusPanel: Hashable {
-    case agents, visuals
+    #if os(iOS)
+    case agents
+    #endif
+    case visuals
 }
 
 struct ConversationStatusPills: View {
@@ -10,6 +13,7 @@ struct ConversationStatusPills: View {
     let visuals: VisualCatalog
     let workspace: ChatWorkspaceModel
     @Binding var panel: StatusPanel?
+    @Binding var agentsPresented: Bool
     let onReviewChanges: () -> Void
     let onOpenAgent: (ConversationAddress) -> Void
     let onOpenVisual: (_ title: String, _ source: String) -> Void
@@ -23,7 +27,7 @@ struct ConversationStatusPills: View {
                     .transition(pillTransition)
             }
             if let agents {
-                SubagentsPill(roster: agents.roster, isExpanded: panel == .agents) { toggle(.agents) }
+                SubagentsPill(roster: agents.roster, isExpanded: agentsPresented) { agentsPresented.toggle() }
                     .layoutPriority(1)
                     .transition(pillTransition)
             }
@@ -40,8 +44,10 @@ struct ConversationStatusPills: View {
                 .overlay(alignment: .bottom) {
                     Group {
                         switch panel {
+                        #if os(iOS)
                         case .agents:
                             if let agents { AgentRoster(model: agents, workspace: workspace, onOpen: onOpenAgent) }
+                        #endif
                         case .visuals:
                             VisualList(catalog: visuals, onOpen: onOpenVisual)
                         case nil:

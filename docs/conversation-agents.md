@@ -2,7 +2,16 @@
 
 RemoteCoder keeps verified delegated conversations out of the ordinary drawer.
 The subagents pill opens the conversation's roster, and each row opens the
-agent's own conversation like any other thread. Unknown
+agent's own conversation like any other thread.
+
+On Mac, choose Agents in the resizable inspector, click the subagents pill or
+use Show Subagents (⌥⌘J). The inspector stays beside the transcript when you
+open a child. Its verified parent and siblings stay within reach, with the
+current child marked. A child’s own agents remain distinct from its siblings.
+The roster and actions use the same coverage, identity and capability rules
+as the floating list on iOS. Opening a row uses ordinary chat navigation.
+
+Unknown
 relationships remain ordinary accessible conversations; neither XML messages,
 working directories, titles nor `agentInitiated` establish ancestry.
 

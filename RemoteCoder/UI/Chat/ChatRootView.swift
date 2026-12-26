@@ -321,6 +321,7 @@ private struct ChatScreen: View {
                 isSidebarOpen: window.drawer.isOpen,
                 isInspectorOpen: isInspectorPresented,
                 isReviewingChanges: isReviewingChanges,
+                isShowingAgents: isShowingAgents,
                 newChat: { startNewChat(onHostID: screen.hostID) },
                 newChatInHomeFolder: { startChat(.home) },
                 newChatOnHost: startNewChat(onHostID:),
@@ -579,6 +580,7 @@ private struct ChatScreen: View {
         .modifier(ConversationSwitchMotion(screen: screen))
         #if os(iOS)
         .environment(\.transcriptCrossfade, window.crossfade)
+        #endif
         .onChange(of: screen.viewer.presented?.id) { _, visual in
             guard visual != nil else { return }
             dismissComposerFocus()
@@ -586,6 +588,7 @@ private struct ChatScreen: View {
                 withTransaction(\.disablesAnimations, true) { statusPanel = nil }
             }
         }
+        #if os(iOS)
         .fullScreenCover(item: $voiceModeEntry) { entry in
             VoiceModeView(screen: voiceScreen, entry: entry, isPresented: Binding(
                 get: { voiceModeEntry != nil },
@@ -623,7 +626,8 @@ private struct ChatScreen: View {
 
     private var chatTranscript: some View {
         ConversationTranscriptView(screen: screen, workspace: workspace, focus: $inputFocused,
-                                   actions: actions, statusPanel: $statusPanel)
+                                   actions: actions, statusPanel: $statusPanel,
+                                   agentsPresented: Binding(get: { isShowingAgents }, set: { if $0 != isShowingAgents { toggleAgents() } }))
             .environment(\.reviewPresentation, reviews)
             .background { TranscriptSearchFindReceiver(find: find, screen: screen) }
             #if os(macOS)
@@ -642,7 +646,7 @@ private struct ChatScreen: View {
 
     private var conversationDetails: ConversationDetailsPresentation {
         #if os(macOS)
-        ConversationDetailsPresentation(screen: screen,
+        ConversationDetailsPresentation(screen: screen, workspace: workspace, onOpenAgent: { actions.selectConversation($0) },
             isPresented: Binding(get: { isInspectorPresented }, set: { isInspectorPresented = $0 }),
             selection: Binding(get: { inspectorContent ?? .details }, set: { mode in
                 if mode == .changeReview, screen.canReviewChanges, reviews.visibleReview(for: screen) == nil {
@@ -732,9 +736,26 @@ private struct ChatScreen: View {
         #endif
     }
 
+    private var isShowingAgents: Bool {
+        #if os(macOS)
+        inspectorContent == .agents && screen.viewer.presented == nil
+        #else
+        statusPanel == .agents
+        #endif
+    }
+
     private func toggleAgents() {
-        dismissComposerFocus()
-        statusPanel = statusPanel == .agents ? nil : .agents
+        #if os(macOS)
+        if isShowingAgents {
+            isInspectorPresented = false
+        } else {
+            statusPanel = nil
+            screen.closeVisual()
+            inspectorContent = .agents
+        }
+        #else
+        statusPanel = isShowingAgents ? nil : .agents
+        #endif
     }
 
     private func returnToAgentParent() {
