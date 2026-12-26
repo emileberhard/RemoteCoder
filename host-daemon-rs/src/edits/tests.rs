@@ -1152,12 +1152,13 @@ impl Surroundings for Alone {
 
 #[tokio::test(start_paused = true)]
 async fn a_busy_turn_publishes_every_other_second_and_at_once_when_it_ends() {
-    let world = World::new();
+    let mut world = World::new();
     let turn = TurnKey::new("A", "1");
     let (events, received) = mpsc::channel(64);
     let (sender, mut published) = mpsc::unbounded_channel();
     let state = Store::open(&world.top.join("state")).unwrap();
-    let book = Book::new(state, world.top.join("home"));
+    let unused = Book::new(state, world.top.join("home"));
+    let book = std::mem::replace(&mut world.book, unused);
     let owner = Owner::new(book, Alone(sender), Default::default());
     let shutdown = CancellationToken::new();
     let running = tokio::spawn(owner.run(received, shutdown.clone()));
