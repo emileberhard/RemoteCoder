@@ -244,9 +244,12 @@ final class ConversationList {
         await loadPersistedThreadsIfNeeded()
         guard !headerReadsRetired else { return }
         noteHeaderMutation(threadID)
-        applyRetained(threads.filter { $0.id != threadID }, promoting: [])
+        let remaining = threads.filter { $0.id != threadID }
+        let removed = remaining.count != threads.count
+        applyRetained(remaining, promoting: [])
         settlementEdits.removeValue(forKey: threadID)
         await threadStore.save(snapshot: nextHeaderSnapshot())
+        if removed { await threadStore.flush() }
     }
 
     func manualRefresh(reason: String = "manual-refresh") async {
