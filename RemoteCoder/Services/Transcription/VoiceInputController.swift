@@ -409,7 +409,7 @@ final class VoiceInputController {
         let origin = (try? await access.credentials.cachedOrigin())?.absoluteString ?? "unknown"
         let duration = audio.recording.map { String(Self.milliseconds($0.duration)) } ?? "unknown"
         logger.notice("dictation attempt id=\(recordingID) configured_origin=\(origin) audio_ms=\(duration) outcome=\(outcome)")
-        Task { await DiagnosticsOutbox.shared.persistPending() }
+        Task { await DiagnosticsOutbox.shared.persistPending(.speech) }
     }
 
     private static func logTranscribed(_ stopped: StoppedDictation, route: StaticString, model: String, characters: Int) {

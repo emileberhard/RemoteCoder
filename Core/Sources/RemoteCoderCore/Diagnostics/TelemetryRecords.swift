@@ -224,7 +224,7 @@ final class TelemetryBuffer: Sendable {
     }
 
     let runID: String
-    private let capacity: Int
+    let capacity: Int
     private let state = Mutex(State())
 
     init(runID: String, capacity: Int = 256) {
@@ -245,10 +245,11 @@ final class TelemetryBuffer: Sendable {
         }
     }
 
-    func take() -> [TelemetryLine] {
+    func take(atLeast minimumCount: Int = 0) -> [TelemetryLine] {
         let at = Date.now
         let monoNs = MachTime.continuousNanoseconds()
         return state.withLock { state in
+            guard state.lines.count >= minimumCount else { return [] }
             var lines = state.lines
             if state.dropped > 0 {
                 lines.append(TelemetryLine(runID: runID, seq: state.nextSeq, at: at, monoNs: monoNs, record: .loss(

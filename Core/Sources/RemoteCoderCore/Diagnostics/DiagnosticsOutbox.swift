@@ -164,9 +164,9 @@ actor DiagnosticsOutbox: DiagnosticsExporting {
         }
     }
 
-    private func flushTelemetry() -> Int {
+    private func flushTelemetry(atLeast minimumCount: Int = 0) -> Int {
         loadIfNeeded()
-        let lines = telemetry.take()
+        let lines = telemetry.take(atLeast: minimumCount)
         guard !lines.isEmpty else { return 0 }
         run.installationID = AppStorageScope.current.defaults.string(forKey: HostStore.installationIDKey)
         let started = clock.now
@@ -220,15 +220,19 @@ actor DiagnosticsOutbox: DiagnosticsExporting {
         await drain(reason: "highWater")
     }
 
-    func persistPending() {
+    enum PersistenceScope {
+        case speech, all
+    }
+
+    func persistPending(_ scope: PersistenceScope = .all) {
         let started = clock.now
         var cost = ExportCost(reason: "persist")
         writeLogSegments(&cost)
-        cost.flushedRecords = flushTelemetry()
+        cost.flushedRecords = flushTelemetry(atLeast: scope == .speech ? telemetry.capacity / 2 : 0)
         guard cost.logWrite != nil else { return }
         cost.totalMilliseconds = started.duration(to: clock.now).milliseconds
         telemetry.record(.export(cost))
-        _ = flushTelemetry()
+        if scope == .all { _ = flushTelemetry() }
     }
 
     /// Writes new records into segments and ships whatever is pending.

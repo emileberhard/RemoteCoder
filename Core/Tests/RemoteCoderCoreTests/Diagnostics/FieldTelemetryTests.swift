@@ -171,6 +171,54 @@ struct FieldTelemetryTests {
             .map { try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])["message"] as? String ?? "" }
     }
 
+    @Test(.timeLimit(.minutes(1))) func speechLogsReachDiskImmediatelyAndShareOneTelemetryUploadAtDrain() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sink = AppLogSink()
+        let outbox = DiagnosticsOutbox(directory: directory, logSink: sink, deviceLabel: { "test-device" })
+        let upload = UploadGate()
+        await outbox.setDestination(upload.destination)
+        let events = ["stop", "transport", "outcome"]
+        outbox.telemetry.record(sample())
+        for (index, event) in events.enumerated() {
+            sink.append(logRecord(event))
+            await outbox.persistPending(.speech)
+            #expect(try logMessages(in: directory).sorted() == events.prefix(index + 1).sorted())
+        }
+        #expect(try telemetryBatches(in: directory).isEmpty)
+
+        let drain = Task { await outbox.drain(reason: "background") }
+        await upload.firstRequest()
+        let pending = Result { try telemetryBatches(in: directory) }
+        upload.open()
+        await drain.value
+
+        let batches = try pending.get()
+        try #require(batches.count == 1)
+        #expect(batches[0].dropFirst().map { $0["reason"] as? String } == ["interval", "persist", "persist", "persist"])
+        #expect(batches[0].dropFirst(2).allSatisfy { $0["flushedRecords"] as? Int == 0 })
+        let cost = try #require(try telemetryBatches(in: directory).last?.last)
+        #expect(cost["uploadedSegments"] as? Int == events.count + 1)
+        #expect(cost["flushedRecords"] as? Int == events.count + 1)
+    }
+
+    @Test func speechPersistsHalfFullTelemetryBeforeRecordingItsCost() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sink = AppLogSink()
+        let outbox = DiagnosticsOutbox(directory: directory, logSink: sink, deviceLabel: { "test-device" })
+        let half = outbox.telemetry.capacity / 2
+        for _ in 0..<half { outbox.telemetry.record(sample()) }
+        sink.append(logRecord("stop"))
+        await outbox.persistPending(.speech)
+        #expect(try telemetryBatches(in: directory).map { $0.count - 1 } == [half])
+
+        await outbox.persistPending()
+        let rows = try telemetryBatches(in: directory).flatMap { $0.dropFirst() }
+        #expect(rows.compactMap { $0["seq"] as? Int } == Array(1...(half + 1)))
+        #expect(rows.last?["flushedRecords"] as? Int == half)
+    }
+
     @Test func aFailedSegmentWriteKeepsTheRecordsForTheNextDrain() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
