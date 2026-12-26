@@ -325,6 +325,7 @@ async fn an_agents_edits_on_another_host_join_its_parents_turn_or_leave_it_incom
     assert_eq!(seen["files"][0]["patch"], "@@ -0,0 +1,2 @@\n+one\n+two\n");
     assert_eq!(edits(&parent, &chat, None).await["files"], seen["files"]);
 
+    child.gateway.shutdown_for_restart().await;
     child.stop().await;
     let unreachable = edits(&parent, &chat, Some("turn")).await;
     assert_eq!(unreachable["complete"], false);

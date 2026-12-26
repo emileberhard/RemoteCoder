@@ -182,11 +182,9 @@ impl Gateway {
                     edits.work_started(turn, folder(), id.to_owned(), work, at);
                 }
             }
-            ("item/completed", Some(id)) => {
-                if work(item).is_some() {
-                    let background = item["rcBackgroundTaskId"].as_str().map(str::to_owned);
-                    edits.work_ended(turn, id.to_owned(), background);
-                }
+            ("item/completed", Some(id)) if work(item).is_some() => {
+                let background = item["rcBackgroundTaskId"].as_str().map(str::to_owned);
+                edits.work_ended(turn, id.to_owned(), background);
             }
             _ => {}
         }
