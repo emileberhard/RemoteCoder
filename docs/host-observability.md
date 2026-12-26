@@ -478,10 +478,10 @@ router origin when cached, audio duration and outcome. A first capture before
 credential delivery reports an unknown origin. SpeechKit's `uploadLog` callback
 reports the actual origin, body bytes, connect/TLS completion and first-byte
 time. Each event immediately asks the outbox to write queued logs to disk
-without delaying stop-to-text. The write's `persist` cost reports zero
-`flushedRecords` because it measures log persistence. The cost and samples
-normally wait for the next drain, Mac quit or Settings export. A crash before
-then can lose those telemetry rows while the written logs survive.
+without delaying stop-to-text. If the telemetry buffer is at least half full,
+the outbox writes that batch before recording the cost. Otherwise samples and
+costs wait for the next drain, Mac quit or Settings export. A crash can lose
+buffered telemetry while the written logs survive.
 No transcript, request headers or credentials enter these
 records. A failed live dictation followed by a failed saved-audio attempt retains
 the recording and shows its retry tile immediately.
@@ -823,12 +823,7 @@ only, never WebKit's processes, and it cannot apportion battery to a feature.
   which needs Instruments), and the whole-process CPU during the drain. Up to
   256 records wait in the buffer. A drain writes pending telemetry after the
   log segments and before upload, then persists its own export record after
-  upload. When a speech cost fills at least half the buffer, the outbox writes
-  the batch immediately. If already full, it takes the batch before appending
-  the cost. While speech costs wait, another producer reaching half capacity
-  requests one early drain from the active pump. Failed writes restore the
-  batch without requesting another drain. An overflow keeps the newest and
-  writes a `loss` line.
+  upload. An overflow keeps the newest records and writes a `loss` line.
 - **Reading.** `just app-telemetry timeline` merges sample intervals into
   stretches of unchanged state; `activity` sums them per state. Both split on
   `composing` by default, separating editing from unfocused chat and older

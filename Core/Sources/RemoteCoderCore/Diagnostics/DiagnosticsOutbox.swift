@@ -164,9 +164,10 @@ actor DiagnosticsOutbox: DiagnosticsExporting {
         }
     }
 
-    private func writeTelemetry(_ lines: [TelemetryLine]) -> Int {
-        guard !lines.isEmpty else { return 0 }
+    private func flushTelemetry(atLeast minimumCount: Int = 0) -> Int {
         loadIfNeeded()
+        let lines = telemetry.take(atLeast: minimumCount)
+        guard !lines.isEmpty else { return 0 }
         run.installationID = AppStorageScope.current.defaults.string(forKey: HostStore.installationIDKey)
         let started = clock.now
         let encoder = Self.recordEncoder()
@@ -194,7 +195,10 @@ actor DiagnosticsOutbox: DiagnosticsExporting {
     /// leaves the existing pump alone.
     func startPumping() {
         guard pump == nil else { return }
-        logSink.setHighWaterHandler(highWaterHandler)
+        logSink.setHighWaterHandler { [weak self] in
+            guard let self else { return }
+            Task { await self.drainAtHighWater() }
+        }
         pump = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: Self.drainInterval, tolerance: .seconds(30)) }
@@ -211,10 +215,6 @@ actor DiagnosticsOutbox: DiagnosticsExporting {
         await drainTask?.value
     }
 
-    private var highWaterHandler: @Sendable () -> Void {
-        { [weak self] in Task { await self?.drainAtHighWater() } }
-    }
-
     private func drainAtHighWater() async {
         guard pump != nil else { return }
         await drain(reason: "highWater")
@@ -228,16 +228,11 @@ actor DiagnosticsOutbox: DiagnosticsExporting {
         let started = clock.now
         var cost = ExportCost(reason: "persist")
         writeLogSegments(&cost)
-        if scope == .all { cost.flushedRecords = writeTelemetry(telemetry.take()) }
+        cost.flushedRecords = flushTelemetry(atLeast: scope == .speech ? telemetry.capacity / 2 : 0)
         guard cost.logWrite != nil else { return }
         cost.totalMilliseconds = started.duration(to: clock.now).milliseconds
-        switch scope {
-        case .speech:
-            _ = writeTelemetry(telemetry.recordPersist(cost, onHighWater: highWaterHandler))
-        case .all:
-            telemetry.record(.export(cost))
-            _ = writeTelemetry(telemetry.take())
-        }
+        telemetry.record(.export(cost))
+        if scope == .all { _ = flushTelemetry() }
     }
 
     /// Writes new records into segments and ships whatever is pending.
@@ -261,7 +256,7 @@ actor DiagnosticsOutbox: DiagnosticsExporting {
         var cost = ExportCost(reason: reason)
         PersistenceMetrics.shared.reportIfDue()
         writeLogSegments(&cost)
-        cost.flushedRecords = writeTelemetry(telemetry.take())
+        cost.flushedRecords = flushTelemetry()
         let afterWrite = ProcessResources.current()
         let upload = Task.isCancelled ? DiagnosticsUpload() : await uploadPendingSegments()
         let after = ProcessResources.current()
@@ -277,7 +272,7 @@ actor DiagnosticsOutbox: DiagnosticsExporting {
             cost.processCPUNanoseconds = after.cpuNanoseconds - before.cpuNanoseconds
         }
         telemetry.record(.export(cost))
-        _ = writeTelemetry(telemetry.take())
+        _ = flushTelemetry()
     }
 
     /// Writes every log record the app has produced into one file for the

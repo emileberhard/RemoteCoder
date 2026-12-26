@@ -202,31 +202,21 @@ struct FieldTelemetryTests {
         #expect(cost["flushedRecords"] as? Int == events.count + 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func speechPersistsFullBatchesAndSubsequentSamplesTriggerAnEarlyDrain() async throws {
+    @Test func speechPersistsHalfFullTelemetryBeforeRecordingItsCost() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let sink = AppLogSink()
         let outbox = DiagnosticsOutbox(directory: directory, logSink: sink, deviceLabel: { "test-device" })
-        let upload = UploadGate()
-        await outbox.setDestination(upload.destination)
-        await outbox.startPumping()
-        for count in [255, 256] {
-            for _ in 0..<count { outbox.telemetry.record(sample()) }
-            sink.append(logRecord("stop"))
-            await outbox.persistPending(.speech)
-        }
-        #expect(try telemetryBatches(in: directory).map { $0.count - 1 } == [256, 256])
+        let half = outbox.telemetry.capacity / 2
+        for _ in 0..<half { outbox.telemetry.record(sample()) }
+        sink.append(logRecord("stop"))
+        await outbox.persistPending(.speech)
+        #expect(try telemetryBatches(in: directory).map { $0.count - 1 } == [half])
 
-        for _ in 0..<127 { outbox.telemetry.record(sample()) }
-        await upload.firstRequest()
-        let pending = Result { try telemetryBatches(in: directory) }
-        upload.open()
-        await outbox.stopPumping()
-
-        let rows = try pending.get().flatMap { $0.dropFirst() }
-        #expect(rows.compactMap { $0["seq"] as? Int } == Array(1...640))
-        #expect(rows.filter { $0["reason"] as? String == "persist" }.compactMap { $0["seq"] as? Int } == [256, 513])
-        #expect(try telemetryBatches(in: directory).last?.last?["reason"] as? String == "highWater")
+        await outbox.persistPending()
+        let rows = try telemetryBatches(in: directory).flatMap { $0.dropFirst() }
+        #expect(rows.compactMap { $0["seq"] as? Int } == Array(1...(half + 1)))
+        #expect(rows.last?["flushedRecords"] as? Int == half)
     }
 
     @Test func aFailedSegmentWriteKeepsTheRecordsForTheNextDrain() async throws {
