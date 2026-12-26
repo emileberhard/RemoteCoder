@@ -75,7 +75,7 @@ final class ChangeReviewModel {
             let result: State
             do {
                 let edits = try await client.readEdits(threadID: conversation, turnID: scope.turnID)
-                result = .ready(await ChangeReviewPreparation.prepare(edits, revision: revision))
+                result = .ready(await ChangeReviewPreparation.prepare(edits, turnID: scope.turnID, revision: revision))
             } catch is CancellationError {
                 return
             } catch GatewayClient.ClientError.serverError(_, let code?) where code == -32601 || code == -32600 {

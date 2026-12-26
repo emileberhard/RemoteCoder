@@ -10,6 +10,7 @@ struct ChangedFileView: View {
     let close: (() -> Void)?
 
     var body: some View {
+        let footprint = loadedFootprint ?? footprint
         if let index = footprint.files.firstIndex(where: { $0.id == fileID }) {
             let file = footprint.files[index]
             let reviewed = reviewedFile(file)
@@ -25,7 +26,9 @@ struct ChangedFileView: View {
                 .safeAreaBar(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         ChangedFileHeader(file: file, close: close)
-                        ChangedFilePosition(footprint: footprint, file: file) { show(nil) }
+                        if footprint.fileCount > 1 {
+                            ChangedFilePosition(footprint: footprint, file: file) { show(nil) }
+                        }
                         Divider()
                     }
                 }
@@ -41,6 +44,12 @@ struct ChangedFileView: View {
                 }
             }
         }
+    }
+
+    private var loadedFootprint: ChangeFootprint? {
+        guard case .ready(let review) = model.state, let loaded = review.footprint,
+              loaded.files.contains(where: { $0.id == fileID }) else { return nil }
+        return loaded
     }
 
     private func reviewedFile(_ file: ChangeFootprint.File) -> ReviewedFile? {
@@ -85,6 +94,7 @@ private struct ChangedFileContent: View {
 private struct ChangedFileHeader: View {
     let file: ChangeFootprint.File
     let close: (() -> Void)?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 10) {
@@ -105,7 +115,7 @@ private struct ChangedFileHeader: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(file.name)
                         .scaledFont(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         .truncationMode(.middle)
                     if !file.directory.isEmpty {
                         Text(file.directory)
@@ -114,13 +124,10 @@ private struct ChangedFileHeader: View {
                             .lineLimit(1)
                             .truncationMode(.head)
                     }
+                    if dynamicTypeSize.isAccessibilitySize { counts }
                 }
                 Spacer(minLength: 0)
-                if let lines = file.lines {
-                    FileLineCounts(lines: lines)
-                        .scaledFont(.subheadline.weight(.semibold))
-                        .fixedSize()
-                }
+                if !dynamicTypeSize.isAccessibilitySize { counts }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(file.accessibilitySummary)
@@ -129,12 +136,21 @@ private struct ChangedFileHeader: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
     }
+
+    @ViewBuilder private var counts: some View {
+        if let lines = file.lines {
+            FileLineCounts(lines: lines)
+                .scaledFont(.subheadline.weight(.semibold))
+                .fixedSize()
+        }
+    }
 }
 
 private struct ChangedFilePosition: View {
     let footprint: ChangeFootprint
     let file: ChangeFootprint.File
     let showAll: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -142,43 +158,45 @@ private struct ChangedFilePosition: View {
         let color = rank.map { FootprintColor(rank: $0, colorScheme: colorScheme).fill }
         let files = rank.map { footprint.areas[$0].files } ?? footprint.files
         let position = (files.firstIndex { $0.id == file.id } ?? 0) + 1
-        HStack(spacing: 6) {
-            if let color, let rank {
-                Circle().fill(color).frame(width: 7, height: 7)
-                Text(footprint.areas[rank].name)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            if files.count > 1 {
-                Text("\(position) of \(files.count)")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-            }
-            Spacer(minLength: 0)
-            if footprint.fileCount > 1 {
-                Button(action: showAll) {
-                    HStack(spacing: 5) {
-                        Text("All \(footprint.fileCount)").foregroundStyle(.secondary)
-                        if let lines = footprint.lines { DiffCounts(additions: lines.additions, deletions: lines.deletions) }
-                        Image(systemName: "chevron.right")
-                            .scaledFont(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .fontWeight(.semibold)
-                    .padding(.vertical, 8)
-                    .contentShape(.rect)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 6))
+        layout {
+            HStack(spacing: 6) {
+                if let color, let rank {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                    Text(footprint.areas[rank].name)
+                        .fontWeight(.semibold)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                .buttonStyle(ResponsiveButtonStyle(feedback: .disclosure))
-                .fixedSize()
-                .accessibilityLabel("Review all \(footprint.accessibilitySummary)")
-                .accessibilityIdentifier("changed-file-review-all")
+                if files.count > 1 {
+                    Text("\(position) of \(files.count)")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
             }
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            Button(action: showAll) {
+                HStack(spacing: 5) {
+                    Text("All \(footprint.fileCount)\(footprint.isComplete ? "" : "+")").foregroundStyle(.secondary)
+                    if let lines = footprint.lines { DiffCounts(additions: lines.additions, deletions: lines.deletions) }
+                    Image(systemName: "chevron.right")
+                        .scaledFont(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .fontWeight(.semibold)
+                .padding(.vertical, 8)
+                .contentShape(.rect)
+            }
+            .buttonStyle(ResponsiveButtonStyle(feedback: .disclosure))
+            .fixedSize()
+            .accessibilityLabel("Review all \(footprint.accessibilitySummary)")
+            .accessibilityIdentifier("changed-file-review-all")
         }
         .scaledFont(.caption)
         .padding(.horizontal, 14)
-        .frame(minHeight: 32)
+        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
         .background((color ?? .clear).opacity(colorScheme == .dark ? 0.16 : 0.08))
     }
 }
@@ -205,7 +223,6 @@ private struct ChangedFileBar: View {
                         .buttonStyle(ResponsiveButtonStyle(feedback: .selection))
                         .foregroundStyle(.secondary)
                         .fontWeight(.medium)
-                        .lineLimit(1)
                         .accessibilityHidden(true)
                 }
             }
@@ -227,6 +244,8 @@ private struct ChangedFileBar: View {
             }
         }
         .scaledFont(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
         .padding(.horizontal, 16)

@@ -1,10 +1,12 @@
 import type { EditedFile, TurnEdits } from "../protocol/boundary";
+import type { EditsReview } from "./conversation-changes";
 import type { Conversation } from "./conversation-session";
 
 export type LineCounts = NonNullable<EditedFile["lines"]>;
+type ChangedSource = Omit<EditedFile, "checkout">;
 export type FootprintFile = {
   key: string;
-  source: EditedFile;
+  source: ChangedSource;
   root: string;
   name: string;
   directory: string;
@@ -23,7 +25,7 @@ export type ChangeFootprint = {
 export const directlyListedFiles = 3;
 export const maximumAreas = 6;
 
-type Located = { source: EditedFile; root: string; name: string; folders: string[] };
+type Located = { source: ChangedSource; root: string; name: string; folders: string[] };
 
 export function newestTurnEdits({ rows, edits }: Pick<Conversation, "rows" | "edits">) {
   const newest = rows.findLast(({ entry }) => !entry.turnId.startsWith("submission-"));
@@ -34,11 +36,28 @@ export function newestTurnEdits({ rows, edits }: Pick<Conversation, "rows" | "ed
 const footprints = new WeakMap<TurnEdits, ChangeFootprint>();
 
 export function changeFootprint(edits: TurnEdits): ChangeFootprint | undefined {
-  if (!edits.files.length) return;
   const known = footprints.get(edits);
   if (known) return known;
-  const located = edits.files.map((source): Located => {
-    const root = edits.checkouts[source.checkout] ?? "";
+  const footprint = grouped(
+    edits,
+    edits.files.map((source) => ({ source, root: edits.checkouts[source.checkout] ?? "" })),
+  );
+  if (footprint) footprints.set(edits, footprint);
+  return footprint;
+}
+
+export const reviewFootprint = (turnId: string, review: EditsReview) =>
+  grouped(
+    { turnId, ...review },
+    review.files.map((source) => ({ source, root: source.checkout })),
+  );
+
+function grouped(
+  edits: Pick<TurnEdits, "turnId" | "complete" | "checkouts" | "unlistedFiles" | "unlistedLines">,
+  changed: { source: ChangedSource; root: string }[],
+): ChangeFootprint | undefined {
+  if (!changed.length) return;
+  const located = changed.map(({ source, root }): Located => {
     const parts = source.path.split("/").filter(Boolean);
     const name = parts.pop() ?? source.path;
     const checkout = root.split("/").filter(Boolean).at(-1) ?? root;
@@ -46,18 +65,16 @@ export function changeFootprint(edits: TurnEdits): ChangeFootprint | undefined {
   });
   const areas = located.length > directlyListedFiles ? areasOf(located, edits.complete) : [];
   const files = areas.length ? areas.flatMap((area) => area.files) : located.map((file) => listed(file, 0));
-  const footprint = {
+  return {
     turnId: edits.turnId,
     files,
     areas,
     count: files.length + edits.unlistedFiles,
     complete: edits.complete,
     ...(edits.complete && (!edits.unlistedFiles || edits.unlistedLines)
-      ? { lines: total([...edits.files.map((file) => file.lines), edits.unlistedLines]) }
+      ? { lines: total([...changed.map(({ source }) => source.lines), edits.unlistedLines]) }
       : {}),
   };
-  footprints.set(edits, footprint);
-  return footprint;
 }
 
 function areasOf(located: Located[], complete: boolean): FootprintArea[] {
@@ -108,8 +125,12 @@ const total = (lines: readonly (LineCounts | undefined)[]): LineCounts => ({
 
 export const fileCount = (count: number) => (count === 1 ? "1 file" : `${count} files`);
 
-export const footprintTitle = ({ count, complete }: Pick<ChangeFootprint, "count" | "complete">) =>
-  complete ? fileCount(count) : `${count}+ files`;
+type FootprintCount = Pick<ChangeFootprint, "count" | "complete">;
+
+export const footprintCount = ({ count, complete }: FootprintCount) => (complete ? `${count}` : `${count}+`);
+
+export const footprintTitle = (footprint: FootprintCount) =>
+  footprint.complete ? fileCount(footprint.count) : `${footprintCount(footprint)} files`;
 
 export const footprintSummary = ({ count, complete, lines }: ChangeFootprint) =>
   [complete ? fileCount(count) : `At least ${fileCount(count)}`, ...spokenLines(lines)].join(", ");

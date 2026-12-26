@@ -295,7 +295,7 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
             (!modal.address || modal.address === addressKey(conversation.address)) && (
               <ChangesReview
                 turn={modal.turn}
-                show={(file) => modal.turn && reviewTurn(modal.turn.footprint, file)}
+                open={reviewTurn}
                 key={JSON.stringify([addressKey(conversation.address), modal.turn?.footprint.turnId])}
                 conversation={conversation}
                 close={close}

@@ -48,7 +48,7 @@ import {
   timelineSegments,
 } from "./timeline-segments";
 import { transcriptMatches } from "./transcript-find";
-import { type TurnOutcome, turnOutcomes } from "./turn-outcomes";
+import { settledTurn, type TurnOutcome, turnOutcomes } from "./turn-outcomes";
 import { ViewedFile } from "./viewed-media";
 
 export type TranscriptHandle = {
@@ -553,9 +553,7 @@ export function Transcript({
               const last = turnId && lastSegment.get(turnId) === index;
               const outcome = last ? outcomes.get(turnId) : undefined;
               const record =
-                last && conversation.activeTurnId !== undefined && conversation.activeTurnId !== turnId
-                  ? conversation.edits.get(turnId)
-                  : undefined;
+                last && settledTurn(conversation, turnId) ? conversation.edits.get(turnId) : undefined;
               const footprint = record && changeFootprint(record);
               const change =
                 turnId && firstSegment.get(turnId) === index ? conversation.switches.get(turnId) : undefined;

@@ -4,6 +4,14 @@ import { isTimelineEvent } from "./timeline-segments";
 
 export type TurnOutcome = Readonly<{ kind: "failed" | "noReply"; text: string }>;
 
+export function settledTurn(
+  { rows, turns, activeTurnId, newer }: Pick<Conversation, "rows" | "turns" | "activeTurnId" | "newer">,
+  turnId: string,
+) {
+  const cut = newer !== null && rows.at(-1)?.entry.turnId === turnId;
+  return cut || turnId === activeTurnId ? undefined : turns.get(turnId);
+}
+
 export function turnOutcomes(
   conversation: Pick<Conversation, "rows" | "turns" | "activeTurnId" | "older" | "newer">,
 ): ReadonlyMap<string, TurnOutcome> {
@@ -13,14 +21,13 @@ export function turnOutcomes(
     rows.push(row);
     turns.set(row.entry.turnId, rows);
   }
-  const cut = conversation.newer !== null ? conversation.rows.at(-1)?.entry.turnId : undefined;
   const first = conversation.rows[0]?.entry;
   const partial =
     conversation.older !== null && first?.item.type !== "userMessage" ? first?.turnId : undefined;
   const outcomes = new Map<string, TurnOutcome>();
   for (const [turnId, rows] of turns) {
-    const status = conversation.turns.get(turnId);
-    if (!status || turnId === cut || turnId === conversation.activeTurnId) continue;
+    const status = settledTurn(conversation, turnId);
+    if (!status) continue;
     if (status.status === "failed")
       outcomes.set(turnId, { kind: "failed", text: status.error ?? "The agent stopped with an error." });
     else if (status.status === "completed" && status.observedLive && turnId !== partial && !hasReply(rows))

@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import fixture from "../../protocol-fixtures/changes/turn-edits.json";
 import { type TurnEdits, turnEdits } from "../src/protocol/boundary";
-import { changeFootprint, footprintSummary, footprintTitle } from "../src/workspace/change-footprint";
+import {
+  changeFootprint,
+  footprintSummary,
+  footprintTitle,
+  reviewFootprint,
+} from "../src/workspace/change-footprint";
+import { decodeEditsReview } from "../src/workspace/conversation-changes";
 
 const footprint = (name: keyof typeof fixture) => changeFootprint(turnEdits(fixture[name]));
 const edits = (paths: string[]): TurnEdits => ({
@@ -25,6 +31,17 @@ test("a large turn groups its files by folder, a small one lists them", () => {
   expect(large?.files).toEqual(large?.areas.flatMap((area) => area.files) ?? []);
   expect(large?.lines).toEqual({ additions: 554, deletions: 81 });
   expect(large?.files[0]?.directoryInArea).toBe("Sources/RemoteCoderCore/Drafts");
+  const record = fixture.large;
+  const review = decodeEditsReview({
+    ...record,
+    files: record.files.map((file) => ({ ...file, patch: "", replacedInvalidUtf8: false })),
+    capturedAtMs: 0,
+  });
+  const loaded = reviewFootprint(record.turnId, review);
+  expect(loaded?.areas.map(({ files }) => files.map(({ key }) => key))).toEqual(
+    large?.areas.map(({ files }) => files.map(({ key }) => key)),
+  );
+  expect(loaded?.lines).toEqual(large?.lines);
   expect(footprint("twoFiles")).toMatchObject({ areas: [], count: 2, lines: { additions: 5, deletions: 3 } });
   expect(footprint("twoCheckouts")?.files.map((file) => file.directory)).toEqual(["drafts", "configs"]);
 });

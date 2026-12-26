@@ -4,19 +4,19 @@ import {
   ChevronsUpDown,
   Copy,
   FileText,
-  Link,
   MessageSquareText,
   MoreHorizontal,
   RotateCw,
   Trash2,
 } from "lucide-react";
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { addressKey } from "../../../protocol/boundary";
 import {
   type ChangeFootprint,
   type FootprintFile,
   footprintTitle,
   newestTurnEdits,
+  reviewFootprint,
 } from "../../../workspace/change-footprint";
 import {
   type DiffLine,
@@ -30,6 +30,7 @@ import {
   reviewCommentsPrompt,
   reviewLines,
 } from "../../../workspace/conversation-changes";
+import { acceptsDirectInput } from "../../../workspace/conversation-header";
 import type { Conversation } from "../../../workspace/conversation-session";
 import { condensedPath } from "../../../workspace/working-directory-path";
 import { ContextMenu, useContextMenu } from "../../design-system/context-menu";
@@ -43,14 +44,15 @@ import type { PreparedFile } from "./change-review-preparation";
 import {
   ChangeRow,
   fileNotice,
+  LineActions,
   type LineSubject,
+  lineStep,
   NoteEditor,
   type NoteProps,
   usePreparedFiles,
 } from "./change-rows";
 import { ChangedFile, ChangedFileHeading } from "./changed-file";
 
-const lineStep = 2_000;
 const scopes = { turn: "This Turn", chat: "Whole Chat" } as const;
 
 export type TurnReview = Readonly<{ footprint: ChangeFootprint; file?: FootprintFile }>;
@@ -59,10 +61,10 @@ export const ChangesReview = memo(function ChangesReview({
   conversation,
   close,
   turn,
-  show,
+  open,
 }: {
   turn?: TurnReview;
-  show(file?: FootprintFile): void;
+  open(footprint: ChangeFootprint, file?: FootprintFile): void;
   conversation: Conversation;
   close(): void;
 }) {
@@ -97,6 +99,11 @@ export const ChangesReview = memo(function ChangesReview({
   const written = [...notes.values()].filter((note) => note.text.trim());
   const review = read.value;
   const prepared = usePreparedFiles(review?.files);
+  const loaded = useMemo(
+    () => (review && reviewedTurn ? reviewFootprint(reviewedTurn, review) : undefined),
+    [review, reviewedTurn],
+  );
+  const canAddComments = acceptsDirectInput(conversation.header);
   const lineMenu = useContextMenu<LineSubject>();
   const [lineLimit, setLineLimit] = useState(lineStep);
   const comment = (file: ReviewedFile, line: DiffLine) => {
@@ -115,7 +122,9 @@ export const ChangesReview = memo(function ChangesReview({
       close();
     });
   if (turn?.file) {
-    const { file, footprint } = turn;
+    const current = loaded?.files.find(({ key }) => key === turn.file?.key);
+    const file = current ?? turn.file;
+    const footprint = (current && loaded) ?? turn.footprint;
     const index = review?.files.findIndex(({ key }) => key === file.key) ?? -1;
     return (
       <Dialog title={file.name} heading={<ChangedFileHeading file={file} />} close={close} wide>
@@ -128,9 +137,10 @@ export const ChangesReview = memo(function ChangesReview({
           loading={!review && !read.error}
           error={read.error ?? prepared.error}
           retry={read.refresh}
-          show={show}
+          show={(file) => open(footprint, file)}
           comment={comment}
           written={written.length}
+          canAddComments={canAddComments}
           addComments={addComments}
           {...noteProps}
         />
@@ -253,7 +263,7 @@ export const ChangesReview = memo(function ChangesReview({
           >
             <Trash2 size={17} />
           </button>
-          <button type="button" className="primary" onClick={addComments}>
+          <button type="button" className="primary" disabled={!canAddComments} onClick={addComments}>
             <MessageSquareText size={16} />
             {written.length === 1 ? "Add Comment to Message" : `Add ${written.length} Comments to Message`}
           </button>
@@ -279,28 +289,6 @@ function EmptyReview({ complete, scope }: { complete: boolean; scope: keyof type
       <h3>{title}</h3>
       <p>{description}</p>
     </div>
-  );
-}
-
-function LineActions({
-  file,
-  line,
-  comment,
-}: LineSubject & { comment(file: ReviewedFile, line: DiffLine): void }) {
-  const run = useRun();
-  const copy = (text: string) => run(() => navigator.clipboard.writeText(text));
-  return (
-    <>
-      <MenuItem icon={<MessageSquareText size={16} />} onSelect={() => comment(file, line)}>
-        Comment
-      </MenuItem>
-      <MenuItem icon={<Copy size={16} />} onSelect={() => copy(line.text)}>
-        Copy Line
-      </MenuItem>
-      <MenuItem icon={<Link size={16} />} onSelect={() => copy(`${file.path}:${lineNumber(line)}`)}>
-        Copy Location
-      </MenuItem>
-    </>
   );
 }
 

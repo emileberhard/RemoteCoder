@@ -28,19 +28,27 @@ struct ChangeFootprint: Sendable, Equatable {
     let isComplete: Bool
 
     init?(_ edits: TurnEdits) {
-        guard !edits.files.isEmpty else { return nil }
-        let located = edits.files.map { Located($0, in: edits) }
-        let totals = edits.totals
-        turnID = edits.turnId
+        self.init(turnID: edits.turnId, files: edits.files, checkouts: edits.checkouts, totals: edits.totals, isComplete: edits.complete)
+    }
+
+    init?(_ review: EditsReview, turnID: String) {
+        self.init(turnID: turnID, files: review.files.map(\.edit), checkouts: review.checkouts, totals: review.totals,
+                  isComplete: review.complete)
+    }
+
+    private init?(turnID: String, files edited: [TurnEdits.File], checkouts: [String], totals: ChangeTotals, isComplete: Bool) {
+        guard !edited.isEmpty else { return nil }
+        let located = edited.map { Located($0, checkouts: checkouts) }
+        self.turnID = turnID
         fileCount = totals.files
         lines = totals.lines
-        isComplete = edits.complete
+        self.isComplete = isComplete
         guard located.count > Self.directlyListedFiles else {
             files = located.map { $0.file(below: 0) }
             areas = []
             return
         }
-        areas = Self.areas(of: located, isComplete: edits.complete)
+        areas = Self.areas(of: located, isComplete: isComplete)
         files = areas.flatMap(\.files)
     }
 
@@ -50,12 +58,12 @@ struct ChangeFootprint: Sendable, Equatable {
         let name: String
         let folders: [String]
 
-        init(_ source: TurnEdits.File, in edits: TurnEdits) {
+        init(_ source: TurnEdits.File, checkouts: [String]) {
             var parts = source.path.split(separator: "/").map(String.init)
-            id = edits.id(of: source)
+            id = TurnEdits.File.ID(checkout: checkouts[source.checkout], path: source.path)
             self.source = source
             name = parts.popLast() ?? source.path
-            folders = edits.checkouts.count > 1 ? [(id.checkout as NSString).lastPathComponent] + parts : parts
+            folders = checkouts.count > 1 ? [(id.checkout as NSString).lastPathComponent] + parts : parts
         }
 
         func file(below depth: Int) -> File {
