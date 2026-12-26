@@ -7,6 +7,7 @@ struct ConversationRow: View, Equatable {
     let contextMenu: ScrollItemContextMenu<ConversationAddress>
     let selection: Bool?
     let toggleSelection: () -> Void
+    let onSwipeChanged: (String, Bool) -> Void
     @Environment(AppThemeStore.self) private var themeStore
     @Environment(\.drawerMotion) private var drawerMotion
     @ScaledMetric(relativeTo: .caption2) private var markSize: CGFloat = 13
@@ -14,8 +15,10 @@ struct ConversationRow: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row && lhs.selection == rhs.selection }
 
     var body: some View {
+        let _ = PerfBuild.count("drawer.rowBody")
         let menuItems = self.menuItems
         let isHighlighted = selection ?? row.isSelected
+        let isSelecting = selection != nil
         Button(action: tap) {
             HStack(spacing: 10) {
                 if let selection {
@@ -119,6 +122,37 @@ struct ConversationRow: View, Equatable {
                 cornerRadius: DrawerListMetrics.cardCornerRadius
             )
         )
+        // Host-qualified, so automation and VoiceOver can name
+        // the exact row on the exact gateway.
+        .accessibilityIdentifier("conversation-row-\(row.id)")
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if !isSelecting {
+                let toggle = actions.readToggle(for: row)
+                Button(action: toggle.perform) {
+                    Label(row.isUnread ? "Read" : "Unread", systemImage: toggle.systemImage)
+                }
+                .tint(themeStore.theme.colors.accentTint)
+            }
+        } onPresentationChanged: { shown in
+            onSwipeChanged(row.id + "|leading", shown)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if isSelecting {
+                EmptyView()
+            } else if row.isSettled {
+                Button { actions.unsettle([row.address]) } label: {
+                    Label("Unsettle", systemImage: ConversationSettlementSymbol.unsettle)
+                }
+                .tint(.indigo)
+            } else if row.canSettle {
+                Button { actions.settle([row.address]) } label: {
+                    Label("Settle", systemImage: ConversationSettlementSymbol.settle)
+                }
+                .tint(.green)
+            }
+        } onPresentationChanged: { shown in
+            onSwipeChanged(row.id + "|trailing", shown)
+        }
     }
 
     private var status: some View {
