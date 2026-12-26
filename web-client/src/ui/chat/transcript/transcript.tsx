@@ -10,13 +10,13 @@ import {
   useState,
 } from "react";
 import { addressKey } from "../../../protocol/boundary";
+import {
+  type ChangeFootprint,
+  changeFootprint,
+  type FootprintFile,
+} from "../../../workspace/change-footprint";
 import { forksAtTurnBoundaries } from "../../../workspace/conversation-header";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
-import {
-  createReplyProjection,
-  type ReplyReview,
-  reviewReply as reviewSelection,
-} from "../../../workspace/reply-edits";
 import { FilePreview } from "../../files/preview";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
@@ -29,6 +29,7 @@ import {
   VisualViewer,
   VisualViewerContext,
 } from "../visual/visual-viewer";
+import { ChangeFootprintCard } from "./change-footprint";
 import { compactionPhase } from "./compaction";
 import { FindBar } from "./find-bar";
 import { editBases } from "./fork-points";
@@ -37,7 +38,6 @@ import { codeBlockAction, hostLink } from "./markdown-block";
 import { PhotoGallery } from "./photo-gallery";
 import { type GalleryStart, PhotoStrip } from "./photo-group";
 import { decodedAspect, PhotoImages } from "./photo-images";
-import { ReplyEditsRow } from "./reply-edits";
 import { Timeline, unresolvedEdits } from "./timeline";
 import {
   type PhotoGroup,
@@ -77,9 +77,9 @@ function scrollToAnchor(container: HTMLElement, target: HTMLElement, inset: numb
 export function Transcript({
   conversation,
   ref: handleRef,
-  reviewReply,
+  reviewTurn,
 }: {
-  reviewReply(reply: ReplyReview): void;
+  reviewTurn(footprint: ChangeFootprint, file?: FootprintFile): void;
   conversation: Conversation;
   ref?: Ref<TranscriptHandle>;
 }) {
@@ -338,27 +338,7 @@ export function Transcript({
   segmentsRef.current = segments;
   const outcomes = turnOutcomes(conversation);
   const failures = unresolvedEdits(conversation.rows);
-  const [project] = useState(createReplyProjection);
-  const changes = project(conversation);
   const drafts = workspace.keptReviewNotes(conversation.address);
-  const currentDrafts = drafts.length ? drafts : undefined;
-  const changeRows = useMemo(
-    () =>
-      new Map(
-        [...changes].map(([turnId, summary]) => [
-          turnId,
-          <ReplyEditsRow
-            key={`edits-${turnId}`}
-            edits={summary}
-            drafts={
-              currentDrafts?.filter((note) => note.anchor.replyId === turnId && note.text.trim()).length ?? 0
-            }
-            review={(path) => reviewReply(reviewSelection(changes, summary, path))}
-          />,
-        ]),
-      ),
-    [changes, currentDrafts, reviewReply],
-  );
   const lastSegment = new Map(
     segments.flatMap((segment, index) => {
       const turnId = segmentTurn(segment);
@@ -381,7 +361,6 @@ export function Transcript({
     reply = false,
     visual?: PlacedVisual,
     placements?: Map<number, PlacedVisual>,
-    changeRow?: React.ReactNode,
   ) => {
     const turnEnd =
       reply &&
@@ -402,7 +381,6 @@ export function Transcript({
         <MessageRow
           key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
           row={row}
-          changeRow={changeRow}
           compaction={
             row.entry.item.type === "contextCompaction" ? compactionPhase(row, conversation) : undefined
           }
@@ -590,13 +568,13 @@ export function Transcript({
               const turnId = segmentTurn(segment);
               const last = turnId && lastSegment.get(turnId) === index;
               const outcome = last ? outcomes.get(turnId) : undefined;
-              const changeRow = last ? changeRows.get(turnId) : undefined;
+              const record =
+                last && conversation.activeTurnId !== undefined && conversation.activeTurnId !== turnId
+                  ? conversation.edits.get(turnId)
+                  : undefined;
+              const footprint = record && changeFootprint(record);
               const change =
                 turnId && firstSegment.get(turnId) === index ? conversation.switches.get(turnId) : undefined;
-              const inline =
-                segment.kind === "row" &&
-                segment.row.entry.item.type === "agentMessage" &&
-                !segment.row.entry.item.questions;
               return [
                 ...(change && turnId
                   ? [<HarnessSwitchDivider key={`switch-${turnId}`} change={change} />]
@@ -633,18 +611,23 @@ export function Transcript({
                     <ViewedFile media={segment.media} hostId={hostId} cwd={conversation.header.cwd} />
                   </div>
                 ) : (
-                  renderRow(
-                    segment.row,
-                    segment.reply,
-                    segment.visual,
-                    segment.placements,
-                    inline ? changeRow : undefined,
-                  )
+                  renderRow(segment.row, segment.reply, segment.visual, segment.placements)
                 ),
                 ...(outcome && turnId
                   ? [<TurnOutcomeRow key={`outcome-${turnId}`} outcome={outcome} />]
                   : []),
-                ...(!inline && changeRow ? [changeRow] : []),
+                ...(footprint
+                  ? [
+                      <ChangeFootprintCard
+                        key={`footprint-${turnId}`}
+                        footprint={footprint}
+                        drafts={
+                          drafts.filter((note) => note.anchor.replyId === turnId && note.text.trim()).length
+                        }
+                        review={reviewTurn}
+                      />,
+                    ]
+                  : []),
               ];
             })}
             {conversation.requests.map((request) => (

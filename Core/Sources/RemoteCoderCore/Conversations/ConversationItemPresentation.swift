@@ -80,7 +80,7 @@ enum ConversationItemPresentation {
                 details: details
             )
 
-        case .commandExecution(let id, let command, let cwd, let status, let actions, let output, let exitCode, let durationMs, _):
+        case .commandExecution(let id, let command, let cwd, let status, let actions, let output, let exitCode, let durationMs):
             let isFinished = status != .inProgress
             let kind: JobTimelineEventKind = {
                 if status == .inProgress { return .toolCall }

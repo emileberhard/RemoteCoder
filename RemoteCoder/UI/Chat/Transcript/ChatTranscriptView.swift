@@ -622,8 +622,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             #endif
             AgentTimelineHeader(timeline: timeline, onToggle: toggle)
             .frame(maxWidth: .infinity, alignment: .leading)
-        case .replyEdits(let edits):
-            ReplyEditsView(edits: edits)
+        case .changeFootprint(let footprint):
+            ChangeFootprintView(footprint: footprint)
         case .turnOutcome(let outcome):
             TurnOutcomeRow(outcome: outcome)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -639,13 +639,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .visual(let visual):
-            VStack(alignment: .leading, spacing: 0) {
-                VisualTranscriptRow(row: visual)
-                    .environment(\.transcriptBlockIndex, 0)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let edits = visual.replyEdits { ReplyEditsView(edits: edits) }
-            }
-            .modifier(actionStrip(for: item, visual: visual))
+            VisualTranscriptRow(row: visual)
+                .environment(\.transcriptBlockIndex, 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(actionStrip(for: item, visual: visual))
         case .compaction(let marker):
             #if os(macOS)
             let refresh: (() -> Void)? = onRefreshCompaction == nil ? nil : { [actions = nativePresentation.actions] in
@@ -698,23 +695,20 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         let delivery = deliveryActions
         let attachment: (MessageAttachment) -> Void = { [sheets] in sheets.attachment = $0 }
         #endif
-        return VStack(alignment: .leading, spacing: 0) {
-            ChatBubble(
-                message: message,
-                renderedMessages: renderedMessages,
-                onFork: actions.fork.map { fork in { _ in fork(source) } },
-                onEditAsFork: actions.edit,
-                onCountChanges: actions.count.map { count in { _ in count(source) } },
-                deliveryActions: message.delivery == .queued || message.delivery == .notSent ? delivery : nil,
-                onSelectText: actions.selectText,
-                onOpenAttachment: attachment
-            )
-            .frame(
-                maxWidth: .infinity,
-                alignment: message.role == .user ? .trailing : .leading
-            )
-            if let edits = message.replyEdits { ReplyEditsView(edits: edits) }
-        }
+        return ChatBubble(
+            message: message,
+            renderedMessages: renderedMessages,
+            onFork: actions.fork.map { fork in { _ in fork(source) } },
+            onEditAsFork: actions.edit,
+            onCountChanges: actions.count.map { count in { _ in count(source) } },
+            deliveryActions: message.delivery == .queued || message.delivery == .notSent ? delivery : nil,
+            onSelectText: actions.selectText,
+            onOpenAttachment: attachment
+        )
+        .frame(
+            maxWidth: .infinity,
+            alignment: message.role == .user ? .trailing : .leading
+        )
     }
 
 }
@@ -949,7 +943,7 @@ struct TranscriptRow: Identifiable, Equatable {
 
     var isReadingTarget: Bool {
         switch kind {
-        case .activity, .content(.activity), .content(.message), .content(.agentInput), .content(.question), .content(.compaction), .content(.visual): true
+        case .activity, .content(.activity), .content(.message), .content(.agentInput), .content(.question), .content(.compaction), .content(.visual), .content(.changeFootprint): true
         default: false
         }
     }

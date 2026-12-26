@@ -13,24 +13,30 @@ struct DiffFileSection: View, Equatable {
         let collapsed = model.isCollapsed(file)
         Section {
             if !collapsed {
-                if let path = file.originalPath, let date = model.reply?.laterEdits[path] {
-                    DiffNoticeText("Edited again \(ChangesView.formattedTime(date))")
-                }
-                if file.rows.isEmpty {
-                    DiffFileNotice(file: file)
-                } else {
-                    let digits = String(file.rows.lazy.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
-                    ForEach(file.rows) { row in
-                        DiffRowView(model: model, path: file.path, row: row, anchor: file.anchor(for: row), gutterDigits: digits)
-                    }
-                    if file.replacedInvalidUTF8 {
-                        DiffNoticeText("Some bytes aren’t valid UTF-8 and show as �.")
-                    }
-                }
+                DiffFileRows(model: model, file: file)
             }
         } header: {
             DiffFileHeader(file: file, isCollapsed: collapsed, noteCount: model.noteCount(in: file), jump: jump) {
                 model.toggleCollapsed(file)
+            }
+        }
+    }
+}
+
+struct DiffFileRows: View {
+    let model: ChangeReviewModel
+    let file: ReviewedFile
+
+    var body: some View {
+        if file.rows.isEmpty {
+            DiffFileNotice(file: file)
+        } else {
+            let digits = String(file.rows.lazy.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
+            ForEach(file.rows) { row in
+                DiffRowView(model: model, path: file.path, row: row, anchor: file.anchor(for: row), gutterDigits: digits)
+            }
+            if file.replacedInvalidUTF8 {
+                DiffNoticeText("Some bytes aren’t valid UTF-8 and show as �.")
             }
         }
     }
@@ -54,9 +60,6 @@ private struct DiffFileHeader: View {
                     statusBadge
                     VStack(alignment: .leading, spacing: 2) {
                         path
-                        if let label = editOriginLabel(file.origin) {
-                            Text(label).scaledFont(.caption).foregroundStyle(.secondary)
-                        }
                         if let position = file.editPosition {
                             Text(position).scaledFont(.caption).foregroundStyle(.secondary)
                         }

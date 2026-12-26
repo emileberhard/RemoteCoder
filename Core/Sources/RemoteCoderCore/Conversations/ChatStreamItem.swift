@@ -8,7 +8,7 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
     case activity(JobTimelineEvent)
     case historyEdge(HistoryEdge)
     case turnOutcome(TurnOutcome)
-    case replyEdits(ReplyEdits)
+    case changeFootprint(ChangeFootprint)
     case viewedImages(id: String, images: [ViewedMedia])
     case viewedDocument(ViewedMedia)
     case visual(VisualRow)
@@ -44,7 +44,7 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
             return "timeline-\(timeline.id)"
         case .activity(let event):
             return Self.activityRowID(eventID: event.id)
-        case .replyEdits(let edits): return "edits-\(edits.turnID)"
+        case .changeFootprint(let footprint): return "footprint-\(footprint.turnID)"
         case .turnOutcome(let outcome):
             return "outcome-\(outcome.turnID)"
         case .viewedImages(let id, _): return id

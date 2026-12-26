@@ -79,7 +79,6 @@ enum ServerNotification: Sendable {
     case planDelta(TextDelta)
     case turnPlanUpdated(TurnText)
     case turnDiffUpdated(TurnText)
-    case shellEdits(TurnAddress, CodexAppServerV2.ShellEdits)
     case turnEdits(TurnAddress, TurnEdits)
     case turnScoped(method: String, address: TurnAddress)
     case threadStarted(threadID: String)
@@ -117,7 +116,6 @@ extension ServerNotification {
         case .itemStarted(let event), .itemCompleted(let event): event.address
         case .agentMessageDelta(let delta), .reasoningSummaryDelta(let delta),
              .reasoningTextDelta(let delta), .planDelta(let delta): delta.address
-        case .shellEdits(let address, _): address
         case .turnEdits(let address, _): address
         case .turnPlanUpdated(let text), .turnDiffUpdated(let text): text.address
         case .threadTokenUsageUpdated(let usage): TurnAddress(threadID: usage.threadId, turnID: usage.turnId)
@@ -177,10 +175,6 @@ extension ServerNotification {
         let delta: String
         let summaryIndex: Int?
         let contentIndex: Int?
-    }
-
-    private struct ShellPayload: Decodable {
-        let edits: CodexAppServerV2.ShellEdits
     }
 
     private struct EditsPayload: Decodable {
@@ -390,8 +384,6 @@ extension ServerNotification {
                 return method == "item/started" ? .itemStarted(event) : .itemCompleted(event)
             case "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/plan/delta":
                 return textDelta(method: method, payload: try params(DeltaPayload.self, in: frame), address: address)
-            case "item/shellEdits":
-                return .shellEdits(address, try params(ShellPayload.self, in: frame).edits)
             case "turn/plan/updated", "turn/diff/updated":
                 let payload = try params(TextUpdatePayload.self, in: frame)
                 let text = TurnText(address: address, text: payload.diff ?? payload.explanation ?? "")

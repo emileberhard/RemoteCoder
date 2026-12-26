@@ -142,7 +142,7 @@ export function ConversationStatusPills({
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = transport.subscribe((frame) => {
-      if (!["turn/completed", "item/completed", "item/shellEdits"].includes(frame.method ?? "")) return;
+      if (!["turn/completed", "item/completed", "edits/updated"].includes(frame.method ?? "")) return;
       if (!frame.params || typeof frame.params !== "object" || Array.isArray(frame.params)) return;
       const params = object(frame.params);
       if (params.threadId !== threadId) return;

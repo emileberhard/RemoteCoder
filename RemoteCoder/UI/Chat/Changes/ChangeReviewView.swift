@@ -30,7 +30,7 @@ private struct ChangeReviewContent: View {
         case .ready(let review) where review.files.isEmpty && review.unlistedFiles == 0:
             ChangeReviewMessage(model: model, review: review, remoteHomePath: remoteHomePath) {
                 VStack(spacing: 0) {
-                    if model.reply != nil {
+                    if model.turnID != nil {
                         ContentUnavailableView("Reply Edits Unavailable", systemImage: "doc.badge.ellipsis",
                                                description: Text("This reply’s edit record couldn’t be found."))
                             .frame(maxHeight: .infinity)
@@ -47,7 +47,7 @@ private struct ChangeReviewContent: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                         ChangeReviewHeader(model: model, review: review, remoteHomePath: remoteHomePath)
-                        if model.reply != nil, review.roots.count > 1 {
+                        if model.turnID != nil, review.roots.count > 1 {
                             AppMenu {
                                 ForEach(review.roots, id: \.self) { root in
                                     Button(WorkingDirectoryPathFormatter.displayPath(root, remoteHomePath: remoteHomePath)) {
@@ -78,7 +78,7 @@ private struct ChangeReviewContent: View {
                 }
                 .accessibilityIdentifier("change-review-files")
                 .onAppear {
-                    if let path = model.reply?.path, let target = review.files.last(where: { $0.originalPath == path }), target.id != review.files.first?.id {
+                    if let file = model.openedFile, let target = review.files.last(where: { $0.root == file.checkout && $0.path == file.path }), target.id != review.files.first?.id {
                         reader.scrollTo(target.id, anchor: .top)
                     }
                 }
@@ -108,7 +108,7 @@ private struct ChangeReviewContent: View {
         case .failed(let message):
             ChangeReviewMessage(model: model, review: nil, remoteHomePath: remoteHomePath) {
                 ContentUnavailableView {
-                    Label(model.reply == nil ? "Couldn’t Read Changes" : "Couldn’t load this reply’s edits", systemImage: "exclamationmark.triangle")
+                    Label(model.turnID == nil ? "Couldn’t Read Changes" : "Couldn’t load this reply’s edits", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(message)
                 } actions: {
@@ -199,15 +199,10 @@ private struct ChangeReviewHeader: View {
     let remoteHomePath: String?
 
     var body: some View {
-        if let reply = model.reply {
+        if model.turnID != nil {
             VStack(alignment: .leading, spacing: 6) {
-                if reply.edits.title != "Reply edits" {
-                    Text(reply.edits.title).scaledFont(.headline).lineLimit(2)
-                }
                 HStack {
-                    if let date = reply.edits.date {
-                        Text("Reply · \(date.formatted(date: .abbreviated, time: .shortened))")
-                    } else { Text("Reply edits") }
+                    Text("Reply edits")
                     Spacer()
                     if model.isRefreshing { ProgressView().controlSize(.small) }
                     else {
@@ -219,14 +214,6 @@ private struct ChangeReviewHeader: View {
                     if !review.files.isEmpty { ChangeReviewSummary(totals: review.totals) }
                     if model.refreshFailed {
                         Text("Couldn’t refresh · \(review.capturedAt.formatted(date: .abbreviated, time: .shortened))")
-                    }
-                    if !review.isComplete { Text("Some edits unavailable") }
-                    if !review.files.isEmpty, let path = reply.path, !review.files.contains(where: { $0.originalPath == path }) {
-                        Text("Diff unavailable · \((path as NSString).lastPathComponent)")
-                    }
-                    if case .conversation(_, let commands, _) = review.scope, commands > 0,
-                       !review.isComplete || !review.files.contains(where: { $0.origin != nil }) {
-                        CommandScopeNote(count: commands)
                     }
                 }
             }
@@ -586,7 +573,7 @@ struct DiffCounts: View {
     }
 }
 
-private struct ChangeReviewPlaceholder: View {
+struct ChangeReviewPlaceholder: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(0..<4, id: \.self) { file in

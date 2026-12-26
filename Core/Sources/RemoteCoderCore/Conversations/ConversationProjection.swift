@@ -569,19 +569,8 @@ enum ConversationProjection {
             rows.append(Memo.Row(item: .turnOutcome(outcome)))
         }
         if showsEnd, turn.terminal, !turn.isActive, !ConversationState.isLocalTurnID(turnID),
-           let reply = ReplyEdits(threadID: threadID, turn: turn, ids: ids,
-                                  prompt: messages.first(where: { $0.role == .user })?.text,
-                                  incomplete: isPartial) {
-            switch rows.last?.item {
-            case .message(var message) where message.role == .codex:
-                message.replyEdits = reply
-                rows[rows.count - 1].item = .message(message)
-            case .visual(var visual):
-                visual.replyEdits = reply
-                rows[rows.count - 1].item = .visual(visual)
-            default:
-                rows.append(Memo.Row(item: .replyEdits(reply)))
-            }
+           let edits = turn.edits, let footprint = ChangeFootprint(edits) {
+            rows.append(Memo.Row(item: .changeFootprint(footprint)))
         }
         for message in queuedSteers {
             messages.append(message)

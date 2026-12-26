@@ -201,22 +201,32 @@ for paths without a recorded edit or move target. It keeps their checkout
 and origin even after worktree removal. Observations and overlapping net
 patches never supplement the pill. Late shell records trigger a refresh.
 
-## Edits under an answer
+## Change footprint
 
-A completed file change belongs to its exact thread and turn. The transcript
-uses the visible turn’s records for a collapsed filename or distinct path
-count, and up to three disclosures with at most six changed lines each.
-Repeated edits show the last occurrence and omit the combined counts.
-A missing diff stays visible by name. Clipped previews and partial windows
-do not establish totals. An interrupted turn retains successful edits.
-A command by itself, a plan, an aggregate diff or a failed attempt is not evidence
-of a file change. Activities name the active write, then return to the
-ordinary elapsed-time disclosure.
+A settled turn with known edits ends in its own transcript row, after the
+reply and its outcome. The row reads the turn's `TurnEdits` record and makes
+no request. `ChangeFootprint` prepares it once per record: the exact file
+count, the total, and the files grouped by the first folder where their
+paths differ. More than three files show the bar and at most six areas, with
+the smallest merged into Other. Three or fewer are listed directly, and a
+single file is listed alone. Several checkouts add their folder name to the
+path.
 
-Review opens a fixed request in the same reader as the composer pill. This
-entry is transient and never updates the stored comparison. The pill names
-its view even for Branch. Last Turn moves, Since includes newer edits, and
-the transcript retains only excerpts, so none can supply the full old patch.
+- A turn whose record is incomplete shows its count as `20+ files`, which
+  screen readers hear as “at least 20 files”, and no total. A turn with
+  nothing known has no row. Neither shows zero or a warning.
+- Removing every edit removes the row, because a complete record without
+  files replaces the earlier one.
+- Opening an area is row state (`TranscriptRowPresentation.openArea`) and
+  lists at most 20 files.
+- A file opens alone with its patch, its place in the area, the previous and
+  next file in area order, and comments. All opens the whole turn in change
+  review. Both read the same loaded review, so notes and patches survive the
+  switch.
+
+Opening a turn is transient and never updates the stored comparison. Draft
+anchors belong to the turn. Dismissing review keeps drafts and adding them to
+a message never sends it.
 
 A request with an exact `turnId` instead of `since` uses the existing
 `changes/turn` history reader and admission, with ten pages of 100 items
@@ -237,9 +247,6 @@ paths stay relative to `.` and never resolve against the gateway's directory.
 The reader groups files by checkout and preserves edit order within each.
 The transcript only has paths, so checkout counts belong in the reader.
 Draft anchors use turn and edit identity even if a checkout disappears.
-The message quotes the request, time when known and repeated edit position
-instead of internal IDs. Dismissing review keeps drafts and adding them to
-a message never sends it.
 
 ## Last turn
 

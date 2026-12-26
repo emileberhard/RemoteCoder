@@ -759,12 +759,11 @@ entrypoint linked above.
 - Action-group durations use their own observed boundaries; a user message
   bounds them when the agent received it (`completedAtMs`), not when it was
   sent. Missing timestamps stay unknown.
-- Reply edit disclosures come from ConversationProjection's settled turn.
-  Merge `rcBashEdits` by command and `rcShellEdits` once per turn, including
-  late `item/shellEdits` on a settled turn. Neither reactivates a turn.
-  The row owns expansion. ChangeReviewModel opens the exact recorded reply
-  without changing the saved comparison, and isolates drafts by reply and edit.
-  See [Change review](../docs/change-review.md#edits-under-an-answer).
+- The [change footprint](../docs/change-review.md#change-footprint) is its own
+  row from ConversationProjection's settled turn and its `TurnEdits` record.
+  Group and total it there, never in the view. The row owns the open area and
+  estimates its height with arithmetic only. `ReviewPresentation` carries the
+  tapped file to the sheet or inspector without changing the saved comparison.
 - Live agent timeline bubbles show tool calls, commands, file changes and
   plan/diff updates while a job runs, then fold into an "agent worked for X"
   summary. The timeline uses `item/started`/`item/completed` and filters

@@ -21,7 +21,6 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
     var isStreaming: Bool
     var inputDocument: ProjectedInput.Document?
     var visualReplyPart: VisualReplyPart?
-    var replyEdits: ReplyEdits?
     var canonicalTurnID: String?
     var canonicalItemID: String?
     /// Set when this user message is a reply envelope to a model question; the

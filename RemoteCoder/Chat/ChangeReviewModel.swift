@@ -1,43 +1,6 @@
 import Foundation
 import Observation
 
-struct ReplyReview: Identifiable {
-    let id = UUID()
-    let edits: ReplyEdits
-    let path: String?
-    let laterEdits: [String: Date]
-    let hostID: UUID
-
-    @MainActor init(edits: ReplyEdits, path: String?, screen: ChatScreenModel) {
-        self.edits = edits
-        self.path = path
-        hostID = screen.hostID
-        var updates: [String: Date] = [:]
-        var after = false
-        for item in screen.streamItems {
-            let other: ReplyEdits? = switch item {
-            case .message(let message): message.replyEdits
-            case .visual(let visual): visual.replyEdits
-            case .replyEdits(let reply): reply
-            default: nil
-            }
-            guard let other else { continue }
-            if other.turnID == edits.turnID { after = true }
-            else if after, let date = other.date {
-                for file in other.paths { updates[file] = date }
-            }
-        }
-        laterEdits = updates
-    }
-}
-
-@MainActor
-@Observable
-final class ReviewPresentation {
-    var model: ChangeReviewModel?
-    var request: ReplyReview?
-}
-
 @MainActor
 @Observable
 final class ChangeReviewModel {
@@ -52,7 +15,8 @@ final class ChangeReviewModel {
 
     let conversation: String?
     let directory: String
-    private(set) var reply: ReplyReview?
+    private(set) var turnID: String?
+    private(set) var openedFile: TurnEdits.File.ID?
     private(set) var view: ChangesView = .branch
     private(set) var state: State = .loading
     let summary: ChangeSummaryModel?
@@ -143,24 +107,26 @@ final class ChangeReviewModel {
         load()
     }
 
-    func open(_ request: ReplyReview) {
-        guard request.edits.threadID == conversation else { return }
-        reply = request
+    func open(turnID: String, file: TurnEdits.File.ID? = nil) {
+        openedFile = file
         focusedNote = nil
+        if self.turnID == turnID, case .ready = state { return }
+        self.turnID = turnID
         state = .loading
         load()
     }
 
     func refresh() {
-        if reply != nil { load(); return }
+        if turnID != nil { load(); return }
         summary?.refresh()
         startPoints = summary?.startPoints() ?? .none
         load()
     }
 
     func reopen() {
-        if reply != nil {
-            reply = nil
+        if turnID != nil {
+            turnID = nil
+            openedFile = nil
             focusedNote = nil
             state = .loading
         }
@@ -183,7 +149,7 @@ final class ChangeReviewModel {
         revision += 1
         let revision = revision
         let view = view
-        let reply = reply
+        let turnID = turnID
         let chosen = root ?? summary?.summary.flatMap { $0.primary?.root ?? $0.workedIn.first?.root }
         let resolvesRoot = chosen == nil && summary?.summary == nil
         isRefreshing = true
@@ -191,9 +157,8 @@ final class ChangeReviewModel {
             let result: State
             var resolved = chosen
             do {
-                if let reply {
-                    let edits = reply.edits
-                    let changes = try await client.readReplyChanges(threadID: edits.threadID, turnID: edits.turnID)
+                if let turnID, let conversation {
+                    let changes = try await client.readReplyChanges(threadID: conversation, turnID: turnID)
                     result = .ready(await ChangeReviewPreparation.prepare(changes, revision: revision))
                 } else {
                     switch view {
@@ -220,7 +185,7 @@ final class ChangeReviewModel {
             } catch is CancellationError {
                 return
             } catch {
-                if reply == nil {
+                if turnID == nil {
                     result = .failed(error.localizedDescription)
                 } else if let clientError = error as? GatewayClient.ClientError,
                           case .serverError(_, let code) = clientError, code == -32602 || code == -32601 {
@@ -231,13 +196,13 @@ final class ChangeReviewModel {
             }
             guard let self, self.revision == revision, !Task.isCancelled else { return }
             if case .loading = self.state, case .ready(let review) = result,
-               let path = reply?.path, let target = review.files.last(where: { $0.originalPath == path }) {
+               let file = self.openedFile, let target = review.files.last(where: { $0.root == file.checkout && $0.path == file.path }) {
                 self.collapsedFiles[target.id] = false
             }
-            if reply == nil, case .git = view, self.root == nil, let resolved { self.root = resolved }
+            if turnID == nil, case .git = view, self.root == nil, let resolved { self.root = resolved }
             if case .failed(let message) = result { self.logger.notice("Reading changes failed: \(message)") }
             if case .ready(let review) = result, case .conversation(.since(let since), _, _) = review.scope { self.since = since }
-            if case .failed = result, reply != nil, case .ready = self.state {
+            if case .failed = result, turnID != nil, case .ready = self.state {
                 self.refreshFailed = true
             } else {
                 self.refreshFailed = false
@@ -271,8 +236,8 @@ final class ChangeReviewModel {
     }
 
     private func inScope(_ anchor: ReviewNote.Anchor) -> Bool {
-        if case .reply(let id) = anchor.comparison { return id == reply?.edits.turnID }
-        return reply == nil
+        if case .reply(let id) = anchor.comparison { return id == turnID }
+        return turnID == nil
     }
 
     func draftCount(for turnID: String?) -> Int {
@@ -349,10 +314,7 @@ final class ChangeReviewModel {
             } else {
                 "this branch's changes"
             }
-        case .reply:
-            if let edits = reply?.edits {
-                "the reply to “\(edits.title)”" + (edits.date.map { " (\($0.formatted(date: .abbreviated, time: .shortened)))" } ?? "")
-            } else { "the reply’s edits" }
+        case .reply: "the reply’s edits"
         case .turn(_, let startedAt): "the edits of the turn that started at \(ChangesView.formattedTime(startedAt))"
         case .since(_, let at): at.map { "the edits made since \(ChangesView.formattedTime($0))" } ?? "the edits made since the start point"
         }
