@@ -12,14 +12,21 @@ final class TranscriptFind {
     enum Direction { case next, previous }
 
     private(set) var isPresented = false
-    var query = ""
-    private(set) var matches: [String] = []
+    var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            matches = nil
+            currentIndex = nil
+            preferredRowID = nil
+        }
+    }
+    private(set) var matches: [String]?
     private(set) var currentIndex: Int?
     private(set) var focusRequest: UUID?
     private(set) var locatedRequestID: UUID?
     @ObservationIgnored private var preferredRowID: String?
 
-    var hasMatches: Bool { !matches.isEmpty }
+    var hasMatches: Bool { currentIndex != nil }
 
     func present() {
         isPresented = true
@@ -34,32 +41,34 @@ final class TranscriptFind {
         isPresented = true
     }
 
-    func dismiss() {
+    func dismiss(in screen: ChatScreenModel) {
+        screen.clearTranscriptHighlight()
         isPresented = false
         focusRequest = nil
         locatedRequestID = nil
         preferredRowID = nil
         query = ""
-        matches = []
+        matches = nil
         currentIndex = nil
     }
 
     func show(_ matches: [String], in screen: ChatScreenModel) {
         self.matches = matches
         currentIndex = preferredRowID.flatMap { matches.firstIndex(of: $0) } ?? matches.indices.last
-        if preferredRowID == nil { revealCurrentMatch(in: screen) }
+        if matches.isEmpty { screen.clearTranscriptHighlight() }
+        else if preferredRowID == nil { revealCurrentMatch(in: screen) }
         preferredRowID = nil
     }
 
     func move(_ direction: Direction, in screen: ChatScreenModel) {
-        guard let currentIndex else { return }
+        guard let currentIndex, let matches else { return }
         let step = direction == .next ? 1 : -1
         self.currentIndex = (currentIndex + step + matches.count) % matches.count
         revealCurrentMatch(in: screen)
     }
 
     private func revealCurrentMatch(in screen: ChatScreenModel) {
-        if let currentIndex { screen.revealTranscriptRow(matches[currentIndex]) }
+        if let currentIndex, let matches { screen.revealTranscriptRow(matches[currentIndex], highlighted: true) }
     }
 
     @concurrent
@@ -100,7 +109,7 @@ struct TranscriptFindBar: View {
                     return .handled
                 }
                 .onKeyPress(.escape) {
-                    find.dismiss()
+                    find.dismiss(in: screen)
                     return .handled
                 }
             if !find.query.isEmpty {
@@ -114,7 +123,7 @@ struct TranscriptFindBar: View {
             Button("Next Match", systemImage: "chevron.down") { find.move(.next, in: screen) }
                 .tooltip("Show the next match")
                 .disabled(!find.hasMatches)
-            Button("Close Find", systemImage: "xmark.circle.fill") { find.dismiss() }
+            Button("Close Find", systemImage: "xmark.circle.fill") { find.dismiss(in: screen) }
                 .tooltip("Close find")
                 .foregroundStyle(.secondary)
         }
@@ -137,14 +146,15 @@ struct TranscriptFindBar: View {
             }
             guard !Task.isCancelled else { return }
             let matches = await TranscriptFind.matches(for: query, in: screen.streamItems)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, find.isPresented, query == find.query else { return }
             find.show(matches, in: screen)
         }
     }
 
     private var matchStatus: String {
+        guard let matches = find.matches else { return "Searching…" }
         guard let currentIndex = find.currentIndex else { return "No matches" }
-        return "\(currentIndex + 1) of \(find.matches.count)"
+        return "\(currentIndex + 1) of \(matches.count)"
     }
 }
 

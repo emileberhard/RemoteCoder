@@ -1752,8 +1752,10 @@ even when the user has scrolled into history. At scroll rest, it checks the
 measured gap once and smoothly closes any remainder. Touching the
 moving transcript cancels it. While following, a commit that changes the content's
 height also moves the offset to the new end. The transcript reserves no
-extra space under the sent turn. The Mac keeps its top-anchored send and
-uses `TranscriptLayout.tailPadding` to reserve the missing latest-turn height.
+extra space under the sent turn. The Mac reserves space for a top-aligned send only while it is the
+latest turn in that viewport. `TranscriptLayout.tailPadding` counts the gap and
+footer so the prompt stays fully visible. Opening a chat without a send shows
+preceding context instead of reserving an empty screen below a short reply.
 
 When an iOS drag ends at the tail, the transcript follows immediately. If
 the down arrow is visible it stays in reading mode. Between these points,

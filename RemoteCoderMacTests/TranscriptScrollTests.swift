@@ -92,14 +92,36 @@ struct TranscriptScrollTests {
         #expect(position.anchor?.rowOffset == 30)
     }
 
-    @Test func onlyAShortLatestTurnGetsTheMissingViewportHeight() {
+    @MainActor @Test func findOnlyNavigatesCompletedResultsAndClearsTheHighlightOnDismissal() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        let find = TranscriptFind()
+        find.present()
+        find.query = "one"
+        find.show(["first", "last"], in: screen)
+        #expect(screen.highlightedTranscriptRowID == "last")
+        find.move(.next, in: screen)
+        #expect(screen.highlightedTranscriptRowID == "first")
+        find.query = "two"
+        #expect(!find.hasMatches)
+        #expect(find.matches == nil)
+        find.show([], in: screen)
+        #expect(screen.highlightedTranscriptRowID == nil)
+        find.query = "one"
+        find.show(["last"], in: screen)
+        find.dismiss(in: screen)
+        #expect(screen.highlightedTranscriptRowID == nil)
+    }
+
+    @Test func onlyAShortTopAlignedTurnGetsTheMissingViewportHeight() {
         #expect(TranscriptLayout.tailPadding(heights: [100, 500, 60, 40, 20],
-            latestTurnIndex: 2, minimumTurnHeight: 700) == 588)
+            latestTurnIndex: 2, viewportHeight: 700) == 556)
         #expect(TranscriptLayout.tailPadding(heights: [60, 900, 20],
-            latestTurnIndex: 0, minimumTurnHeight: 700) == 0)
+            latestTurnIndex: 0, viewportHeight: 700) == 0)
         #expect(TranscriptLayout.tailPadding(heights: [100, 20],
-            latestTurnIndex: nil, minimumTurnHeight: 700) == 0)
+            latestTurnIndex: nil, viewportHeight: 700) == 0)
         #expect(TranscriptLayout.tailPadding(heights: [],
-            latestTurnIndex: nil, minimumTurnHeight: 700) == 0)
+            latestTurnIndex: nil, viewportHeight: 700) == 0)
     }
 }

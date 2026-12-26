@@ -130,7 +130,7 @@ private final class ComposerTextCoordinator: NSObject, NSTextViewDelegate {
     }
 
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard !textView.hasMarkedText() else { return false }
+        guard textView.isEditable, !textView.hasMarkedText() else { return false }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             if NSApp.currentEvent?.modifierFlags.isDisjoint(with: [.shift, .option]) == false {

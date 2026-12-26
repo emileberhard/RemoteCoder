@@ -272,6 +272,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
     private var commitRequested = false
     private var isTornDown = false
     private var initialBottom = true
+    private var topAlignedTurn: String?
     private var eventMonitor: Any?
     private var idleTimer: Timer?
     private var phase = ScrollPhase.idle
@@ -750,9 +751,13 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         }
         let bottomHeight = Self.pixelAligned(20 + reservedBottom, scale: scale)
         heights.append(bottomHeight)
-        let latestTurnIndex = rowOrder.lastIndex { logicalRows[$0]?.inputs.row.startsTurn == true }
+        let latestTurnIndex = topAlignedTurn.flatMap { id -> Int? in
+            guard let start = rowOrder.lastIndex(where: { logicalRows[$0]?.inputs.row.startsTurn == true }),
+                  rowOrder[start] == id else { return nil }
+            return start
+        }
         let tail = Self.pixelAligned(TranscriptLayout.tailPadding(heights: heights, latestTurnIndex: latestTurnIndex,
-                                                                  minimumTurnHeight: viewportSize.height - reservedBottom), scale: scale)
+                                                                  viewportHeight: viewportSize.height), scale: scale)
         let survivorID = rowOrder.first {
             logicalRows[$0]?.inputs.row.isReadingTarget == true && index?.row(for: $0) != nil
         } ?? rowOrder.first { index?.row(for: $0) != nil }
@@ -1057,6 +1062,10 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
     }
 
     func alignRow(_ id: String, anchor: UnitPoint?, animated: Bool, completion: @escaping () -> Void) {
+        if anchor == .top, topAlignedTurn != id {
+            topAlignedTurn = id
+            geometryDirty = true
+        }
         submit(.row(id, anchor), animated: animated, completion: completion)
     }
 

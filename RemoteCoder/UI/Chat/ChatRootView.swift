@@ -278,13 +278,13 @@ private struct ChatScreen: View {
             historyDrawer
         }
         #if os(macOS)
-        .defaultFocus($inputFocused, true)
+        .defaultFocus($inputFocused, commandPalette == nil)
         #endif
         .modifier(conversationDetails)
         .overlay { HostEdgeGlow(target: screen.target) }
         .overlay {
             if let commandPalette {
-                CommandPalette(catalog: commandPalette, dismiss: { self.commandPalette = nil })
+                CommandPalette(catalog: commandPalette, dismiss: dismissPalette)
             }
         }
         .chatRenamePrompt($renamingChat, workspace: workspace)
@@ -339,9 +339,7 @@ private struct ChatScreen: View {
                 },
                 toggleAgents: toggleAgents,
                 attachFile: { fileImportRequest += 1 },
-                toggleCommandPalette: { actions in
-                    commandPalette = commandPalette == nil ? CommandPaletteCatalog(actions: actions) : nil
-                }
+                toggleCommandPalette: togglePalette
             ))
         }
         #endif
@@ -546,6 +544,9 @@ private struct ChatScreen: View {
                         safeAreaOverlap: composerSafeAreaOverlap
                     )
                     .environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))
+                    #if os(macOS)
+                    .disabled(commandPalette != nil)
+                    #endif
                 }
                 .composerAttachmentDrop(screen: screen)
                 .modifier(ChatScreenChrome(
@@ -766,6 +767,19 @@ private struct ChatScreen: View {
             #endif
             window.collapseDrawerReveals()
         }
+    }
+
+    private func togglePalette(_ actions: ChatWindowActions) {
+        guard commandPalette == nil else { return dismissPalette() }
+        let catalog = CommandPaletteCatalog(actions: actions, restoresComposerFocus: inputFocused)
+        dismissComposerFocus()
+        commandPalette = catalog
+    }
+
+    private func dismissPalette() {
+        let restore = commandPalette?.restoresComposerFocus == true
+        commandPalette = nil
+        if restore { requestKeyboard(for: screen) }
     }
 
     private func dismissComposerFocus() {

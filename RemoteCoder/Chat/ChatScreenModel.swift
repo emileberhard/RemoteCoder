@@ -247,6 +247,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         requestTranscriptRow(rowID, anchor: .center, motion: .instant, highlighted: highlighted)
     }
 
+    func clearTranscriptHighlight() {
+        highlightedTranscriptRowID = nil
+    }
+
     func consumeSearchFindRequest(_ id: UUID) {
         if searchFindRequest?.id == id { searchFindRequest = nil }
     }

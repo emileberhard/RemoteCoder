@@ -15,10 +15,12 @@ struct CommandPaletteCatalog {
         let detail: String
     }
 
+    let restoresComposerFocus: Bool
     fileprivate let actions: ChatWindowActions
     fileprivate let entries: [Entry]
 
-    init(actions: ChatWindowActions) {
+    init(actions: ChatWindowActions, restoresComposerFocus: Bool) {
+        self.restoresComposerFocus = restoresComposerFocus
         let conversations = actions.unfoldedConversationRows().map { row in
             Entry(item: .conversation(row), title: row.title, detail: "\(row.workingDirectory) \(row.hostName)")
         }
@@ -72,7 +74,8 @@ struct CommandPalette: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color.clear
+            Color.black.opacity(0.13)
+                .ignoresSafeArea()
                 .contentShape(.rect)
                 .onTapGesture(perform: cancel)
                 .accessibilityHidden(true)
@@ -136,6 +139,7 @@ struct CommandPalette: View {
         }
         .scaledFrame(maxWidth: 560)
         .appGlass(in: .rect(cornerRadius: 18))
+        .defaultFocus($isFieldFocused, true)
         .onAppear { isFieldFocused = true }
     }
 
