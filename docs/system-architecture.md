@@ -1432,7 +1432,10 @@ diff updates) publish at most once per
 quiet interval publishes at once. Every other
 change, including completion, failure, questions, sends and history merges,
 publishes without waiting for that interval, and consecutive publications stay
-at least 16 ms apart. Each publication costs the main actor about 6 ms of
+at least 16 ms apart. When observers are ready and no publication is pending,
+a history merge sends them the same snapshot it returns to the reader. A newer
+publication started during projection supersedes that delivery.
+Each publication costs the main actor about 6 ms of
 SwiftUI transaction work on an iPad Pro, and publishing every delta ran at
 about 22 publications a second. The interval caps that at about twelve, at the
 cost of streamed text arriving in steps of up to 80 ms.
