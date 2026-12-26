@@ -7,14 +7,18 @@ from remotecoder_tools.app_telemetry_waits import openings, slowdowns
 MONDAY = datetime.datetime(2026, 11, 2, tzinfo=datetime.UTC)
 
 
-def releases(*swipes: tuple[str, list[float]]) -> tuple[list[RunSpan], list[tuple[str, str, float]]]:
-    spans, moments = [], []
+def releases(*swipes: tuple[str, list[float]], networks: tuple[str, ...] = ()
+             ) -> tuple[list[RunSpan], list[dict], list[tuple[str, str, float]]]:
+    spans, intervals, moments = [], [], []
     for day, (version, gaps) in enumerate(swipes):
         start = MONDAY + datetime.timedelta(days=day)
-        spans.append(RunSpan(version, Build(version, version, None), None, None, start, start + datetime.timedelta(hours=1)))
+        end = start + datetime.timedelta(hours=1)
+        context = {"network": networks[day] if networks else "wifi"}
+        spans.append(RunSpan(version, Build(version, version, None), None, None, start, end))
+        intervals.append({"start": start.isoformat(), "end": end.isoformat(), "context": context, "endContext": context})
         moments += [((start + datetime.timedelta(seconds=second + 1)).isoformat(), "drawerSwipe", gap)
                     for second, gap in enumerate(gaps)]
-    return spans, moments
+    return spans, intervals, moments
 
 
 def test_a_release_slower_than_the_one_before_it_is_reported_once_with_its_readings():
@@ -40,8 +44,22 @@ def test_a_barely_used_release_is_compared_with_older_ones_too():
 def test_development_builds_and_readings_outside_every_run_are_left_out():
     usual, slow = ("4.87.0", [16, 17] * 30), ("4.88.0", [40] * 20)
     assert [found.earlier_versions for found in slowdowns(*releases(usual, ("0.0.0", [40] * 60), slow))] == [("4.87.0",)]
-    spans, moments = releases(usual, slow)
-    assert slowdowns(spans[:1], moments) == []
+    spans, intervals, moments = releases(usual, slow)
+    assert slowdowns(spans[:1], intervals, moments) == []
+
+
+def test_a_release_is_compared_only_with_readings_on_the_same_network():
+    wifi, cellular = ("4.86.0", [16, 17] * 30), ("4.87.0", [40, 41] * 30)
+    assert slowdowns(*releases(wifi, cellular, networks=("wifi", "cellular"))) == []
+
+    found = slowdowns(*releases(wifi, cellular, ("4.88.0", [40] * 20), networks=("wifi", "cellular", "wifi")))
+    assert [(slow.version, slow.network, slow.earlier_versions) for slow in found] == [("4.88.0", "wifi", ("4.86.0",))]
+
+
+def test_a_reading_while_the_network_changed_is_left_out():
+    spans, intervals, moments = releases(("4.86.0", [16, 17] * 30), ("4.87.0", [40] * 20))
+    intervals[1]["endContext"] = {"network": "cellular"}
+    assert slowdowns(spans, intervals, moments) == []
 
 
 def test_only_the_waits_a_person_notices_are_read_from_the_logs():
@@ -49,9 +67,11 @@ def test_only_the_waits_a_person_notices_are_read_from_the_logs():
         "from=open end=closed dragUs=33061 dragUpdates=4 dragGapUs=16700",
         "from=closed end=open dragUs=48967 dragUpdates=4 dragGapUs=39800",
         "dictation transcribed route=saved audio_ms=3996 stop_to_text_ms=353 characters=75",
+        "dictation transcribed route=saved audio_ms=8000 stop_to_text_ms=420 characters=140",
+        "dictation transcribed route=saved audio_ms=unknown stop_to_text_ms=420 characters=140",
         "Conversation observation merged source=gateway rows=3",
     ]
-    assert [moment(line) for line in lines] == [None, ("drawerSwipe", 39.8), ("dictation", 353.0), None]
+    assert [moment(line) for line in lines] == [None, ("drawerSwipe", 39.8), ("dictation", 353.0), ("longDictation", 420.0), None, None]
 
 
 def test_an_opening_is_read_apart_for_a_chat_to_build_and_one_still_kept():
