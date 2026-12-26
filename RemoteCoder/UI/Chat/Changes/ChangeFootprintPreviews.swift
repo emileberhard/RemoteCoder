@@ -52,7 +52,7 @@ private enum FootprintFixture {
         +    DraftSyncBadge(state: screen.draftSyncState)
 
         """),
-    ], capturedAtMs: 1_793_631_600_000), revision: 1)
+    ], capturedAtMs: 1_793_631_600_000), turnID: "preview", revision: 1)
 }
 
 private struct LargeTurn: View {
@@ -144,5 +144,9 @@ private struct FilePreview: View {
 
 #Preview("File · dark") {
     FilePreview().preferredColorScheme(.dark)
+}
+
+#Preview("File, larger text") {
+    FilePreview().dynamicTypeSize(.accessibility5)
 }
 #endif

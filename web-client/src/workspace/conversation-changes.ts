@@ -20,6 +20,7 @@ export type ReviewedFile = Omit<EditedFile, "checkout"> & {
   replacedInvalidUtf8: boolean;
 };
 export type EditsReview = {
+  checkouts: string[];
   files: ReviewedFile[];
   complete: boolean;
   unlistedFiles: number;
@@ -88,6 +89,7 @@ export function decodeEditsReview(value: unknown): EditsReview {
   const review = object(value);
   const checkouts = array(review.checkouts, 2000).map((root) => identifier(root));
   return {
+    checkouts,
     complete: editFlag(review.complete),
     unlistedFiles: editCount(review.unlistedFiles),
     capturedAtMs: editCount(review.capturedAtMs),

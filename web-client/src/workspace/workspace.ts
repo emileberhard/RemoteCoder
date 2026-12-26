@@ -1573,6 +1573,8 @@ export class Workspace {
   appendReviewComment(address: Address, comment: string) {
     if (!this.state.selected || addressKey(this.state.selected) !== addressKey(address))
       throw new Error("Open the reviewed conversation before adding its comments.");
+    if (!this.selectedConversation || !acceptsDirectInput(this.selectedConversation.header))
+      throw new Error("This conversation doesn’t accept messages.");
     const key = addressKey(address);
     const draft = this.drafts.get(key);
     this.drafts.update({ text: `${draft?.text ? `${draft.text}\n\n` : ""}${comment}` }, key);

@@ -1,4 +1,4 @@
-import { MoreHorizontal, Trash2 } from "lucide-react";
+import { Copy, Link, MessageSquareText, MoreHorizontal, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   type DiffLine,
@@ -9,7 +9,11 @@ import {
   reviewAnchorKey,
 } from "../../../workspace/conversation-changes";
 import type { useContextMenu } from "../../design-system/context-menu";
+import { MenuItem } from "../../design-system/menu";
+import { useRun } from "../../workspace-context";
 import type { PreparedFile, PreparedRow } from "./change-review-preparation";
+
+export const lineStep = 2_000;
 
 export type LineSubject = { file: ReviewedFile; line: DiffLine };
 type LineTriggers = ReturnType<typeof useContextMenu<LineSubject>>["triggerProps"];
@@ -100,6 +104,28 @@ export function ChangeRow({
         </span>
       </button>
       {note && <NoteEditor noteKey={key} note={note} {...noteProps} />}
+    </>
+  );
+}
+
+export function LineActions({
+  file,
+  line,
+  comment,
+}: LineSubject & { comment(file: ReviewedFile, line: DiffLine): void }) {
+  const run = useRun();
+  const copy = (text: string) => run(() => navigator.clipboard.writeText(text));
+  return (
+    <>
+      <MenuItem icon={<MessageSquareText size={16} />} onSelect={() => comment(file, line)}>
+        Comment
+      </MenuItem>
+      <MenuItem icon={<Copy size={16} />} onSelect={() => copy(line.text)}>
+        Copy Line
+      </MenuItem>
+      <MenuItem icon={<Link size={16} />} onSelect={() => copy(`${file.path}:${lineNumber(line)}`)}>
+        Copy Location
+      </MenuItem>
     </>
   );
 }

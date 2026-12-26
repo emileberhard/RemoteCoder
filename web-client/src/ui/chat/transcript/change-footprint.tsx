@@ -10,7 +10,7 @@ import {
   type LineCounts,
 } from "../../../workspace/change-footprint";
 
-const listedFiles = 20;
+const listedFiles = 8;
 const areaColors = 5;
 
 export const areaStyle = (rank: number) =>

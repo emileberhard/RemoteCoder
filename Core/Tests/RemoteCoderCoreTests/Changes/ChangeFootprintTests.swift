@@ -13,6 +13,10 @@ struct ChangeFootprintTests: ConversationHistoryFixtures {
         #expect(file.name == "DraftStore.swift")
         #expect(file.directory == "Core/Sources/RemoteCoderCore/Drafts")
         #expect(file.directoryInArea == "Sources/RemoteCoderCore/Drafts")
+        let record = try record("large")
+        let review = EditsReview(complete: true, checkouts: record.checkouts,
+                                 files: record.files.map { EditsReview.File(edit: $0, patch: "") }, capturedAtMs: 0)
+        #expect(ChangeFootprint(review, turnID: record.turnId) == footprint)
     }
 
     @Test func aSmallTurnListsItsFilesAndNamesTheirCheckouts() throws {

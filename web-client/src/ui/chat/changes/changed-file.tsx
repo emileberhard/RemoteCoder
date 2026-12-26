@@ -1,17 +1,25 @@
 import { ChevronLeft, ChevronRight, MessageSquareText } from "lucide-react";
-import { useRef } from "react";
+import { useState } from "react";
 import {
   type ChangeFootprint,
   type FootprintFile,
   fileSummary,
+  footprintCount,
   footprintSummary,
 } from "../../../workspace/change-footprint";
 import { type DiffLine, lineNumber, type ReviewedFile } from "../../../workspace/conversation-changes";
-import { useContextMenu } from "../../design-system/context-menu";
+import { ContextMenu, useContextMenu } from "../../design-system/context-menu";
 import { IconButton } from "../../design-system/icon-button";
 import { areaStyle, ChangeKindBadge, LineTotals } from "../transcript/change-footprint";
 import type { PreparedFile } from "./change-review-preparation";
-import { ChangeRow, fileNotice, type LineSubject, type NoteProps } from "./change-rows";
+import {
+  ChangeRow,
+  fileNotice,
+  LineActions,
+  type LineSubject,
+  lineStep,
+  type NoteProps,
+} from "./change-rows";
 
 export function ChangedFileHeading({ file }: { file: FootprintFile }) {
   return (
@@ -41,6 +49,7 @@ export function ChangedFile({
   show,
   comment,
   written,
+  canAddComments,
   addComments,
   ...noteProps
 }: NoteProps & {
@@ -54,10 +63,13 @@ export function ChangedFile({
   show(file?: FootprintFile): void;
   comment(file: ReviewedFile, line: DiffLine): void;
   written: number;
+  canAddComments: boolean;
   addComments(): void;
 }) {
   const menu = useContextMenu<LineSubject>();
-  const rows = useRef<HTMLDivElement>(null);
+  const [lineLimit, setLineLimit] = useState(lineStep);
+  const rows = preparation?.rows.slice(0, lineLimit) ?? [];
+  const hidden = (preparation?.rows.length ?? 0) - rows.length;
   const { files, areas, count, lines } = footprint;
   const rank = areas.findIndex((area) => area.files.includes(file));
   const area = areas[rank];
@@ -68,10 +80,7 @@ export function ChangedFile({
   const first = preparation?.rows.find((row) => row.kind === "line" && row.line.kind !== "context");
   const firstLine = first?.kind === "line" ? first.line : undefined;
   const digits = String(
-    Math.max(
-      0,
-      ...(preparation?.rows ?? []).map((row) => (row.kind === "line" ? (lineNumber(row.line) ?? 0) : 0)),
-    ),
+    Math.max(0, ...rows.map((row) => (row.kind === "line" ? (lineNumber(row.line) ?? 0) : 0))),
   ).length;
   return (
     <div className="changed-file" style={areaStyle(Math.max(rank, 0))}>
@@ -88,16 +97,16 @@ export function ChangedFile({
             aria-label={`Review all ${footprintSummary(footprint)}`}
             onClick={() => show()}
           >
-            All {count}
+            All {footprintCount(footprint)}
             {lines && <LineTotals lines={lines} />}
             <ChevronRight size={12} />
           </button>
         )}
       </div>
-      <div ref={rows} className="changed-file-rows">
-        {change && preparation?.rows.length ? (
+      <div className="changed-file-rows">
+        {change && rows.length ? (
           <div className="change-rows" style={{ "--gutter": `${digits}ch` } as React.CSSProperties}>
-            {preparation.rows.map((row) => (
+            {rows.map((row) => (
               <ChangeRow
                 key={row.key}
                 file={change}
@@ -108,6 +117,18 @@ export function ChangedFile({
                 {...noteProps}
               />
             ))}
+            {hidden > 0 && (
+              <button
+                type="button"
+                className="change-more"
+                onClick={() => setLineLimit((limit) => limit + lineStep)}
+              >
+                Show {Math.min(hidden, lineStep).toLocaleString()} more lines
+              </button>
+            )}
+            <ContextMenu surface={menu.surface}>
+              {menu.subject && <LineActions {...menu.subject} comment={comment} />}
+            </ContextMenu>
           </div>
         ) : error ? (
           <div className="changes-message" role="status">
@@ -145,7 +166,7 @@ export function ChangedFile({
           </>
         )}
         {written > 0 ? (
-          <button type="button" className="primary" onClick={addComments}>
+          <button type="button" className="primary" disabled={!canAddComments} onClick={addComments}>
             <MessageSquareText size={16} />
             {written === 1 ? "Add Comment" : `Add ${written} Comments`}
           </button>

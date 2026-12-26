@@ -218,11 +218,12 @@ path.
 - Removing every edit removes the row, because a complete record without
   files replaces the earlier one.
 - Opening an area is row state (`TranscriptRowPresentation.openArea`) and
-  lists at most 20 files.
+  lists at most eight files, so the opened card stays on screen while the
+  chat follows its end.
 - A file opens alone with its patch, its place in the area, the previous and
   next file in area order, and comments. All opens the whole turn in change
   review. Both read the same loaded review, so notes and patches survive the
-  switch.
+  switch, and its counts and order replace the tapped card's once it loads.
 
 Opening a turn is transient and never updates the stored comparison. Draft
 anchors belong to the turn. Dismissing review keeps drafts and adding them to

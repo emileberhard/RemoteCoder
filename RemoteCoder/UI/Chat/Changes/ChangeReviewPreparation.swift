@@ -6,6 +6,7 @@ struct ChangeReview: Sendable {
     let unlistedFiles: Int
     let isComplete: Bool
     let totals: ChangeTotals
+    let footprint: ChangeFootprint?
 
     var isEmpty: Bool { files.isEmpty && unlistedFiles == 0 }
 
@@ -60,11 +61,11 @@ enum ChangeReviewPreparation {
     private static let maximumHangingIndent = 24
     private static let maximumRows = 10_000
 
-    @concurrent static func prepare(_ edits: EditsReview, revision: Int) async -> ChangeReview {
-        review(of: edits, revision: revision)
+    @concurrent static func prepare(_ edits: EditsReview, turnID: String?, revision: Int) async -> ChangeReview {
+        review(of: edits, turnID: turnID, revision: revision)
     }
 
-    static func review(of edits: EditsReview, revision: Int) -> ChangeReview {
+    static func review(of edits: EditsReview, turnID: String?, revision: Int) -> ChangeReview {
         var remainingRows = maximumRows
         var files: [ReviewedFile] = []
         for file in edits.files {
@@ -80,7 +81,8 @@ enum ChangeReviewPreparation {
                 rows: fits ? rows(of: file, revision: revision) : []))
         }
         return ChangeReview(capturedAt: Date(timeIntervalSince1970: TimeInterval(edits.capturedAtMs) / 1_000), files: files,
-                            unlistedFiles: edits.unlistedFiles, isComplete: edits.complete, totals: edits.totals)
+                            unlistedFiles: edits.unlistedFiles, isComplete: edits.complete, totals: edits.totals,
+                            footprint: turnID.flatMap { ChangeFootprint(edits, turnID: $0) })
     }
 
     static func language(forPath path: String) -> String? {

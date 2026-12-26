@@ -6465,7 +6465,6 @@ details.automation-group {
 }
 .footprint-chips button[aria-expanded="true"] .footprint-count {
   color: inherit;
-  opacity: 0.8;
 }
 .footprint-area {
   margin: 0 8px;

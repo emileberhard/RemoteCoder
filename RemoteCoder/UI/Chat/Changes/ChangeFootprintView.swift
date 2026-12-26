@@ -71,7 +71,7 @@ enum FootprintMetrics {
     static let chipGap: CGFloat = 6
     static let chipPadding = EdgeInsets(top: 5, leading: 9, bottom: 5, trailing: 9)
     static let rowPadding: CGFloat = 9
-    static let listedFiles = 20
+    static let listedFiles = 8
 }
 
 private struct FootprintHeader: View {
@@ -187,7 +187,7 @@ private struct FootprintChip: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(area.files.count, format: .number)
-                    .foregroundStyle(isOpen ? color.label.opacity(0.8) : .secondary)
+                    .foregroundStyle(isOpen ? color.label : .secondary)
                     .fixedSize()
             }
             .scaledFont(.caption.weight(.semibold).monospacedDigit())
@@ -284,7 +284,7 @@ private struct FootprintFileRow: View {
                     Text(file.name)
                         .scaledFont(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         .truncationMode(.middle)
                     if !folder.isEmpty {
                         Text(folder)
@@ -460,7 +460,7 @@ extension ChangeFootprint {
 
     func estimatedHeight(width: CGFloat, scale: CGFloat) -> CGFloat {
         let scale = scale * TypeMetrics.bodyPointSize / 17
-        let title = 20 * scale, caption = 16 * scale
+        let title = 18 * scale, caption = 14 * scale
         let header = showsHeader ? title + 2 * FootprintMetrics.headerPadding : 0
         guard !areas.isEmpty else {
             return files.reduce(header) { height, file in
@@ -471,7 +471,7 @@ extension ChangeFootprint {
         var lines: CGFloat = 1, x: CGFloat = 0
         for area in areas {
             let characters = CGFloat(area.name.count + 2 + String(area.files.count).count)
-            let chip = min(available, 11 + characters * 7 * scale + 2 * FootprintMetrics.chipPadding.leading)
+            let chip = min(available, 11 + characters * 6.2 * scale + 2 * FootprintMetrics.chipPadding.leading)
             if x > 0, x + chip > available { lines += 1; x = 0 }
             x += chip + FootprintMetrics.chipGap
         }

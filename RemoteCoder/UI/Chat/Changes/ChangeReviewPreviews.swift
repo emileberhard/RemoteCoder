@@ -69,7 +69,7 @@ enum ChangeReviewFixture {
 
     static func review(_ files: [EditsReview.File] = files, complete: Bool = true, unlistedFiles: Int = 0) -> ChangeReview {
         ChangeReviewPreparation.review(of: EditsReview(complete: complete, checkouts: [checkout, notesCheckout], files: files,
-                                                       unlistedFiles: unlistedFiles, capturedAtMs: 1_793_631_600_000), revision: 1)
+                                                       unlistedFiles: unlistedFiles, capturedAtMs: 1_793_631_600_000), turnID: nil, revision: 1)
     }
 
     @MainActor

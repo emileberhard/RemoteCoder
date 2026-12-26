@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { turnOutcomes } from "../src/ui/chat/transcript/turn-outcomes";
+import { settledTurn, turnOutcomes } from "../src/ui/chat/transcript/turn-outcomes";
 import { cleanupWorkspaces, deferred, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
@@ -136,4 +136,16 @@ test("a completed turn without rows shows nothing below the running turn", async
   harness.emit("turn/completed", { threadId: "shared", turn: { id: "silent", status: "completed" } });
   expect(workspace.selectedConversation?.rows.map((row) => row.entry.turnId)).toEqual(["running"]);
   expect(outcomes(workspace)).toEqual({});
+});
+
+test("a turn is settled by its recorded end, not by the live connection", () => {
+  const ended = {
+    rows: [{ entry: { turnId: "ended" } }],
+    turns: new Map([["ended", { status: "completed", observedLive: false }]]),
+    newer: null,
+  } as unknown as Parameters<typeof settledTurn>[0];
+  expect(settledTurn(ended, "ended")).toBeDefined();
+  expect(settledTurn(ended, "unread")).toBeUndefined();
+  expect(settledTurn({ ...ended, activeTurnId: "ended" }, "ended")).toBeUndefined();
+  expect(settledTurn({ ...ended, newer: "page" }, "ended")).toBeUndefined();
 });
