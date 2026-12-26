@@ -1693,15 +1693,17 @@ headings, quotes and list items become at most 48 word units per render, and a
 new code block, table or Mermaid diagram becomes one block unit; images and
 HTML visuals keep their own loading presentation. `RenderedMessageStore` stamps
 start times when it publishes (`StreamingReveal`), so the stagger follows what
-the reader sees. `InlineMarkdownText` keeps one plain `Text` and, only while
-some of its words fade, reads its `Text.LayoutKey` layout, mapping the units'
+the reader sees. `InlineMarkdownText` keeps one plain `Text` and uses
+its `Text.LayoutKey` during a reveal to map the units'
 UTF-16 offsets onto the layout's character indices, which are UTF-16 offsets
 that restart at each hard line break and shift after a link chip by the
 difference between its label and its source text. The text hosts
 one background-colored `CALayer` per word line, and a 30 Hz `CADisplayLink` sets
 their eased opacity until the last cover clears; the chat background is a flat
-system color. Between publications the text, its layout and the view inputs stay
-unchanged, and a settlement task re-renders plain text after the last fade.
+system color. After a fade the cover driver removes its layers and stops its
+clock. During a pause in a live reply, keep the same text view until the next
+publication. The settlement task still runs for pending word haptics and for
+the final render, which returns to plain text after its last fade.
 Bubble geometry changes without animation and `contentTransition(.identity)`
 keeps text from cross-animating, as in ChatGPT. Only a live render or a stream's
 terminal update reveals; loaded history never does. Reduce Motion, energy
