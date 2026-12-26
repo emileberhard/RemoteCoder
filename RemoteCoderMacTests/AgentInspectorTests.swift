@@ -44,7 +44,7 @@ struct AgentInspectorTests {
         #expect(stale.move == nil)
         #expect(!stale.canStop)
         var removed = agent
-        removed.ownerHostId = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000003"))
+        removed.ownerHostId = UUID(uuidString: "00000000-0000-0000-0000-000000000003")
         let unavailable = AgentRowActions(agent: removed, parent: parent, coverage: [local], workspace: fixture.workspace)
         #expect(unavailable.open == nil)
         #expect(unavailable.move == nil)

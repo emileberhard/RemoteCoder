@@ -130,7 +130,7 @@ export const chatCommands: Record<ChatCommand, Definition> = {
   rename: { title: "Rename…", Icon: Pencil, inPalette: true },
   regenerateName: { title: "Regenerate Name", Icon: WandSparkles, inPalette: true },
   copyReference: { title: "Copy Thread ID", Icon: Copy, inPalette: true },
-  showAgents: { title: "Show Subagents", Icon: Users, inPalette: true },
+  showAgents: { title: "Show Subagents", Icon: Users, shortcut: { key: "j", option: true }, inPalette: true },
   settle: {
     title: "Settle Conversation",
     Icon: CircleCheck,
@@ -302,7 +302,9 @@ export function isChatNavigationKey(event: KeyboardEvent) {
   if (!(target instanceof HTMLElement)) return false;
   if (target instanceof HTMLTextAreaElement)
     return target.matches(".composer-input > textarea") && target.value.length === 0;
-  return !target.isContentEditable && !target.closest("input, select, [role=slider], [role=listbox]");
+  return (
+    !target.isContentEditable && !target.closest("input, select, [role=slider], [role=listbox], .inspector")
+  );
 }
 
 export function useCommandShortcuts(actions: ChatWindowActions, overrides: ShortcutOverrides) {

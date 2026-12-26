@@ -1134,6 +1134,9 @@ entrypoint linked above.
   shows cached change counts without fetching patches. `ReviewPresentation`
   matches both conversation and client before displaying or inserting notes.
   Cancel reads on dismissal and owner changes, never on tab or visual changes.
+  The Mac window measures space outside both panes. When their minimums
+  cannot fit together, the last pane opened takes priority. Restore only
+  displaced panes when space returns. History follows actual visibility.
 - **Subagents.** On Mac, the pill and Show Subagents (⌥⌘J) toggle the
   inspector’s Agents pane. Keep the verified parent and siblings visible on
   opening a child. Resolve the parent’s roster on its own host and keep actions
