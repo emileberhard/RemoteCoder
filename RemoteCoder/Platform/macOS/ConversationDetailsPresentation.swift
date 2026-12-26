@@ -20,7 +20,7 @@ struct ConversationDetailsPresentation: ViewModifier {
                     .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
             case .changeReview:
                 if let model = reviews.model {
-                    Group {
+                    VStack(spacing: 0) {
                         if let open = reviews.file {
                             ChangedFileView(model: model, footprint: open.footprint, fileID: open.file, show: reviews.show,
                                             canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments, close: nil)
