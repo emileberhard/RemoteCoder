@@ -322,8 +322,8 @@ private struct ChatScreen: View {
                 isSidebarOpen: window.drawer.isOpen,
                 isInspectorOpen: isInspectorPresented,
                 isReviewingChanges: isReviewingChanges,
-                newChat: { openNewChatWithKeyboard() },
-                newChatInHomeFolder: openNewChatInHomeFolder,
+                newChat: { startNewChat(onHostID: screen.hostID) },
+                newChatInHomeFolder: { startChat(.home) },
                 newChatOnHost: startNewChat(onHostID:),
                 toggleSidebar: toggleHistory,
                 toggleInspector: toggleInspector,
@@ -554,20 +554,7 @@ private struct ChatScreen: View {
                     #endif
                 }
                 .composerAttachmentDrop(screen: screen)
-                .modifier(ChatScreenChrome(
-                    workspace: workspace,
-                    screen: screen,
-                    onReturnToParent: returnToAgentParent,
-                    onOpenConversations: usesPersistentSidebar ? nil : { window.drawer.move(open: true) },
-                    onChooseFolder: openDirectoryPickerFromHeader,
-                    onNewChat: { workspace.startNewConversation(on: screen, in: window) },
-                    onNewChatInHome: startNewChatInHome,
-                    onNewChatOnHost: startNewChat(onHostID:),
-                    isInspectorOpen: isInspectorPresented,
-                    toggleInspector: toggleInspector,
-                    isReviewingChanges: isReviewingChanges,
-                    reviewChanges: reviewChanges
-                ))
+                .modifier(chatChrome)
                 .background { ThemedAppBackground() }
             .modifier(HostFilePresentation(opener: screen.target.fileOpener, isBlocked: blocksFilePresentation, cover: historyCover, scope: nil))
             .modifier(ChatScreenPresentations(
@@ -994,17 +981,56 @@ private struct ChatScreen: View {
         if outcome == .changed { HapticService.shared.play(.selection) }
     }
 
+    private var chatChrome: ChatScreenChrome {
+        #if os(macOS)
+        ChatScreenChrome(workspace: workspace, screen: screen, onReturnToParent: returnToAgentParent,
+                         onChooseFolder: openDirectoryPickerFromHeader, newChat: startChat,
+                         isInspectorOpen: isInspectorPresented, toggleInspector: toggleInspector,
+                         isReviewingChanges: isReviewingChanges, reviewChanges: reviewChanges)
+        #else
+        ChatScreenChrome(workspace: workspace, screen: screen, onReturnToParent: returnToAgentParent,
+                         onOpenConversations: usesPersistentSidebar ? nil : { window.drawer.move(open: true) },
+                         onChooseFolder: openDirectoryPickerFromHeader,
+                         onNewChat: { workspace.startNewConversation(on: screen, in: window) },
+                         onNewChatInHome: startNewChatInHome)
+        #endif
+    }
+
+    #if os(macOS)
+    private func startChat(_ location: ChatScreenChrome.Destination) {
+        let hostID = switch location {
+        case .home: screen.hostID
+        case .host(let id): id
+        case .favorite(let folder): folder.hostID
+        }
+        let outcome = workspace.switchToNewConversation(onHostID: hostID, in: window) { destination in
+            switch location {
+            case .host: break
+            case .home: Task { await destination.updateWorkingDirectoryToRemoteHome() }
+            case .favorite(let folder): destination.selectWorkingDirectory(folder.path)
+            }
+            requestKeyboard(for: destination)
+        }
+        guard outcome != .refusedWhileDictating else { return presentDictationRefusal() }
+        dismissNewChatOverlays()
+    }
+    #else
+    private func startNewChatInHome() {
+        guard let destination = workspace.startNewConversation(onHostID: screen.hostID, in: window) else { return }
+        Task { await destination.updateWorkingDirectoryToRemoteHome() }
+    }
+    #endif
+
     private func startNewChat(onHostID hostID: UUID) {
+        #if os(macOS)
+        startChat(.host(hostID))
+        #else
         guard workspace.switchToNewConversation(onHostID: hostID, in: window) != .refusedWhileDictating else {
             return presentDictationRefusal()
         }
         dismissComposerFocus()
         closeHistoryDrawer()
-    }
-
-    private func startNewChatInHome() {
-        guard let destination = workspace.startNewConversation(onHostID: screen.hostID, in: window) else { return }
-        Task { await destination.updateWorkingDirectoryToRemoteHome() }
+        #endif
     }
 
     private func closeHistoryDrawer() {

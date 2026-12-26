@@ -1363,6 +1363,11 @@ export class Workspace {
       })),
     );
   }
+  newConversationInFavorite(folder: FavoriteFolder) {
+    if (this.state.selectedHostId === folder.hostId) this.newConversation();
+    else this.selectHost(folder.hostId);
+    this.selectWorkingDirectory(folder.path);
+  }
   async selectFavoriteFolder(folder: FavoriteFolder) {
     if (this.state.selectedHostId !== folder.hostId) this.selectHost(folder.hostId);
     this.selectWorkingDirectory(folder.path);

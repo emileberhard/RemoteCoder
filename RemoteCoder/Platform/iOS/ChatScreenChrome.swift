@@ -8,11 +8,6 @@ struct ChatScreenChrome: ViewModifier {
     let onChooseFolder: () -> Void
     let onNewChat: () -> Void
     let onNewChatInHome: () -> Void
-    let onNewChatOnHost: (UUID) -> Void
-    let isInspectorOpen: Bool
-    let toggleInspector: () -> Void
-    let isReviewingChanges: Bool
-    let reviewChanges: () -> Void
 
     func body(content: Content) -> some View {
         content

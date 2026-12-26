@@ -82,7 +82,7 @@ export function ChatHeader({
         >
           <Diff size={19} />
         </IconButton>
-        <NewChatButton onStart={() => undefined} />
+        <NewChatButton onStart={() => undefined} chooseFolder={() => actions.run("chooseFolder")} />
         {!compact && (
           <IconButton
             label={actions.title("toggleInspector")}

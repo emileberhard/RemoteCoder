@@ -218,6 +218,7 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
             hidden={!sidebarOpen}
             presentation={compact ? "drawer" : "sidebar"}
             onNavigate={() => setDrawer(false)}
+            chooseFolder={chatWindow.chooseFolder}
             openSettings={(tab) => setModal({ kind: "settings", tab })}
             renameChat={chatWindow.renameChat}
           />
