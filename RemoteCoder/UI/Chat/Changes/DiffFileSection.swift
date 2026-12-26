@@ -3,7 +3,6 @@ import SwiftUI
 struct DiffFileSection: View, Equatable {
     let model: ChangeReviewModel
     let file: ReviewedFile
-    let jump: (String) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.file == rhs.file
@@ -13,24 +12,29 @@ struct DiffFileSection: View, Equatable {
         let collapsed = model.isCollapsed(file)
         Section {
             if !collapsed {
-                if let path = file.originalPath, let date = model.reply?.laterEdits[path] {
-                    DiffNoticeText("Edited again \(ChangesView.formattedTime(date))")
-                }
-                if file.rows.isEmpty {
-                    DiffFileNotice(file: file)
-                } else {
-                    let digits = String(file.rows.lazy.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
-                    ForEach(file.rows) { row in
-                        DiffRowView(model: model, path: file.path, row: row, anchor: file.anchor(for: row), gutterDigits: digits)
-                    }
-                    if file.replacedInvalidUTF8 {
-                        DiffNoticeText("Some bytes aren’t valid UTF-8 and show as �.")
-                    }
-                }
+                DiffFileRows(model: model, file: file)
             }
         } header: {
-            DiffFileHeader(file: file, isCollapsed: collapsed, noteCount: model.noteCount(in: file), jump: jump) {
-                model.toggleCollapsed(file)
+            DiffFileHeader(file: file, isCollapsed: collapsed, noteCount: model.noteCount(in: file),
+                           toggle: { model.toggleCollapsed(file) }, setAllCollapsed: model.setAllCollapsed)
+        }
+    }
+}
+
+struct DiffFileRows: View {
+    let model: ChangeReviewModel
+    let file: ReviewedFile
+
+    var body: some View {
+        if file.rows.isEmpty {
+            DiffFileNotice(file: file)
+        } else {
+            let digits = String(file.rows.lazy.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
+            ForEach(file.rows) { row in
+                DiffRowView(model: model, path: file.path, row: row, anchor: file.anchor(for: row), gutterDigits: digits)
+            }
+            if file.replacedInvalidUTF8 {
+                DiffNoticeText("Some bytes aren’t valid UTF-8 and show as �.")
             }
         }
     }
@@ -40,8 +44,8 @@ private struct DiffFileHeader: View {
     let file: ReviewedFile
     let isCollapsed: Bool
     let noteCount: Int
-    let jump: (String) -> Void
     let toggle: () -> Void
+    let setAllCollapsed: (Bool) -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -51,24 +55,16 @@ private struct DiffFileHeader: View {
                         .scaledFont(TypeMetrics.symbol(12, weight: .semibold))
                         .rotationEffect(.degrees(isCollapsed ? 0 : 90))
                         .foregroundStyle(.secondary)
-                    statusBadge
-                    VStack(alignment: .leading, spacing: 2) {
-                        path
-                        if let label = editOriginLabel(file.origin) {
-                            Text(label).scaledFont(.caption).foregroundStyle(.secondary)
-                        }
-                        if let position = file.editPosition {
-                            Text(position).scaledFont(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    ChangeKindBadge(kind: file.kind)
+                    path
                     Spacer(minLength: 4)
                     if noteCount > 0 {
                         Label("\(noteCount)", systemImage: "text.bubble.fill")
                             .scaledFont(.caption.monospacedDigit())
                             .foregroundStyle(.tint)
                     }
-                    if file.hasLineCounts {
-                        DiffCounts(additions: file.additions, deletions: file.deletions)
+                    if let lines = file.lines {
+                        DiffCounts(additions: lines.additions, deletions: lines.deletions)
                             .scaledFont(.caption)
                     }
                 }
@@ -80,15 +76,12 @@ private struct DiffFileHeader: View {
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
 
             AppMenu(trigger: .icon) {
-                if let previous = file.previousEdit {
-                    Button("Previous Edit", systemImage: "chevron.up") { jump(previous) }
-                }
-                if let next = file.nextEdit {
-                    Button("Next Edit", systemImage: "chevron.down") { jump(next) }
-                }
                 Button("Copy Path", systemImage: "doc.on.doc") { HapticService.shared.copy(file.path) }
                 Button(isCollapsed ? "Expand" : "Collapse", systemImage: isCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
                        action: toggle)
+                Divider()
+                Button("Expand All Files", systemImage: "rectangle.expand.vertical") { setAllCollapsed(false) }
+                Button("Collapse All Files", systemImage: "rectangle.compress.vertical") { setAllCollapsed(true) }
             } label: {
                 Image(systemName: "ellipsis")
                     .scaledFont(TypeMetrics.symbol(14, weight: .semibold))
@@ -123,39 +116,11 @@ private struct DiffFileHeader: View {
         .foregroundStyle(.primary)
     }
 
-    private var statusBadge: some View {
-        let (letter, color): (String, Color) = switch file.status {
-        case _ where file.isConflict: ("!", .orange)
-        case .added: ("A", .green)
-        case .deleted: ("D", .red)
-        case .modified: ("M", .blue)
-        case .renamed: ("R", .purple)
-        case .copied: ("C", .purple)
-        }
-        return Text(letter)
-            .scaledFont(.caption2.weight(.bold).monospaced())
-            .foregroundStyle(color)
-            .scaledFrame(width: 18, height: 18)
-            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-            .accessibilityHidden(true)
-    }
-
     private var accessibilitySummary: String {
-        var parts = [file.path, statusDescription]
-        if file.hasLineCounts { parts.append("\(file.additions) added, \(file.deletions) removed") }
+        var parts = [file.path, file.kind.rawValue]
+        if let lines = file.lines { parts.append("\(lines.additions) added, \(lines.deletions) removed") }
         if noteCount > 0 { parts.append(noteCount == 1 ? "1 comment" : "\(noteCount) comments") }
         return parts.joined(separator: ", ")
-    }
-
-    private var statusDescription: String {
-        if file.isConflict { return "conflict" }
-        return switch file.status {
-        case .added: "added"
-        case .deleted: "deleted"
-        case .modified: "modified"
-        case .renamed(let from): "renamed from \(from)"
-        case .copied(let from): "copied from \(from)"
-        }
     }
 }
 
@@ -167,23 +132,12 @@ private struct DiffFileNotice: View {
     }
 
     private var message: String {
-        if let omission = file.omission {
-            let size = ByteCountFormatter.string(fromByteCount: Int64(omission.patchBytes), countStyle: .file)
-            return switch omission.reason {
-            case .notRecorded: "Diff unavailable"
-            case .fileTooLarge: "This diff is too large to show (\(size))."
-            case .responseBudget: "Not shown: the other files already fill this comparison (\(size))."
-            }
-        }
-        if file.isBinary { return "Binary file not shown." }
-        if file.isConflict { return "Unresolved conflict. Resolve it to see its changes." }
-        if let mode = file.modeChange { return "File mode changed from \(mode.old) to \(mode.new)." }
-        switch file.status {
-        case .renamed(let from): return "Renamed from \(from) without changes."
-        case .copied(let from): return "Copied from \(from) without changes."
-        case .added: return "Empty file."
-        case .deleted: return "Empty file deleted."
-        case .modified: return "No content changes."
+        switch file.omission {
+        case .tooLarge: "This file is too large to show."
+        case .reviewFull: "Not shown: the other files already fill this review."
+        case .expired: "This diff is no longer stored."
+        case nil where file.lines == nil: "Binary file not shown."
+        case nil: file.kind == .deleted ? "Empty file deleted." : "Empty file."
         }
     }
 }
@@ -216,8 +170,8 @@ private struct DiffRowView: View, Equatable {
 
     var body: some View {
         switch row.kind {
-        case .gap(let hidden, let section):
-            DiffGapRow(hiddenLines: hidden, section: section)
+        case .gap(let hidden):
+            DiffGapRow(hiddenLines: hidden)
         case .line(let kind):
             VStack(alignment: .leading, spacing: 0) {
                 DiffLineView(row: row, kind: kind, gutterDigits: gutterDigits)
@@ -247,7 +201,6 @@ private struct DiffRowView: View, Equatable {
 
 private struct DiffGapRow: View {
     let hiddenLines: Int?
-    let section: String
 
     var body: some View {
         HStack(spacing: 8) {
@@ -255,11 +208,6 @@ private struct DiffGapRow: View {
                 .scaledFont(TypeMetrics.symbol(11, weight: .semibold))
             if let hiddenLines {
                 Text(hiddenLines == 1 ? "1 unchanged line" : "\(hiddenLines) unchanged lines")
-            }
-            if !section.isEmpty {
-                Text(section)
-                    .fontDesign(.monospaced)
-                    .lineLimit(1)
             }
         }
         .scaledFont(.caption)

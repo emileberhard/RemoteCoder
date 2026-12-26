@@ -445,7 +445,7 @@ impl Gateway {
                 return Ok(None);
             }
             let mut page = page;
-            self.project_inputs(thread, &mut page).await;
+            self.project_inputs(&mut page).await;
             let entries = page["data"]
                 .as_array()
                 .context("review items unavailable")?;

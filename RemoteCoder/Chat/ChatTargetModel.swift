@@ -396,6 +396,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             }
         }
         observation.observe(desired)
+        let threads = Set(desired.keys)
+        Task { [conversations] in await conversations.setObservedThreads(threads) }
     }
 
     private func synchronizeHeaderProtection() {
@@ -663,7 +665,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         reconcileObservation()
         for screen in presentingScreens {
             screen.dictation.refreshRecoverable()
-            screen.refreshChangeSummary()
         }
         await perform(effects)
         if lifecycle.foreground == .deferred {
@@ -742,14 +743,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     private func screenShowing(_ threadID: String) -> ChatScreenModel? {
         presentingScreens.first { $0.activeSessionID == threadID } ?? screens.first { $0.activeSessionID == threadID }
-    }
-
-    private func refreshChangeSummaries(showing threadID: String) {
-        let address = ConversationAddress(hostID: hostID, threadID: threadID)
-        for screen in presentingScreens where screen.activeSessionID == threadID
-            || screen.conversationAgents?.agents.contains(where: { $0.address(localHostID: hostID) == address }) == true {
-            screen.refreshChangeSummary()
-        }
     }
 
     private func isShown(_ threadID: String) -> Bool {
@@ -851,7 +844,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         fileOpener.cancelDownload()
         drafts.requestFlush()
         ownedTasks.cancel(.routeMove)
-        for screen in screens { screen.changeSummary?.stop() }
         reconcileObservation()
         for screen in screens {
             screen.historyEdges.cancelReads()
@@ -1251,7 +1243,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         Task { [conversations] in await conversations.setObservationModes(modes) }
         for screen in screens where screen.activeSessionID == header.threadId {
             screen.adoptSwitchHeader(header)
-            screen.followChangeSummary()
         }
         guard replayedBefore != (header.observationMode == .gateway) else { return }
         reconcileObservation()
@@ -1633,7 +1624,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         }
         guard !wasConnected else { return }
         for screen in screens { screen.clearSendHeld() }
-        for screen in presentingScreens { screen.refreshChangeSummary() }
         if hasConnectedGateway { onGatewayReconnect?() }
         hasConnectedGateway = true
         hostServices.automations.connectivityChanged(true)
@@ -1832,9 +1822,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
                 await applyTurnLifecycle(turnEvent, replay: replay)
             } else {
                 await conversations.ingest(turnEvent, replay: replay)
-                if !replay, case .shellEdits = turnEvent.note.server {
-                    refreshChangeSummaries(showing: turnEvent.threadID)
-                }
             }
         }
     }
@@ -1912,13 +1899,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             if haptics.consume(occurrence), !replay, isPresenting(threadID) { feedback(.warning) }
         }
 
-        if method == "item/completed", !replay {
-            switch event.item {
-            case .fileChange, .commandExecution: refreshChangeSummaries(showing: threadID)
-            default: break
-            }
-        }
-
         if method == "turn/completed" {
             handleGatewayTurnCompleted(event)
             return
@@ -1980,7 +1960,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         )
 
         synchronizeConversationActivity()
-        refreshChangeSummaries(showing: threadID)
 
         if isShown(threadID),
            transcriptRecovery.awaitsCompletion(ofNormalizedTurn: event.normalizedTurnID, sessionID: threadID) {

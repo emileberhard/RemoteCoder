@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { installPackage, startModel, writeProviderConfig } from "./delegated-model.mjs";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
 
-const [binary] = process.argv.slice(2);
+const [binary, runtimePackage] = process.argv.slice(2);
 assert(binary && isAbsolute(binary), "Pass the built gateway executable as an absolute path");
+assert(runtimePackage && isAbsolute(runtimePackage), "Pass the matched Codex runtime package directory");
+
+const model = startModel();
 const lab = await IsolatedGateway.create(binary);
+const receipt = {};
 
 function git(cwd, ...args) {
     const result = Bun.spawnSync(["git", "-C", cwd, ...args], {
@@ -14,146 +20,149 @@ function git(cwd, ...args) {
     assert.equal(result.exitCode, 0, `git ${args.join(" ")}: ${result.stderr}`);
 }
 
-try {
-    const repository = lab.path("repository");
-    await mkdir(join(repository, "src"), { recursive: true });
-    git(repository, "init", "-q", "-b", "main");
-    git(repository, "config", "user.email", "probe@example.invalid");
-    git(repository, "config", "user.name", "Probe");
-    await writeFile(join(repository, "src/app.swift"), "let a = 1\nlet b = 2\n");
-    await writeFile(join(repository, "staged.txt"), "before\n");
-    git(repository, "add", "-A");
-    git(repository, "commit", "-q", "-m", "initial");
-    await writeFile(join(repository, "src/app.swift"), "let a = 1\nlet b = 3\n");
-    await writeFile(join(repository, "staged.txt"), "after\n");
-    git(repository, "add", "staged.txt");
-    await writeFile(join(repository, "new file.md"), "# New\n");
-    const index = await readFile(join(repository, ".git/index"));
-    const other = lab.path("other");
-    await mkdir(other);
-    git(other, "init", "-q", "-b", "main");
-
-    const session = crypto.randomUUID();
-    const app = join(repository, "src/app.swift");
-    const todo = lab.path("notes/todo.md");
-    await mkdir(lab.path("notes"));
-    await writeFile(app, "let a = 1\nlet b = 4\n");
-    await writeFile(todo, "# Todo\n");
-    const at = second => new Date(Date.now() - 60000 + second * 1000).toISOString();
-    const record = (type, uuid, second, message, extra = {}) =>
-        JSON.stringify({ type, uuid, cwd: lab.root, isSidechain: false, sessionId: session, timestamp: at(second), message, ...extra });
-    const tool = (uuid, second, id, name, input) =>
-        record("assistant", uuid, second, { id: `m-${uuid}`, role: "assistant", content: [{ type: "tool_use", id, name, input }] });
-    const result = (uuid, second, id, toolUseResult) =>
-        record("user", uuid, second, { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok", is_error: false }] },
-            { toolUseResult });
-    const project = lab.path(`.claude/projects/${lab.root.replace(/[^A-Za-z0-9]/g, "-")}`);
-    await mkdir(project, { recursive: true });
-    await writeFile(join(project, `${session}.jsonl`), [
-        record("user", "u1", 0, { role: "user", content: "Bump b and start a todo list." }),
-        tool("a1", 1, "toolu_edit", "Edit", { file_path: app, old_string: "let b = 3", new_string: "let b = 4" }),
-        result("r1", 2, "toolu_edit", { filePath: app, oldString: "let b = 3", newString: "let b = 4", originalFile: "let a = 1\nlet b = 3\n",
-            structuredPatch: [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [" let a = 1", "-let b = 3", "+let b = 4"] }],
-            userModified: false, replaceAll: false }),
-        tool("a2", 3, "toolu_write", "Write", { file_path: todo, content: "# Todo\n" }),
-        result("r2", 4, "toolu_write", { type: "create", filePath: todo, content: "# Todo\n", structuredPatch: [], originalFile: null }),
-        tool("a3", 5, "toolu_bash", "Bash", { command: "python3 update.py" }),
-        result("r3", 6, "toolu_bash", { stdout: "notes", stderr: "", interrupted: false,
-            bashEditDiff: { screened: false, moreFiles: 0, changedFiles: [join(repository, "generated.txt")],
-                files: [{ filePath: join(repository, "generated.txt"), created: true,
-                    hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: ["+result"] }] }] } }),
-        record("assistant", "a4", 7, { id: "m-a4", role: "assistant", content: [{ type: "text", text: "Done." }] }),
-    ].join("\n") + "\n");
-
-    await mkdir(lab.path(".claude"), { recursive: true });
-    await lab.writeGatewayEnv(["RC_CLAUDE_ENABLED=false", `RC_CLAUDE_HOME=${lab.path(".claude")}`]);
-    await lab.start();
-    const { rpc: call } = await lab.connect();
-
-    const headers = reply => reply.result.snapshot.files.map(file => file.patch.split("\n")[0]);
-    const uncommitted = await call("changes/read", { directory: join(repository, "src"), source: "uncommitted" });
-    assert.equal(uncommitted.result.status, "ready", JSON.stringify(uncommitted));
-    assert.equal(uncommitted.result.snapshot.root, repository);
-    assert.equal(uncommitted.result.snapshot.branch, "main");
-    assert.deepEqual(headers(uncommitted), [
-        "diff --git a/new file.md b/new file.md",
-        "diff --git a/src/app.swift b/src/app.swift",
-        "diff --git a/staged.txt b/staged.txt",
-    ]);
-    const staged = await call("changes/read", { directory: repository, source: "staged" });
-    assert.deepEqual(headers(staged), ["diff --git a/staged.txt b/staged.txt"]);
-    assert.deepEqual((await readFile(join(repository, ".git/index"))).compare(index), 0, "The read changed the index");
-
-    const outside = await call("changes/read", { directory: lab.path(".claude"), source: "uncommitted" });
-    assert.deepEqual(outside.result, { status: "unavailable", reason: "notRepository" });
-    const relative = await call("changes/read", { directory: "repository", source: "uncommitted" });
-    assert.equal(relative.error?.code, -32602);
-
-    const thread = `claude_${session}`;
-    const turn = await call("changes/turn", { threadId: thread });
-    assert.equal(turn.result?.status, "ready", JSON.stringify(turn));
-    assert.deepEqual([turn.result.turn.latest, turn.result.turn.running], [true, false]);
-    assert.deepEqual(turn.result.files.map(file => [file.root, file.patch]), [
-        [repository, "diff --git a/src/app.swift b/src/app.swift\n--- a/src/app.swift\n+++ b/src/app.swift\n@@ -1,2 +1,2 @@\n let a = 1\n-let b = 3\n+let b = 4\n"],
-        [repository, "diff --git a/generated.txt b/generated.txt\nnew file mode 100644\n--- /dev/null\n+++ b/generated.txt\n@@ -0,0 +1 @@\n+result\n"],
-        [lab.path("notes"), "diff --git a/todo.md b/todo.md\nnew file mode 100644\n--- /dev/null\n+++ b/todo.md\n@@ -0,0 +1 @@\n+# Todo\n"],
-    ]);
-    assert.deepEqual([turn.result.commands, turn.result.omittedAgents, turn.result.complete], [1, 0, true]);
-    const checkouts = await call("changes/checkouts", { threadId: thread, directory: lab.root });
-    assert.deepEqual(checkouts.result, {
-        workedIn: [{ root: repository, evidence: ["edited"] }], inFolder: [other], complete: true,
-    }, JSON.stringify(checkouts));
-    const listed = await call("thread/turns/list", { threadId: thread, sortDirection: "desc", limit: 1, itemsView: "notLoaded" });
-    const turnId = listed.result?.data?.[0]?.id;
-    assert(turnId, JSON.stringify(listed));
-    await writeFile(app, "let b = 99\n");
-    const reply = await call("changes/turn", { threadId: thread, turnId });
-    assert.equal(reply.result?.replyId, turnId, JSON.stringify(reply));
-    assert.deepEqual(reply.result.files.map(file => file.patch).sort(), turn.result.files.map(file => file.patch).sort());
-    assert.deepEqual(reply.result.files.map(file => file.originalPath), [app, todo, join(repository, "generated.txt")]);
-    assert.equal(reply.result.files.at(-1).origin, "bash");
-    assert.equal(new Set(reply.result.files.map(file => file.editId)).size, 3);
-    assert.deepEqual([reply.result.commands, reply.result.complete], [1, true]);
-    const ambiguous = await call("changes/turn", { threadId: thread, turnId, since: { turnId, boundary: "end" } });
-    assert.equal(ambiguous.error?.code, -32602);
-    const fromStart = await call("changes/turn", { threadId: thread, since: { turnId, boundary: "start" } });
-    assert.equal(fromStart.result?.status, "ready", JSON.stringify(fromStart));
-    assert.deepEqual([fromStart.result.since.turnId, fromStart.result.since.boundary, fromStart.result.turns], [turnId, "start", 1]);
-    assert.equal(typeof fromStart.result.since.atMs, "number");
-    assert.deepEqual(fromStart.result.files.map(file => file.patch), turn.result.files.map(file => file.patch));
-    const afterEnd = await call("changes/turn", { threadId: thread, since: { turnId, boundary: "end" } });
-    assert.deepEqual([afterEnd.result?.status, afterEnd.result?.turns, afterEnd.result?.files?.length, afterEnd.result?.complete],
-        ["ready", 0, 0, true], JSON.stringify(afterEnd));
-    const missing = await call("changes/turn", { threadId: thread, since: { turnId: "turn-gone", boundary: "end" } });
-    assert.deepEqual(missing.result, { status: "anchorMissing", complete: true }, JSON.stringify(missing));
-    const blank = await call("changes/turn", { threadId: thread, since: { turnId: " ", boundary: "end" } });
-    assert.equal(blank.error?.code, -32602, JSON.stringify(blank));
-    const stagedSummary = await call("changes/summary", { threadId: thread, directory: lab.root, source: "staged" });
-    const stagedCheckout = stagedSummary.result?.workedIn?.find(checkout => checkout.root === repository);
-    assert.equal(stagedCheckout?.status, "ready", JSON.stringify(stagedSummary));
-    assert.deepEqual(stagedCheckout.snapshot.files.map(file => file.patch.split("\n")[0]), ["diff --git a/staged.txt b/staged.txt"]);
-    const branchSource = await call("changes/summary", { threadId: thread, directory: lab.root, source: "branch" });
-    assert.equal(branchSource.error?.code, -32602, JSON.stringify(branchSource));
-    const view = { kind: "since", turnId, boundary: "end" };
-    const stored = await call("conversation/marks/update", { changes: [{ op: "setChangesView", threadId: thread, view }] });
-    assert.deepEqual(stored.result?.delta?.threads?.[thread]?.changesView, view, JSON.stringify(stored));
-    const marks = await call("conversation/marks/read");
-    assert(marks.result.schemaVersion >= 4, "Changes views require conversation marks schema 4 or newer");
-    assert.deepEqual(marks.result.defaultChangesView, { kind: "lastTurn" });
-    assert.deepEqual(marks.result.threads[thread].changesView, view);
-    const branch = { kind: "git", source: "branch" };
-    const chosen = await call("conversation/marks/update", { changes: [{ op: "setChangesView", threadId: thread, view: branch }] });
-    assert.deepEqual(chosen.result?.delta?.threads?.[thread]?.changesView, branch, JSON.stringify(chosen));
-    await call("conversation/marks/update", { changes: [{ op: "setChangesView", threadId: thread }] });
-    assert.equal((await call("conversation/marks/read")).result.threads[thread]?.changesView, undefined);
-    assert.deepEqual((await readFile(join(repository, ".git/index"))).compare(index), 0, "A conversation read changed the index");
-    await appendFile(join(project, `${session}.jsonl`), [
-        record("user", "u2", 8, { role: "user", content: "Did that work?" }),
-        record("assistant", "a5", 9, { id: "m-a5", role: "assistant", content: [{ type: "text", text: "Yes." }] }),
-    ].join("\n") + "\n");
-    const empty = await call("changes/turn", { threadId: thread });
-    assert.deepEqual(empty.result, { status: "noRecentEdits", complete: true }, JSON.stringify(empty));
-    console.log(JSON.stringify({ ok: true, files: uncommitted.result.snapshot.files.length, turnFiles: turn.result.files.length }));
-} finally {
-    await lab.dispose();
+async function repository(name, files) {
+    const root = lab.path(name);
+    await mkdir(root, { recursive: true });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "config", "user.email", "probe@example.invalid");
+    git(root, "config", "user.name", "Probe");
+    await Promise.all(files.map(([path, content]) => Bun.write(join(root, path), content)));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "initial");
+    return root;
 }
+
+const ok = (reply, what) => {
+    assert(!reply.error, `${what} failed: ${JSON.stringify(reply.error)}`);
+    return reply.result;
+};
+
+const lines = (patch, marker) => patch.split("\n").filter(line => line.startsWith(marker)).length;
+
+async function follow() {
+    const client = await lab.connect();
+    const events = [];
+    client.ws.addEventListener("message", event => {
+        const message = JSON.parse(String(event.data));
+        if (/^(edits|item|turn)\//.test(message.method ?? "")) {
+            events.push({ ...message, at: performance.now() });
+        }
+    });
+    return { ...client, events, edits: () => events.filter(event => event.method === "edits/updated") };
+}
+
+async function chat(client, cwd) {
+    const { thread } = ok(await client.rpc("thread/start", { cwd, model: "rcjob-mock", modelProvider: "probe",
+        sandbox: "danger-full-access", approvalPolicy: "never" }), "thread/start");
+    return thread.id;
+}
+
+async function run(client, threadId, command) {
+    const text = `RCJOB_SPAWN:${Buffer.from(command).toString("base64url")}`;
+    const { turn } = ok(await client.rpc("turn/start", { threadId, clientUserMessageId: randomUUID(),
+        input: [{ type: "text", text, text_elements: [] }] }), "turn/start");
+    const ended = await lab.waitFor(async () => {
+        const { data } = ok(await client.rpc("thread/turns/list",
+            { threadId, limit: 3, sortDirection: "desc", itemsView: "full" }), "thread/turns/list");
+        return data.find(entry => entry.id === turn.id && entry.status !== "inProgress");
+    }, 60);
+    const work = ended.items.find(item => item.type === "commandExecution");
+    assert.equal(work?.exitCode, 0, JSON.stringify(ended));
+    return { turnId: turn.id };
+}
+
+async function turnMs(client, turnId) {
+    const moment = method => lab.waitFor(() => client.events.find(event =>
+        event.method === method && event.params.turn?.id === turnId)?.at, 20);
+    return Math.round(await moment("turn/completed") - await moment("turn/started"));
+}
+
+const recorded = (client, turnId, count) => lab.waitFor(() =>
+    client.edits().map(event => event.params.edits).findLast(edits => edits.turnId === turnId && edits.files.length === count), 20);
+
+try {
+    await installPackage(lab, runtimePackage);
+    await writeProviderConfig(lab, model);
+    await lab.writeGatewayEnv([`RC_CODEX_GATEWAY_EXTERNAL_PROVIDERS_FILE=${lab.path("external-providers.json")}`]);
+    const small = await repository("small", [["app.swift", "let a = 1\nlet b = 2\n"], ["old.txt", "old\n"]]);
+    const large = await repository("large", Array.from({ length: 12_000 },
+        (_, index) => [`d${index % 120}/f${index}.txt`, `${index}\n`]));
+    await writeFile(join(small, "mine.txt"), "someone else's unfinished work\n");
+    await lab.start();
+    await lab.waitFor(async () => {
+        const client = await lab.connect();
+        try { return !(await client.rpc("thread/list", { limit: 1 })).error; } finally { client.ws.close(); }
+    }, 120);
+
+    const viewer = await follow();
+    const elsewhere = await follow();
+    const threadId = await chat(viewer, small);
+    const other = await chat(elsewhere, small);
+    for (const [client, ids] of [[viewer, [threadId]], [elsewhere, [other]]]) {
+        ok(await client.rpc("conversation/subscriptions/set",
+            { threadIds: ids, cursors: [] }), "conversation/subscriptions/set");
+    }
+
+    const script = "printf 'let a = 1\\nlet b = 3\\n' > app.swift && rm old.txt && printf '# New\\n' > 'new file.md'";
+    const edited = await run(viewer, threadId, script);
+    const live = await recorded(viewer, edited.turnId, 3);
+    assert.deepEqual(live.files.map(file => [file.path, file.kind, file.lines]), [
+        ["app.swift", "edited", { additions: 1, deletions: 1 }],
+        ["new file.md", "added", { additions: 1, deletions: 0 }],
+        ["old.txt", "deleted", { additions: 0, deletions: 1 }],
+    ]);
+    assert.deepEqual([live.complete, live.checkouts, live.unlistedFiles], [true, [small], 0]);
+    assert(!JSON.stringify(live).includes("let b"), "The live record carries file contents");
+
+    const page = ok(await viewer.rpc("thread/items/list", { threadId, limit: 50 }), "thread/items/list");
+    const carried = page.data.filter(entry => entry.rcTurnEdits);
+    assert.deepEqual(carried.map(entry => entry.rcTurnEdits), [live], "History and live updates disagree");
+
+    const committed = await run(viewer, threadId, "git add -A . ':!mine.txt' && git commit -qm change");
+    const undone = await run(viewer, threadId, "git revert --no-edit HEAD -q 2>/dev/null || git revert --no-edit HEAD");
+    const reverted = await recorded(viewer, undone.turnId, 3);
+    assert.deepEqual(reverted.files.map(file => file.kind), ["edited", "deleted", "added"]);
+
+    const read = async turnId => ok(await viewer.rpc("edits/read", { threadId, turnId }), "edits/read");
+    const first = await read(edited.turnId);
+    assert.deepEqual(first.files.map(file => [file.path, lines(file.patch, "+"), lines(file.patch, "-")]),
+        [["app.swift", 1, 1], ["new file.md", 1, 0], ["old.txt", 0, 1]]);
+    assert.equal(first.files[0].patch, "@@ -1,2 +1,2 @@\n let a = 1\n-let b = 2\n+let b = 3\n");
+    assert.deepEqual((await read(committed.turnId)).files, [], "Committing earlier work counted again");
+    assert.deepEqual((await read()).files, [], "A reverted change stayed in the whole chat");
+
+    assert.equal(elsewhere.edits().length, 0, "A client that follows another chat was woken");
+    for (const method of ["changes/read", "changes/summary", "changes/turn", "changes/checkouts"]) {
+        assert.equal((await viewer.rpc(method, { threadId, directory: small })).error?.code, -32601, method);
+    }
+
+    const plain = lab.path("plain");
+    await mkdir(plain);
+    const timed = { plain: [], large: [] };
+    const chats = { plain: await chat(viewer, plain), large: await chat(viewer, large) };
+    ok(await viewer.rpc("conversation/subscriptions/set", { threadIds: Object.values(chats), cursors: [] }), "conversation/subscriptions/set");
+    for (let index = 0; index < 8; index++) {
+        for (const name of ["plain", "large"]) {
+            const { turnId } = await run(viewer, chats[name], `echo ${index} > touched-${index}.txt`);
+            timed[name].push(await turnMs(viewer, turnId));
+        }
+    }
+    const median = values => values.toSorted((left, right) => left - right)[Math.floor(values.length / 2)];
+    receipt.turnMs = Object.fromEntries(Object.entries(timed).map(([name, values]) =>
+        [name, { fastest: Math.min(...values), median: median(values), slowest: Math.max(...values) }]));
+    assert(receipt.turnMs.plain.fastest > 0);
+    assert(receipt.turnMs.large.fastest <= receipt.turnMs.plain.fastest + 50, `Checking a checkout delayed commands: ${JSON.stringify(timed)}`);
+
+    const before = viewer.edits().length;
+    const busy = await run(viewer, chats.large,
+        "for i in 1 2 3 4 5 6 7 8 9 10; do echo $i > busy-$i.txt; sleep 0.1; done");
+    await recorded(viewer, busy.turnId, 10);
+    receipt.busyTurnUpdates = viewer.edits().length - before;
+    receipt.updates = viewer.edits().length;
+    console.log(JSON.stringify(receipt, null, 1));
+} catch (error) {
+    console.error(`Retained isolated evidence: ${lab.root}`);
+    await lab.shutdown().finally(() => model.server.stop(true));
+    throw error;
+}
+await lab.dispose().finally(() => model.server.stop(true));

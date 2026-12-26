@@ -18,6 +18,8 @@ struct ConversationSnapshot: Sendable {
     var pendingQuestion: QuestionPrompt? = nil
     var compaction: ConversationCompaction? = nil
     var visuals = VisualCatalog.empty
+    var reachesNewestTurn = true
+    var newestTurnEdits: TurnEdits?
     var canPrefetchOlder = false
     var presentationRows = TranscriptPresentationRows(rowIDs: [])
 
@@ -304,6 +306,8 @@ enum ConversationProjection {
                                     lastTurnCompletedAt: state.lastTurnCompletedAt,
                                     forkBoundaries: forkBoundaries, editBases: editBases, questionPrompts: prompts, questionCoverage: state.questions?.coverage ?? .unavailable, pendingQuestion: pendingQuestion, compaction: state.compaction,
                                     visuals: catalog,
+                                    reachesNewestTurn: state.window?.newer == nil,
+                                    newestTurnEdits: state.order.last { !ConversationState.isLocalTurnID($0) }.flatMap { state.turns[$0]?.edits },
                                     canPrefetchOlder: state.window.map { $0.olderEdge != nil && $0.hasRoomToPrefetch } ?? false,
                                     presentationRows: presentationRows)
     }
@@ -569,19 +573,8 @@ enum ConversationProjection {
             rows.append(Memo.Row(item: .turnOutcome(outcome)))
         }
         if showsEnd, turn.terminal, !turn.isActive, !ConversationState.isLocalTurnID(turnID),
-           let reply = ReplyEdits(threadID: threadID, turn: turn, ids: ids,
-                                  prompt: messages.first(where: { $0.role == .user })?.text,
-                                  incomplete: isPartial) {
-            switch rows.last?.item {
-            case .message(var message) where message.role == .codex:
-                message.replyEdits = reply
-                rows[rows.count - 1].item = .message(message)
-            case .visual(var visual):
-                visual.replyEdits = reply
-                rows[rows.count - 1].item = .visual(visual)
-            default:
-                rows.append(Memo.Row(item: .replyEdits(reply)))
-            }
+           let edits = turn.edits, let footprint = ChangeFootprint(edits) {
+            rows.append(Memo.Row(item: .changeFootprint(footprint)))
         }
         for message in queuedSteers {
             messages.append(message)

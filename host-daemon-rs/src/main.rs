@@ -5,7 +5,6 @@ mod auth;
 mod automations;
 mod build_identity;
 mod call_worker;
-mod changes;
 mod chats;
 mod cluster;
 mod config;
@@ -14,6 +13,7 @@ mod conversation_projects;
 mod conversations;
 mod devices;
 mod directory_favorites;
+mod edits;
 mod files;
 mod gateway;
 mod http;
@@ -69,12 +69,6 @@ fn install_tls_provider() -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new(changes::capture::hook::ARGUMENT))
-    {
-        changes::capture::hook::invoke();
-        return Ok(());
-    }
     install_tls_provider()?;
     // Parse args before tracing init so we can optionally bootstrap logging from the env-file.
     let args = Args::parse();

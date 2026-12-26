@@ -298,7 +298,7 @@ private final class HostedList {
         environment.appEnergyPolicy = AppEnergyPolicy(isLowPowerModeEnabled: false, thermalState: .nominal)
         stream = TranscriptStream(items, following: stream)
         container.setRows(projection.rows(for: stream).map {
-            TranscriptRowInputs(row: $0, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil, canSendQueuedMessage: false)
+            TranscriptRowInputs(row: $0, isForkable: false, isEditable: false, edgeStatus: nil, canSendQueuedMessage: false)
         }, presentations: presentations, renderedMessages: store, reservedBottom: 0, animatesChanges: false, environment: environment,
            environmentInputs: TranscriptHostEnvironment(environment, themeStore: themes, codeExportPresenter: nil)) { [store, lastHeight, lastID = messages.last?.id] input in
             AnyView(Text(input.row.message.map { store[$0.id]?.sourceText.prefix(400) ?? "" } ?? "")

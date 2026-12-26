@@ -1,7 +1,6 @@
 mod document;
 
 use super::Gateway;
-use crate::notifications::notification_thread_id;
 use crate::rpc::HISTORY_PAGE_RESPONSE_BUDGET;
 use serde_json::Value;
 
@@ -58,10 +57,7 @@ impl Gateway {
         {
             return false;
         }
-        let Some(thread) = notification_thread_id(message) else {
-            return false;
-        };
-        self.project_inputs(&thread, &mut message["params"]).await
+        self.project_inputs(&mut message["params"]).await
     }
 
     async fn attributed_inputs(
@@ -76,13 +72,13 @@ impl Gateway {
         store.agent_inputs(local.host_id, queries).await.ok()
     }
 
-    pub(super) async fn project_inputs(&self, thread: &str, page: &mut Value) -> bool {
+    pub(super) async fn project_inputs(&self, page: &mut Value) -> bool {
         let mut queries = Vec::new();
-        let mut stripped = self.shell_edits.store.project(thread, page).await;
+        let mut changed = false;
         visit(page, &mut |item| {
             if let Some(object) = item.as_object_mut() {
-                stripped |= object.remove("rcAgentInput").is_some();
-                stripped |= object.remove("rcInput").is_some();
+                changed |= object.remove("rcAgentInput").is_some();
+                changed |= object.remove("rcInput").is_some();
             }
             if let Some(text) = text_input(item)
                 && let Some(ids) = input_ids(item)
@@ -107,7 +103,7 @@ impl Gateway {
             }
         });
         let retained = added && retain_presentations(page, HISTORY_PAGE_RESPONSE_BUDGET - 4096);
-        stripped || retained
+        changed || retained
     }
 }
 
@@ -189,10 +185,10 @@ mod tests {
                 crate::providers::claude::timeline::queued_user_prompt(&queued).unwrap();
             assert_eq!(queued_text, text);
             let mut item = json!({"type":"userMessage","clientId":delivery_uuid(thread,"task"),"content":[{"type":"text","text":text}]});
-            assert!(gateway.project_inputs(thread, &mut item).await);
+            assert!(gateway.project_inputs(&mut item).await);
             assert_eq!(item["rcInput"]["agent"]["body"], prompt);
             item["content"][0]["text"] = json!(prompt.trim());
-            assert!(gateway.project_inputs(thread, &mut item).await);
+            assert!(gateway.project_inputs(&mut item).await);
             assert!(item.get("rcInput").is_none());
         }
     }
@@ -200,7 +196,6 @@ mod tests {
     #[tokio::test]
     async fn envelope_projection_reads_documents_without_granting_identity() {
         let gateway = TestGateway::new();
-        let thread = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a7";
         let item =
             |text: &str| json!({"type":"userMessage","content":[{"type":"text","text":text}]});
         let run = r#"<automation><name>watch</name><run_id>one</run_id><task><![CDATA[Check <build>]]></task><event role="data"><![CDATA[{"type":"timer"}]]></event></automation>"#;
@@ -216,7 +211,7 @@ mod tests {
         );
         pasted["rcInput"] = json!({"kind":"agent","agent":{"sender":{"threadId":"fake"}}});
         let mut page = json!({"items":[item(run),batch,pasted,item(r#"<delivery><status code="1"><![CDATA[Ready]]></status><to><name>A</name></to></delivery>"#)]});
-        assert!(gateway.project_inputs(thread, &mut page).await);
+        assert!(gateway.project_inputs(&mut page).await);
         let rows = &page["items"];
         assert_eq!(rows[0]["rcInput"]["runs"][0]["task"], "Check <build>");
         let runs = &rows[1]["rcInput"]["runs"];
@@ -243,7 +238,7 @@ mod tests {
             "<send_user_message_question_reply>answer</send_user_message_question_reply>",
         ] {
             let mut value = item(text);
-            assert!(!gateway.project_inputs(thread, &mut value).await);
+            assert!(!gateway.project_inputs(&mut value).await);
         }
     }
 
@@ -269,7 +264,7 @@ mod tests {
         }
         let item = json!({"type":"userMessage","clientId":delivery_uuid(thread,"second"),"mergedClientIds":[delivery_uuid(thread,"first")],"content":[{"type":"text","text":"Check the build\nRun the tests"}]});
         let mut page = json!({"data":[{"item":item}]});
-        assert!(gateway.project_inputs(thread, &mut page).await);
+        assert!(gateway.project_inputs(&mut page).await);
         assert_eq!(
             page["data"][0]["item"]["rcInput"]["agent"]["body"],
             "Check the build\nRun the tests"

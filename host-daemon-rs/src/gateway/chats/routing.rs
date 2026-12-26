@@ -112,7 +112,9 @@ impl Gateway {
     ) -> RpcResult {
         match method {
             "thread/read" | "thread/resume" | "thread/turns/list" | "thread/items/list" => {
-                self.chat_history_rpc(chat, method, &params).await
+                let mut page = self.chat_history_rpc(chat, method, &params).await?;
+                self.project_edits(chat, &mut page).await;
+                Ok(page)
             }
             "thread/fork" => self.fork_chat(chat, params).await,
             "thread/queue/add"

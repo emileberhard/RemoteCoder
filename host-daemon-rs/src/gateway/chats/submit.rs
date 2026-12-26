@@ -1505,7 +1505,7 @@ impl Gateway {
         let mut page = self
             .cluster_history_page("thread/items/list", params)
             .await?;
-        self.project_inputs(member, &mut page).await;
+        self.project_inputs(&mut page).await;
         Ok(page)
     }
 

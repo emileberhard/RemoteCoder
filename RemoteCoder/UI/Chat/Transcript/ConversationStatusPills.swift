@@ -5,7 +5,7 @@ enum StatusPanel: Hashable {
 }
 
 struct ConversationStatusPills: View {
-    let changes: ChangeSummaryModel?
+    let changes: ChangesPillModel?
     let agents: ConversationAgentsModel?
     let visuals: VisualCatalog
     let workspace: ChatWorkspaceModel
@@ -18,8 +18,8 @@ struct ConversationStatusPills: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if let changes, let content = changes.content {
-                ChangesPill(changes: changes, content: content, action: onReviewChanges)
+            if let changes {
+                ChangesPill(changes: changes, action: onReviewChanges)
                     .transition(pillTransition)
             }
             if let agents {
@@ -49,11 +49,11 @@ struct ConversationStatusPills: View {
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.bottom, rosterGap - StatusPillShape.hitMargin)
+                    .padding(.bottom, rosterGap - StatusPillMetrics.hitMargin)
                     .transition(rosterTransition)
                 }
         }
-        .animation(AppControlMotion.move, value: changes?.content)
+        .animation(AppControlMotion.move, value: changes?.edits)
         .animation(AppControlMotion.move, value: agents != nil)
         .animation(AppControlMotion.move, value: visuals.visuals.isEmpty)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.9), value: panel)
@@ -74,6 +74,7 @@ struct ConversationStatusPills: View {
 
 enum StatusPillMetrics {
     static let rowHeight: CGFloat = 48
+    static let hitMargin: CGFloat = 8
 }
 
 struct StatusPill<Label: View>: View {
@@ -88,11 +89,10 @@ struct StatusPill<Label: View>: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .appGlass(in: .capsule)
-                .padding(.vertical, StatusPillShape.hitMargin)
+                .padding(.vertical, StatusPillMetrics.hitMargin)
                 .contentShape(.rect)
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 0.97))
-        .contextMenuPreviewShape(StatusPillShape())
     }
 }
 
@@ -116,89 +116,51 @@ struct StatusPanelList<Content: View>: View {
     }
 }
 
-private struct StatusPillShape: Shape {
-    static let hitMargin: CGFloat = 8
-
-    func path(in rect: CGRect) -> Path {
-        Capsule().path(in: rect.insetBy(dx: 0, dy: Self.hitMargin))
-    }
-}
-
 struct ChangesPill: View {
     @Environment(\.reviewPresentation) private var reviews
-    @Bindable var changes: ChangeSummaryModel
-    let content: ChangesPillContent
+    let changes: ChangesPillModel
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        StatusPill(action: action) { face }
-            .contextMenu {
-                if changes.offersViews {
-                    Button("Start From Now", systemImage: ChangesView.sinceSymbol, action: changes.countFromNow)
-                    Section {
-                        Picker("Compare", selection: $changes.selectedView) {
-                            if content.view != .branch && content.view != .lastTurn {
-                                Label(content.label ?? content.view.title, systemImage: content.view.systemImage)
-                                    .tag(content.view)
-                            }
-                            Label(ChangesView.branch.title, systemImage: ChangesView.branch.systemImage)
-                                .tag(ChangesView.branch)
-                            Label(changes.turnTitle, systemImage: ChangesView.lastTurn.systemImage)
-                                .tag(ChangesView.lastTurn)
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    }
-                }
+        StatusPill(action: action) {
+            ViewThatFits(in: .horizontal) {
+                counts(isNamed: true, compact: false)
+                counts(isNamed: true, compact: true)
+                counts(isNamed: false, compact: true)
             }
-            .accessibilityHint("Shows changes")
-            .accessibilityIdentifier("review-changes")
-    }
-
-    private var face: some View {
-        ViewThatFits(in: .horizontal) {
-            counts(compact: false)
-            counts(compact: true)
+            .monospacedDigit()
+            .contentTransition(reduceMotion ? .identity : .numericText())
         }
-        .monospacedDigit()
-        .contentTransition(reduceMotion ? .identity : .numericText())
+        .accessibilityHint("Shows changes")
+        .accessibilityIdentifier("review-changes")
     }
 
-    private var branchLabel: String {
-        if let summary = changes.summary, summary.workedIn.count == 1, let primary = summary.primary {
-            return primary.source.title
-        }
-        return ChangeSource.branch.title
-    }
-
-    private func counts(compact: Bool) -> some View {
+    private func counts(isNamed: Bool, compact: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(content.view == .lastTurn ? changes.turnTitle : content.label ?? branchLabel)
-                .foregroundStyle(.secondary)
-            if let model = reviews?.model, model.summary === changes, model.draftCount(for: nil) > 0 {
+            if isNamed {
+                Text("This Turn").foregroundStyle(.secondary)
+            }
+            if let model = reviews?.model, model.conversation == changes.threadID, model.writtenNoteCount > 0 {
                 Image(systemName: "text.bubble.fill").accessibilityLabel("Draft comments")
             }
-            switch content.count {
-            case .known(let totals):
+            if let edits = changes.edits, !edits.files.isEmpty {
+                let totals = edits.totals
+                let files = FileCount(files: totals.files, isComplete: totals.isComplete)
                 if let lines = totals.lines, lines.additions + lines.deletions > 0 {
                     DiffCounts(additions: lines.additions, deletions: lines.deletions, compact: compact)
                         .accessibilityLabel { diff in
-                            FileCount(files: totals.files)
+                            files
                             diff
                         }
                 } else {
                     HStack(spacing: 4) {
                         Image(systemName: "doc")
-                        Text(totals.files, format: .number)
+                        Text(totals.isComplete ? "\(totals.files)" : "\(totals.files)+")
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(FileCount(files: totals.files).text)
+                    .accessibilityLabel(files.spoken)
                 }
-            case .unknown:
-                EmptyView()
-            case .startMissing:
-                Text("Start Not Found")
             }
         }
         .lineLimit(1)

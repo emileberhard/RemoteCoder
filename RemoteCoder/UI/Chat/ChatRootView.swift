@@ -310,10 +310,11 @@ private struct ChatScreen: View {
         .onChange(of: reviews.request?.id) { _, _ in
             guard let request = reviews.request else { return }
             reviews.request = nil
-            guard screen.hostID == request.hostID, screen.activeSessionID == request.edits.threadID,
-                  let directory = screen.workingDirectory else { return }
-            dismissComposerFocus()
-            showChangeReview(of: directory, reply: request)
+            guard screen.hostID == request.hostID, screen.activeSessionID == request.threadID,
+                  let conversation = request.threadID else { return }
+            showChangeReview(of: conversation, turnID: request.footprint.turnID, file: request.file.map {
+                ReviewPresentation.OpenFile(footprint: request.footprint, file: $0)
+            })
         }
         .modifier(ReviewedConversationChange(screen: screen, action: followChangeReview))
         #if os(macOS)
@@ -651,9 +652,9 @@ private struct ChatScreen: View {
                 set: { value in
                     inspectorContent = value
                     if value != .visual { screen.closeVisual() }
-                }), changeReview: changeReview, onAddReviewComments: addReviewComments)
+                }), reviews: reviews, onAddReviewComments: addReviewComments)
         #else
-        ConversationDetailsPresentation(screen: screen, changeReview: changeReview,
+        ConversationDetailsPresentation(screen: screen, reviews: reviews,
             isReviewingChanges: $isReviewingChanges, onAddReviewComments: addReviewComments)
         #endif
     }
@@ -893,43 +894,42 @@ private struct ChatScreen: View {
     }
 
     private func reviewChanges() {
+        let turnID = screen.changes.isVisible ? screen.changes.edits?.turnId : nil
         #if os(macOS)
-        if isReviewingChanges && changeReview?.reply == nil {
+        if isReviewingChanges, reviews.file == nil, changeReview?.turnID == turnID {
             isInspectorPresented = false
             return
         }
         #endif
-        guard let directory = screen.workingDirectory else { return }
-        dismissComposerFocus()
-        showChangeReview(of: directory)
+        guard let conversation = screen.activeSessionID else { return }
+        showChangeReview(of: conversation, turnID: turnID)
     }
 
-    private func showChangeReview(of directory: String, reply: ReplyReview? = nil) {
+    private func showChangeReview(of conversation: String, turnID: String?, file: ReviewPresentation.OpenFile? = nil) {
+        dismissComposerFocus()
         let client = screen.target.gatewayClient
-        if changeReview?.reviews(conversation: screen.activeSessionID, directory: directory, through: client) != true {
+        let model: ChangeReviewModel
+        if let current = changeReview, current.reviews(conversation: conversation, through: client) {
+            model = current
+        } else {
             changeReview?.stop()
-            reviews.model = ChangeReviewModel(conversation: screen.activeSessionID, directory: directory, client: client,
-                                            summary: screen.changeSummary)
+            model = ChangeReviewModel(conversation: conversation, client: client)
+            reviews.model = model
         }
-        if let reply { changeReview?.open(reply) } else { changeReview?.reopen() }
+        reviews.file = file
+        model.open(turnID: turnID, file: file?.file)
         isReviewingChanges = true
     }
 
     private func followChangeReview() {
         guard let model = changeReview, !reviewsCurrentConversation(model) else { return }
         model.stop()
-        if !model.hasDrafts {
-            reviews.model = nil
-            if model.reply == nil, isReviewingChanges, let directory = screen.workingDirectory {
-                showChangeReview(of: directory)
-                return
-            }
-        }
+        if model.writtenNoteCount == 0 { reviews.model = nil }
         isReviewingChanges = false
     }
 
     private func reviewsCurrentConversation(_ model: ChangeReviewModel) -> Bool {
-        model.reviews(conversation: screen.activeSessionID, directory: screen.workingDirectory, through: screen.target.gatewayClient)
+        model.reviews(conversation: screen.activeSessionID, through: screen.target.gatewayClient)
     }
 
     private func addReviewComments(_ comments: String) -> Bool {
@@ -1040,7 +1040,6 @@ private struct ReviewedConversationChange: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: screen.workingDirectory) { action() }
             .onChange(of: screen.activeSessionID) { action() }
             .onChange(of: ObjectIdentifier(screen.target.gatewayClient)) { action() }
     }

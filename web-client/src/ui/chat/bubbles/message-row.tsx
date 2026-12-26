@@ -64,7 +64,6 @@ const isSentPhoto = (input: UserInput) =>
 export const MessageRow = memo(function MessageRow({
   row,
   reply,
-  countChanges,
   address,
   cwd,
   question,
@@ -75,16 +74,13 @@ export const MessageRow = memo(function MessageRow({
   edit,
   forkItem = false,
   questionDeliveries = [],
-  changeRow,
 }: {
-  changeRow?: React.ReactNode;
   row: Row;
   questionDeliveries?: readonly QuestionDelivery[];
   edit?: MessageEdit;
   forkItem?: boolean;
   compaction?: CompactionPhase;
   reply: boolean;
-  countChanges: boolean;
   address: Address;
   cwd: string;
   question?: QuestionRecord;
@@ -115,8 +111,6 @@ export const MessageRow = memo(function MessageRow({
     reply
       ? workspace.forkFrom(address, row.entry.turnId)
       : workspace.forkFrom(address, row.entry.turnId, item.id);
-  const countChangesFromHere = () =>
-    workspace.selectChangesView(address, { kind: "since", turnId: row.entry.turnId, boundary: "end" });
   const displayVisual = (visual: PlacedVisual) => (
     <div key={visual.marker} data-placed-visual="">
       {visual.earlier ? (
@@ -331,14 +325,13 @@ export const MessageRow = memo(function MessageRow({
       text,
       rendered: text && row.markdown?.blocks.length ? rendered : undefined,
       forkFromHere: complete && (reply || forkItem) ? forkFromHere : undefined,
-      countChanges: complete && countChanges ? countChangesFromHere : undefined,
     };
     const ready = !item.text.includes("](rc-visual:") || row.markdown?.revision === row.revision;
     return (
       <>
         <article
           className={`agent-row ${item.type === "agentMessage" && item.phase === "commentary" ? "commentary" : ""}`}
-          {...(text || actions.forkFromHere || actions.countChanges ? menuTriggers : {})}
+          {...(text || actions.forkFromHere ? menuTriggers : {})}
         >
           {item.type === "plan" && <div className="agent-label">Plan</div>}
           <div className="markdown" ref={rendered}>
@@ -363,7 +356,6 @@ export const MessageRow = memo(function MessageRow({
             )}
             {row.markdown?.error && <p className="error">{row.markdown.error}</p>}
           </div>
-          {changeRow}
           {complete && ready && (text || placed.length > 0) && (
             <div className="message-actions" data-visual={placed.length > 0 || undefined}>
               {actions.forkFromHere && (

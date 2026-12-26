@@ -71,7 +71,6 @@ import {
   isDelegatedAgent,
 } from "./conversation-header";
 import { conversationLink } from "./conversation-link";
-import type { ChangesView } from "./conversation-marks";
 import { isPinned } from "./conversation-marks";
 import {
   agentPrompt,
@@ -1563,12 +1562,6 @@ export class Workspace {
       pendingCount: store.pendingCount,
     } as const;
   }
-  selectChangesView(address: Address, view: ChangesView) {
-    const store = this.sidebar.marks(address);
-    const followsTurn = store.marks?.defaultChangesView?.kind === "lastTurn";
-    const reset = followsTurn ? view.kind === "lastTurn" : view.kind === "git" && view.source === "branch";
-    store.recordChanges([{ op: "setChangesView", threadId: address.threadId, view: reset ? null : view }]);
-  }
   keptReviewNotes(address: Address): readonly ReviewNote[] {
     return this.reviewNotes?.key === addressKey(address) ? this.reviewNotes.notes : [];
   }
@@ -1580,6 +1573,8 @@ export class Workspace {
   appendReviewComment(address: Address, comment: string) {
     if (!this.state.selected || addressKey(this.state.selected) !== addressKey(address))
       throw new Error("Open the reviewed conversation before adding its comments.");
+    if (!this.selectedConversation || !acceptsDirectInput(this.selectedConversation.header))
+      throw new Error("This conversation doesn’t accept messages.");
     const key = addressKey(address);
     const draft = this.drafts.get(key);
     this.drafts.update({ text: `${draft?.text ? `${draft.text}\n\n` : ""}${comment}` }, key);

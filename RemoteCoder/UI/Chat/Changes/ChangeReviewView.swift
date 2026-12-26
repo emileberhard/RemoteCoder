@@ -23,92 +23,46 @@ private struct ChangeReviewContent: View {
         case .loading:
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    ChangeReviewHeader(model: model, review: nil, remoteHomePath: remoteHomePath)
+                    ChangeReviewHeader(model: model, review: nil)
                     ChangeReviewPlaceholder()
                 }
             }
-        case .ready(let review) where review.files.isEmpty && review.unlistedFiles == 0:
-            ChangeReviewMessage(model: model, review: review, remoteHomePath: remoteHomePath) {
-                VStack(spacing: 0) {
-                    if model.reply != nil {
-                        ContentUnavailableView("Reply Edits Unavailable", systemImage: "doc.badge.ellipsis",
-                                               description: Text("This reply’s edit record couldn’t be found."))
-                            .frame(maxHeight: .infinity)
-                    } else {
-                        ContentUnavailableView(model.view.emptyTitle, systemImage: "checkmark.circle",
-                                               description: Text(model.view.emptyDescription))
-                            .frame(maxHeight: .infinity)
-                    }
-                    ChangeReviewNotices(review: review, remoteHomePath: remoteHomePath)
+        case .ready(let review) where review.isEmpty:
+            ChangeReviewMessage(model: model, review: review) {
+                if !review.isComplete {
+                    ContentUnavailableView("Changes Not Counted", systemImage: "questionmark.circle",
+                                           description: Text("Some files changed but couldn’t be counted."))
+                } else if model.scope == .chat {
+                    ContentUnavailableView("No Changes", systemImage: "checkmark.circle",
+                                           description: Text("This chat hasn’t changed any files."))
+                } else {
+                    ContentUnavailableView("No Net Changes", systemImage: "checkmark.circle",
+                                           description: Text("This turn’s edits cancel each other out."))
                 }
             }
         case .ready(let review):
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        ChangeReviewHeader(model: model, review: review, remoteHomePath: remoteHomePath)
-                        if model.reply != nil, review.roots.count > 1 {
-                            AppMenu {
-                                ForEach(review.roots, id: \.self) { root in
-                                    Button(WorkingDirectoryPathFormatter.displayPath(root, remoteHomePath: remoteHomePath)) {
-                                        if let file = review.files.first(where: { $0.root == root }) {
-                                            reader.scrollTo(file.id, anchor: .top)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label("\(review.roots.count) checkouts", systemImage: "folder")
-                                    .scaledFont(.subheadline)
-                            }
-                            .padding(.horizontal, 16)
-                        }
+                        ChangeReviewHeader(model: model, review: review)
                         ForEach(review.files) { file in
-                            if case .conversation = review.scope, file.isFirstInRoot {
-                                ChangeReviewRootHeader(root: file.root, remoteHomePath: remoteHomePath)
+                            if file.isFirstInCheckout {
+                                ChangeReviewCheckoutHeader(checkout: file.id.checkout, remoteHomePath: remoteHomePath)
                             }
-                            DiffFileSection(model: model, file: file) { edit in
-                                guard let target = review.files.first(where: { $0.editID == edit }) else { return }
-                                if model.isCollapsed(target) { model.toggleCollapsed(target) }
-                                reader.scrollTo(target.id, anchor: .top)
-                            }
-                            .id(file.id)
+                            DiffFileSection(model: model, file: file).id(file.id)
                         }
-                        ChangeReviewFooter(model: model, review: review, remoteHomePath: remoteHomePath)
+                        ChangeReviewFooter(model: model, review: review)
                     }
                 }
                 .accessibilityIdentifier("change-review-files")
                 .onAppear {
-                    if let path = model.reply?.path, let target = review.files.last(where: { $0.originalPath == path }), target.id != review.files.first?.id {
-                        reader.scrollTo(target.id, anchor: .top)
-                    }
-                }
-            }
-        case .unavailable(let reason):
-            ChangeReviewMessage(model: model, review: nil, remoteHomePath: remoteHomePath) {
-                ChangeReviewUnavailable(reason: reason, folder: WorkingDirectoryPathFormatter.displayPath(
-                    model.root ?? model.directory, remoteHomePath: remoteHomePath))
-            }
-        case .noRecentEdits(let isComplete):
-            ChangeReviewMessage(model: model, review: nil, remoteHomePath: remoteHomePath) {
-                ContentUnavailableView("No Recent Edits", systemImage: "clock",
-                                       description: isComplete ? nil : Text("Some history couldn’t be read, so edits may be missing."))
-            }
-        case .anchorMissing(let isComplete):
-            ChangeReviewMessage(model: model, review: nil, remoteHomePath: remoteHomePath) {
-                ContentUnavailableView {
-                    Label("Start Point Not Found", systemImage: "flag.slash")
-                } description: {
-                    Text(isComplete ? "That turn is no longer in this conversation."
-                                    : "That turn is further back than the history this can read.")
-                } actions: {
-                    Button("Show Branch Changes") { model.select(.branch) }
-                        .appButtonFeedback()
+                    if let file = model.openedFile, file != review.files.first?.id { reader.scrollTo(file, anchor: .top) }
                 }
             }
         case .failed(let message):
-            ChangeReviewMessage(model: model, review: nil, remoteHomePath: remoteHomePath) {
+            ChangeReviewMessage(model: model, review: nil) {
                 ContentUnavailableView {
-                    Label(model.reply == nil ? "Couldn’t Read Changes" : "Couldn’t load this reply’s edits", systemImage: "exclamationmark.triangle")
+                    Label("Couldn’t Read Changes", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(message)
                 } actions: {
@@ -123,29 +77,28 @@ private struct ChangeReviewContent: View {
 private struct ChangeReviewMessage<Message: View>: View {
     let model: ChangeReviewModel
     let review: ChangeReview?
-    let remoteHomePath: String?
     @ViewBuilder let message: Message
 
     var body: some View {
         let notes = model.notes(outside: review)
         if notes.isEmpty {
             VStack(spacing: 0) {
-                ChangeReviewHeader(model: model, review: review, remoteHomePath: remoteHomePath)
+                ChangeReviewHeader(model: model, review: review)
                 message.frame(maxHeight: .infinity)
             }
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    ChangeReviewHeader(model: model, review: review, remoteHomePath: remoteHomePath)
+                    ChangeReviewHeader(model: model, review: review)
                     message.padding(.vertical, 24)
-                    ReviewNotesOutsideComparison(model: model, drafts: notes)
+                    ReviewNotesOutsideReview(model: model, drafts: notes)
                 }
             }
         }
     }
 }
 
-private struct ReviewNotesOutsideComparison: View {
+private struct ReviewNotesOutsideReview: View {
     let model: ChangeReviewModel
     let drafts: [ReviewNoteDraft]
 
@@ -157,7 +110,7 @@ private struct ReviewNotesOutsideComparison: View {
                 .padding(.top, 16)
             ForEach(drafts) { draft in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(location(of: draft.anchor))
+                    Text("\((draft.anchor.file.checkout as NSString).lastPathComponent) · \(draft.anchor.file.path):\(draft.anchor.line)")
                         .scaledFont(.caption)
                         .foregroundStyle(.secondary)
                     Text(draft.anchor.excerpt.trimmingCharacters(in: .whitespaces))
@@ -170,19 +123,14 @@ private struct ReviewNotesOutsideComparison: View {
             }
         }
     }
-
-    private func location(of anchor: ReviewNote.Anchor) -> String {
-        let position = anchor.editPosition.map { " · \($0)" } ?? ""
-        return "\(model.title(of: anchor.comparison)) · \((anchor.root as NSString).lastPathComponent) · \(anchor.path):\(anchor.line)\(position)"
-    }
 }
 
-private struct ChangeReviewRootHeader: View {
-    let root: String
+private struct ChangeReviewCheckoutHeader: View {
+    let checkout: String
     let remoteHomePath: String?
 
     var body: some View {
-        Label(WorkingDirectoryPathFormatter.displayPath(root, remoteHomePath: remoteHomePath), systemImage: "folder")
+        Label(WorkingDirectoryPathFormatter.displayPath(checkout, remoteHomePath: remoteHomePath), systemImage: "folder")
             .scaledFont(.footnote.weight(.semibold))
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -196,105 +144,25 @@ private struct ChangeReviewRootHeader: View {
 private struct ChangeReviewHeader: View {
     @Bindable var model: ChangeReviewModel
     let review: ChangeReview?
-    let remoteHomePath: String?
 
     var body: some View {
-        if let reply = model.reply {
-            VStack(alignment: .leading, spacing: 6) {
-                if reply.edits.title != "Reply edits" {
-                    Text(reply.edits.title).scaledFont(.headline).lineLimit(2)
+        VStack(alignment: .leading, spacing: 10) {
+            if let turnID = model.turnID {
+                Picker("Changes from", selection: $model.selectedScope) {
+                    Text("This Turn").tag(ChangeReviewModel.Scope.turn(turnID))
+                    Text("Whole Chat").tag(ChangeReviewModel.Scope.chat)
                 }
-                HStack {
-                    if let date = reply.edits.date {
-                        Text("Reply · \(date.formatted(date: .abbreviated, time: .shortened))")
-                    } else { Text("Reply edits") }
-                    Spacer()
-                    if model.isRefreshing { ProgressView().controlSize(.small) }
-                    else {
-                        Button("Refresh", systemImage: "arrow.clockwise", action: model.refresh)
-                            .labelStyle(.iconOnly).appButtonFeedback()
-                    }
-                }
-                if let review {
-                    if !review.files.isEmpty { ChangeReviewSummary(totals: review.totals) }
-                    if model.refreshFailed {
-                        Text("Couldn’t refresh · \(review.capturedAt.formatted(date: .abbreviated, time: .shortened))")
-                    }
-                    if !review.isComplete { Text("Some edits unavailable") }
-                    if !review.files.isEmpty, let path = reply.path, !review.files.contains(where: { $0.originalPath == path }) {
-                        Text("Diff unavailable · \((path as NSString).lastPathComponent)")
-                    }
-                    if case .conversation(_, let commands, _) = review.scope, commands > 0,
-                       !review.isComplete || !review.files.contains(where: { $0.origin != nil }) {
-                        CommandScopeNote(count: commands)
-                    }
-                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("change-review-scope")
             }
-            .scaledFont(.subheadline)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-        } else {
             HStack(spacing: 10) {
-                AppMenu {
-                    if model.conversation != nil {
-                        Section("Conversation") {
-                            Picker("Conversation", selection: $model.selectedView) {
-                                if case .since = model.view {
-                                    Label(model.title(of: model.view), systemImage: ChangesView.sinceSymbol).tag(model.view)
-                                }
-                                Label(model.title(of: .lastTurn), systemImage: ChangesView.lastTurn.systemImage)
-                                    .tag(ChangesView.lastTurn)
-                            }
-                            .pickerStyle(.inline)
-                            .labelsHidden()
-                            if model.offersConversationViews {
-                                ChangesStartMenu(model: model)
-                            }
-                        }
-                    }
-                    Section("Git") {
-                        Picker("Git", selection: $model.selectedView) {
-                            ForEach(ChangeSource.allCases, id: \.self) { source in
-                                Label(source.title, systemImage: source.systemImage).tag(ChangesView.git(source))
-                            }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    }
-                    if case .git = model.view, let checkouts = model.summary?.summary {
-                        CheckoutPicker(model: model, checkouts: checkouts, remoteHomePath: remoteHomePath)
-                    }
-                    if let review, !review.files.isEmpty {
-                        Divider()
-                        Button("Collapse All Files", systemImage: "rectangle.compress.vertical") {
-                            model.setAllCollapsed(true, in: review)
-                        }
-                        Button("Expand All Files", systemImage: "rectangle.expand.vertical") {
-                            model.setAllCollapsed(false, in: review)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(model.title(of: model.view)).fontWeight(.semibold)
-                        if case .git = model.view {
-                            if let root = model.root {
-                                Text((root as NSString).lastPathComponent)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Image(systemName: "chevron.up.chevron.down")
-                            .scaledFont(TypeMetrics.symbol(11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .scaledFont(.headline)
-                    .foregroundStyle(.primary)
-                }
-                .accessibilityIdentifier("change-review-source")
-
-                if let review, !review.files.isEmpty || review.unlistedFiles > 0 {
-                    ChangeReviewSummary(totals: review.totals)
+                if let review, !review.isEmpty { ChangeReviewSummary(totals: review.totals) }
+                if model.refreshFailed, let review {
+                    Text("Couldn’t refresh · \(review.capturedAt.formatted(date: .omitted, time: .shortened))")
+                        .scaledFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if model.isRefreshing {
@@ -307,80 +175,10 @@ private struct ChangeReviewHeader: View {
                         .accessibilityIdentifier("change-review-refresh")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .frame(minHeight: 24)
         }
-    }
-}
-
-private struct ChangesStartMenu: View {
-    let model: ChangeReviewModel
-
-    var body: some View {
-        AppMenu(trigger: .submenu) {
-            Button("Now", action: model.countFromNow)
-            ForEach(model.startPoints.prompts) { prompt in
-                Button {
-                    model.select(.since(prompt.anchor))
-                } label: {
-                    Text(prompt.preview)
-                    Text(ChangesView.formattedTime(prompt.date))
-                }
-            }
-        } label: {
-            Label("Start From", systemImage: ChangesView.sinceSymbol)
-        }
-    }
-}
-
-struct CheckoutPicker: View {
-    @Bindable var model: ChangeReviewModel
-    let checkouts: PreparedChangeSummary
-    let remoteHomePath: String?
-
-    var body: some View {
-        if !checkouts.workedIn.isEmpty {
-            Section("Worked In") {
-                Picker("Worked In", selection: $model.selectedRoot) {
-                    ForEach(checkouts.workedIn, id: \.root) { checkout in
-                        Label {
-                            Text(displayPath(checkout.root))
-                            if let totals = checkout.totals {
-                                if totals.files == 0 { Text("No changes") } else { FileCount(files: totals.files).text }
-                            } else {
-                                Text("Couldn’t read")
-                            }
-                        } icon: {
-                            Image(systemName: symbol(for: checkout.evidence))
-                        }
-                        .tag(Optional(checkout.root))
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-        }
-        if !checkouts.inFolder.isEmpty {
-            Picker(selection: $model.selectedRoot) {
-                ForEach(checkouts.inFolder, id: \.self) { root in
-                    Text(displayPath(root)).tag(Optional(root))
-                }
-            } label: {
-                Label("In \((model.directory as NSString).lastPathComponent)", systemImage: "folder")
-            }
-            .pickerStyle(.menu)
-        }
-        if !checkouts.complete {
-            Text("Some checkouts may be missing.")
-        }
-    }
-
-    private func displayPath(_ root: String) -> String {
-        WorkingDirectoryPathFormatter.displayPath(root, remoteHomePath: remoteHomePath)
-    }
-
-    private func symbol(for evidence: Set<ChangeSummary.Evidence>) -> String {
-        if evidence.contains(.edited) { "pencil" } else if evidence.contains(.command) { "terminal" } else { "folder" }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 }
 
@@ -399,7 +197,7 @@ private struct ChangeReviewSummary: View {
 
     private func counts(compact: Bool) -> some View {
         HStack(spacing: 6) {
-            FileCount(files: totals.files)
+            FileCount(files: totals.files, isComplete: totals.isComplete)
                 .foregroundStyle(.secondary)
             if let lines = totals.lines {
                 DiffCounts(additions: lines.additions, deletions: lines.deletions, compact: compact)
@@ -411,108 +209,28 @@ private struct ChangeReviewSummary: View {
 private struct ChangeReviewFooter: View {
     let model: ChangeReviewModel
     let review: ChangeReview
-    let remoteHomePath: String?
 
     var body: some View {
         let outside = model.notes(outside: review)
         VStack(alignment: .leading, spacing: 0) {
             if !outside.isEmpty {
-                ReviewNotesOutsideComparison(model: model, drafts: outside)
+                ReviewNotesOutsideReview(model: model, drafts: outside)
             }
-            ChangeReviewNotices(review: review, remoteHomePath: remoteHomePath)
-        }
-    }
-}
-
-private struct ChangeReviewNotices: View {
-    let review: ChangeReview
-    let remoteHomePath: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if case .conversation(let window, let commands, let omittedAgents) = review.scope {
-                if case .turn(let turn) = window, !turn.latest {
-                    Text("Later turns made no edits.")
-                }
-                if modelShowsCommandNote(window), commands > 0 {
-                    Text(commands == 1 ? "1 command ran. Some changes may be missing."
-                                       : "\(commands) commands ran. Some changes may be missing.")
-                }
-                if omittedAgents > 0 {
-                    Text(omittedAgents == 1 ? "Edits by 1 agent aren’t included." : "Edits by \(omittedAgents) agents aren’t included.")
-                }
+            if let notice {
+                Text(notice)
+                    .scaledFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
             }
-            if review.unlistedFiles > 0 {
-                Text(unlistedNotice)
-            } else if !review.isComplete {
-                if case .conversation = review.scope {
-                    Text("Some history couldn’t be read, so edits may be missing.")
-                } else {
-                    Text("This comparison is too large to read completely.")
-                }
-            }
-            if let detail { Text(detail).foregroundStyle(.tertiary) }
-        }
-        .scaledFont(.footnote)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-    }
-
-    private func modelShowsCommandNote(_ window: TurnChanges.Window) -> Bool {
-        if case .reply = window { return false }
-        return true
-    }
-
-    private var unlistedNotice: String {
-        switch (review.files.isEmpty, review.unlistedFiles) {
-        case (true, 1): "1 file isn’t shown."
-        case (true, let count): "\(count) files aren’t shown."
-        case (false, 1): "1 more file isn’t shown."
-        case (false, let count): "\(count) more files aren’t shown."
         }
     }
 
-    private var detail: String? {
-        let time = review.capturedAt.formatted(date: .omitted, time: .shortened)
-        switch review.scope {
-        case .git(let source, let root, let branch, let base):
-            let root = WorkingDirectoryPathFormatter.displayPath(root, remoteHomePath: remoteHomePath)
-            let branch = branch ?? "Detached HEAD"
-            let against = source == .branch ? base.map { " against \($0)" } ?? "" : ""
-            return "\(branch)\(against) · \(root) · \(time)"
-        case .conversation(.reply, _, _): return nil
-        case .conversation(.turn(let turn), _, _):
-            let start = ChangesView.formattedTime(turn.startedAt)
-            return turn.running ? "Turn started \(start), still running · \(time)" : "Turn started \(start) · \(time)"
-        case .conversation(.since(let since), _, _):
-            let turns = since.turns == 1 ? "1 turn" : "\(since.turns) turns"
-            guard let at = since.at else { return "Counting after the running turn · \(time)" }
-            let start = ChangesView.formattedTime(at)
-            return since.anchor.boundary == .end ? "After the reply at \(start) · \(turns) · \(time)"
-                                                 : "From the prompt at \(start) · \(turns) · \(time)"
-        }
-    }
-}
-
-private struct ChangeReviewUnavailable: View {
-    let reason: ChangeUnavailability
-    let folder: String
-
-    var body: some View {
-        switch reason {
-        case .missingDirectory:
-            ContentUnavailableView("Folder Not Found", systemImage: "folder.badge.questionmark",
-                                   description: Text("\(folder) doesn’t exist on this host."))
-        case .notRepository:
-            ContentUnavailableView("Not a Git Repository", systemImage: "folder",
-                                   description: Text("\(folder) isn’t inside a Git repository."))
-        case .noBaseBranch:
-            ContentUnavailableView("No Base Branch", systemImage: "arrow.triangle.branch",
-                                   description: Text("There’s no main or master branch to compare with."))
-        case .noMergeBase:
-            ContentUnavailableView("No Shared History", systemImage: "arrow.triangle.branch",
-                                   description: Text("This branch has no commit in common with its base."))
+    private var notice: String? {
+        switch review.unlistedFiles {
+        case 0: nil
+        case 1: "1 more file isn’t shown."
+        case let count: "\(count) more files aren’t shown."
         }
     }
 }
@@ -556,14 +274,15 @@ private struct ChangeReviewCommentBar: View {
 
 struct FileCount: View {
     let files: Int
+    var isComplete = true
 
     var body: some View {
-        text
+        Text(isComplete ? exact : "\(files)+ files").accessibilityLabel(spoken)
     }
 
-    var text: Text {
-        Text(files == 1 ? "1 file" : "\(files) files")
-    }
+    var spoken: String { isComplete ? exact : "At least \(exact)" }
+
+    private var exact: String { files == 1 ? "1 file" : "\(files) files" }
 }
 
 struct DiffCounts: View {
@@ -586,7 +305,7 @@ struct DiffCounts: View {
     }
 }
 
-private struct ChangeReviewPlaceholder: View {
+struct ChangeReviewPlaceholder: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(0..<4, id: \.self) { file in
@@ -602,63 +321,5 @@ private struct ChangeReviewPlaceholder: View {
         .shimmer(isActive: true)
         .padding(16)
         .accessibilityLabel("Loading changes")
-    }
-}
-
-extension ChangesView {
-    static let sinceSymbol = "flag"
-
-    var title: String {
-        label(since: nil) ?? ChangeSource.branch.title
-    }
-
-    var systemImage: String {
-        switch self {
-        case .lastTurn: "clock.arrow.circlepath"
-        case .since: Self.sinceSymbol
-        case .git(let source): source.systemImage
-        }
-    }
-
-    var emptyTitle: String {
-        switch self {
-        case .lastTurn, .since: "No Net Changes"
-        case .git(let source): source.emptyTitle
-        }
-    }
-
-    var emptyDescription: String {
-        switch self {
-        case .lastTurn: "The last turn’s edits cancel each other out."
-        case .since: "Nothing changed since this point, or the edits cancel each other out."
-        case .git(let source): source.emptyDescription
-        }
-    }
-}
-
-extension ChangeSource {
-    var emptyTitle: String {
-        switch self {
-        case .uncommitted, .staged, .unstaged: "No Changes"
-        case .branch: "No Branch Changes"
-        }
-    }
-
-    var emptyDescription: String {
-        switch self {
-        case .uncommitted: "The working tree matches the last commit."
-        case .staged: "Nothing is staged."
-        case .unstaged: "Everything is staged."
-        case .branch: "This branch matches its base."
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .uncommitted: "square.and.pencil"
-        case .staged: "tray.full"
-        case .unstaged: "tray"
-        case .branch: "arrow.triangle.branch"
-        }
     }
 }

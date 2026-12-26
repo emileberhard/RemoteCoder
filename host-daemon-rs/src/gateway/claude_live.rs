@@ -34,7 +34,10 @@ impl Gateway {
                 json!({"status":"unknown", "threadId":request.thread_id, "reason":"noLiveState"}),
             );
         };
-        bounded_checkpoint(snapshot, &request.thread_id)
+        let mut checkpoint = bounded_checkpoint(snapshot, &request.thread_id)?;
+        self.project_edits(&request.thread_id, &mut checkpoint)
+            .await;
+        Ok(checkpoint)
     }
 }
 

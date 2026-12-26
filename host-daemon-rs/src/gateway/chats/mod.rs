@@ -1061,9 +1061,10 @@ fn chat_actions(native_operations: bool, route: bool) -> Vec<&'static str> {
         "voice",
         "rename",
         "fork",
+        "changes",
     ];
     if native_operations {
-        actions.extend(["changes", "compact"]);
+        actions.push("compact");
     }
     if route {
         actions.push("route");

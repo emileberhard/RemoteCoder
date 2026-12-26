@@ -2,7 +2,7 @@ import { prepareReviewFiles } from "./ui/chat/changes/change-review-preparation"
 
 self.addEventListener(
   "message",
-  ({ data }: MessageEvent<{ id: number; files: { patch: string; path?: string }[] }>) => {
+  ({ data }: MessageEvent<{ id: number; files: { patch: string; path: string }[] }>) => {
     try {
       self.postMessage({ id: data.id, files: prepareReviewFiles(data.files) });
     } catch (error) {

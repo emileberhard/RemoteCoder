@@ -36,24 +36,9 @@
       "consumers": ["Core/Tests/RemoteCoderCoreTests/Conversations/VisualContextTests.swift", "host-daemon-rs/src/prompt_summary.rs", "web-client/tests/inline-pasted-text.test.ts"]
     },
     {
-      "path": "changes/checkouts.json",
-      "contract": "changes/checkouts lists the checkouts a conversation and its agents worked in, newest first with their evidence, other checkouts directly in a plain working folder, and whether the list is complete.",
-      "consumers": ["host-daemon-rs/src/changes/checkouts.rs"]
-    },
-    {
-      "path": "changes/summary.json",
-      "contract": "changes/summary preserves checkout order and evidence, header-only ready snapshots, unavailable reasons, failed reads, in-folder candidates and discovery coverage for cross-checkout totals and primary selection.",
-      "consumers": ["host-daemon-rs/src/changes/checkouts.rs", "Core/Tests/RemoteCoderCoreTests/Changes/ConversationChangesTests.swift"]
-    },
-    {
-      "path": "changes/turn-ready.json",
-      "contract": "changes/turn returns the latest turn with edits and one Git-format patch per file with the folder or checkout it is relative to, plus command and omitted-agent counts.",
-      "consumers": ["host-daemon-rs/src/gateway/conversation_changes.rs", "Core/Tests/RemoteCoderCoreTests/Changes/ConversationChangesTests.swift"]
-    },
-    {
-      "path": "changes/range-ready.json",
-      "contract": "changes/turn with since returns one net patch per file for every edit after a turn boundary, with the boundary turn, its time when known, the number of counted turns, and command and omitted-agent counts.",
-      "consumers": ["host-daemon-rs/src/gateway/conversation_changes.rs", "Core/Tests/RemoteCoderCoreTests/Changes/ConversationChangesTests.swift"]
+      "path": "changes/turn-edits.json",
+      "contract": "One turn's edits, carried as rcTurnEdits on a history entry and as edits beside threadId in edits/updated: a revision that only grows, whether the record is complete, the absolute checkouts and, per file, its path inside one of them, whether it was added, edited or deleted, its line counts unless it is binary and whether its patch can be shown. A file that could not be counted makes the record incomplete, and unlisted files keep their count and lines. An incomplete record with no files is unknown, never zero, and a complete one with no files was undone.",
+      "consumers": ["Core/Tests/RemoteCoderCoreTests/Changes/TurnEditsTests.swift", "host-daemon-rs/src/edits/tests.rs", "web-client/tests/turn-edits.test.ts"]
     },
     {
       "path": "checkpoints/inline-pasted-text-v2.json",

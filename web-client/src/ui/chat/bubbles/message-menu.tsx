@@ -1,4 +1,4 @@
-import { Copy, FileText, Flag, Share, Split, SquarePen, Trash2 } from "lucide-react";
+import { Copy, FileText, Share, Split, SquarePen, Trash2 } from "lucide-react";
 import type { RefObject } from "react";
 import { ContextMenu } from "../../design-system/context-menu";
 import { MenuItem } from "../../design-system/menu";
@@ -11,7 +11,6 @@ export type MessageMenuActions = Readonly<{
   remove?: () => unknown;
   editAsFork?: () => unknown;
   forkFromHere?: () => unknown;
-  countChanges?: () => unknown;
 }>;
 
 export function MessageMenu({
@@ -94,11 +93,6 @@ export function MessageOptions({ actions }: { actions: MessageMenuActions }) {
           }
         >
           Share
-        </MenuItem>
-      )}
-      {actions.countChanges && (
-        <MenuItem icon={<Flag size={16} />} onSelect={() => run(actions.countChanges ?? (() => undefined))}>
-          Count Changes from Here
         </MenuItem>
       )}
     </>

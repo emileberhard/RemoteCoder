@@ -381,14 +381,6 @@ async fn rpc<P: Serialize, R: DeserializeOwned>(
     Ok(serde_json::from_value(response_value(response)?)?)
 }
 
-pub(crate) async fn report_git(directory: PathBuf, checkout: bool) -> Result<Value> {
-    scoped(ScopedRequest::GitChange {
-        directory,
-        checkout,
-    })
-    .await
-}
-
 async fn scoped(request: ScopedRequest) -> Result<Value> {
     let root = HostPaths::from_env()?.state("agent-jobs/v1");
     let legacy_target = crate::agents::jobs::routes::scoped_socket(&root);

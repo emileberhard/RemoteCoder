@@ -62,32 +62,13 @@ struct ConversationMarksTests {
         #expect(!marks.applying(.setPurpose(threadID: "t", purpose: .probe)).isProbablyDone(current))
     }
 
-    @Test func changesViewsFollowTheHostDefaultUntilExplicitlySelected() throws {
-        let since = ChangesView.since(ChangesAnchor(turnID: "turn-2", boundary: .end))
-        let older = ConversationMarks(schemaVersion: 3, revision: 1, readBaseline: 0, threads: [:])
-        #expect(older.changesView(of: "t") == nil)
-        let current = ConversationMarks(schemaVersion: 4, revision: 1, readBaseline: 0, threads: [:])
-        #expect(current.changesView(of: "t") == .branch)
-        let chosen = current.applying(.setChangesView(threadID: "t", view: since))
-        #expect(chosen.changesView(of: "t") == since)
-        let cleared = chosen.applying(.setChangesView(threadID: "t", view: nil))
-        #expect(cleared.changesView(of: "t") == .branch && cleared.threads["t"]?.changesView == nil)
-
-        let change = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
-            ConversationMarkChange.setChangesView(threadID: "t", view: nil))) as? NSDictionary
-        #expect(change == ["op": "setChangesView", "threadId": "t"])
-
-        var replica = ConversationMarksReplica(acknowledged: current)
-        replica.record(.setChangesView(threadID: "t", view: since))
-        replica.replaceAcknowledged(older)
-        #expect(replica.pending.isEmpty)
-        let decoded = try JSONDecoder().decode(ConversationMarks.self, from: Data(#"{"schemaVersion":4,"revision":2,"readBaseline":0,"threads":{"t":{"revision":2,"changesView":{"kind":"lastTurn"}}}}"#.utf8))
-        #expect(decoded.changesView(of: "t") == .lastTurn)
-        let host = try JSONDecoder().decode(ConversationMarks.self, from: Data(#"{"schemaVersion":6,"revision":0,"readBaseline":0,"defaultChangesView":{"kind":"lastTurn"},"threads":{}}"#.utf8))
-        #expect(host.changesView(of: "t") == .lastTurn)
-        let branch = host.applying(.setChangesView(threadID: "t", view: .branch))
-        #expect(branch.changesView(of: "t") == .branch)
-        #expect(branch.applying(.setChangesView(threadID: "t", view: nil)).changesView(of: "t") == .lastTurn)
+    @Test func aSavedComparisonChoiceIsReadSentOnceAndIgnored() throws {
+        let host = try JSONDecoder().decode(ConversationMarks.self, from: Data(#"{"schemaVersion":6,"revision":0,"readBaseline":0,"defaultChangesView":{"kind":"lastTurn"},"threads":{"t":{"revision":2,"changesView":{"kind":"git","source":"staged"}}}}"#.utf8))
+        #expect(host.threads["t"]?.isEmpty == true)
+        let saved = try JSONDecoder().decode(ConversationMarkChange.self, from: Data(#"{"op":"setChangesView","threadId":"t","view":{"kind":"lastTurn"}}"#.utf8))
+        #expect(host.applying(saved).threads["t"] == host.threads["t"])
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? NSDictionary
+        #expect(sent == ["op": "setChangesView", "threadId": "t"])
     }
 
     @Test func muteIsOfferedFromSchemaSixAndIsAMarkOfItsOwn() throws {

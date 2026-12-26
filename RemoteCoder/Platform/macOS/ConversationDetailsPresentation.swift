@@ -9,7 +9,7 @@ struct ConversationDetailsPresentation: ViewModifier {
     let workspace: ChatWorkspaceModel
     let screen: ChatScreenModel
     @Binding var inspector: ConversationInspectorContent?
-    let changeReview: ChangeReviewModel?
+    let reviews: ReviewPresentation
     let onAddReviewComments: (String) -> Bool
 
     func body(content: Content) -> some View {
@@ -19,11 +19,18 @@ struct ConversationDetailsPresentation: ViewModifier {
                 VisualViewerInspector(screen: screen)
                     .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
             case .changeReview:
-                if let changeReview {
-                    ChangeReviewView(model: changeReview, remoteHomePath: screen.target.remoteHomePath,
-                                     canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments)
-                        .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
-                        .onDisappear { changeReview.stop() }
+                if let model = reviews.model {
+                    VStack(spacing: 0) {
+                        if let open = reviews.file {
+                            ChangedFileView(model: model, footprint: open.footprint, fileID: open.file, show: reviews.show,
+                                            canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments, close: nil)
+                        } else {
+                            ChangeReviewView(model: model, remoteHomePath: screen.target.remoteHomePath,
+                                             canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments)
+                        }
+                    }
+                    .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
+                    .onDisappear { model.stop() }
                 }
             case .details, nil:
                 ConversationInspector(workspace: workspace, screen: screen)

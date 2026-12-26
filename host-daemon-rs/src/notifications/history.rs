@@ -34,13 +34,34 @@ impl NotificationOrigin {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Everyone,
+    Subscribers,
+    Followers,
+}
+
+impl Reach {
+    fn of(raw: &str, thread_id: Option<&str>) -> Self {
+        let Ok(message) = serde_json::from_str::<Value>(raw) else {
+            return Self::Everyone;
+        };
+        let is_claude = || thread_id.and_then(session_uuid_from_thread_id).is_some();
+        match audience(&message) {
+            Audience::Followers(_) => Self::Followers,
+            Audience::Thread(_) if is_claude() => Self::Subscribers,
+            _ => Self::Everyone,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct HistoryEntry {
     sequence: u64,
     timestamp_unix_seconds: f64,
     thread_id: Option<String>,
     turn_started: Option<String>,
-    needs_subscription: bool,
+    reach: Reach,
     raw_json: String,
     origins: Vec<NotificationOrigin>,
 }
@@ -54,12 +75,6 @@ fn started_turn_id(raw: &str) -> Option<String> {
         return None;
     }
     message["params"]["turn"]["id"].as_str().map(str::to_owned)
-}
-
-fn needs_subscription(raw: &str, thread_id: Option<&str>) -> bool {
-    thread_id.is_some_and(|thread| session_uuid_from_thread_id(thread).is_some())
-        && serde_json::from_str::<Value>(raw)
-            .is_ok_and(|message| matches!(audience(&message), Audience::Thread(_)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +167,7 @@ impl NotificationHistory {
         self.entries.push_back(HistoryEntry {
             sequence,
             timestamp_unix_seconds: now,
-            needs_subscription: needs_subscription(raw, thread_id.as_deref()),
+            reach: Reach::of(raw, thread_id.as_deref()),
             thread_id,
             turn_started: started_turn_id(raw),
             raw_json: raw.to_string(),
@@ -342,14 +357,17 @@ impl ReplayRequest {
     }
 
     fn leaves_out(&self, entry: &HistoryEntry) -> bool {
-        self.thread_id.is_none()
-            && entry.needs_subscription
-            && self.subscriptions.as_ref().is_some_and(|threads| {
-                entry
-                    .thread_id
-                    .as_ref()
-                    .is_some_and(|thread| !threads.contains(thread))
-            })
+        let is_subscribed = || {
+            let threads = self.subscriptions.as_ref().zip(entry.thread_id.as_ref());
+            threads.is_some_and(|(threads, thread)| threads.contains(thread))
+        };
+        match entry.reach {
+            Reach::Everyone => false,
+            Reach::Subscribers => {
+                self.thread_id.is_none() && self.subscriptions.is_some() && !is_subscribed()
+            }
+            Reach::Followers => !is_subscribed(),
+        }
     }
 }
 
@@ -437,6 +455,8 @@ mod tests {
             ("item/completed", OTHER),
             ("turn/completed", OTHER),
             ("item/completed", NATIVE),
+            ("edits/updated", OPEN),
+            ("edits/updated", NATIVE),
         ] {
             let raw = json!({"method":method,"params":{"threadId":thread}}).to_string();
             history.record(
@@ -449,13 +469,18 @@ mod tests {
         let open = || Some(HashSet::from([OPEN.to_owned()]));
         let everything = ReplayRequest::from_params(None);
         let (sequences, page) = replayed(&mut history, everything.subscribed_to(open()));
-        assert_eq!(sequences, [1, 3, 4]);
-        assert_eq!(page["throughSequence"], 4);
+        assert_eq!(sequences, [1, 3, 4, 5]);
+        assert_eq!(page["throughSequence"], 6);
         assert_eq!(page["skipped"], json!([]));
 
         let legacy = ReplayRequest::from_params(None).subscribed_to(None);
         assert_eq!(replayed(&mut history, legacy).0, [1, 2, 3, 4]);
         let one = ReplayRequest::from_params(Some(&json!({"threadId":OTHER})));
         assert_eq!(replayed(&mut history, one.subscribed_to(open())).0, [2, 3]);
+        for (thread, expected) in [(OPEN, &[1, 5][..]), (NATIVE, &[4])] {
+            let one = ReplayRequest::from_params(Some(&json!({"threadId":thread})));
+            let one = one.subscribed_to(open());
+            assert_eq!(replayed(&mut history, one).0, expected);
+        }
     }
 }

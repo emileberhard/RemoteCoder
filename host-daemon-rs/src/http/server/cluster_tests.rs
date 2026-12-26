@@ -210,6 +210,126 @@ async fn cluster_list_for_one_host_covers_only_that_member() {
     b.stop().await;
 }
 
+async fn edits(host: &LanHarness, thread: &str, turn: Option<&str>) -> Value {
+    rpc(host, "edits/read", json!({"threadId":thread,"turnId":turn})).await
+}
+
+#[tokio::test]
+async fn an_agents_edits_on_another_host_join_its_parents_turn_or_leave_it_incomplete() {
+    let parent = LanHarness::start().await;
+    let child = LanHarness::start().await;
+    let (membership, _) = pair(&parent, &child, "parent", "child").await;
+    let identities = [
+        parent.gateway.host_identity().await.unwrap().clone(),
+        child.gateway.host_identity().await.unwrap().clone(),
+    ];
+    let [chat, agent] = [(); 2].map(|()| crate::ids::new_session_uuid());
+    let address = AgentAddress {
+        host_id: identities[0].host_id.clone(),
+        thread_id: chat.clone(),
+    };
+    let conversation = |thread: &str| ConversationIdentity {
+        provider: Provider::Codex,
+        provider_home: ProviderHome::Known {
+            path: child.directory.path().into(),
+        },
+        thread_id: thread.into(),
+    };
+    child
+        .gateway
+        .jobs
+        .store()
+        .await
+        .unwrap()
+        .adopt_conversation(AgentRecord {
+            agent_id: "agent".into(),
+            parent: Some(address.clone()),
+            parent_revision: 0,
+            parent_recipient: None,
+            conversation: ConversationBinding::Known {
+                conversation: conversation(&agent),
+            },
+            origin: Origin::TopLevel,
+            tool_scope: None,
+            origin_job_id: None,
+            latest_job_id: None,
+        })
+        .await
+        .unwrap();
+    let turn = |method: &str, thread: &str| json!({"method":method,"params":{"threadId":thread,"turn":{"id":"turn"},"cwd":child.directory.path()}});
+    for (host, thread) in [(&parent, &chat), (&child, &agent)] {
+        host.gateway.start_turn_edits();
+        host.gateway.note_edit_event(&turn("turn/started", thread));
+    }
+    parent
+        .gateway
+        .jobs
+        .store()
+        .await
+        .unwrap()
+        .put_intent(RemoteIntent {
+            created_at: crate::cluster::link::timestamp(),
+            parent: Some(address),
+            protocol: PROTOCOL,
+            host: identities[1].host_id.clone(),
+            membership,
+            incarnation: identities[1].incarnation.clone(),
+            request: AdmitParams {
+                protocol: PROTOCOL,
+                job_id: JobId::for_mutation(Provider::Codex, "edits").unwrap(),
+                fingerprint: "edits".into(),
+                incarnation: identities[0].incarnation.clone(),
+                origin: Origin::Parent {
+                    conversation: conversation(&chat),
+                },
+                recipient: Recipient::None,
+                operation: AdmissionOperation::Start(spec(child.directory.path())),
+                caller_authority: CallerAuthority::Operator,
+            },
+            state: IntentState::Admitted,
+            stop_confirmed: false,
+            transmission_uncertain: false,
+        })
+        .await
+        .unwrap();
+
+    let checkout = child.directory.path().join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    let created = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&checkout)
+        .status()
+        .unwrap();
+    assert!(created.success());
+    let command = |method: &str| {
+        json!({"method":method,"params":{"threadId":agent,"turnId":"turn",
+            "item":{"id":"command","type":"commandExecution","cwd":checkout,"command":"make"}}})
+    };
+    child.gateway.note_edit_event(&command("item/started"));
+    std::fs::write(checkout.join("built.txt"), "one\ntwo\n").unwrap();
+    child.gateway.note_edit_event(&command("item/completed"));
+    child
+        .gateway
+        .note_edit_event(&turn("turn/completed", &agent));
+
+    let seen = edits(&parent, &chat, Some("turn")).await;
+    assert_eq!(seen["complete"], true);
+    let name = format!(
+        "child:{}",
+        std::fs::canonicalize(&checkout).unwrap().display()
+    );
+    assert_eq!(seen["checkouts"], json!([name]));
+    assert_eq!(seen["files"][0]["patch"], "@@ -0,0 +1,2 @@\n+one\n+two\n");
+    assert_eq!(edits(&parent, &chat, None).await["files"], seen["files"]);
+
+    child.gateway.shutdown_for_restart().await;
+    child.stop().await;
+    let unreachable = edits(&parent, &chat, Some("turn")).await;
+    assert_eq!(unreachable["complete"], false);
+    assert_eq!(unreachable["files"], seen["files"]);
+    parent.stop().await;
+}
+
 #[tokio::test]
 async fn cluster_fault_capacity_refuses_before_provider_custody() {
     let a = LanHarness::start().await;

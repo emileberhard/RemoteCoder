@@ -759,12 +759,11 @@ entrypoint linked above.
 - Action-group durations use their own observed boundaries; a user message
   bounds them when the agent received it (`completedAtMs`), not when it was
   sent. Missing timestamps stay unknown.
-- Reply edit disclosures come from ConversationProjection's settled turn.
-  Merge `rcBashEdits` by command and `rcShellEdits` once per turn, including
-  late `item/shellEdits` on a settled turn. Neither reactivates a turn.
-  The row owns expansion. ChangeReviewModel opens the exact recorded reply
-  without changing the saved comparison, and isolates drafts by reply and edit.
-  See [Change review](../docs/change-review.md#edits-under-an-answer).
+- The [change footprint](../docs/change-review.md#change-footprint) is its own
+  row from ConversationProjection's settled turn and its `TurnEdits` record.
+  Group and total it there, never in the view. The row owns the open area and
+  estimates its height with arithmetic only. `ReviewPresentation` carries the
+  tapped file to the sheet or inspector without changing the saved comparison.
 - Live agent timeline bubbles show tool calls, commands, file changes and
   plan/diff updates while a job runs, then fold into an "agent worked for X"
   summary. The timeline uses `item/started`/`item/completed` and filters
@@ -805,14 +804,13 @@ entrypoint linked above.
   Mac retains hover actions for ordinary messages. Keep the controls outside
   the visual hit area. A reply split around published visuals carries one
   marker-free action target on the last part only. Keep the original authored
-  UUID for Fork and Count, the ordered prose fragment IDs for Copy, and the
+  UUID for Fork, the ordered prose fragment IDs for Copy, and the
   publication version for Share. A standalone tool has no authored target.
   Preserve the content view's identity when controls appear and account for
   eligibility and height in Mac row inputs and estimates.
 - **Fork from Here** comes from the projection's `ConversationSnapshot.forkBoundaries`.
   The final assistant bubble of a completed turn, with its history tail loaded,
-  forks through that turn and offers, beside it, **Count Changes from Here**
-  (hidden on the current start point). In a conversation whose host advertises
+  forks through that turn. In a conversation whose host advertises
   item forks for its provider (`host/info.claudeItemFork`, `host/info.codexItemFork`,
   `host/info.antigravityItemFork`, which also stands for every switched chat),
   every other settled assistant bubble with canonical turn and item identity, also
@@ -1121,7 +1119,7 @@ entrypoint linked above.
   folder, model, reasoning and context usage; an unread value reads Unknown. Its
   open state is per window (`@SceneStorage`), and `ChatWindowActions` publishes
   it to the View menu (⌥⌘B by default). Review Changes (⇧⌘D) switches the
-  inspector to the folder's change review, wider than the details; the inspector
+  inspector to the change review, wider than the details; the inspector
   toggle reopens the details.
 - **Subagents.** The subagents pill toggles `AgentRoster`, a short glass list
   that opens in place above the pills on both platforms, with Active and Done
@@ -1140,18 +1138,13 @@ entrypoint linked above.
   above the composer, on both platforms: the changes pill (`review-changes`),
   the subagents pill (`open-agents`) and the visuals pill (`open-visuals`),
   each shown only while it has something to show, sharing `StatusPill`'s glass
-  capsule. The changes pill also names its comparison. The subagents and visuals
+  capsule. The subagents and visuals
   pills toggle one `StatusPanel` at a time, each a `StatusPanelList` glass list
-  that opens in place above the pills. The changes pill shows
-  `ChangeSummaryModel`'s line totals (a document symbol and the file count
-  while lines are unknown or zero) for the conversation's changes view (the
-  current or most recent turn by default, including zero edits) and opens change review on that view: the sheet on iOS, the inspector on the Mac. Its context
-  menu (hold on iOS, secondary-click on the Mac) offers Start From Now and the
-  view picker
-  ([Change review](../docs/change-review.md#changes-views)). Request summary
-  reads through `ChatScreenModel.refreshChangeSummary()`, which admits them only
-  while the screen is on screen; the transcript reads only `isVisible` and
-  `startTurnID`. The visuals pill counts `ChatScreenModel.visuals`, the loaded
+  that opens in place above the pills. The changes pill
+  (`ChangesPillModel`) reads the newest turn's `TurnEdits` from the loaded
+  history and makes no request. It opens
+  [change review](../docs/change-review.md#changes-pill): the sheet on iOS, the
+  inspector on the Mac. The visuals pill counts `ChatScreenModel.visuals`, the loaded
   history's `VisualCatalog`, with a `+` unless the window reaches both the
   verified newest history and the thread's start (`VisualCatalog.isComplete`) ([HTML visuals](../docs/html-visuals.md#visuals-list)).
 - User and assistant bubbles render Markdown blocks. Block gaps, heading

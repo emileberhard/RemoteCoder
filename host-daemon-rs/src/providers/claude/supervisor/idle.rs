@@ -6,6 +6,7 @@ use super::{
 use crate::providers::InputActivity;
 use nix::unistd::Pid;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::SystemTime;
 use tracing::{info, warn};
@@ -228,6 +229,9 @@ impl ClaudeSupervisor {
             warn!(%thread_id, "ignoring a malformed Claude background task list");
             return;
         };
+        let running = tasks.iter().map(|task| task.id().to_owned()).collect();
+        self.report_background_tasks(thread_id, running, false)
+            .await;
         let idle_generation = {
             let mut runtimes = self.runtimes.lock().await;
             let Some(runtime) = runtimes
@@ -257,6 +261,21 @@ impl ClaudeSupervisor {
             self.schedule_runtime_idle_timeout(thread_id.to_string(), process_group_id, generation)
                 .await;
         }
+    }
+
+    pub(super) async fn report_background_tasks(
+        &self,
+        thread_id: &str,
+        running: HashSet<String>,
+        stopped: bool,
+    ) {
+        let _ = self
+            .deliver_notification(ClaudeNotification::BackgroundTasks {
+                thread: thread_id.to_owned(),
+                running,
+                stopped,
+            })
+            .await;
     }
 
     pub(super) async fn track_session_state(

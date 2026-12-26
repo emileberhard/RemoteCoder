@@ -41,7 +41,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private(set) var loadingTranscriptID: String?
     private(set) var alert: ScreenAlert?
     private(set) var conversationAgents: ConversationAgentsModel?
-    private(set) var changeSummary: ChangeSummaryModel?
+    let changes = ChangesPillModel()
     private(set) var contextWindowUsage: ContextWindowUsage?
     private(set) var compaction: ConversationCompaction?
     @ObservationIgnored private var preparingRenderWindows: [UUID: [ChatMessage]] = [:]
@@ -275,44 +275,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             activeModelProvider = nil
         }
         activeSessionID = normalized
-        followChangeSummary()
         target.activeSessionChanged(to: normalized)
-    }
-
-    func refreshChangeSummary() {
-        guard isOnScreen else { return }
-        changeSummary?.refresh()
-    }
-
-    func followChangeSummary() {
-        let reviewable = activeSessionID.flatMap { target.supports(.changes, threadID: $0) ? $0 : nil }
-        guard changeSummary?.summarizes(conversation: reviewable, directory: workingDirectory) != true else { return }
-        changeSummary?.stop()
-        changeSummary = reviewable.flatMap { conversation in
-            workingDirectory.map {
-                ChangeSummaryModel(conversation: conversation, directory: $0, client: target.gatewayClient,
-                                   views: changesViews(of: conversation),
-                                   lastRead: target.recentConversations.changes(threadID: conversation),
-                                   remember: { [weak target] in target?.recentConversations.record($0, threadID: conversation) })
-            }
-        }
-    }
-
-    private func changesViews(of conversation: String) -> ConversationChangesViews {
-        ConversationChangesViews(
-            read: { [weak target] in target?.conversationList.changesView(of: conversation) },
-            activeTurnID: { [weak target] in target?.trackedTurnID(forThread: conversation) },
-            write: { [weak target] view in target?.conversationList.setChangesView(view, threadID: conversation) },
-            startPoints: { [weak self] in
-                guard let self, activeSessionID == conversation else { return .none }
-                return ChangesStartPoints(messages: messages)
-            }
-        )
-    }
-
-    func countChanges(from message: ChatMessage) {
-        guard case .turnEnd(let turnID) = forkBoundaries[message.id] else { return }
-        changeSummary?.select(.since(ChangesAnchor(turnID: turnID, boundary: .end)))
     }
 
     func adoptModelProvider(_ modelProvider: String?, threadID: String) {
@@ -382,6 +345,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         htmlVisualPreparation.cancelDemand()
         closeVisual()
         visuals = .empty
+        changes.show(nil, threadID: nil)
         compaction = nil
         pendingTranscriptRequest = nil
         messages = []
@@ -414,6 +378,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         projectedEditBases = presentation.editBases
         stream = presentation.stream
         visuals = presentation.visuals
+        changes.show(presentation.newestTurnEdits, threadID: threadID)
         renderedMessages.ensureRendered(presentation.messages)
         showsRecentPresentation = true
     }
@@ -487,6 +452,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             visuals = snapshot.visuals
             if viewer.resolve(in: visuals) == nil { closeVisual() }
         }
+        if snapshot.reachesNewestTurn { changes.show(snapshot.newestTurnEdits, threadID: snapshot.threadID) }
         canPrefetchOlderHistory = snapshot.canPrefetchOlder
         renderedMessages.ensureRendered(snapshot.messages)
         presentedCompletionAt = snapshot.lastTurnCompletedAt
@@ -615,7 +581,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     func retire() -> [Task<Void, Never>] {
         htmlVisualPreparation.cancelDemand()
         let running = ownedTasks.cancelAll() + headerNavigation.cancel() + historyEdges.cancelReads() + dictation.retire()
-            + [changeSummary?.stop()].compactMap(\.self)
         gallery = nil
         viewer.close()
         return running
@@ -704,9 +669,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var fileUploads: [UUID: FileAttachmentImports.UploadState] { target.fileImports.uploads }
 
-    var workingDirectory: String? {
-        didSet { if oldValue != workingDirectory { followChangeSummary() } }
-    }
+    var workingDirectory: String?
 
     var historyEdgeStatus: [HistoryEdge.Kind: HistoryEdge.Status] { historyEdges.status }
 

@@ -189,7 +189,7 @@ extension CodexAppServerV2 {
             var startedAtMs: Int64?
             var completedAtMs: Int64?
             var isComplete: Bool?
-            var rcShellEdits: ShellEdits?
+            var rcTurnEdits: TurnEdits?
         }
         let data: [Entry]
         let nextCursor: String?

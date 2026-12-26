@@ -6,13 +6,13 @@ enum ChatScreenPreviewComposer {
 }
 
 struct ChatScreenPreviewPills {
-    var changes: ChangesPillContent?
+    var changes: TurnEdits?
     var agents: ConversationAgentRoster?
     var visuals = VisualCatalog.empty
 
     static let none = ChatScreenPreviewPills()
     static let sample = ChatScreenPreviewPills(
-        changes: ChangesPillContent(view: .lastTurn, count: .known(PreviewFixtures.totals(files: 2, additions: 9, deletions: 1))),
+        changes: PreviewFixtures.edits(files: 2, additions: 8, deletions: 1),
         agents: PreviewFixtures.roster(count: 2, working: false))
 }
 
@@ -34,9 +34,7 @@ struct ChatScreenPreview<Transcript: View>: View {
     @State private var context: ChatScreenPreviewContext
     @State private var theme: AppThemeStore
     @State private var presentations = ComposerPresentations()
-    @State private var changes = ChangeReviewFixture.client().map {
-        ChangeReviewFixture.summaryModel(view: .lastTurn, summary: nil, client: $0)
-    }
+    @State private var changes: ChangesPillModel
     @State private var pillsHeight: CGFloat = 0
     #if os(iOS)
     @State private var focused = false
@@ -51,6 +49,7 @@ struct ChatScreenPreview<Transcript: View>: View {
         self.composer = composer
         self.pills = pills
         self.transcript = transcript()
+        _changes = State(initialValue: ChangesPillModel(previewing: pills.changes))
         guard let defaults = UserDefaults(suiteName: "RemoteCoder.ChatScreenPreview") else {
             preconditionFailure("The chat screen preview needs its own defaults suite")
         }
@@ -150,8 +149,8 @@ struct ChatScreenPreview<Transcript: View>: View {
 
     private var statusPills: some View {
         HStack(spacing: 8) {
-            if let content = pills.changes, let changes {
-                ChangesPill(changes: changes, content: content, action: {})
+            if changes.isVisible {
+                ChangesPill(changes: changes, action: {})
             }
             if let agents = pills.agents {
                 SubagentsPill(roster: agents, isExpanded: false, action: {})
@@ -213,47 +212,49 @@ struct ChatScreenPreviewSample: View {
 
         - `Retry.swift` owns the schedule.
         - The new test covers a third consecutive failure.
-        """) {
-            if let edits = PreviewFixtures.retryEdits { ReplyEditsView(edits: edits) }
-        }
+        """)
+        PreviewFootprint(PreviewFixtures.retryEdits)
         PreviewMessage(user: "Nice. Ship it once the tests pass.")
         PreviewThought(seconds: 74)
         PreviewMessage(reply: "Tests passed on both platforms. I tagged **4.81.0**; the release is building and I'll confirm when it reaches your phone.")
     }
 }
 
-struct PreviewMessage<Below: View>: View {
+struct PreviewMessage: View {
     @State private var message: ChatMessage
     @State private var renderedMessages: RenderedMessageStore
-    private let below: Below
 
-    init(user text: String) where Below == EmptyView {
-        self.init(ChatMessage(role: .user, text: text), below: EmptyView())
+    init(user text: String) {
+        self.init(ChatMessage(role: .user, text: text))
     }
 
-    init(reply text: String) where Below == EmptyView {
-        self.init(ChatMessage(role: .codex, text: text), below: EmptyView())
+    init(reply text: String) {
+        self.init(ChatMessage(role: .codex, text: text))
     }
 
-    init(reply text: String, @ViewBuilder below: () -> Below) {
-        self.init(ChatMessage(role: .codex, text: text), below: below())
-    }
-
-    private init(_ message: ChatMessage, below: Below) {
+    private init(_ message: ChatMessage) {
         let renderedMessages = RenderedMessageStore()
         renderedMessages.renderNow([message])
         _message = State(initialValue: message)
         _renderedMessages = State(initialValue: renderedMessages)
-        self.below = below
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ChatBubble(message: message, renderedMessages: renderedMessages, onFork: nil, onEditAsFork: nil,
-                       onCountChanges: nil, deliveryActions: nil)
-                .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
-            below
-        }
+        ChatBubble(message: message, renderedMessages: renderedMessages, onFork: nil, onEditAsFork: nil,
+                   deliveryActions: nil)
+            .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
+    }
+}
+
+struct PreviewFootprint: View {
+    let footprint: ChangeFootprint?
+
+    init(_ edits: TurnEdits) {
+        footprint = ChangeFootprint(edits)
+    }
+
+    var body: some View {
+        if let footprint { ChangeFootprintView(footprint: footprint) }
     }
 }
 
@@ -297,10 +298,11 @@ enum PreviewFixtures {
         }
     }
 
-    static func totals(files: Int, additions: Int, deletions: Int, unlistedFiles: Int = 0) -> ChangeTotals {
-        ChangeTotals(counted: (0..<files).map { index -> ChangeTotals.Lines? in
-            ChangeTotals.Lines(additions: index == 0 ? additions : 0, deletions: index == 0 ? deletions : 0)
-        }, unlistedFiles: unlistedFiles, isComplete: true)
+    static func edits(files: Int, additions: Int, deletions: Int) -> TurnEdits {
+        TurnEdits(turnId: "preview", revision: 1, complete: true, checkouts: [workingDirectory], files: [
+            TurnEdits.File(path: "Sources/Retry.swift", checkout: 0, kind: .edited,
+                           lines: .init(additions: additions, deletions: deletions), hasPatch: true),
+        ], unlistedFiles: files - 1, unlistedLines: .init(additions: 0, deletions: 0))
     }
 
     static func visuals(_ titles: [(String, versions: Int)], complete: Bool) -> VisualCatalog {
@@ -319,44 +321,18 @@ enum PreviewFixtures {
         return VisualCatalog(visuals: visuals, coversNewestHistory: true, coversOldestHistory: complete)
     }
 
-    static func edit(_ path: String, _ diff: String,
-                     kind: CodexAppServerV2.PatchChangeKind = .update(movePath: nil)) -> CodexAppServerV2.FileUpdateChange {
-        .init(path: workingDirectory + "/" + path, kind: kind, diff: diff)
+    static func edits(_ files: [(path: String, kind: TurnEdits.File.Kind, additions: Int, deletions: Int)],
+                      complete: Bool = true) -> TurnEdits {
+        TurnEdits(turnId: "preview", revision: 1, complete: complete, checkouts: [workingDirectory], files: files.map {
+            TurnEdits.File(path: $0.path, checkout: 0, kind: $0.kind,
+                           lines: .init(additions: $0.additions, deletions: $0.deletions), hasPatch: true)
+        })
     }
 
-    static func replyEdits(_ items: [[CodexAppServerV2.FileUpdateChange]], incomplete: Bool = false) -> ReplyEdits? {
-        let turnID = UUID().uuidString
-        var turn = ConversationState.Turn(id: turnID)
-        let ids = items.indices.map { "\(turnID)-\($0)" }
-        for (index, changes) in items.enumerated() {
-            turn.items[ids[index]] = .init(value: .fileChange(id: ids[index], changes: changes, status: .completed),
-                                           completed: true, detailed: true)
-        }
-        turn.order = ids
-        turn.terminal = true
-        turn.terminalStatus = .completed
-        return ReplyEdits(threadID: "preview", turn: turn, ids: ids, prompt: "Preview", incomplete: incomplete)
-    }
-
-    static let retryEdits = replyEdits([[
-        edit("Core/Sources/RemoteCoderCore/Uploads/Retry.swift", """
-        @@ -14,6 +14,8 @@ struct Retry {
-        -    static let attempts = 1
-        +    static let attempts = 3
-        +    static let backoff: Duration = .milliseconds(400)
-        +
-             func run(_ upload: Upload) async throws {
-
-        """),
-        edit("Core/Tests/RemoteCoderCoreTests/Uploads/RetryTests.swift", """
-        import Testing
-
-        @Test func thirdFailureSurfaces() async {
-            await #expect(throws: UploadError.self) { try await Retry().run(.failing(times: 3)) }
-        }
-
-        """, kind: .add),
-    ]])
+    static let retryEdits = edits([
+        ("Core/Sources/RemoteCoderCore/Uploads/Retry.swift", .edited, 3, 1),
+        ("Core/Tests/RemoteCoderCoreTests/Uploads/RetryTests.swift", .added, 5, 0),
+    ])
 }
 
 #Preview("Chat") {

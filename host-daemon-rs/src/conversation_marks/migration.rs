@@ -6,8 +6,8 @@ use serde::Deserialize;
 use tracing::info;
 
 use super::{
-    ChangesView, Document, Location, PendingRename, Purpose, SCHEMA_VERSION, Settlement,
-    SettlementState, ThreadMarks,
+    Document, Location, PendingRename, Purpose, SCHEMA_VERSION, Settlement, SettlementState,
+    ThreadMarks,
 };
 
 const LEGACY_FILE_NAME: &str = "conversation-marks.json";
@@ -65,8 +65,8 @@ struct PriorThreadMarks {
     settlement: Option<Settlement>,
     #[serde(default)]
     done_through: Option<i64>,
-    #[serde(default)]
-    changes_view: Option<ChangesView>,
+    #[serde(default, rename = "changesView", deserialize_with = "super::discard")]
+    _changes_view: (),
 }
 
 #[derive(Deserialize)]
@@ -116,10 +116,10 @@ pub(super) fn import(location: &Location) -> Result<Option<Document>> {
             "unsupported conversation marks version"
         );
         ensure!(
-            prior.threads.values().all(|marks| {
-                (version == 4 || marks.changes_view.is_none())
-                    && (version >= 3 || marks.done_through.is_none())
-            }),
+            prior
+                .threads
+                .values()
+                .all(|marks| { version >= 3 || marks.done_through.is_none() }),
             "invalid version {version} conversation marks"
         );
         let mut pending_renames = BTreeMap::new();
@@ -147,11 +147,12 @@ pub(super) fn import(location: &Location) -> Result<Option<Document>> {
                         purpose: marks.purpose,
                         settlement: marks.settlement,
                         done_through: marks.done_through,
-                        changes_view: marks.changes_view,
+                        changes_view: (),
                         muted: false,
                     },
                 )
             })
+            .filter(|(_, marks): &(String, ThreadMarks)| !marks.is_empty())
             .collect();
         let document = Document {
             schema_version: SCHEMA_VERSION,
@@ -247,7 +248,7 @@ fn migrate(legacy: LegacyDocument, handoff_owned: &HashSet<String>) -> Document 
                     through,
                 }),
                 done_through: None,
-                changes_view: None,
+                changes_view: (),
                 muted: false,
             };
             (!migrated.is_empty()).then_some((id, migrated))
@@ -333,13 +334,13 @@ mod tests {
         let (marks, renames, _) = import(
             "conversation-marks.v4.json",
             json!({"schemaVersion":4,"revision":3,"readBaseline":10,"threads":{
-                "a":{"revision":3,"pinName":"My name","changesView":{"kind":"lastTurn"}}}}),
+                "a":{"revision":3,"pinName":"My name","changesView":{"kind":"lastTurn"}},
+                "b":{"revision":2,"changesView":{"kind":"lastTurn"}}}}),
             "conversation-marks.v3.json",
         )
         .await
         .unwrap();
-        assert!(marks.threads["a"].pinned);
-        assert!(marks.threads["a"].changes_view.is_some());
+        assert!(marks.threads["a"].pinned && !marks.threads.contains_key("b"));
         assert_eq!(renames["a"].name, "My name");
 
         let (marks, _, _) = import(
@@ -384,10 +385,10 @@ mod tests {
 
         assert!(
             import(
-                "conversation-marks.v3.json",
-                json!({"schemaVersion":3,"revision":1,"readBaseline":0,"threads":{
-                    "a":{"revision":1,"changesView":{"kind":"lastTurn"}}}}),
                 "conversation-marks.v2.json",
+                json!({"schemaVersion":2,"revision":1,"readBaseline":0,"threads":{
+                    "a":{"revision":1,"doneThrough":90}}}),
+                LEGACY_FILE_NAME,
             )
             .await
             .is_err()

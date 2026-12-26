@@ -231,7 +231,7 @@ impl Gateway {
         }
         self.forward_voice_agent_notification(&message).await;
         match Box::pin(self.chat_view(&message)).await {
-            super::chats::ChatView::Native => {}
+            super::chats::ChatView::Native => self.note_edit_event(&message),
             super::chats::ChatView::Drop => return,
             super::chats::ChatView::Chat(views) => {
                 Box::pin(self.record_chat_views(&message, views, NotificationOrigin::Provider))
@@ -357,7 +357,8 @@ impl Gateway {
         ) && let Some(thread) = params["threadId"].as_str()
             && let Ok(page) = &mut response
         {
-            self.project_inputs(thread, page).await;
+            self.project_inputs(page).await;
+            self.project_edits(thread, page).await;
         }
         self.respond(out, id, response, rpc_method)
             .await
@@ -401,15 +402,7 @@ async fn antigravity_rpc(
                 .thread_queue_rpc(rpc_method, client.id, params)
                 .await
         }
-        AntigravityMethod::ChangesSummary => {
-            gateway.changes_rpc("changes/summary", params.clone()).await
-        }
-        AntigravityMethod::ChangesCheckouts => {
-            gateway
-                .changes_rpc("changes/checkouts", params.clone())
-                .await
-        }
-        AntigravityMethod::ChangesTurn => gateway.changes_rpc("changes/turn", params.clone()).await,
+        AntigravityMethod::EditsRead => gateway.edits_rpc(params.clone()).await,
         AntigravityMethod::Agents => gateway.cluster_agents_rpc(rpc_method, params.clone()).await,
         AntigravityMethod::ClassifyAgents => {
             gateway

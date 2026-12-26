@@ -1,10 +1,9 @@
 use serde_json::Value;
 
-use crate::providers::claude::session_uuid_from_thread_id;
-
 pub(crate) enum Audience<'a> {
     Global,
     Thread(&'a str),
+    Followers(&'a str),
     Invalid(&'static str),
 }
 
@@ -38,13 +37,14 @@ pub(crate) fn audience(message: &Value) -> Audience<'_> {
     ) {
         return Audience::Global;
     }
-    let thread = message.pointer("/params/threadId").and_then(Value::as_str);
-    if method == "gateway/warning" && thread.is_none() {
-        return Audience::Global;
+    let thread = message
+        .pointer("/params/threadId")
+        .and_then(Value::as_str)
+        .filter(|thread| !thread.is_empty());
+    if method == "edits/updated" {
+        return thread.map_or(Audience::Invalid("missingThreadId"), Audience::Followers);
     }
-    if method == "item/shellEdits"
-        && thread.is_some_and(|id| !id.is_empty() && session_uuid_from_thread_id(id).is_none())
-    {
+    if method == "gateway/warning" && thread.is_none() {
         return Audience::Global;
     }
     if method.starts_with("item/")
@@ -59,9 +59,7 @@ pub(crate) fn audience(message: &Value) -> Audience<'_> {
                 | "gateway/warning"
         )
     {
-        return thread
-            .filter(|thread| !thread.is_empty())
-            .map_or(Audience::Invalid("missingThreadId"), Audience::Thread);
+        return thread.map_or(Audience::Invalid("missingThreadId"), Audience::Thread);
     }
     Audience::Invalid("unsupportedMethod")
 }

@@ -53,8 +53,15 @@ struct ConversationState: Sendable {
         var terminalError: String?
         var completionObservedLive: Bool?
         var hasDiscardedLiveItems = false
-        var shellEdits: CodexAppServerV2.ShellEdits?
+        private(set) var edits: TurnEdits?
         var harnessSwitch: TurnSwitch?
+
+        @discardableResult
+        mutating func adopt(_ update: TurnEdits) -> Bool {
+            guard update.revision > edits?.revision ?? .min else { return false }
+            edits = update
+            return true
+        }
 
         var reportsOutcome: Bool {
             guard terminal, !isActive else { return false }
@@ -751,9 +758,8 @@ struct ConversationState: Sendable {
             if replaySequenceOrder.count > 4096 { replaySequences.remove(replaySequenceOrder.removeFirst()) }
         }
         let turnID = resolvedTurnID(event.turnID)
-        if case .shellEdits(_, let edits) = event.note.server {
-            guard var turn = turns[turnID], turn.shellEdits != edits else { return }
-            turn.shellEdits = edits
+        if case .turnEdits(_, let edits) = event.note.server {
+            guard var turn = turns[turnID], turn.adopt(edits) else { return }
             turns[turnID] = turn
             markPersistedChange()
             return
@@ -988,7 +994,7 @@ struct ConversationState: Sendable {
             }
             if rereadsTail { turn.hasDiscardedLiveItems = false }
             for entry in observed.entries {
-                if let edits = entry.rcShellEdits { turn.shellEdits = edits }
+                if let edits = entry.rcTurnEdits { turn.adopt(edits) }
                 let value = entry.item
                 let previous = turn.items[value.id]
                 let complete = entry.isComplete ?? true
@@ -1059,9 +1065,13 @@ struct ConversationState: Sendable {
         for (entry, isLive) in history.entries.map({ ($0, false) }) + checkpoint.liveItems.map({ ($0, true) }) {
             var turn = ensureTurn(resolvedTurnID(entry.turnId))
             if checkpoint.historyUnavailable { turn.hasDiscardedLiveItems = true }
+            if let edits = entry.rcTurnEdits { turn.adopt(edits) }
             let previous = turn.items[entry.item.id]
             let complete = entry.isComplete == true
-            if previous?.completed == true && !complete { continue }
+            if previous?.completed == true && !complete {
+                turns.storeIfChanged(turn)
+                continue
+            }
             if !complete, !isLive, previous?.hasStreamingPrefix == true {
                 turns.storeIfChanged(turn)
                 continue

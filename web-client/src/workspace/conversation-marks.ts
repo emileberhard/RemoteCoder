@@ -2,12 +2,6 @@ import { object } from "../protocol/boundary";
 
 export type ConversationPurpose = "probe" | "automation";
 export type ConversationSettlement = { state: "settled" | "active"; through: number };
-const gitSources = ["branch", "uncommitted", "staged", "unstaged"] as const;
-type GitSource = (typeof gitSources)[number];
-export type ChangesView =
-  | { kind: "git"; source: GitSource }
-  | { kind: "lastTurn" }
-  | { kind: "since"; turnId: string; boundary: "start" | "end" };
 export type ThreadMarks = {
   revision: number;
   seenThrough?: number;
@@ -17,7 +11,6 @@ export type ThreadMarks = {
   purpose?: ConversationPurpose;
   settlement?: ConversationSettlement;
   doneThrough?: number;
-  changesView?: ChangesView;
   muted?: boolean;
 };
 export type ConversationMarks = {
@@ -26,7 +19,6 @@ export type ConversationMarks = {
   readBaseline: number;
   threads: Readonly<Record<string, ThreadMarks>>;
   supportsRetiredScopeRead?: boolean;
-  defaultChangesView?: ChangesView;
 };
 export type MarkedConversation = {
   id: string;
@@ -38,7 +30,7 @@ export type ConversationMarkChange =
   | { op: "markUnread" | "unpin" | "mute" | "unmute"; threadId: string }
   | { op: "pin"; threadId: string; name?: string }
   | { op: "setPurpose"; threadId: string; purpose: ConversationPurpose }
-  | { op: "setChangesView"; threadId: string; view: ChangesView | null }
+  | { op: "setChangesView"; threadId: string }
   | { op: "markAllRead"; through: number }
   | { op: "markRetiredScopeRead"; scopeId: string; through: number };
 export const automaticSettlementAfter = 3 * 86400;
@@ -57,21 +49,6 @@ function purpose(value: unknown): ConversationPurpose {
   if (value !== "probe" && value !== "automation") throw new Error("Invalid conversation purpose");
   return value;
 }
-export function decodeChangesView(value: unknown): ChangesView {
-  const view = object(value);
-  if (view.kind === "lastTurn") return { kind: view.kind };
-  if (view.kind === "git") {
-    const source = gitSources.find((source) => source === view.source);
-    if (source) return { kind: view.kind, source };
-  }
-  if (view.kind === "since" && (view.boundary === "start" || view.boundary === "end"))
-    return { kind: view.kind, turnId: text(view.turnId, 512), boundary: view.boundary };
-  throw new Error("Invalid changes view");
-}
-export function selectedChangesView(marks: ConversationMarks | undefined, threadId: string) {
-  return marks?.threads[threadId]?.changesView ?? marks?.defaultChangesView;
-}
-
 export function normalizedPinName(value: string): string | undefined {
   let name = "";
   for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(
@@ -101,6 +78,7 @@ export function decodeMarkChange(value: unknown): ConversationMarkChange {
     case "unpin":
     case "mute":
     case "unmute":
+    case "setChangesView":
       return { op: entry.op, threadId };
     case "pin":
       return entry.name === undefined
@@ -108,8 +86,6 @@ export function decodeMarkChange(value: unknown): ConversationMarkChange {
         : { op: entry.op, threadId, name: text(entry.name, 256) };
     case "setPurpose":
       return { op: entry.op, threadId, purpose: purpose(entry.purpose) };
-    case "setChangesView":
-      return { op: entry.op, threadId, view: entry.view == null ? null : decodeChangesView(entry.view) };
     default:
       throw new Error("Invalid conversation mark operation");
   }
@@ -134,7 +110,6 @@ export function decodeConversationMarks(value: unknown): ConversationMarks {
       if (typeof row.pinned !== "boolean") throw new Error("Invalid pinned mark");
       marks.pinned = row.pinned;
     }
-    if (row.changesView != null) marks.changesView = decodeChangesView(row.changesView);
     if (row.muted != null) {
       if (typeof row.muted !== "boolean") throw new Error("Invalid muted mark");
       marks.muted = row.muted;
@@ -158,9 +133,6 @@ export function decodeConversationMarks(value: unknown): ConversationMarks {
     revision,
     readBaseline: integer(entry.readBaseline, "readBaseline"),
     threads,
-    ...(entry.defaultChangesView == null
-      ? {}
-      : { defaultChangesView: decodeChangesView(entry.defaultChangesView) }),
     ...(entry.supportsRetiredScopeRead == null
       ? {}
       : { supportsRetiredScopeRead: entry.supportsRetiredScopeRead as boolean }),
@@ -221,9 +193,6 @@ export function applyMarkChange(base: ConversationMarks, change: ConversationMar
       break;
     case "setPurpose":
       marks.purpose = change.purpose;
-      break;
-    case "setChangesView":
-      marks.changesView = change.view ?? undefined;
       break;
     case "unsettle":
       marks.settlement = { state: "active", through: change.through };

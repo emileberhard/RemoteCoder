@@ -86,32 +86,74 @@ type UserMessage = Omit<Extract<ThreadItem, { type: "userMessage" }>, "content">
 };
 export type Item =
   | (Exclude<ThreadItem, { type: "userMessage" }> & {
-      rcBashEdits?: ShellEdits;
       rcVisual?: VisualPublication;
       rcMedia?: ToolMedia[];
     })
   | (UserMessage & { rcVisual?: VisualPublication; rcMedia?: ToolMedia[] })
   | UnknownItem;
-type FileEdit = Extract<ThreadItem, { type: "fileChange" }>["changes"][number];
-export type ShellChange = Omit<FileEdit, "diff"> & {
-  diff: string | null;
-  rcOrigin?: string;
-  rcPreviewOmitted?: boolean;
+type EditedLines = Readonly<{ additions: number; deletions: number }>;
+export type EditedFile = Readonly<{
+  path: string;
+  checkout: number;
+  kind: "added" | "edited" | "deleted";
+  lines?: EditedLines;
+  hasPatch: boolean;
+}>;
+export type TurnEdits = Readonly<{
+  turnId: string;
+  revision: number;
+  complete: boolean;
+  checkouts: readonly string[];
+  files: readonly EditedFile[];
+  unlistedFiles: number;
+  unlistedLines?: EditedLines;
+}>;
+export type Entry = Omit<ThreadItemEntry, "item"> & {
+  item: Item;
+  rcTurnEdits?: TurnEdits;
 };
-type ShellEdits = { changes: ShellChange[]; incomplete: boolean };
-export type Entry = Omit<ThreadItemEntry, "item"> & { item: Item; rcShellEdits?: ShellEdits };
 
-export function shellEdits(value: unknown): ShellEdits {
-  const record = object(value);
-  for (const entry of array(record.changes, 128)) {
-    const change = object(entry);
-    identifier(change.path);
-    if (change.diff != null) string(change.diff);
-    identifier(object(change.kind).type);
-    if (change.rcOrigin != null) string(change.rcOrigin);
-  }
-  return { changes: record.changes as ShellChange[], incomplete: record.incomplete === true };
+export const editCount = (value: unknown) => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new Error("Invalid edit count");
+  return value;
+};
+export const editFlag = (value: unknown) => {
+  if (typeof value !== "boolean") throw new Error("Invalid edit record");
+  return value;
+};
+const editLines = (value: unknown): EditedLines => {
+  const lines = object(value);
+  return { additions: editCount(lines.additions), deletions: editCount(lines.deletions) };
+};
+export function editedFile(value: unknown, checkouts: readonly string[]): EditedFile {
+  const file = object(value);
+  const checkout = editCount(file.checkout);
+  if (checkout >= checkouts.length) throw new Error("Unknown edit checkout");
+  const { kind } = file;
+  if (kind !== "added" && kind !== "edited" && kind !== "deleted") throw new Error("Invalid edit kind");
+  return {
+    path: identifier(file.path),
+    checkout,
+    kind,
+    ...(file.lines != null ? { lines: editLines(file.lines) } : {}),
+    hasPatch: editFlag(file.hasPatch),
+  };
 }
+export function turnEdits(value: unknown): TurnEdits {
+  const record = object(value);
+  const checkouts = array(record.checkouts, 256).map((root) => identifier(root));
+  return {
+    turnId: identifier(record.turnId),
+    revision: editCount(record.revision),
+    complete: editFlag(record.complete),
+    checkouts,
+    files: array(record.files, 256).map((file) => editedFile(file, checkouts)),
+    unlistedFiles: editCount(record.unlistedFiles),
+    ...(record.unlistedLines != null ? { unlistedLines: editLines(record.unlistedLines) } : {}),
+  };
+}
+
 export type QuestionSlot = {
   index: number;
   title: string;
@@ -239,7 +281,6 @@ export function item(value: unknown): Item {
   }
   if (type === "commandExecution") {
     string(record.command);
-    if (record.rcBashEdits != null) record.rcBashEdits = shellEdits(record.rcBashEdits);
     string(record.cwd);
     identifier(record.status);
     if (record.aggregatedOutput != null) string(record.aggregatedOutput);
@@ -279,7 +320,7 @@ export function entry(value: unknown): Entry {
   return {
     turnId: identifier(record.turnId),
     item: item(record.item),
-    ...(record.rcShellEdits != null ? { rcShellEdits: shellEdits(record.rcShellEdits) } : {}),
+    ...(record.rcTurnEdits != null ? { rcTurnEdits: turnEdits(record.rcTurnEdits) } : {}),
     startedAtMs: typeof record.startedAtMs === "number" ? record.startedAtMs : null,
     completedAtMs: typeof record.completedAtMs === "number" ? record.completedAtMs : null,
     isComplete: typeof record.isComplete === "boolean" ? record.isComplete : undefined,

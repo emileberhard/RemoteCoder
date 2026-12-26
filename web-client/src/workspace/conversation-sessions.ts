@@ -168,7 +168,10 @@ export class ConversationSessions {
     await owner.pending?.catch(() => undefined);
     const intent = this.desiredSubscriptions(host);
     const threadIds: string[] = JSON.parse(intent);
-    const resuming = candidates.filter((session) => threadIds.includes(session.snapshot.address.threadId));
+    const resuming = candidates.filter(
+      ({ snapshot }) =>
+        threadIds.includes(snapshot.address.threadId) && subscribesToGatewayContent(snapshot.header),
+    );
     const cursors = resuming.flatMap((session) => session.replayCursor ?? []);
     owner.desired = intent;
     for (const session of resuming) session.beginResume();
@@ -220,15 +223,13 @@ export class ConversationSessions {
     const conversation = session.snapshot;
     session.dispose();
     this.sessions.delete(key);
-    if (subscribesToGatewayContent(conversation.header)) {
-      const host = this.hosts.get(conversation.address);
-      void this.syncClaudeSubscriptions(host).catch((error) => {
-        if (this.hosts.present(host)) {
-          this.hosts.setError(host, error);
-          this.publish();
-        }
-      });
-    }
+    const host = this.hosts.get(conversation.address);
+    void this.syncClaudeSubscriptions(host).catch((error) => {
+      if (this.hosts.present(host)) {
+        this.hosts.setError(host, error);
+        this.publish();
+      }
+    });
   }
   retireHost(host: HostState) {
     for (const [key, session] of this.sessions)
@@ -244,7 +245,8 @@ export class ConversationSessions {
       [...this.snapshot.values()]
         .filter(
           (conversation) =>
-            sameBinding(conversation.address, host.target) && subscribesToGatewayContent(conversation.header),
+            sameBinding(conversation.address, host.target) &&
+            (host.conversationSwitching || subscribesToGatewayContent(conversation.header)),
         )
         .map((conversation) => conversation.address.threadId)
         .sort(),

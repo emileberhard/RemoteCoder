@@ -1,23 +1,25 @@
 import { X } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { IconButton } from "./icon-button";
 
 export function Dialog({
   title,
+  heading,
   close,
   children,
   wide = false,
   footerActions,
 }: {
   title: string;
+  heading?: ReactNode;
   close(): void;
   children: ReactNode;
   wide?: boolean;
   footerActions?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
     return () => dialog?.close();
@@ -31,7 +33,7 @@ export function Dialog({
     <dialog ref={ref} aria-label={title} className={`dialog ${wide ? "wide" : ""}`} onCancel={close}>
       {!footerActions && (
         <div className="dialog-header">
-          <h2>{title}</h2>
+          {heading ?? <h2>{title}</h2>}
           {dismiss}
         </div>
       )}

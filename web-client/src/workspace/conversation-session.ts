@@ -21,8 +21,9 @@ import {
   type QueuedSubmission,
   questions,
   type Receipt,
-  shellEdits,
   string,
+  type TurnEdits,
+  turnEdits,
 } from "../protocol/boundary";
 import {
   coverageHarnesses,
@@ -81,6 +82,7 @@ type ConversationState = {
   rows: Row[];
   turns: ReadonlyMap<string, TurnStatus>;
   switches: ReadonlyMap<string, TurnSwitch>;
+  edits: ReadonlyMap<string, TurnEdits>;
   status: "loading" | "ready" | "failed";
   error?: string;
   older: string | null;
@@ -109,9 +111,7 @@ export type Renderer = {
 };
 const source = (item: Item) => (item.type === "agentMessage" || item.type === "plan" ? item.text : undefined);
 const renderKey = (address: Address, id: string) => `${JSON.stringify(address)}\u0000${id}`;
-const entrySize = (value: Entry) =>
-  (JSON.stringify(value.item).length + (value.rcShellEdits ? JSON.stringify(value.rcShellEdits).length : 0)) *
-  2;
+const entrySize = (value: Entry) => JSON.stringify(value.item).length * 2;
 
 export function userSendIds(item: Item): string[] {
   return item.type === "userMessage" && item.clientId ? [item.clientId, ...(item.mergedClientIds ?? [])] : [];
@@ -156,6 +156,7 @@ export class ConversationSession {
       rows: [],
       turns: new Map(),
       switches: new Map(),
+      edits: new Map(),
       status: started ? "ready" : "loading",
       older: null,
       newer: null,
@@ -373,6 +374,7 @@ export class ConversationSession {
       if (claudeSnapshot && !this.pageFits(pageCapture.values, liveItems))
         pageCapture = await this.readPage("desc", null, controller, liveItems);
       checked();
+      this.mergeEdits(liveItems.flatMap((value) => value.rcTurnEdits ?? []));
       const page = object(pageCapture.response);
       const entries = [...pageCapture.values].reverse();
       const existing = new Map(current.rows.map((row) => [row.entry.item.id, row]));
@@ -739,6 +741,7 @@ export class ConversationSession {
         throw new DOMException("Canceled", "AbortError");
       const response = object(captured.value);
       const values = array(response.data, 100).map(entry);
+      this.mergeEdits(values.flatMap((value) => value.rcTurnEdits ?? []));
       if (this.pageFits(values, retained)) return { response, values, receipt: captured.receipt };
       if (limit === 1) throw new Error("This history item exceeds the transcript capacity.");
       limit = Math.max(1, Math.floor(limit / 2));
@@ -1031,6 +1034,24 @@ export class ConversationSession {
     }
     this.state.switches = switches;
   }
+  private mergeEdits(updates: readonly TurnEdits[]) {
+    const current = updates.filter((update) => {
+      const known = this.state.edits.get(update.turnId);
+      return !known || update.revision > known.revision;
+    });
+    if (!current.length) return false;
+    const edits = new Map(this.state.edits);
+    for (const update of current) {
+      edits.delete(update.turnId);
+      edits.set(update.turnId, update);
+    }
+    for (const turnId of edits.keys()) {
+      if (edits.size <= turnStatusLimit) break;
+      edits.delete(turnId);
+    }
+    this.state.edits = edits;
+    return true;
+  }
   private mergeTurns(
     updates: readonly (readonly [string, Omit<TurnStatus, "observedLive"> & { observedLive?: boolean }])[],
   ) {
@@ -1298,17 +1319,8 @@ export class ConversationSession {
     } else if (notification.method === "thread/tokenUsage/updated") {
       conversation.usage = threadTokenUsage(params.tokenUsage);
       this.publish(true);
-    } else if (notification.method === "item/shellEdits") {
-      const turnId = identifier(params.turnId);
-      const index = conversation.rows.findLastIndex((row) => row.entry.turnId === turnId);
-      const row = conversation.rows[index];
-      if (!row) return;
-      const updated = { ...row.entry, rcShellEdits: shellEdits(params.edits) };
-      const bytes = entrySize(updated);
-      conversation.bytes += bytes - row.bytes;
-      conversation.rows[index] = { ...row, entry: updated, bytes };
-      this.trimRows();
-      this.publish();
+    } else if (notification.method === "edits/updated") {
+      if (this.mergeEdits([turnEdits(params.edits)])) this.publish();
     } else if (notification.method === "turn/diff/updated") {
       conversation.diff = string(params.diff);
       this.publish(true);

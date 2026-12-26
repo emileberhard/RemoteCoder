@@ -68,9 +68,11 @@ impl ContentSubscriptions {
     fn deliver(&self, audience: &Audience<'_>, send: impl FnOnce()) -> bool {
         let threads = self.threads.lock().expect("content subscriptions poisoned");
         let allowed = match (threads.as_ref(), audience) {
-            (_, Audience::Invalid(_)) => false,
+            (_, Audience::Invalid(_)) | (None, Audience::Followers(_)) => false,
             (None, _) | (_, Audience::Global) => true,
-            (Some(threads), Audience::Thread(thread)) => threads.contains(*thread),
+            (Some(threads), Audience::Thread(thread) | Audience::Followers(thread)) => {
+                threads.contains(*thread)
+            }
         };
         if allowed {
             send();

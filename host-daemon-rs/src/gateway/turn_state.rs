@@ -251,24 +251,11 @@ impl Gateway {
 
         let now = unix_seconds();
 
-        if matches!(method.as_str(), "item/started" | "item/completed")
-            && let Some(key) = turn_key_from_params(params)
-            && let Some(item) = params.get("item")
-        {
-            self.shell_edits
-                .record(&key, item, method == "item/started");
-        }
         match method.as_str() {
             "turn/started" => {
                 let (key, live_activity) = {
                     let mut core = self.core.lock().await;
                     let key = note_turn_started(&mut core, params, now)?;
-                    let cwd = params
-                        .get("cwd")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                        .or_else(|| core.turns.thread_cwd(key.thread_id()));
-                    self.shell_edits.start(key.clone(), cwd);
                     let live_activity = active_tasks_live_activity_snapshot(&core);
                     (key, live_activity)
                 };
@@ -318,8 +305,6 @@ impl Gateway {
             "turn/completed" => {
                 if let Some(key) = turn_key_from_params(params) {
                     self.end_turn_tools(&key);
-                    self.shell_edits
-                        .complete(&self.command_tasks, Arc::downgrade(self), key);
                 }
                 let hold_queue = !self.is_planned_interruption(&method, message);
                 let (key, send, live_activity, compact) = {

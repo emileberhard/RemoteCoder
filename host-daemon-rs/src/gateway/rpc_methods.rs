@@ -180,7 +180,7 @@ impl Gateway {
             OwnedRoute::Favorites => self.favorites_rpc(method, params).await,
             OwnedRoute::Preferences => self.preferences_rpc(method, params).await,
             OwnedRoute::Projects => self.projects_rpc(params).await,
-            OwnedRoute::Changes => self.changes_rpc(method, params).await,
+            OwnedRoute::Edits => self.edits_rpc(params).await,
             OwnedRoute::Interrupt => self.interrupt_codex_turn(params).await,
             OwnedRoute::Native => return Err(anyhow!("unclassified gateway request")),
         };
@@ -272,8 +272,6 @@ impl Gateway {
                 }
                 let mut snapshot = json!(marks);
                 snapshot["supportsRetiredScopeRead"] = true.into();
-                snapshot["defaultChangesView"] =
-                    json!(crate::conversation_marks::ChangesView::LastTurn {});
                 Ok(snapshot)
             }
             "conversation/marks/update" => {
@@ -407,9 +405,7 @@ impl Gateway {
         let recorded = match method {
             "thread/deleted" => {
                 self.forget_finished_turn(thread_id).await;
-                if let Err(error) = self.shell_edits.store.forget(thread.clone()).await {
-                    warn!(%error,"forgetting shell edits failed");
-                }
+                self.turn_edits.edits.forget(self.public_thread(thread_id));
                 if let Some(store) = &self.visual_state
                     && let Err(error) = store.forget_thread(thread_id).await
                 {
@@ -791,17 +787,18 @@ impl Gateway {
             )
             .await
             .map_err(|error| native_error(&error))?;
-        self.shell_edits.observe_header(&thread["thread"]);
+        self.turn_edits.observe_header(&thread["thread"]);
         if thread
             .pointer("/thread/status/type")
             .and_then(Value::as_str)
             == Some("notLoaded")
         {
-            let mut params = json!({"threadId":thread_id,"excludeTurns":true});
-            crate::changes::capture::hook::configure_thread("thread/resume", &mut params);
-            self.call_control("thread/resume", params)
-                .await
-                .map_err(|error| native_error(&error))?;
+            self.call_control(
+                "thread/resume",
+                json!({"threadId":thread_id,"excludeTurns":true}),
+            )
+            .await
+            .map_err(|error| native_error(&error))?;
         }
         Ok(())
     }
@@ -913,8 +910,8 @@ impl Gateway {
             ClaudeMethod::ThreadRead => self.claude_thread_read(&params).await,
             ClaudeMethod::ThreadResume => {
                 let mut response = self.claude_thread_resume(&params).await;
-                if let (Ok(page), Some(thread)) = (&mut response, params["threadId"].as_str()) {
-                    self.project_inputs(thread, page).await;
+                if let Ok(page) = &mut response {
+                    self.project_inputs(page).await;
                 }
                 let replay = match (&response, params.get("threadId").and_then(Value::as_str)) {
                     (Ok(_), Some(thread_id)) => self.claude_token_usage_replay(thread_id).await,
@@ -973,10 +970,9 @@ impl Gateway {
         }
         let mut response = response;
         if matches!(method, ClaudeMethod::ThreadRead)
-            && let Some(thread) = obj["params"]["threadId"].as_str()
             && let Ok(page) = &mut response
         {
-            self.project_inputs(thread, page).await;
+            self.project_inputs(page).await;
         }
         self.respond(out_tx, req_id, response, rpc_method)
             .await
@@ -1484,7 +1480,8 @@ impl Gateway {
             }
         };
         let mut result = result;
-        self.project_inputs(&thread_id, &mut result).await;
+        self.project_inputs(&mut result).await;
+        self.project_edits(&thread_id, &mut result).await;
         let entries = result["data"].as_array().map_or(0, Vec::len);
         let read = started.elapsed();
         let bytes = self

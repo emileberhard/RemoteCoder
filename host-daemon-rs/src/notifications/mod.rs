@@ -9,6 +9,7 @@ pub(crate) fn should_store_notification_method(method: &str) -> bool {
             || method.starts_with("turn/")
             || method.starts_with("item/")
             || method.starts_with("account/")
+            || method == "edits/updated"
             || method == "error")
 }
 

@@ -1100,7 +1100,6 @@ impl Gateway {
             return Ok(());
         }
         selected |= self.add_conversation_links(&method, &mut params).await;
-        selected |= self.configure_shell_capture(&method, &mut params).await;
         let playback = matches!(method.as_str(), "turn/start" | "turn/steer")
             .then(|| crate::files::dictation_playback::Binding::from_params(&params))
             .flatten();
@@ -1367,7 +1366,7 @@ impl Gateway {
                         .as_ref()
                         .and_then(|frame| frame.pointer("/result/thread"))
                     {
-                        self.shell_edits.observe_header(header);
+                        self.turn_edits.observe_header(header);
                     }
                     let tagged = parsed
                         .as_ref()
@@ -1383,10 +1382,17 @@ impl Gateway {
                                 | "thread/items/list"
                                 | "thread/resume"
                         )
+                    ) && let Some(result) = parsed.as_mut().and_then(|m| m.get_mut("result"))
+                    {
+                        reencode |= self.project_inputs(result).await;
+                    }
+                    if matches!(
+                        history_method,
+                        Some("thread/turns/list" | "thread/items/list" | "thread/subscribe")
                     ) && let Some(thread) = request.as_ref().and_then(|r| r.thread_id.as_deref())
                         && let Some(result) = parsed.as_mut().and_then(|m| m.get_mut("result"))
                     {
-                        reencode |= self.project_inputs(thread, result).await;
+                        reencode |= self.project_edits(thread, result).await;
                     }
                     if history_method == Some("thread/queue/list")
                         && let Some(entries) = parsed
