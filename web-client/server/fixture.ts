@@ -618,17 +618,17 @@ export class FixtureConnection {
           files: turnFiles(turnId),
         };
       }
-      const latestTurn = string(object((thread?.entries as unknown[]).at(-1)).turnId);
-      if (method === "changes/turn")
-        return params.since
-          ? { status: "noRecentEdits", complete: true }
-          : {
-              status: "ready",
-              turn: { id: latestTurn, startedAtMs: 1791890000000, running: false, latest: true },
-              files: turnFiles(latestTurn),
-              complete: true,
-              unlistedFiles: 0,
-            };
+      if (method === "changes/turn") {
+        if (params.since) return { status: "noRecentEdits", complete: true };
+        const id = string(object((requireThread().entries as unknown[]).at(-1)).turnId);
+        return {
+          status: "ready",
+          turn: { id, startedAtMs: 1791890000000, running: false, latest: true },
+          files: turnFiles(id),
+          complete: true,
+          unlistedFiles: 0,
+        };
+      }
       return { status: "ready", snapshot };
     }
     if (method === "model/list") return { data: catalog, nextCursor: null };

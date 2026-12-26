@@ -6221,6 +6221,7 @@ details.automation-group {
   --on-area-4: #000;
 }
 .change-footprint {
+  container-type: inline-size;
   min-width: 0;
   overflow: hidden;
   border-radius: 16px;
@@ -6237,6 +6238,9 @@ details.automation-group {
 }
 .change-footprint button:active {
   opacity: 0.64;
+}
+.change-footprint button:focus-visible {
+  outline-offset: -2px;
 }
 .change-footprint svg {
   flex: none;
@@ -6585,6 +6589,17 @@ details.automation-group {
 .footprint-files .line-totals {
   font-size: 12px;
   font-weight: 500;
+}
+@container (max-width: 240px) {
+  .footprint-files button {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .footprint-files .line-totals {
+    flex-basis: 100%;
+    order: 1;
+    padding-left: 28px;
+  }
 }
 .footprint-path {
   display: grid;
