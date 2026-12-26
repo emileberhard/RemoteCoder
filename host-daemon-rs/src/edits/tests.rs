@@ -61,9 +61,7 @@ fn shell(folder: &Path, command: &str) {
         shell.env(name, value);
     }
     let output = shell.current_dir(folder).output().unwrap();
-    if std::env::var_os("EDITS_TRACE").is_some() {
-        eprintln!("{command}\n{}", String::from_utf8_lossy(&output.stderr));
-    }
+    assert!(output.status.code().is_some());
 }
 
 impl World {
@@ -101,7 +99,8 @@ impl World {
         let probe = self.top.join("probe");
         loop {
             std::fs::write(&probe, "").unwrap();
-            let _ = std::fs::set_permissions(&probe, std::fs::metadata(&probe).unwrap().permissions());
+            let _ =
+                std::fs::set_permissions(&probe, std::fs::metadata(&probe).unwrap().permissions());
             if Stamp::of(&probe).unwrap().changed_at > moment {
                 return;
             }
@@ -122,7 +121,14 @@ impl World {
         }
     }
 
-    fn start(&mut self, chat: &str, turn: &str, folder: &Path, command: &str, late: bool) -> String {
+    fn start(
+        &mut self,
+        chat: &str,
+        turn: &str,
+        folder: &Path,
+        command: &str,
+        late: bool,
+    ) -> String {
         let turn = TurnKey::new(chat, turn);
         self.items += 1;
         let item = format!("item-{}", self.items);
@@ -134,7 +140,8 @@ impl World {
         let start = now();
         let due = self
             .book
-            .begin_work(&turn, &item, work, &self.ancestors, start).unwrap();
+            .begin_work(&turn, &item, work, &self.ancestors, start)
+            .unwrap();
         if !late {
             self.check(due);
         }
@@ -243,24 +250,33 @@ fn check_cases(cases: Vec<Case>) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-const LAND: &str = "cd ../main; git merge -q --ff-only mine; git worktree remove ../mine; git branch -d mine";
+const LAND: &str =
+    "cd ../main; git merge -q --ff-only mine; git worktree remove ../mine; git branch -d mine";
 
 #[test]
 fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
     check_cases(vec![
         case("plain edit", &[("f1.py", 1, 1)], |w| w.run("ed f1.py 5 x")),
-        case("conflicting merge, then resolved", &[("f1.py", 1, 1), ("f4.py", 1, 1)], |w| {
-            w.run("ed f1.py 2 mine; git commit -qam m");
-            w.run("git merge theirs");
-            w.run("sed '/^<<<*/d;/^===*/d;/^>>>*/d;/^theirs/d' f1.py > n; cat n > f1.py; rm n; git add f1.py");
-            w.run("ed f4.py 5 x");
-            w.run("git add -A; git commit -qm merged");
-        }),
-        case("conflicting merge, resolved and committed in one command", &[("f1.py", 1, 1)], |w| {
-            w.run("ed f1.py 2 mine; git commit -qam m");
-            w.run("git merge theirs");
-            w.run("git checkout --theirs f1.py; git add -A; git commit -qm merged");
-        }),
+        case(
+            "conflicting merge, then resolved",
+            &[("f1.py", 1, 1), ("f4.py", 1, 1)],
+            |w| {
+                w.run("ed f1.py 2 mine; git commit -qam m");
+                w.run("git merge theirs");
+                w.run("sed '/^<<<*/d;/^===*/d;/^>>>*/d;/^theirs/d' f1.py > n; cat n > f1.py; rm n; git add f1.py");
+                w.run("ed f4.py 5 x");
+                w.run("git add -A; git commit -qm merged");
+            },
+        ),
+        case(
+            "conflicting merge, resolved and committed in one command",
+            &[("f1.py", 1, 1)],
+            |w| {
+                w.run("ed f1.py 2 mine; git commit -qam m");
+                w.run("git merge theirs");
+                w.run("git checkout --theirs f1.py; git add -A; git commit -qm merged");
+            },
+        ),
         case("merge without commit", &[], |w| {
             w.run("git merge --no-ff --no-commit theirs");
             w.run("ls");
@@ -270,15 +286,23 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             w.run("git merge --squash theirs");
             w.run("git commit -qm squashed");
         }),
-        case("edit, switch branch, switch back", &[("f5.py", 1, 1)], |w| {
-            w.run("ed f5.py 5 x; git commit -qam e");
-            w.run("git switch -qc other theirs");
-            w.run("git switch -q mine");
-        }),
-        case("uncommitted edit carried to another branch", &[("f5.py", 1, 1)], |w| {
-            w.run("ed f5.py 5 x");
-            w.run("git switch -qc other theirs");
-        }),
+        case(
+            "edit, switch branch, switch back",
+            &[("f5.py", 1, 1)],
+            |w| {
+                w.run("ed f5.py 5 x; git commit -qam e");
+                w.run("git switch -qc other theirs");
+                w.run("git switch -q mine");
+            },
+        ),
+        case(
+            "uncommitted edit carried to another branch",
+            &[("f5.py", 1, 1)],
+            |w| {
+                w.run("ed f5.py 5 x");
+                w.run("git switch -qc other theirs");
+            },
+        ),
         case("stash", &[], |w| {
             w.run("ed f5.py 5 x");
             w.run("git stash -q");
@@ -288,23 +312,41 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             w.run("git stash -q");
             w.run("git stash pop");
         }),
-        case("commit, then rebase on others", &[("f1.py", 1, 1), ("f5.py", 1, 1)], |w| {
-            w.run("ed f5.py 5 x; ed f1.py 30 y; git commit -qam e");
-            w.run("git rebase theirs");
+        case(
+            "commit, then rebase on others",
+            &[("f1.py", 1, 1), ("f5.py", 1, 1)],
+            |w| {
+                w.run("ed f5.py 5 x; ed f1.py 30 y; git commit -qam e");
+                w.run("git rebase theirs");
+            },
+        ),
+        case(
+            "commit and rebase in one command",
+            &[("f1.py", 1, 1), ("f5.py", 1, 1)],
+            |w| {
+                w.run("ed f5.py 5 x; ed f1.py 30 y");
+                w.run("git commit -qam e; git rebase theirs");
+            },
+        ),
+        case(
+            "edit, commit, rebase in one command",
+            &[("f1.py", 1, 1), ("f5.py", 1, 1)],
+            |w| {
+                w.run("ed f5.py 5 x; ed f1.py 30 y; git commit -qam e; git rebase theirs");
+            },
+        ),
+        case("cherry-pick of theirs", &[], |w| {
+            w.run("git cherry-pick theirs")
         }),
-        case("commit and rebase in one command", &[("f1.py", 1, 1), ("f5.py", 1, 1)], |w| {
-            w.run("ed f5.py 5 x; ed f1.py 30 y");
-            w.run("git commit -qam e; git rebase theirs");
-        }),
-        case("edit, commit, rebase in one command", &[("f1.py", 1, 1), ("f5.py", 1, 1)], |w| {
-            w.run("ed f5.py 5 x; ed f1.py 30 y; git commit -qam e; git rebase theirs");
-        }),
-        case("cherry-pick of theirs", &[], |w| w.run("git cherry-pick theirs")),
-        case("cherry-pick of theirs after a conflict", &[("f1.py", 1, 1)], |w| {
-            w.run("ed f1.py 2 mine; git commit -qam m");
-            w.run("git cherry-pick theirs");
-            w.run("git checkout --theirs f1.py; git add -A; git -c core.editor=true cherry-pick --continue");
-        }),
+        case(
+            "cherry-pick of theirs after a conflict",
+            &[("f1.py", 1, 1)],
+            |w| {
+                w.run("ed f1.py 2 mine; git commit -qam m");
+                w.run("git cherry-pick theirs");
+                w.run("git checkout --theirs f1.py; git add -A; git -c core.editor=true cherry-pick --continue");
+            },
+        ),
         case("throw away with reset --hard", &[], |w| {
             w.run("ed f5.py 5 x");
             w.run("git reset -q --hard");
@@ -313,48 +355,96 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             w.run("ed f5.py 5 x; git commit -qam e");
             w.run("git reset -q --soft HEAD~1");
         }),
-        case("edit and amend in one command", &[("f5.py", 1, 1), ("f6.py", 1, 1)], |w| {
-            w.run("ed f5.py 5 x; git commit -qam e");
-            w.run("ed f6.py 5 x; git commit -qa --amend --no-edit");
-        }),
+        case(
+            "edit and amend in one command",
+            &[("f5.py", 1, 1), ("f6.py", 1, 1)],
+            |w| {
+                w.run("ed f5.py 5 x; git commit -qam e");
+                w.run("ed f6.py 5 x; git commit -qa --amend --no-edit");
+            },
+        ),
         case("pull and edit in one command", &[("f1.py", 1, 1)], |w| {
             w.run("git merge -q --ff-only theirs; ed f1.py 5 x");
         }),
-        case("commit, then edit again, one command", &[("f1.py", 2, 2)], |w| {
-            w.run("ed f1.py 5 x; git commit -qam e; ed f1.py 9 y");
-        }),
-        case("two commands before one check", &[("f1.py", 1, 1), ("f2.py", 1, 1)], |w| {
-            w.act("ed f1.py 5 x", Run { unchecked: true, ..Run::default() });
-            w.run("ed f2.py 5 x");
-        }),
+        case(
+            "commit, then edit again, one command",
+            &[("f1.py", 2, 2)],
+            |w| {
+                w.run("ed f1.py 5 x; git commit -qam e; ed f1.py 9 y");
+            },
+        ),
+        case(
+            "two commands before one check",
+            &[("f1.py", 1, 1), ("f2.py", 1, 1)],
+            |w| {
+                w.act(
+                    "ed f1.py 5 x",
+                    Run {
+                        unchecked: true,
+                        ..Run::default()
+                    },
+                );
+                w.run("ed f2.py 5 x");
+            },
+        ),
         case("revert own commit", &[], |w| {
             w.run("ed f1.py 5 x; git commit -qam e");
             w.run("git revert --no-edit HEAD");
         }),
-        case("leftovers and a colleague branch", &[("f6.py", 1, 1)], |w| {
-            w.outside("seq 99 > left.py; ed f3.py 9 old");
-            w.run("git log -p theirs; ls");
-            w.run("ed f6.py 5 x");
-        }),
-        case("own edit on an already dirty file", &[("f3.py", 1, 1)], |w| {
-            w.outside("ed f3.py 9 old");
-            w.run("ls");
-            w.run("ed f3.py 12 x");
-        }),
+        case(
+            "leftovers and a colleague branch",
+            &[("f6.py", 1, 1)],
+            |w| {
+                w.outside("seq 99 > left.py; ed f3.py 9 old");
+                w.run("git log -p theirs; ls");
+                w.run("ed f6.py 5 x");
+            },
+        ),
+        case(
+            "own edit on an already dirty file",
+            &[("f3.py", 1, 1)],
+            |w| {
+                w.outside("ed f3.py 9 old");
+                w.run("ls");
+                w.run("ed f3.py 12 x");
+            },
+        ),
         case("commit leftovers made by someone else", &[], |w| {
             w.outside("ed f3.py 9 old");
             w.run("git commit -qam theirs");
         }),
-        case("whole chat skips what a pull changed", &[("f1.py", 2, 2)], |w| {
-            w.run("ed f1.py 5 x; git commit -qam e");
-            w.act("git merge theirs --no-edit", Run { turn: Some("2"), ..Run::default() });
-            w.act("ed f1.py 30 y", Run { turn: Some("3"), ..Run::default() });
-        }),
+        case(
+            "whole chat skips what a pull changed",
+            &[("f1.py", 2, 2)],
+            |w| {
+                w.run("ed f1.py 5 x; git commit -qam e");
+                w.act(
+                    "git merge theirs --no-edit",
+                    Run {
+                        turn: Some("2"),
+                        ..Run::default()
+                    },
+                );
+                w.act(
+                    "ed f1.py 30 y",
+                    Run {
+                        turn: Some("3"),
+                        ..Run::default()
+                    },
+                );
+            },
+        ),
         Case {
             turn: Some("2"),
             ..case("this turn only", &[("f1.py", 1, 1)], |w| {
                 w.run("ed f1.py 5 x; ed f2.py 5 x");
-                w.act("ed f1.py 30 y", Run { turn: Some("2"), ..Run::default() });
+                w.act(
+                    "ed f1.py 30 y",
+                    Run {
+                        turn: Some("2"),
+                        ..Run::default()
+                    },
+                );
             })
         },
         case("formatter in a commit hook", &[("f1.py", 2, 1)], |w| {
@@ -363,53 +453,106 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             w.run("git commit -qam e");
         }),
         case("two chats, different files", &[("f1.py", 1, 1)], |w| {
-            w.act("ed f2.py 5 b", Run { chat: Some("B"), ..Run::default() });
+            w.act(
+                "ed f2.py 5 b",
+                Run {
+                    chat: Some("B"),
+                    ..Run::default()
+                },
+            );
             w.run("ed f1.py 5 x");
         }),
-        case("background write after the command returned", &[("f1.py", 1, 1)], |w| {
-            let mine = w.mine.clone();
-            let item = w.start("A", "1", &mine, "job", false);
-            let due = w.book.end_work("A", &item, Some("task".into()), now());
-            w.check(due);
-            w.book.background("A", HashSet::from(["task".into()]), false, now());
-            w.run("ls");
-            w.outside("ed f1.py 5 x");
-            let due = w.book.background("A", HashSet::new(), false, now());
-            w.check(due);
-        }),
+        case(
+            "background write after the command returned",
+            &[("f1.py", 1, 1)],
+            |w| {
+                let mine = w.mine.clone();
+                let item = w.start("A", "1", &mine, "job", false);
+                let due = w.book.end_work("A", &item, Some("task".into()), now());
+                w.check(due);
+                w.book
+                    .background("A", HashSet::from(["task".into()]), false, now());
+                w.run("ls");
+                w.outside("ed f1.py 5 x");
+                let due = w.book.background("A", HashSet::new(), false, now());
+                w.check(due);
+            },
+        ),
         Case {
             chat: "B",
             ..case("own background job, other chat edits", &[], |w| {
                 let mine = w.mine.clone();
                 let item = w.start("A", "1", &mine, "job", false);
                 w.book.end_work("A", &item, Some("task".into()), now());
-                w.act("ed f1.py 5 x", Run { chat: Some("B"), ..Run::default() });
+                w.act(
+                    "ed f1.py 5 x",
+                    Run {
+                        chat: Some("B"),
+                        ..Run::default()
+                    },
+                );
             })
         },
-        case("edit in worktree, then commit, merge, remove", &[("f1.py", 1, 1)], |w| {
-            w.run("ed f1.py 5 x");
-            w.run(&format!("git commit -qam e; {LAND}"));
-        }),
-        case("edit, commit, merge, remove in one command", &[("f1.py", 1, 1)], |w| {
-            w.run(&format!("ed f1.py 5 x; git commit -qam e; {LAND}"));
-        }),
-        case("new worktree, edit, commit, merge, remove in one command", &[("f1.py", 1, 1)], |w| {
-            let main = w.main.clone();
-            w.act(
+        case(
+            "edit in worktree, then commit, merge, remove",
+            &[("f1.py", 1, 1)],
+            |w| {
+                w.run("ed f1.py 5 x");
+                w.run(&format!("git commit -qam e; {LAND}"));
+            },
+        ),
+        case(
+            "edit, commit, merge, remove in one command",
+            &[("f1.py", 1, 1)],
+            |w| {
+                w.run(&format!("ed f1.py 5 x; git commit -qam e; {LAND}"));
+            },
+        ),
+        case(
+            "new worktree, edit, commit, merge, remove in one command",
+            &[("f1.py", 1, 1)],
+            |w| {
+                let main = w.main.clone();
+                w.act(
                 "git worktree add -qb q ../q; cd ../q; ed f1.py 5 x; git commit -qam e; cd ../main; git merge -q --ff-only q; git worktree remove ../q",
                 Run { folder: Some(&main), ..Run::default() },
             );
-        }),
-        case("same change seen from two checkouts", &[("f1.py", 1, 1)], |w| {
-            let main = w.main.clone();
-            w.run("ed f1.py 5 x; git commit -qam e");
-            w.act("git merge -q --ff-only mine", Run { folder: Some(&main), ..Run::default() });
-        }),
-        case("two chats, same file, different moments", &[("f1.py", 1, 1)], |w| {
-            w.run("ed f1.py 5 x");
-            w.act("ed f1.py 30 b", Run { chat: Some("B"), ..Run::default() });
-        }),
-        case("rename a file", &[("f1.py", 0, 40), ("g1.py", 40, 0)], |w| w.run("git mv f1.py g1.py")),
+            },
+        ),
+        case(
+            "same change seen from two checkouts",
+            &[("f1.py", 1, 1)],
+            |w| {
+                let main = w.main.clone();
+                w.run("ed f1.py 5 x; git commit -qam e");
+                w.act(
+                    "git merge -q --ff-only mine",
+                    Run {
+                        folder: Some(&main),
+                        ..Run::default()
+                    },
+                );
+            },
+        ),
+        case(
+            "two chats, same file, different moments",
+            &[("f1.py", 1, 1)],
+            |w| {
+                w.run("ed f1.py 5 x");
+                w.act(
+                    "ed f1.py 30 b",
+                    Run {
+                        chat: Some("B"),
+                        ..Run::default()
+                    },
+                );
+            },
+        ),
+        case(
+            "rename a file",
+            &[("f1.py", 0, 40), ("g1.py", 40, 0)],
+            |w| w.run("git mv f1.py g1.py"),
+        ),
         case("delete a file, commit later", &[("f1.py", 0, 40)], |w| {
             w.run("rm f1.py");
             w.run("git commit -qam d");
@@ -421,27 +564,59 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             w.run("ed f1.py 5 x");
             w.run("git checkout -- f1.py");
         }),
-        case("person edits between two agent commands", &[("f1.py", 2, 2)], |w| {
-            w.run("ed f1.py 5 x");
-            w.outside("ed f2.py 9 p");
-            w.run("ed f1.py 7 y");
-        }),
-        case("two commits, merge, remove in one command", &[("f1.py", 2, 2)], |w| {
-            w.run(&format!("ed f1.py 5 x; git commit -qam e; ed f1.py 9 y; git commit -qam e2; {LAND}"));
-        }),
-        case("merges a branch while another chat commits to it", &[], |w| {
-            let main = w.main.clone();
-            let item = w.start("A", "1", &main, "git merge", false);
-            w.act("ed f1.py 5 x; git commit -qam e", Run { chat: Some("B"), ..Run::default() });
-            shell(&main, "git merge -q --ff-only mine");
-            let due = w.book.end_work("A", &item, None, now());
-            w.check(due);
-        }),
+        case(
+            "person edits between two agent commands",
+            &[("f1.py", 2, 2)],
+            |w| {
+                w.run("ed f1.py 5 x");
+                w.outside("ed f2.py 9 p");
+                w.run("ed f1.py 7 y");
+            },
+        ),
+        case(
+            "two commits, merge, remove in one command",
+            &[("f1.py", 2, 2)],
+            |w| {
+                w.run(&format!(
+                    "ed f1.py 5 x; git commit -qam e; ed f1.py 9 y; git commit -qam e2; {LAND}"
+                ));
+            },
+        ),
+        case(
+            "merges a branch while another chat commits to it",
+            &[],
+            |w| {
+                let main = w.main.clone();
+                let item = w.start("A", "1", &main, "git merge", false);
+                w.act(
+                    "ed f1.py 5 x; git commit -qam e",
+                    Run {
+                        chat: Some("B"),
+                        ..Run::default()
+                    },
+                );
+                shell(&main, "git merge -q --ff-only mine");
+                let due = w.book.end_work("A", &item, None, now());
+                w.check(due);
+            },
+        ),
         Case {
             chat: "B",
             ..case("two chats, same file, one check", &[], |w| {
-                w.act("ed f1.py 5 x", Run { unchecked: true, ..Run::default() });
-                w.act("ed f1.py 9 y", Run { chat: Some("B"), ..Run::default() });
+                w.act(
+                    "ed f1.py 5 x",
+                    Run {
+                        unchecked: true,
+                        ..Run::default()
+                    },
+                );
+                w.act(
+                    "ed f1.py 9 y",
+                    Run {
+                        chat: Some("B"),
+                        ..Run::default()
+                    },
+                );
             })
         },
         case("a person deletes a file, agent runs git status", &[], |w| {
@@ -454,66 +629,138 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             w.run("ls");
             w.run("rm -r d");
         }),
-        case("recorded edit, then edit, commit, merge, remove in one command", &[("f1.py", 2, 2)], |w| {
-            w.run("ed f1.py 5 x");
-            w.run(&format!("ed f1.py 9 y; git commit -qam e; {LAND}"));
-        }),
+        case(
+            "recorded edit, then edit, commit, merge, remove in one command",
+            &[("f1.py", 2, 2)],
+            |w| {
+                w.run("ed f1.py 5 x");
+                w.run(&format!("ed f1.py 9 y; git commit -qam e; {LAND}"));
+            },
+        ),
         Case {
             turn: Some("2"),
-            ..case("turn ends before the next check is due", &[("f1.py", 1, 1)], |w| {
-                w.act("ed f1.py 5 x", Run { unchecked: true, ..Run::default() });
-                w.end_turn();
-                w.act("ed f1.py 9 y", Run { turn: Some("2"), ..Run::default() });
-            })
+            ..case(
+                "turn ends before the next check is due",
+                &[("f1.py", 1, 1)],
+                |w| {
+                    w.act(
+                        "ed f1.py 5 x",
+                        Run {
+                            unchecked: true,
+                            ..Run::default()
+                        },
+                    );
+                    w.end_turn();
+                    w.act(
+                        "ed f1.py 9 y",
+                        Run {
+                            turn: Some("2"),
+                            ..Run::default()
+                        },
+                    );
+                },
+            )
         },
-        case("delete one file, edit its neighbour", &[("f1.py", 0, 40), ("f2.py", 1, 1)], |w| {
-            w.run("ls");
-            w.run("rm f1.py; ed f2.py 5 x");
-        }),
-        case("new worktree and first edit in one command", &[("f2.py", 1, 1)], |w| {
-            let main = w.main.clone();
-            w.act(
-                "git worktree add -qb q ../q && cd ../q && ed f2.py 5 x",
-                Run { folder: Some(&main), ..Run::default() },
-            );
-        }),
-        case("stash, fast-forward, pop in one command", &[("f1.py", 1, 1)], |w| {
-            w.run("ed f1.py 30 x");
-            w.run("git stash -q; git merge -q --ff-only theirs; git stash pop");
-        }),
+        case(
+            "delete one file, edit its neighbour",
+            &[("f1.py", 0, 40), ("f2.py", 1, 1)],
+            |w| {
+                w.run("ls");
+                w.run("rm f1.py; ed f2.py 5 x");
+            },
+        ),
+        case(
+            "new worktree and first edit in one command",
+            &[("f2.py", 1, 1)],
+            |w| {
+                let main = w.main.clone();
+                w.act(
+                    "git worktree add -qb q ../q && cd ../q && ed f2.py 5 x",
+                    Run {
+                        folder: Some(&main),
+                        ..Run::default()
+                    },
+                );
+            },
+        ),
+        case(
+            "stash, fast-forward, pop in one command",
+            &[("f1.py", 1, 1)],
+            |w| {
+                w.run("ed f1.py 30 x");
+                w.run("git stash -q; git merge -q --ff-only theirs; git stash pop");
+            },
+        ),
         case("restore, then fast-forward in one command", &[], |w| {
             w.run("ed f5.py 5 x");
             w.run("git restore f5.py; git merge -q --ff-only theirs");
         }),
-        case("symlink to a long file", &[("l.py", 1, 0)], |w| w.run("ln -s f1.py l.py")),
-        case("leftover staged file in a removed worktree", &[("f1.py", 1, 1)], |w| {
-            w.outside("ed f3.py 9 old; git add -A");
-            w.run("ls");
-            w.run(&format!("ed f1.py 5 x; git commit -qam e; {LAND}"));
+        case("symlink to a long file", &[("l.py", 1, 0)], |w| {
+            w.run("ln -s f1.py l.py")
         }),
+        case(
+            "leftover staged file in a removed worktree",
+            &[("f1.py", 1, 1)],
+            |w| {
+                w.outside("ed f3.py 9 old; git add -A");
+                w.run("ls");
+                w.run(&format!("ed f1.py 5 x; git commit -qam e; {LAND}"));
+            },
+        ),
         case("opposite edits in two worktrees", &[("f1.py", 2, 2)], |w| {
             let up = w.top.join("up");
             w.outside("cd ../up; ed f1.py 5 x; git commit -qam u");
             w.run("ed f1.py 5 x");
-            w.act("ed f1.py x 5", Run { folder: Some(&up), ..Run::default() });
-        }),
-        case("first command in a checkout is over before its first check", &[("f1.py", 1, 1), ("f2.py", 1, 1)], |w| {
-            let up = w.top.join("up");
             w.act(
-                "ed f1.py 5 x; git commit -qam e; ed f2.py 5 x",
-                Run { folder: Some(&up), late: true, ..Run::default() },
+                "ed f1.py x 5",
+                Run {
+                    folder: Some(&up),
+                    ..Run::default()
+                },
             );
         }),
+        case(
+            "first command in a checkout is over before its first check",
+            &[("f1.py", 1, 1), ("f2.py", 1, 1)],
+            |w| {
+                let up = w.top.join("up");
+                w.act(
+                    "ed f1.py 5 x; git commit -qam e; ed f2.py 5 x",
+                    Run {
+                        folder: Some(&up),
+                        late: true,
+                        ..Run::default()
+                    },
+                );
+            },
+        ),
     ]);
 }
 
 #[test]
 fn a_change_two_unrelated_chats_could_have_made_leaves_both_incomplete() {
     let mut world = World::new();
-    world.act("ed f1.py 5 x", Run { unchecked: true, ..Run::default() });
-    world.act("ed f1.py 9 y", Run { chat: Some("B"), ..Run::default() });
+    world.act(
+        "ed f1.py 5 x",
+        Run {
+            unchecked: true,
+            ..Run::default()
+        },
+    );
+    world.act(
+        "ed f1.py 9 y",
+        Run {
+            chat: Some("B"),
+            ..Run::default()
+        },
+    );
     for chat in ["A", "B"] {
-        let edits = world.book.store.publish(&TurnKey::new(chat, "1")).unwrap().unwrap();
+        let edits = world
+            .book
+            .store
+            .publish(&TurnKey::new(chat, "1"))
+            .unwrap()
+            .unwrap();
         assert!(!edits.complete && edits.files.is_empty());
     }
 }
@@ -524,8 +771,17 @@ fn a_restarted_gateway_continues_an_unfinished_edit() {
     world.run("ed f1.py 5 x");
     let store = Store::open(&world.top.join("state")).unwrap();
     world.book = Book::new(store, world.top.join("home"));
-    world.act("ed f1.py 9 y", Run { late: true, ..Run::default() });
-    assert_eq!(world.counts("A", None), Counts::from([("f1.py".into(), (2, 2))]));
+    world.act(
+        "ed f1.py 9 y",
+        Run {
+            late: true,
+            ..Run::default()
+        },
+    );
+    assert_eq!(
+        world.counts("A", None),
+        Counts::from([("f1.py".into(), (2, 2))])
+    );
 }
 
 #[test]
@@ -538,7 +794,14 @@ fn an_agents_edits_count_in_every_ancestor_that_is_running() {
     world.ancestors = vec!["B".into(), "A".into()];
     let ended = TurnKey::new("B", "1");
     world.book.end_turn(&ended, now());
-    world.act("ed f1.py 5 x", Run { chat: Some("child"), turn: Some("c1"), ..Run::default() });
+    world.act(
+        "ed f1.py 5 x",
+        Run {
+            chat: Some("child"),
+            turn: Some("c1"),
+            ..Run::default()
+        },
+    );
     let edited = Counts::from([("f1.py".into(), (1, 1))]);
     assert_eq!(world.counts("child", Some("c1")), edited);
     assert_eq!(world.counts("A", Some("1")), edited);
@@ -556,6 +819,8 @@ impl Surroundings for Alone {
     async fn publish(&self, _: &str, edits: TurnEdits) {
         self.0.send((Instant::now(), edits)).unwrap();
     }
+
+    fn turn_ended(&self, _: TurnKey, _: Moment) {}
 }
 
 #[tokio::test(start_paused = true)]
@@ -585,11 +850,21 @@ async fn a_busy_turn_publishes_every_other_second_and_at_once_when_it_ends() {
         world.pass(start);
         shell(&world.mine, command);
         let end = now();
-        let ended = Event::WorkEnded { turn: turn.clone(), item: item.to_string(), background: None };
+        let ended = Event::WorkEnded {
+            turn: turn.clone(),
+            item: item.to_string(),
+            background: None,
+        };
         events.send((end, ended)).await.unwrap();
         world.pass(end);
     };
-    let lines = |edits: &TurnEdits| edits.files.iter().map(|file| file.lines.unwrap().additions).sum::<u64>();
+    let lines = |edits: &TurnEdits| {
+        edits
+            .files
+            .iter()
+            .map(|file| file.lines.unwrap().additions)
+            .sum::<u64>()
+    };
 
     edit(1, "ed f1.py 5 x").await;
     let (first, edits) = published.recv().await.unwrap();
@@ -599,7 +874,10 @@ async fn a_busy_turn_publishes_every_other_second_and_at_once_when_it_ends() {
     let (second, edits) = published.recv().await.unwrap();
     assert_eq!((lines(&edits), second - first), (3, Duration::from_secs(2)));
     edit(4, "ed f3.py 9 x").await;
-    events.send((now(), Event::TurnEnded { turn: turn.clone() })).await.unwrap();
+    events
+        .send((now(), Event::TurnEnded { turn: turn.clone() }))
+        .await
+        .unwrap();
     let (last, edits) = published.recv().await.unwrap();
     assert_eq!((lines(&edits), last - second), (4, Duration::ZERO));
     shutdown.cancel();
@@ -630,7 +908,12 @@ fn a_record_names_what_it_could_not_count() {
 fn files_past_the_list_keep_their_count_and_lines() {
     let mut world = World::new();
     world.run("mkdir many; for i in $(seq 300); do seq 2 > many/$i.txt; done");
-    let edits = world.book.store.publish(&TurnKey::new("A", "1")).unwrap().unwrap();
+    let edits = world
+        .book
+        .store
+        .publish(&TurnKey::new("A", "1"))
+        .unwrap()
+        .unwrap();
     assert!(edits.complete);
     assert_eq!((edits.files.len(), edits.unlisted_files), (256, 44));
     assert_eq!(edits.unlisted_lines.unwrap().additions, 88);

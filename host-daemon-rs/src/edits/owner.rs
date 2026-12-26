@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use anyhow::Result;
 use indexmap::IndexSet;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::book::{Book, Moment, Work};
 use super::git::Leash;
+use super::shared::{SharedPage, Source};
 use super::store::TurnEdits;
 use crate::turns::TurnKey;
 
@@ -24,6 +25,7 @@ const REST_FACTOR: u32 = 3;
 pub(crate) trait Surroundings: Send + Sync + 'static {
     fn ancestors(&self, thread: &str) -> impl Future<Output = Vec<String>> + Send;
     fn publish(&self, thread: &str, edits: TurnEdits) -> impl Future<Output = ()> + Send;
+    fn turn_ended(&self, turn: TurnKey, began: Moment);
 }
 
 pub(super) enum Event {
@@ -49,6 +51,17 @@ pub(super) enum Event {
         thread: String,
         running: HashSet<String>,
         stopped: bool,
+    },
+    Asked {
+        thread: String,
+        current: oneshot::Sender<(TurnKey, Moment)>,
+    },
+    Received {
+        turn: TurnKey,
+        began: Moment,
+        source: Source,
+        page: Option<SharedPage>,
+        kept: oneshot::Sender<()>,
     },
     Forgotten {
         thread: String,
@@ -111,7 +124,9 @@ impl<S: Surroundings> Owner<S> {
             while !self.due.is_empty() {
                 self.check().await;
             }
-            self.unpublished.values_mut().for_each(|at| *at = Instant::now());
+            self.unpublished
+                .values_mut()
+                .for_each(|at| *at = Instant::now());
             self.publish().await;
         };
         if tokio::time::timeout(SHUTDOWN_LIMIT, finish).await.is_err() {
@@ -142,11 +157,19 @@ impl<S: Surroundings> Owner<S> {
         }
         let due = match event {
             Event::TurnStarted { turn, folder } => {
-                self.book(move |book| book.begin_turn(&turn, folder, at)).await
+                self.book(move |book| book.begin_turn(&turn, folder, at))
+                    .await
             }
             Event::TurnEnded { turn } => {
                 self.ending.insert(turn.clone());
-                self.book(move |book| book.end_turn(&turn, at)).await
+                let ended = turn.clone();
+                let (current, due) = self
+                    .book(move |book| (book.current(turn.thread_id()), book.end_turn(&turn, at)))
+                    .await;
+                if current.0 == ended {
+                    self.surroundings.turn_ended(ended, current.1);
+                }
+                due
             }
             Event::WorkStarted {
                 turn,
@@ -183,6 +206,25 @@ impl<S: Surroundings> Owner<S> {
             } => {
                 self.book(move |book| book.background(&thread, running, stopped, at))
                     .await
+            }
+            Event::Asked { thread, current } => {
+                let _ = current.send(self.book(move |book| book.current(&thread)).await);
+                BTreeSet::new()
+            }
+            Event::Received {
+                turn,
+                began,
+                source,
+                page,
+                kept,
+            } => {
+                let ancestors = self.surroundings.ancestors(turn.thread_id()).await;
+                let turns = self
+                    .book(move |book| book.receive(&turn, began, &ancestors, &source, page))
+                    .await;
+                self.changed(turns);
+                let _ = kept.send(());
+                BTreeSet::new()
             }
             Event::Forgotten { thread } => {
                 if let Err(error) = self.book(move |book| book.store.forget(&thread)).await {

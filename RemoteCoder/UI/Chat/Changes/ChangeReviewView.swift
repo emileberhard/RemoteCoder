@@ -197,7 +197,7 @@ private struct ChangeReviewSummary: View {
 
     private func counts(compact: Bool) -> some View {
         HStack(spacing: 6) {
-            FileCount(files: totals.files)
+            FileCount(files: totals.files, isComplete: totals.isComplete)
                 .foregroundStyle(.secondary)
             if let lines = totals.lines {
                 DiffCounts(additions: lines.additions, deletions: lines.deletions, compact: compact)
@@ -228,7 +228,7 @@ private struct ChangeReviewFooter: View {
 
     private var notice: String? {
         switch review.unlistedFiles {
-        case 0: review.isComplete ? nil : "Some changes couldn’t be counted."
+        case 0: nil
         case 1: "1 more file isn’t shown."
         case let count: "\(count) more files aren’t shown."
         }
@@ -274,14 +274,15 @@ private struct ChangeReviewCommentBar: View {
 
 struct FileCount: View {
     let files: Int
+    var isComplete = true
 
     var body: some View {
-        text
+        Text(isComplete ? exact : "\(files)+ files").accessibilityLabel(spoken)
     }
 
-    var text: Text {
-        Text(files == 1 ? "1 file" : "\(files) files")
-    }
+    var spoken: String { isComplete ? exact : "At least \(exact)" }
+
+    private var exact: String { files == 1 ? "1 file" : "\(files) files" }
 }
 
 struct DiffCounts: View {

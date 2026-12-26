@@ -280,18 +280,15 @@ receipt protection and release their counted bytes when removed.
 
 `change-footprint.ts` groups and totals a settled turn's `TurnEdits` record,
 memoized per record. The [card](../docs/change-review.md#change-footprint) is
-its own transcript row and requests nothing. The turn review keeps its drafts
-apart by turn, never selects a stored comparison and never follows a later turn.
-`conversation-changes.ts` owns native changes decoding, patch positions and
-review-comment formatting. Changes views use the existing schema-4 marks
-owner. With no override, follow the full marks read's `defaultChangesView`
-(the current or newest turn). Its absence means Branch on older hosts. The review lists every file,
+its own transcript row and requests nothing, and the changes pill reads the
+newest turn's record the same way. `conversation-changes.ts` owns `edits/read`,
+hunk parsing, comment positions and the comment prompt. The review lists every file,
 foldable. `changes.worker.ts` prepares its rows off the main thread with
-`change-review-preparation.ts` (status, hunk gaps, highlighting from
+`change-review-preparation.ts` (hunk gaps, highlighting from
 `highlighting.ts`, word emphasis) for at most 10,000 patch lines; later files
 show a budget notice. Rendering starts at 2,000 rows and grows by 2,000.
-Line comments are drafts anchored to comparison, checkout, path, side and line;
-they survive file and comparison changes, list as Comments on Lines Not Shown
+Line comments are drafts anchored to checkout, path, side and line;
+they survive a change of file or scope, list as Comments on Lines Not Shown
 when off view, and `Workspace` keeps one conversation's unsent drafts across
 closing until another review writes its own. Add Comments appends one grouped
 prompt to the captured conversation's existing draft and never sends.

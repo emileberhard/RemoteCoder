@@ -11,7 +11,7 @@ struct TurnEditsTests: ConversationHistoryFixtures {
         #expect(records["twoFiles"]?.totals.lines == ChangeTotals.Lines(additions: 5, deletions: 3))
         let split = try #require(records["twoCheckouts"])
         #expect(Set(split.files.map(split.id)).count == 2)
-        #expect(records["incomplete"]?.totals == ChangeTotals(files: 341, lines: nil))
+        #expect(records["incomplete"]?.totals == ChangeTotals(files: 341, lines: nil, isComplete: false))
         #expect(records["huge"]?.totals == ChangeTotals(files: 341, lines: .init(additions: 5102, deletions: 12)))
         #expect(records["unknown"].map { !$0.complete && $0.files.isEmpty } == true)
         #expect(records["undone"].map { $0.complete && $0.files.isEmpty } == true)

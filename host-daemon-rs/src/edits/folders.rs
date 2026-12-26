@@ -102,10 +102,16 @@ mod tests {
             ("cd \"$HOME/a b\" && ls", vec!["home/a b"]),
             ("cd missing && ls", vec!["work"]),
             ("W=~/care; cd $W", vec!["work", "home/care"]),
-            ("git worktree add -b x ../new && cd ../new", vec!["work", "new"]),
+            (
+                "git worktree add -b x ../new && cd ../new",
+                vec!["work", "new"],
+            ),
             ("cp a.txt '../home/a b/c'", vec!["work", "home/a b/c"]),
             ("git -C {root}/home/care status", vec!["work", "home/care"]),
-            ("ls src/a.rs https://example.com", vec!["work", "!/example.com"]),
+            (
+                "ls src/a.rs https://example.com",
+                vec!["work", "!/example.com"],
+            ),
         ] {
             let expected: Vec<_> = expected
                 .into_iter()

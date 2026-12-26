@@ -212,12 +212,11 @@ confirms completion. Agent activity links preserve parent navigation. Explicit
 reasoning choices return when switching back to a model, and unsupported models
 do not erase the remembered Fast choice.
 
-Changes follows the newest turn by default, or a saved Git comparison or turn boundary,
-using the same changes APIs and schema-4 marks as native. The browser exposes
-partial coverage and omitted patches, and appends line comments to the current
-conversation's draft. It never sends review comments automatically. The change
-footprint under an answer counts that turn's files and lines by area. It opens
-one file or the whole turn and keeps their comments separate from the saved comparison.
+Changes shows what the newest turn or the whole chat changed, with the same
+record and contract as native ([Change review](../docs/change-review.md)). It
+says when something could not be counted, and appends line comments to the current
+conversation's draft without sending them. The change footprint under an answer
+counts that turn's files and lines by area and opens one file or the whole turn.
 The worker prepares up to 10,000 patch lines. Review initially renders 2,000
 rows, with additional rows on demand.
 Text previews cap at 512 KiB and image/PDF reads at 32 MiB; Download remains

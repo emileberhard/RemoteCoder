@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
+use anyhow::Result;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,11 +12,14 @@ use tokio_util::sync::CancellationToken;
 use super::Gateway;
 use super::rpc_methods::decode_params;
 use super::transport::ClientFrame;
-use crate::edits::{Edits, Surroundings, TurnEdits, Work};
+use crate::edits::{Edits, Moment, SharedPage, Source, Surroundings, TurnEdits, Work};
 use crate::notifications::history::NotificationOrigin;
 use crate::rpc::RpcResult;
 use crate::turns::TurnKey;
+use crate::wire::cluster::{AgentAddress, EditsParams, PROTOCOL};
 
+const REVIEW_WAIT: Duration = Duration::from_secs(2);
+const TURN_END_WAIT: Duration = Duration::from_secs(10);
 const MAXIMUM_HEADERS: usize = 1024;
 const MAXIMUM_ANCESTORS: usize = 16;
 
@@ -41,6 +46,18 @@ impl Surroundings for Conversations {
     async fn publish(&self, thread: &str, edits: TurnEdits) {
         if let Some(gateway) = self.0.upgrade() {
             gateway.publish_turn_edits(thread, &edits).await;
+        }
+    }
+
+    fn turn_ended(&self, turn: TurnKey, began: Moment) {
+        if let Some(gateway) = self.0.upgrade() {
+            let edits = Arc::clone(&gateway);
+            gateway
+                .edit_tasks
+                .spawn("edits on other hosts", async move {
+                    edits.gather_edits(&turn, began, TURN_END_WAIT, true).await;
+                    Ok(())
+                });
         }
     }
 }
@@ -119,7 +136,7 @@ impl Recorder {
 }
 
 impl Gateway {
-    pub(super) fn start_turn_edits(self: &Arc<Self>) {
+    pub(crate) fn start_turn_edits(self: &Arc<Self>) {
         let gateway = Arc::clone(self);
         self.edit_tasks
             .spawn_graceful("turn edits", |shutdown: CancellationToken| async move {
@@ -131,7 +148,7 @@ impl Gateway {
             });
     }
 
-    pub(super) fn note_edit_event(&self, message: &Value) {
+    pub(crate) fn note_edit_event(&self, message: &Value) {
         let params = &message["params"];
         let Some(native) = params["threadId"].as_str() else {
             return;
@@ -257,12 +274,147 @@ impl Gateway {
             turn_id: Option<String>,
         }
         let Read { thread_id, turn_id } = decode_params(params)?;
-        let review = self
+        let thread = self.public_thread(&thread_id);
+        let edits = &self.turn_edits.edits;
+        let (turn, began) = edits.current(thread.clone()).await?;
+        let gathered = turn_id.as_deref().is_some_and(|id| id != turn.turn_id())
+            || self.gather_edits(&turn, began, REVIEW_WAIT, false).await;
+        let mut review = edits.review(thread, turn_id).await?;
+        review.complete &= gathered;
+        Ok(json!(review))
+    }
+
+    pub(super) async fn share_edits(&self, host: &str, request: EditsParams) -> Result<Value> {
+        let store = self.jobs.store().await?;
+        let mut threads = Vec::new();
+        let mut working = false;
+        for thread_id in request.parents {
+            let parent = AgentAddress {
+                host_id: host.to_owned(),
+                thread_id,
+            };
+            let (conversations, active) = store.conversations_with_parent(parent).await?;
+            working |= active;
+            threads.extend(
+                conversations
+                    .iter()
+                    .map(|conversation| self.public_thread(&conversation.thread_id)),
+            );
+        }
+        let page = self
             .turn_edits
             .edits
-            .review(self.public_thread(&thread_id), turn_id)
+            .shared(threads, request.after, request.since_ms, working)
             .await?;
-        Ok(json!(review))
+        Ok(json!(page))
+    }
+
+    async fn gather_edits(
+        &self,
+        turn: &TurnKey,
+        began: Moment,
+        wait: Duration,
+        is_final: bool,
+    ) -> bool {
+        let found = async {
+            let parents = self.native_threads(turn.thread_id()).await?;
+            let hosts = self.hosts_with_children(&parents).await?;
+            Ok::<_, anyhow::Error>((parents, hosts))
+        };
+        let (parents, hosts) = match found.await {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "could not find agents on other hosts");
+                return false;
+            }
+        };
+        let parents = &parents;
+        let reads = hosts.into_iter().map(|(host, launched_at_ms)| async move {
+            let read = self.read_host_edits(turn, began, parents, &host);
+            let error = match tokio::time::timeout(wait, read).await {
+                Ok(Ok(())) => return true,
+                Ok(Err(error)) => format!("{error:#}"),
+                Err(_) => "no answer".to_owned(),
+            };
+            let edits = &self.turn_edits.edits;
+            let known = edits.position(turn.thread_id().to_owned(), host.clone()).await;
+            let may_miss = Moment::from(launched_at_ms) * 1_000_000 >= began
+                || known.is_ok_and(|known| known.is_some_and(|position| position.working));
+            if may_miss && is_final {
+                tracing::warn!(%host, %error, "a turn goes without its agents' edits on another host");
+                let source = Source {
+                    name: host.clone(),
+                    host,
+                };
+                let _ = edits.receive(turn.clone(), began, source, None).await;
+            }
+            !may_miss
+        });
+        futures_util::future::join_all(reads)
+            .await
+            .into_iter()
+            .all(|gathered| gathered)
+    }
+
+    async fn native_threads(&self, thread: &str) -> Result<Vec<String>> {
+        let members = self.chat_members(thread).await?;
+        Ok(members.into_iter().map(|member| member.native).collect())
+    }
+
+    async fn hosts_with_children(&self, parents: &[String]) -> Result<BTreeMap<String, i64>> {
+        let host_id = &self.host_identity().await?.host_id;
+        let store = self.jobs.store().await?;
+        let mut hosts = BTreeMap::new();
+        for thread_id in parents {
+            let parent = AgentAddress {
+                host_id: host_id.clone(),
+                thread_id: thread_id.clone(),
+            };
+            for intent in store.parent_intents(parent).await? {
+                let launched_at_ms =
+                    crate::time::parse_rfc3339_millis(&intent.created_at).unwrap_or(i64::MAX);
+                let latest = hosts.entry(intent.host).or_insert(launched_at_ms);
+                *latest = launched_at_ms.max(*latest);
+            }
+        }
+        Ok(hosts)
+    }
+
+    async fn read_host_edits(
+        &self,
+        turn: &TurnKey,
+        began: Moment,
+        parents: &[String],
+        host: &str,
+    ) -> Result<()> {
+        let edits = &self.turn_edits.edits;
+        let link = self.cluster_link().await?;
+        let name = link.store.resolve(host).await?.name;
+        loop {
+            let position = edits
+                .position(turn.thread_id().to_owned(), host.to_owned())
+                .await?
+                .unwrap_or_default();
+            let request = EditsParams {
+                protocol: PROTOCOL,
+                parents: parents.to_vec(),
+                after: position.after,
+                since_ms: position.read_at_ms,
+            };
+            let page: SharedPage =
+                serde_json::from_value(link.call(host, "agent/edits/read", json!(request)).await?)?;
+            let more = page.more;
+            let source = Source {
+                host: host.to_owned(),
+                name: name.clone(),
+            };
+            edits
+                .receive(turn.clone(), began, source, Some(page))
+                .await?;
+            if !more {
+                return Ok(());
+            }
+        }
     }
 }
 
@@ -306,7 +458,9 @@ mod tests {
             let mut item = json!({
                 "id": "command", "type": "commandExecution", "cwd": checkout, "command": "make &",
             });
-            item.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            item.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             json!({"method": method, "params": {"threadId": "chat", "turnId": "turn", "item": item}})
         };
         gateway.note_edit_event(&json!({
@@ -314,7 +468,10 @@ mod tests {
             "params": {"threadId": "chat", "turn": {"id": "turn"}, "cwd": checkout},
         }));
         gateway.note_edit_event(&item("item/started", json!({})));
-        gateway.note_edit_event(&item("item/completed", json!({"rcBackgroundTaskId": "task"})));
+        gateway.note_edit_event(&item(
+            "item/completed",
+            json!({"rcBackgroundTaskId": "task"}),
+        ));
         gateway.note_background_tasks("chat", HashSet::from(["task".to_owned()]), false);
         std::fs::write(checkout.join("built.txt"), "one\ntwo\n").unwrap();
         gateway.note_background_tasks("chat", HashSet::new(), false);
@@ -332,7 +489,10 @@ mod tests {
             }
         };
         assert_eq!(edits["files"][0]["path"], "built.txt");
-        assert_eq!(edits["files"][0]["lines"], json!({"additions": 2, "deletions": 0}));
+        assert_eq!(
+            edits["files"][0]["lines"],
+            json!({"additions": 2, "deletions": 0})
+        );
         assert!(elsewhere.try_recv().is_err());
 
         let read = |turn: Value| gateway.edits_rpc(json!({"threadId": "chat", "turnId": turn}));

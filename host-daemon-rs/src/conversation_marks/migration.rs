@@ -6,8 +6,8 @@ use serde::Deserialize;
 use tracing::info;
 
 use super::{
-    Document, Location, PendingRename, Purpose, SCHEMA_VERSION, Settlement,
-    SettlementState, ThreadMarks,
+    Document, Location, PendingRename, Purpose, SCHEMA_VERSION, Settlement, SettlementState,
+    ThreadMarks,
 };
 
 const LEGACY_FILE_NAME: &str = "conversation-marks.json";
@@ -116,9 +116,10 @@ pub(super) fn import(location: &Location) -> Result<Option<Document>> {
             "unsupported conversation marks version"
         );
         ensure!(
-            prior.threads.values().all(|marks| {
-                version >= 3 || marks.done_through.is_none()
-            }),
+            prior
+                .threads
+                .values()
+                .all(|marks| { version >= 3 || marks.done_through.is_none() }),
             "invalid version {version} conversation marks"
         );
         let mut pending_renames = BTreeMap::new();

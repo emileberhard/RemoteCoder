@@ -23,7 +23,7 @@ struct PreviewVisualRows: View {
                         .modifier(MessageActionStrip(controls: MessageActionControls(
                             target: MessageActionTarget(message: ChatMessage(role: .codex, text: ""), fragmentIDs: []),
                             visual: row, renderedMessages: screen.target.renderedMessages,
-                            actions: MessageActions(fork: { _ in }, edit: nil, count: nil, selectText: nil))))
+                            actions: MessageActions(fork: { _ in }, edit: nil, selectText: nil))))
                 }
             }
             .task {

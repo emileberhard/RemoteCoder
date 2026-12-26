@@ -42,6 +42,7 @@ surface:
 | Owned read burst, exact query cancellation and ready capability (isolated gateway) | `just gateway-e2e-query-admission-isolated /absolute/gateway/binary` |
 | Disconnect observation of a >32 MiB Codex history in legacy and paginated modes: bounded observer resume, one registry dispatch and result, exact completion (isolated gateway, deterministic Codex model) | `just gateway-e2e-large-history-observer-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Live commands and trying a visual: complete output for a late reader, exit codes, time limit, a stalled reader beside chat reads, Stop of the process group, planned restart; a passing, failing, throwing and refused try (isolated gateway, deterministic Codex model) | `just gateway-e2e-live-visuals-isolated /absolute/gateway/binary /absolute/runtime/package` |
+| Turn edits: a command's edits live, in history and in review; commit and revert; no update for other clients; `changes/*` refused; command time beside a 12,000-file checkout (isolated gateway, deterministic Codex model) | `just gateway-e2e-change-review-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Delegated jobs: Codex and Claude children spawned from a parent's tool process, results, parent callbacks, Stop, restart recovery and same-ID retry (isolated gateway, deterministic Codex model, host router for Claude) | `just gateway-e2e-delegated-jobs-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | Fleet Live Activity: merged peer reports, exact rows, unavailable versus empty, End only when every declared host is current and empty, member and coordinator restarts, local-only legacy tokens (three isolated gateways, stub broker, deterministic Codex model) | `just gateway-e2e-fleet-live-activity-isolated /absolute/gateway/binary /absolute/runtime/package` |
 | First-party-first new conversation admission and last-resort effort clamping (isolated gateway, host router; logged-out Codex xhigh runs on Opus, then unavailable Claude forces Argon high, including a resumed Fast request) | `just gateway-e2e-provider-fallback-isolated /absolute/gateway/binary` |
@@ -741,13 +742,13 @@ Provider failures must leave any retained reading visibly stale.
   revisioned per-slot state with explicit coverage
   (`docs/async-questions.md`).
 - Conversation marks (`src/conversation_marks.rs`) are the host's pins, read
-  state, purposes, settlements, done suggestions, changes views and mutes, in
+  state, purposes, settlements, done suggestions and mutes, in
   `conversation-marks.v6.json` beside the turn state (schema version 6, at most 8 MiB, unknown fields rejected). One
   owner serializes every read-modify-write. `conversation/marks/read` returns
   `{schemaVersion, revision, readBaseline, threads, supportsRetiredScopeRead: true}`, creating the document
   with a read baseline of now; `conversation/marks/update` (`{changes}`, at
   most 500 of `markRead`, `markUnread`, `markAllRead`, `markRetiredScopeRead`, `pin`, `unpin`,
-  `setPurpose`, `settle`, `unsettle`, `setChangesView`, `mute`, `unmute`) validates every change first
+  `setPurpose`, `settle`, `unsettle`, `mute`, `unmute`) validates every change first
   (`-32602`), then returns `{delta}`, `null` when nothing changed, and
   broadcasts the same delta, which also carries `schemaVersion`, as
   `conversation/marks/changed`. Only a full read carries the retirement support
@@ -769,13 +770,9 @@ Provider failures must leave any retained reading visibly stale.
   an empty entry is a tombstone that clears the thread and keeps its revision,
   so a late older delta cannot restore it. A `thread/deleted` notification
   clears the thread's marks.
-- A thread's `changesView` is the comparison its changes pill counts:
-  `{kind: "lastTurn"}`, `{kind: "git", source}` including Branch, or `{kind: "since", turnId, boundary}`. `setChangesView`
-  (`{threadId, view?}`) stores it; an absent view follows `defaultChangesView` from the
-  full marks read. It names Last Turn, strictly the newest turn even when
-  empty. Older gateways omit the field and default to Branch.
-  The gateway validates only its shape; `changes/turn` reports a start turn
-  that history no longer holds ([Change review](../docs/change-review.md#changes-views)).
+- The marks document still decodes a stored `changesView` and accepts
+  `setChangesView` without effect. The
+  [compatibility register](../docs/compatibility-register.md) owns their removal.
 - Settlement: a thread's `settlement` is `{state: "settled" | "active",
   through}`. `settle` (`{threadId, through}`) records `settled`, clears the
   pin and the unread mark and raises `seenThrough` to `through` (the read
@@ -863,31 +860,21 @@ Provider failures must leave any retained reading visibly stale.
   results are cached per directory (2,048 entries, 10 minutes). A directory
   whose Git call times out or cannot run is left out of the reply and not
   cached, so the client keeps it unresolved and asks again later.
-- `src/changes/capture` owns the bounded per-turn shell record and passive
-  Git hooks. Keep process proof on the existing coordination socket. Never
-  assume an observed filesystem change proves authorship. Shell annotations
-  preserve provider item IDs, ordinals and history boundaries.
-- `changes/read` (`{directory, source}`) reads one Git comparison of a working
-  folder as bounded per-file patches (`src/changes/`). It never writes the
-  repository: untracked files go through a private index copy and object
-  directory, and each Git process group dies with its request. Sources,
-  budgets and the reply shape are in [Change review](../docs/change-review.md).
-- `changes/summary` (`{threadId, directory, source?}`) shares checkout discovery and reads
-  header-only Branch comparisons under one admission, using Uncommitted on a
-  base checkout or when Branch has no base/merge base; an explicit non-Branch
-  `source` reads that comparison in every checkout instead. Its 20-second internal
-  deadline yields per-checkout failed outcomes; known checkouts still count.
-  `src/changes/` owns branch start-point resolution from bounded reflog reads.
-  The wire shape and comparison rules are in [Change review](../docs/change-review.md).
-- `changes/checkouts` (`{threadId?, directory}`) and `changes/turn`
-  (`{threadId, since?, turnId?}`) read the conversation's and its same-host agents' history
-  through `cluster_history_page` (`src/gateway/conversation_changes.rs`), never
-  Git state they could change. Checkouts resolve by the nearest `.git`; the
-  last turn's patches come from recorded edits (`src/changes/turn.rs`) and share
-  the change reader's admission, timeout and patch budgets. Direct commits
-  supplement uncovered paths only in the newest turn. An exact turnId
-  excludes since, retains recorded occurrences and missing diffs, and never
-  uses the working file or time-based child attribution to infer earlier code.
+- `src/edits/` owns the record of which files each turn changed. `Owner` is an
+  actor with one queue for the host. `Book` holds the open windows and what each
+  checkout looked like, and applies the attribution rules without async code.
+  `Store` holds the rows, their contents and each turn's published summary in
+  `turn-edits/edits.sqlite3`. Rules, bounds and wire shapes are in
+  [Change review](../docs/change-review.md).
+  - `src/gateway/turn_edits.rs` is the only adapter. It turns provider events
+    into windows, resolves ancestors, publishes `edits/updated`, answers
+    `edits/read` and reads rows from other hosts.
+  - An agent never waits for a check. Keep one check at a time and the rest after
+    it. Add no watcher, timer or Git hook.
+  - A limit, a failed check or an unproven author marks the turn incomplete.
+    Never record a guess or publish zero for it.
+  - Each attribution case is a script against a real repository in
+    `src/edits/tests.rs`. Add a row there before changing a rule.
 - History is the app-server v2 `thread/items/list` and `thread/turns/list` on
   both providers; there is no gateway-specific history read. Codex answers
   them itself. For `claude_` threads the gateway serves the same wire shape,

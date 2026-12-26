@@ -6,6 +6,7 @@ use super::error::{RpcCode, RpcData, RpcError};
 pub(crate) const MAX_REQUEST_ID_BYTES: usize = 512;
 pub(crate) const GUARDED_CODEX_COMPACTION: &str = "thread/compact/startIfIdle";
 const RETIRED_CHANGES_PREFIX: &str = "changes/";
+const RETIRED_CHANGES: &str = "Update RemoteCoder on this device to review changes.";
 
 pub(crate) fn validate_request_id(id: &Value) -> Result<(), RpcError> {
     match id {
@@ -235,6 +236,7 @@ const METHOD_SPECS: &[MethodSpec] = &[
         Some(RequestLifetime::Query),
         0
     ),
+    spec!("agent/edits/read", Cluster, Some(RequestLifetime::Query), 0),
     spec!(
         "agent/parent/resolve",
         Cluster,
@@ -1375,8 +1377,11 @@ impl DispatchPlan {
                 "JSON-RPC method must be a string",
             );
         };
-        if method == GUARDED_CODEX_COMPACTION || method.starts_with(RETIRED_CHANGES_PREFIX) {
+        if method == GUARDED_CODEX_COMPACTION {
             return Self::refuse(id, RpcCode::MethodNotFound, "Method not found");
+        }
+        if method.starts_with(RETIRED_CHANGES_PREFIX) {
+            return Self::refuse(id, RpcCode::MethodNotFound, RETIRED_CHANGES);
         }
         if method.starts_with("thread/queue/")
             && !matches!(method_spec(&method).method, MethodMatch::Exact(name) if method == name)

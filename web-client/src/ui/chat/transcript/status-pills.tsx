@@ -194,7 +194,7 @@ function ChangesPill({
         footprint && (
           <span className="status-pill-files">
             <File size={14} aria-hidden="true" />
-            <span>{footprint.count}</span>
+            <span>{footprint.complete ? footprint.count : `${footprint.count}+`}</span>
           </span>
         )
       )}

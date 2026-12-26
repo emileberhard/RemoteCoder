@@ -125,9 +125,11 @@ const total = (lines: readonly (LineCounts | undefined)[]): LineCounts => ({
 
 export const fileCount = (count: number) => (count === 1 ? "1 file" : `${count} files`);
 
-export const footprintCount = ({ count, complete }: ChangeFootprint) => (complete ? `${count}` : `${count}+`);
+type FootprintCount = Pick<ChangeFootprint, "count" | "complete">;
 
-export const footprintTitle = (footprint: ChangeFootprint) =>
+export const footprintCount = ({ count, complete }: FootprintCount) => (complete ? `${count}` : `${count}+`);
+
+export const footprintTitle = (footprint: FootprintCount) =>
   footprint.complete ? fileCount(footprint.count) : `${footprintCount(footprint)} files`;
 
 export const footprintSummary = ({ count, complete, lines }: ChangeFootprint) =>

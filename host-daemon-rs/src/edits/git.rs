@@ -274,7 +274,9 @@ impl<'a> Git<'a> {
                 changes.push(Vec::new());
                 continue;
             };
-            let path = fields.next().context("Git compared a file without a name")?;
+            let path = fields
+                .next()
+                .context("Git compared a file without a name")?;
             let change: Vec<_> = std::str::from_utf8(change)?.split(' ').collect();
             let [before_mode, after_mode, before, after, _] = change[..] else {
                 bail!("Git reported a comparison it did not describe");
