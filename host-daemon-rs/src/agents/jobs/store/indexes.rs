@@ -539,6 +539,27 @@ impl JobStore {
         .await
     }
 
+    pub(crate) async fn conversations_with_parent(
+        &self,
+        parent: crate::wire::cluster::AgentAddress,
+    ) -> Result<(Vec<ConversationIdentity>, bool)> {
+        self.access(move |inner| {
+            let agents = inner.indexes.parents.get(&parent).into_iter().flatten();
+            let mut conversations = Vec::new();
+            let mut working = false;
+            for id in agents {
+                working |= inner.indexes.working_agents.contains_key(id);
+                if let ConversationBinding::Known { conversation } =
+                    &inner.agent_view(id)?.conversation
+                {
+                    conversations.push(conversation.clone());
+                }
+            }
+            Ok((conversations, working))
+        })
+        .await
+    }
+
     pub(crate) async fn find_intent(
         &self,
         id: JobId,

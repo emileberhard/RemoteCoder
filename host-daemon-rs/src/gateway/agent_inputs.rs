@@ -81,7 +81,11 @@ impl Gateway {
         let mut changed = self
             .turn_edits
             .edits
-            .project(&self.public_thread(thread), page, HISTORY_PAGE_RESPONSE_BUDGET - 4096)
+            .project(
+                &self.public_thread(thread),
+                page,
+                HISTORY_PAGE_RESPONSE_BUDGET - 4096,
+            )
             .await;
         visit(page, &mut |item| {
             if let Some(object) = item.as_object_mut() {

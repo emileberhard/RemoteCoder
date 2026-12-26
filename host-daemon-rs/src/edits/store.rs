@@ -19,7 +19,7 @@ const MAXIMUM_PATCH_BYTES: usize = 4 * 1024 * 1024;
 const MAXIMUM_CHAIN_ROWS: i64 = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Key {
+pub(super) enum Key {
     Absent,
     Text(blake3::Hash),
     Binary(blake3::Hash),
@@ -46,7 +46,7 @@ impl Key {
         Some([&[kind], hash.as_bytes().as_slice()].concat())
     }
 
-    fn restored(stored: Option<Vec<u8>>) -> Result<Self> {
+    pub(super) fn restored(stored: Option<Vec<u8>>) -> Result<Self> {
         let Some(stored) = stored else {
             return Ok(Self::Absent);
         };
@@ -62,6 +62,7 @@ impl Key {
 }
 
 pub(super) struct Row {
+    pub(super) at_ms: i64,
     pub(super) checkout: String,
     pub(super) path: String,
     pub(super) before: Content,
@@ -175,7 +176,9 @@ impl Edited {
     }
 }
 
-fn joined(rows: impl Iterator<Item = Result<(String, String, Key, Key)>>) -> Result<(Vec<String>, Vec<Edited>)> {
+fn joined(
+    rows: impl Iterator<Item = Result<(String, String, Key, Key)>>,
+) -> Result<(Vec<String>, Vec<Edited>)> {
     let mut files: BTreeMap<(String, String), Vec<(Key, Key)>> = BTreeMap::new();
     for row in rows {
         let (checkout, path, before, after) = row?;
@@ -205,7 +208,7 @@ fn joined(rows: impl Iterator<Item = Result<(String, String, Key, Key)>>) -> Res
 }
 
 pub(super) struct Store {
-    db: Connection,
+    pub(super) db: Connection,
     content_bytes: i64,
     counted: HashMap<(Key, Key), Lines>,
 }
@@ -214,8 +217,8 @@ const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA max_page_count=98304;
-CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, checkout TEXT NOT NULL, path TEXT NOT NULL,
-  before BLOB, after BLOB);
+CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+  checkout TEXT NOT NULL, path TEXT NOT NULL, before BLOB, after BLOB);
 CREATE INDEX IF NOT EXISTS rows_by_file ON rows(checkout, path);
 CREATE TABLE IF NOT EXISTS credits(thread TEXT NOT NULL, turn TEXT NOT NULL, row INTEGER NOT NULL,
   PRIMARY KEY(thread, turn, row)) WITHOUT ROWID;
@@ -224,6 +227,8 @@ CREATE TABLE IF NOT EXISTS contents(hash BLOB PRIMARY KEY, bytes BLOB NOT NULL, 
 CREATE TABLE IF NOT EXISTS turns(thread TEXT NOT NULL, turn TEXT NOT NULL, touched_at INTEGER NOT NULL,
   incomplete INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0, summary BLOB,
   PRIMARY KEY(thread, turn));
+CREATE TABLE IF NOT EXISTS remotes(thread TEXT NOT NULL, host TEXT NOT NULL, after INTEGER NOT NULL,
+  read_at INTEGER NOT NULL, working INTEGER NOT NULL, PRIMARY KEY(thread, host)) WITHOUT ROWID;
 ";
 
 impl Store {
@@ -271,8 +276,9 @@ impl Store {
                 }
             }
             transaction.execute(
-                "INSERT INTO rows(checkout, path, before, after) VALUES(?, ?, ?, ?)",
+                "INSERT INTO rows(at, checkout, path, before, after) VALUES(?, ?, ?, ?, ?)",
                 params![
+                    row.at_ms,
                     row.checkout,
                     row.path,
                     Key::of(&row.before).stored(),
@@ -322,7 +328,11 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn recorded_from(&self, checkout: &str, path: &str) -> Result<Option<(Recorded, Recorded)>> {
+    pub(super) fn recorded_from(
+        &self,
+        checkout: &str,
+        path: &str,
+    ) -> Result<Option<(Recorded, Recorded)>> {
         let mut statement = self.db.prepare(
             "SELECT before, after FROM rows WHERE checkout=? AND path=? ORDER BY id DESC LIMIT ?",
         )?;
@@ -348,7 +358,7 @@ impl Store {
         })
     }
 
-    fn bytes(&self, hash: blake3::Hash) -> Result<Option<Vec<u8>>> {
+    pub(super) fn bytes(&self, hash: blake3::Hash) -> Result<Option<Vec<u8>>> {
         Ok(self
             .db
             .prepare("SELECT bytes FROM contents WHERE hash=?")?
@@ -383,7 +393,11 @@ impl Store {
     }
 
     fn count(&mut self, file: &Edited) -> Result<Count> {
-        let keys = || file.chains.iter().flat_map(|(before, after)| [before, after]);
+        let keys = || {
+            file.chains
+                .iter()
+                .flat_map(|(before, after)| [before, after])
+        };
         if keys().any(|key| matches!(key, Key::Binary(_))) {
             return Ok(Count::Binary);
         }
@@ -438,7 +452,8 @@ impl Store {
             edits.complete &= !matches!(count, Count::Unknown);
             if index < MAXIMUM_LISTED_FILES {
                 edits.files.push(file.file(&count));
-            } else if let (Some(unlisted), Count::Lines(lines)) = (&mut edits.unlisted_lines, count) {
+            } else if let (Some(unlisted), Count::Lines(lines)) = (&mut edits.unlisted_lines, count)
+            {
                 *unlisted += lines;
             }
         }
@@ -487,6 +502,7 @@ impl Store {
         let transaction = self.db.transaction()?;
         transaction.execute("DELETE FROM turns WHERE thread=?", [thread])?;
         transaction.execute("DELETE FROM credits WHERE thread=?", [thread])?;
+        transaction.execute("DELETE FROM remotes WHERE thread=?", [thread])?;
         remove_uncredited(&transaction)?;
         transaction.commit()?;
         Ok(())
@@ -544,11 +560,16 @@ impl Store {
             match count {
                 Count::Binary => {}
                 Count::Unknown => {
-                    let unread = edited
-                        .chains
-                        .iter()
-                        .any(|(before, after)| [before, after].iter().any(|key| matches!(key, Key::Unread(_))));
-                    file.omitted = Some(if unread { Omission::TooLarge } else { Omission::Expired });
+                    let unread = edited.chains.iter().any(|(before, after)| {
+                        [before, after]
+                            .iter()
+                            .any(|key| matches!(key, Key::Unread(_)))
+                    });
+                    file.omitted = Some(if unread {
+                        Omission::TooLarge
+                    } else {
+                        Omission::Expired
+                    });
                 }
                 Count::Lines(_) => {
                     let mut patch = Vec::new();

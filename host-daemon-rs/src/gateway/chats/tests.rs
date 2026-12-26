@@ -342,7 +342,11 @@ async fn native_operations_follow_the_origin_and_unrouted_methods_never_reach_a_
     assert!(refused(route(&gateway, "thread/delete", chat.clone())));
     assert!(refused(route(&gateway, "thread/rollback", chat.clone())));
     add(&gateway, "claude_member", Harness::Claude, "claude:claude").await;
-    assert!(refused(route(&gateway, "thread/compact/start", chat.clone())));
+    assert!(refused(route(
+        &gateway,
+        "thread/compact/start",
+        chat.clone()
+    )));
     assert!(unchanged("edits/read"));
     assert!(refused(route(
         &gateway,

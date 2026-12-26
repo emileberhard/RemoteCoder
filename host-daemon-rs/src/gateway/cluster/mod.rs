@@ -356,6 +356,10 @@ impl Gateway {
                     json!({"parent":self.agent_service().parent_for_thread(&address.thread_id).await?}),
                 )
             }
+            "agent/edits/read" => {
+                let request: EditsParams = decode(params)?;
+                self.share_edits(host, request).await
+            }
             "agent/parent/set" => self.set_cluster_parent(decode(params)?).await,
             "agent/conversation/operate"
             | "agent/conversation/items"

@@ -798,7 +798,7 @@ impl Gateway {
                 json!({"threadId":thread_id,"excludeTurns":true}),
             )
             .await
-                .map_err(|error| native_error(&error))?;
+            .map_err(|error| native_error(&error))?;
         }
         Ok(())
     }

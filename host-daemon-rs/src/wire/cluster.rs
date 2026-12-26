@@ -246,6 +246,15 @@ pub(crate) struct ParentParams {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct EditsParams {
+    pub protocol: u32,
+    pub parents: Vec<String>,
+    pub after: i64,
+    pub since_ms: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RemoteIntent {
     pub created_at: String,
     pub parent: Option<AgentAddress>,

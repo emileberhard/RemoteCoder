@@ -8,6 +8,7 @@ use indexmap::{IndexMap, IndexSet};
 use super::content::{Budget, Content, Stamp};
 use super::folders;
 use super::git::{Git, Leash, object};
+use super::shared::{Position, SharedPage, Source};
 use super::store::{Row, Store};
 use crate::turns::TurnKey;
 
@@ -25,7 +26,7 @@ const UNFINISHED_MERGE: [&str; 5] = [
     "SQUASH_MSG",
 ];
 
-pub(super) type Moment = i128;
+pub(crate) type Moment = i128;
 
 #[derive(Debug, Default)]
 pub(crate) struct Work {
@@ -36,6 +37,7 @@ pub(crate) struct Work {
 
 struct Active {
     turn: String,
+    began: Moment,
     folder: Option<PathBuf>,
 }
 
@@ -123,7 +125,14 @@ struct Findings {
 }
 
 impl Findings {
-    fn settle(&mut self, root: &Path, path: &str, author: &Author<'_>, before: Content, after: Content) -> bool {
+    fn settle(
+        &mut self,
+        root: &Path,
+        path: &str,
+        author: &Author<'_>,
+        before: Content,
+        after: Content,
+    ) -> bool {
         if before == after {
             return true;
         }
@@ -134,6 +143,7 @@ impl Findings {
                 return false;
             }
             Author::Window(window) => self.rows.push(Row {
+                at_ms: crate::time::unix_millis(),
                 checkout: root.to_string_lossy().into_owned(),
                 path: path.to_owned(),
                 before,
@@ -164,6 +174,50 @@ impl Book {
             .is_some_and(|active| active.turn == turn.turn_id())
     }
 
+    pub(super) fn current(&self, thread: &str) -> (TurnKey, Moment) {
+        match self.active.get(thread) {
+            Some(active) => (TurnKey::new(thread, &active.turn), active.began),
+            None => (TurnKey::new(thread, ""), Moment::MAX),
+        }
+    }
+
+    fn credits(&self, turn: &TurnKey, ancestors: &[String]) -> Vec<TurnKey> {
+        std::iter::once(turn.clone())
+            .chain(ancestors.iter().map(|thread| self.current(thread).0))
+            .collect()
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        turn: &TurnKey,
+        began: Moment,
+        ancestors: &[String],
+        source: &Source,
+        page: Option<SharedPage>,
+    ) -> Result<HashSet<TurnKey>> {
+        let credits = self.credits(turn, ancestors);
+        let complete = page.as_ref().is_some_and(|page| page.complete);
+        let found = match page {
+            Some(page) => self.store.receive(&credits, began, source, page)?,
+            None => {
+                let position = self.store.position(turn.thread_id(), &source.host)?;
+                let working = Position {
+                    working: true,
+                    ..position.unwrap_or_default()
+                };
+                self.store
+                    .set_position(turn.thread_id(), &source.host, working)?;
+                false
+            }
+        };
+        if !complete {
+            self.store.mark_incomplete(&credits)?;
+        } else if !found {
+            return Ok(HashSet::new());
+        }
+        Ok(credits.into_iter().collect())
+    }
+
     pub(super) fn begin_turn(
         &mut self,
         turn: &TurnKey,
@@ -176,6 +230,7 @@ impl Book {
             turn.thread_id().to_owned(),
             Active {
                 turn: turn.turn_id().to_owned(),
+                began: at,
                 folder,
             },
         );
@@ -219,12 +274,7 @@ impl Book {
             return Ok(BTreeSet::new());
         }
         let active = self.active.get(turn.thread_id());
-        let credits: Vec<_> = std::iter::once(turn.clone())
-            .chain(ancestors.iter().map(|thread| {
-                let turn = self.active.get(thread).map_or("", |active| &active.turn);
-                TurnKey::new(thread, turn)
-            }))
-            .collect();
+        let credits = self.credits(turn, ancestors);
         if self.windows.len() >= MAXIMUM_WINDOWS {
             self.store.mark_incomplete(&credits)?;
             return Ok(BTreeSet::new());
@@ -362,11 +412,7 @@ impl Book {
                     self.store.mark_incomplete(&affected)?;
                     affected
                 } else {
-                    found
-                        .rows
-                        .into_iter()
-                        .flat_map(|row| row.credits)
-                        .collect()
+                    found.rows.into_iter().flat_map(|row| row.credits).collect()
                 }
             }
             Err(error) => {
@@ -592,7 +638,11 @@ fn examine(
             let before = match old.get(path) {
                 Some(seen) => seen.content.clone(),
                 None => {
-                    let id = if is_merging { &state.index } else { &state.head };
+                    let id = if is_merging {
+                        &state.index
+                    } else {
+                        &state.head
+                    };
                     let base = objects.blob(id.as_deref(), &mut budget)?;
                     let recorded = if is_new {
                         store.recorded_from(&root.to_string_lossy(), path)?
@@ -600,7 +650,9 @@ fn examine(
                         None
                     };
                     match recorded {
-                        Some((start, end)) if start.is(&base) => store.content(end)?.unwrap_or(base),
+                        Some((start, end)) if start.is(&base) => {
+                            store.content(end)?.unwrap_or(base)
+                        }
                         _ => base,
                     }
                 }
@@ -652,7 +704,10 @@ fn read_moves(
     let length = file.metadata()?.len();
     let known = position.filter(|position| *position <= length);
     let start = known.unwrap_or_else(|| length.saturating_sub(MAXIMUM_MOVES_BYTES));
-    ensure!(length - start <= MAXIMUM_MOVES_BYTES, "HEAD moved too often");
+    ensure!(
+        length - start <= MAXIMUM_MOVES_BYTES,
+        "HEAD moved too often"
+    );
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
     file.take(length - start).read_to_end(&mut bytes)?;

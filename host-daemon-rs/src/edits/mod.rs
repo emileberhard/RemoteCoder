@@ -4,6 +4,7 @@ mod folders;
 mod git;
 mod owner;
 mod patch;
+mod shared;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -16,15 +17,16 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use book::Work;
+pub(crate) use book::{Moment, Work};
 pub(crate) use owner::Surroundings;
+pub(crate) use shared::{Position, SharedPage, Source};
 pub(crate) use store::{Review, TurnEdits};
 
 use crate::turns::TurnKey;
-use book::{Book, Moment};
+use book::Book;
 use owner::{Event, Owner};
 use store::Store;
 
@@ -201,11 +203,64 @@ impl Edits {
             return false;
         }
         for entry in page["data"].as_array_mut().into_iter().flatten() {
-            if let Some(summary) = entry["turnId"].as_str().and_then(|turn| summaries.remove(turn)) {
+            if let Some(summary) = entry["turnId"]
+                .as_str()
+                .and_then(|turn| summaries.remove(turn))
+            {
                 entry["rcTurnEdits"] = summary;
             }
         }
         true
+    }
+
+    pub(crate) async fn current(&self, thread: String) -> Result<(TurnKey, Moment)> {
+        let (current, answer) = oneshot::channel();
+        self.ask(Event::Asked { thread, current }).await?;
+        Ok(answer.await?)
+    }
+
+    pub(crate) async fn receive(
+        &self,
+        turn: TurnKey,
+        began: Moment,
+        source: Source,
+        page: Option<SharedPage>,
+    ) -> Result<()> {
+        let (kept, answer) = oneshot::channel();
+        self.ask(Event::Received {
+            turn,
+            began,
+            source,
+            page,
+            kept,
+        })
+        .await?;
+        Ok(answer.await?)
+    }
+
+    async fn ask(&self, event: Event) -> Result<()> {
+        self.directory
+            .as_ref()
+            .context("this gateway keeps no record of edits")?;
+        self.events
+            .send((moment(), event))
+            .await
+            .map_err(|_| anyhow::anyhow!("edits are no longer recorded"))
+    }
+
+    pub(crate) async fn position(&self, thread: String, host: String) -> Result<Option<Position>> {
+        self.read(move |store| store.position(&thread, &host)).await
+    }
+
+    pub(crate) async fn shared(
+        &self,
+        threads: Vec<String>,
+        after: i64,
+        since_ms: i64,
+        working: bool,
+    ) -> Result<SharedPage> {
+        self.read(move |store| store.shared(&threads, after, since_ms, working))
+            .await
     }
 
     pub(crate) async fn review(&self, thread: String, turn: Option<String>) -> Result<Review> {

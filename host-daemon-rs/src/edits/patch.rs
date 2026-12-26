@@ -37,11 +37,9 @@ pub(super) fn hunks(before: &[u8], after: &[u8]) -> Vec<u8> {
     for hunk in diff.hunks() {
         match groups.last_mut() {
             Some(group)
-                if group
-                    .last()
-                    .is_some_and(|last: &imara_diff::Hunk| {
-                        hunk.before.start - last.before.end <= 2 * CONTEXT_LINES
-                    }) =>
+                if group.last().is_some_and(|last: &imara_diff::Hunk| {
+                    hunk.before.start - last.before.end <= 2 * CONTEXT_LINES
+                }) =>
             {
                 group.push(hunk);
             }
@@ -111,7 +109,11 @@ mod tests {
                 .collect::<String>()
         };
         for (before, after, expected) in [
-            (String::new(), "a\nb".into(), "@@ -0,0 +1,2 @@\n+a\n+b\n\\ No newline at end of file\n"),
+            (
+                String::new(),
+                "a\nb".into(),
+                "@@ -0,0 +1,2 @@\n+a\n+b\n\\ No newline at end of file\n",
+            ),
             ("a\n".into(), String::new(), "@@ -1,1 +0,0 @@\n-a\n"),
             (
                 numbered(&[]),
@@ -122,7 +124,12 @@ mod tests {
             let patch = String::from_utf8(hunks(before.as_bytes(), after.as_bytes())).unwrap();
             assert_eq!(patch, expected);
             let counted = count(before.as_bytes(), after.as_bytes());
-            let starting = |marker| patch.lines().filter(|line| line.starts_with(marker)).count();
+            let starting = |marker| {
+                patch
+                    .lines()
+                    .filter(|line| line.starts_with(marker))
+                    .count()
+            };
             assert_eq!(counted.additions, starting('+') as u64);
             assert_eq!(counted.deletions, starting('-') as u64);
         }
