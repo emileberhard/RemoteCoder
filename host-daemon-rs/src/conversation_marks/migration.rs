@@ -6,7 +6,7 @@ use serde::Deserialize;
 use tracing::info;
 
 use super::{
-    ChangesView, Document, Location, PendingRename, Purpose, SCHEMA_VERSION, Settlement,
+    Document, Location, PendingRename, Purpose, SCHEMA_VERSION, Settlement,
     SettlementState, ThreadMarks,
 };
 
@@ -65,8 +65,8 @@ struct PriorThreadMarks {
     settlement: Option<Settlement>,
     #[serde(default)]
     done_through: Option<i64>,
-    #[serde(default)]
-    changes_view: Option<ChangesView>,
+    #[serde(default, rename = "changesView", deserialize_with = "super::discard")]
+    _changes_view: (),
 }
 
 #[derive(Deserialize)]
@@ -117,8 +117,7 @@ pub(super) fn import(location: &Location) -> Result<Option<Document>> {
         );
         ensure!(
             prior.threads.values().all(|marks| {
-                (version == 4 || marks.changes_view.is_none())
-                    && (version >= 3 || marks.done_through.is_none())
+                version >= 3 || marks.done_through.is_none()
             }),
             "invalid version {version} conversation marks"
         );
@@ -147,7 +146,7 @@ pub(super) fn import(location: &Location) -> Result<Option<Document>> {
                         purpose: marks.purpose,
                         settlement: marks.settlement,
                         done_through: marks.done_through,
-                        changes_view: marks.changes_view,
+                        changes_view: (),
                         muted: false,
                     },
                 )
@@ -247,7 +246,7 @@ fn migrate(legacy: LegacyDocument, handoff_owned: &HashSet<String>) -> Document 
                     through,
                 }),
                 done_through: None,
-                changes_view: None,
+                changes_view: (),
                 muted: false,
             };
             (!migrated.is_empty()).then_some((id, migrated))
@@ -339,7 +338,6 @@ mod tests {
         .await
         .unwrap();
         assert!(marks.threads["a"].pinned);
-        assert!(marks.threads["a"].changes_view.is_some());
         assert_eq!(renames["a"].name, "My name");
 
         let (marks, _, _) = import(

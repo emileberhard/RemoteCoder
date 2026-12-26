@@ -286,10 +286,6 @@ pub(crate) enum ScopedRequest {
     Waits {
         cancel: Option<String>,
     },
-    GitChange {
-        directory: std::path::PathBuf,
-        checkout: bool,
-    },
     Capture {},
     Legacy {
         socket: std::path::PathBuf,

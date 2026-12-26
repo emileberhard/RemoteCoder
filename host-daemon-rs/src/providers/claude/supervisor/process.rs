@@ -11,7 +11,7 @@ use crate::providers::claude::wake_hold::WakeHold;
 use crate::providers::claude::{ClaudeTurnRequest, claude_thread_id, exec as claude_exec};
 use crate::rpc::error::RpcCode;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -287,9 +287,6 @@ impl ClaudeSupervisor {
             Some(&request.thread_id),
         )?;
         launch.apply_env(&mut command);
-        if let Some(vars) = crate::changes::capture::hook::configuration() {
-            command.envs(vars);
-        }
         command.env(SEND_USER_MESSAGE_ENV, "1");
         command.env(SESSION_STATE_EVENTS_ENV, "1");
         command.env(BACKGROUND_TASKS_REPORT_RUNNING_ENV, "0");
@@ -536,7 +533,10 @@ impl ClaudeSupervisor {
         self.io_tasks
             .spawn_graceful("Claude stdout", move |shutdown| async move {
                 agent
-                    .read_runtime_stream(thread_id, process_group_id, stdout, shutdown)
+                    .read_runtime_stream(thread_id.clone(), process_group_id, stdout, shutdown)
+                    .await;
+                agent
+                    .report_background_tasks(&thread_id, HashSet::new(), true)
                     .await;
                 Ok(())
             });

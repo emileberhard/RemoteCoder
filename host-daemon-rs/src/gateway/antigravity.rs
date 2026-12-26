@@ -225,6 +225,7 @@ impl Gateway {
         {
             self.end_turn_tools(&crate::turns::TurnKey::new(thread, turn));
         }
+        self.note_edit_event(&message);
         self.jobs.notify_provider_event(&message);
         if message["method"] == "antigravity/status/changed" {
             self.add_antigravity_voice_feature(&mut message["params"]);
@@ -401,15 +402,7 @@ async fn antigravity_rpc(
                 .thread_queue_rpc(rpc_method, client.id, params)
                 .await
         }
-        AntigravityMethod::ChangesSummary => {
-            gateway.changes_rpc("changes/summary", params.clone()).await
-        }
-        AntigravityMethod::ChangesCheckouts => {
-            gateway
-                .changes_rpc("changes/checkouts", params.clone())
-                .await
-        }
-        AntigravityMethod::ChangesTurn => gateway.changes_rpc("changes/turn", params.clone()).await,
+        AntigravityMethod::EditsRead => gateway.edits_rpc(params.clone()).await,
         AntigravityMethod::Agents => gateway.cluster_agents_rpc(rpc_method, params.clone()).await,
         AntigravityMethod::ClassifyAgents => {
             gateway
