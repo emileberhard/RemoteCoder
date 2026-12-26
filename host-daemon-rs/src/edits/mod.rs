@@ -11,10 +11,10 @@ mod tests;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -34,7 +34,8 @@ const START_SLACK_NANOSECONDS: Moment = 100_000_000;
 
 pub(crate) struct Edits {
     directory: Option<PathBuf>,
-    events: OnceLock<mpsc::Sender<(Moment, Event)>>,
+    events: mpsc::Sender<(Moment, Event)>,
+    received: Mutex<Option<mpsc::Receiver<(Moment, Event)>>>,
     lost: Arc<AtomicBool>,
     reader: Arc<Mutex<Option<Store>>>,
 }
@@ -56,9 +57,12 @@ fn remove_superseded(directory: &Path) -> Result<()> {
 
 impl Edits {
     pub(crate) fn new(state: Option<&Path>) -> Self {
+        let directory = state.map(|state| state.join("turn-edits"));
+        let (events, received) = mpsc::channel(MAXIMUM_EVENTS);
         Self {
-            directory: state.map(|state| state.join("turn-edits")),
-            events: OnceLock::new(),
+            received: Mutex::new(directory.is_some().then_some(received)),
+            directory,
+            events,
             lost: Arc::default(),
             reader: Arc::default(),
         }
@@ -72,8 +76,8 @@ impl Edits {
         let Some(directory) = self.directory.clone() else {
             return Ok(());
         };
-        let (events, received) = mpsc::channel(MAXIMUM_EVENTS);
-        ensure!(self.events.set(events).is_ok(), "edits are already followed");
+        let received = self.received.lock().expect("edit events poisoned").take();
+        let received = received.context("edits are already followed")?;
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
         let book = tokio::task::spawn_blocking(move || {
             remove_superseded(&directory.with_file_name("shell-edits"))?;
@@ -85,13 +89,8 @@ impl Edits {
             .await
     }
 
-    pub(crate) fn is_kept(&self) -> bool {
-        self.directory.is_some()
-    }
-
     fn send(&self, at: Moment, event: Event) {
-        if let Some(events) = self.events.get()
-            && let Err(mpsc::error::TrySendError::Full(_)) = events.try_send((at, event))
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.events.try_send((at, event))
             && !self.lost.swap(true, Ordering::AcqRel)
         {
             tracing::warn!("too many agent events to follow every edit");

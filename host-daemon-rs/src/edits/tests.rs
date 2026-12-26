@@ -1,11 +1,16 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::book::{Book, Moment, Work};
 use super::content::Stamp;
 use super::git::Leash;
+use super::owner::{Event, Owner, Surroundings};
 use super::store::{Review, Store, TurnEdits};
 use crate::turns::TurnKey;
 
@@ -539,6 +544,67 @@ fn an_agents_edits_count_in_every_ancestor_that_is_running() {
     assert_eq!(world.counts("A", Some("1")), edited);
     assert_eq!(world.counts("B", None), edited);
     assert_eq!(world.counts("B", Some("1")), Counts::new());
+}
+
+struct Alone(mpsc::UnboundedSender<(Instant, TurnEdits)>);
+
+impl Surroundings for Alone {
+    async fn ancestors(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    async fn publish(&self, _: &str, edits: TurnEdits) {
+        self.0.send((Instant::now(), edits)).unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_turn_publishes_every_other_second_and_at_once_when_it_ends() {
+    let world = World::new();
+    let turn = TurnKey::new("A", "1");
+    let (events, received) = mpsc::channel(64);
+    let (sender, mut published) = mpsc::unbounded_channel();
+    let state = Store::open(&world.top.join("state")).unwrap();
+    let book = Book::new(state, world.top.join("home"));
+    let owner = Owner::new(book, Alone(sender), Default::default());
+    let shutdown = CancellationToken::new();
+    let running = tokio::spawn(owner.run(received, shutdown.clone()));
+    let edit = async |item: usize, command: &str| {
+        let start = now();
+        let begun = Event::WorkStarted {
+            turn: turn.clone(),
+            folder: Some(world.mine.clone()),
+            item: item.to_string(),
+            work: Work {
+                folder: Some(world.mine.clone()),
+                command: command.to_owned(),
+                files: Vec::new(),
+            },
+        };
+        events.send((start, begun)).await.unwrap();
+        world.pass(start);
+        shell(&world.mine, command);
+        let end = now();
+        let ended = Event::WorkEnded { turn: turn.clone(), item: item.to_string(), background: None };
+        events.send((end, ended)).await.unwrap();
+        world.pass(end);
+    };
+    let lines = |edits: &TurnEdits| edits.files.iter().map(|file| file.lines.unwrap().additions).sum::<u64>();
+
+    edit(1, "ed f1.py 5 x").await;
+    let (first, edits) = published.recv().await.unwrap();
+    assert_eq!(lines(&edits), 1);
+    edit(2, "ed f1.py 9 x").await;
+    edit(3, "ed f2.py 9 x").await;
+    let (second, edits) = published.recv().await.unwrap();
+    assert_eq!((lines(&edits), second - first), (3, Duration::from_secs(2)));
+    edit(4, "ed f3.py 9 x").await;
+    events.send((now(), Event::TurnEnded { turn: turn.clone() })).await.unwrap();
+    let (last, edits) = published.recv().await.unwrap();
+    assert_eq!((lines(&edits), last - second), (4, Duration::ZERO));
+    shutdown.cancel();
+    running.await.unwrap().unwrap();
+    assert!(published.recv().await.is_none());
 }
 
 #[test]

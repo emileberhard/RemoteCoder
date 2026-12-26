@@ -318,7 +318,7 @@ async fn the_running_turn_reports_its_frozen_claim_while_the_next_choice_changes
         header["actions"]
             .as_array()
             .unwrap()
-            .contains(&json!("changes"))
+            .contains(&json!("compact"))
     );
     add(&gateway, "claude_member", Harness::Claude, "claude:claude").await;
     let header = gateway.chat_header(CHAT).await.unwrap();
@@ -326,7 +326,7 @@ async fn the_running_turn_reports_its_frozen_claim_while_the_next_choice_changes
         !header["actions"]
             .as_array()
             .unwrap()
-            .contains(&json!("changes"))
+            .contains(&json!("compact"))
     );
     control.abort();
 }
@@ -337,17 +337,16 @@ async fn native_operations_follow_the_origin_and_unrouted_methods_never_reach_a_
     save(&gateway, 0, selection("gpt-a", "high")).await;
     let refused = |route: ChatRoute| matches!(route, ChatRoute::Refuse(_));
     let chat = json!({"threadId": CHAT});
-    assert!(matches!(
-        route(&gateway, "changes/turn", chat.clone()),
-        ChatRoute::Unchanged
-    ));
+    let unchanged = |method| matches!(route(&gateway, method, chat.clone()), ChatRoute::Unchanged);
+    assert!(unchanged("thread/compact/start"));
     assert!(refused(route(&gateway, "thread/delete", chat.clone())));
     assert!(refused(route(&gateway, "thread/rollback", chat.clone())));
     add(&gateway, "claude_member", Harness::Claude, "claude:claude").await;
-    assert!(refused(route(&gateway, "changes/turn", chat.clone())));
+    assert!(refused(route(&gateway, "thread/compact/start", chat.clone())));
+    assert!(unchanged("edits/read"));
     assert!(refused(route(
         &gateway,
-        "changes/turn",
+        "edits/read",
         json!({"threadId":"claude_member"})
     )));
     assert!(refused(route(

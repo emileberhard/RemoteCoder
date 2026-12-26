@@ -659,7 +659,6 @@ impl Gateway {
             tool_media,
             preferences,
             projects,
-            changes: Default::default(),
             session_catalog,
             session_runtime: tokio::sync::OnceCell::new(),
             request_budgets,

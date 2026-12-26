@@ -532,7 +532,7 @@ impl ClaudeSupervisor {
         let agent = Arc::clone(self);
         self.io_tasks
             .spawn_graceful("Claude stdout", move |shutdown| async move {
-                agent
+                Arc::clone(&agent)
                     .read_runtime_stream(thread_id.clone(), process_group_id, stdout, shutdown)
                     .await;
                 agent

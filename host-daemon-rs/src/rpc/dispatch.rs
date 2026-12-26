@@ -1764,6 +1764,10 @@ mod tests {
             ),
             (r#"{"id":10,"method":13}"#, RpcCode::InvalidRequest),
             (r#"{"id":10}"#, RpcCode::InvalidRequest),
+            (
+                r#"{"id":12,"method":"changes/summary","params":{"threadId":"native"}}"#,
+                RpcCode::MethodNotFound,
+            ),
         ] {
             assert_eq!(refusal(DispatchPlan::parse(raw)).1.code, code, "{raw}");
         }

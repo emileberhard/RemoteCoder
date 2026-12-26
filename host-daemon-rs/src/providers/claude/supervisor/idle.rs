@@ -229,7 +229,7 @@ impl ClaudeSupervisor {
             warn!(%thread_id, "ignoring a malformed Claude background task list");
             return;
         };
-        let running = tasks.iter().map(|task| task.id.clone()).collect();
+        let running = tasks.iter().map(|task| task.id().to_owned()).collect();
         self.report_background_tasks(thread_id, running, false)
             .await;
         let idle_generation = {

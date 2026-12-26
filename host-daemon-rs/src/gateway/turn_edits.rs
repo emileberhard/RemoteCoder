@@ -265,3 +265,80 @@ impl Gateway {
         Ok(json!(review))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::ClientCommand;
+    use crate::gateway::tests::test_client;
+    use crate::test_support::TestGateway;
+    use tokio::sync::mpsc;
+
+    fn git(folder: &std::path::Path, arguments: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(arguments)
+            .current_dir(folder)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[tokio::test]
+    async fn a_background_command_reaches_only_the_clients_that_follow_its_chat() {
+        let folder = tempfile::tempdir().unwrap();
+        let checkout = std::fs::canonicalize(folder.path()).unwrap();
+        git(&checkout, &["init", "-q"]);
+        let gateway = TestGateway::new();
+        gateway.start_turn_edits();
+        let clients = ["chat", "other"].map(|thread| {
+            let (sender, receiver) = mpsc::channel(32);
+            let id = thread.len() as u64;
+            let client = test_client(id, sender);
+            client
+                .content_subscriptions
+                .replace_threads(HashSet::from([thread.to_owned()]));
+            gateway.clients.insert(id, client);
+            receiver
+        });
+        let [mut following, mut elsewhere] = clients;
+        let item = |method: &str, extra: Value| {
+            let mut item = json!({
+                "id": "command", "type": "commandExecution", "cwd": checkout, "command": "make &",
+            });
+            item.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            json!({"method": method, "params": {"threadId": "chat", "turnId": "turn", "item": item}})
+        };
+        gateway.note_edit_event(&json!({
+            "method": "turn/started",
+            "params": {"threadId": "chat", "turn": {"id": "turn"}, "cwd": checkout},
+        }));
+        gateway.note_edit_event(&item("item/started", json!({})));
+        gateway.note_edit_event(&item("item/completed", json!({"rcBackgroundTaskId": "task"})));
+        gateway.note_background_tasks("chat", HashSet::from(["task".to_owned()]), false);
+        std::fs::write(checkout.join("built.txt"), "one\ntwo\n").unwrap();
+        gateway.note_background_tasks("chat", HashSet::new(), false);
+
+        let edits = loop {
+            let Some(ClientCommand::Text(text)) = following.recv().await else {
+                panic!("expected the turn's edits")
+            };
+            let message: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(message["method"], "edits/updated");
+            assert_eq!(message["params"]["threadId"], "chat");
+            let edits = &message["params"]["edits"];
+            if edits["files"] != json!([]) {
+                break edits.clone();
+            }
+        };
+        assert_eq!(edits["files"][0]["path"], "built.txt");
+        assert_eq!(edits["files"][0]["lines"], json!({"additions": 2, "deletions": 0}));
+        assert!(elsewhere.try_recv().is_err());
+
+        let read = |turn: Value| gateway.edits_rpc(json!({"threadId": "chat", "turnId": turn}));
+        let review = read(json!("turn")).await.unwrap();
+        assert_eq!(review["files"][0]["patch"], "@@ -0,0 +1,2 @@\n+one\n+two\n");
+        assert_eq!(review["files"], read(Value::Null).await.unwrap()["files"]);
+        assert_eq!(read(json!("unknown")).await.unwrap()["files"], json!([]));
+    }
+}

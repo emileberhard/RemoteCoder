@@ -130,7 +130,7 @@ impl Gateway {
         let mut ready = serde_json::json!({
             "notificationEpoch": notification_epoch,
             "notificationSequence": opened_after,
-            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true, "conversationSwitching": true, "replyDeltas": true, "filePreviews": true, "turnEdits": self.turn_edits.edits.is_kept()}
+            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true, "conversationSwitching": true, "replyDeltas": true, "filePreviews": true}
         });
         if out_tx.antigravity_routes || !out_tx.antigravity {
             ready["capabilities"]["conversationRoutes"] = serde_json::json!(true);
