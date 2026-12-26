@@ -6,12 +6,13 @@ struct TurnEditsTests: ConversationHistoryFixtures {
     @Test func sharedRecordsKeepUnknownApartFromZero() throws {
         let records = try fixture()
         let large = try #require(records["large"])
-        #expect(large.files.count == 20 && large.totals.lines == nil)
+        #expect(large.totals == ChangeTotals(files: 20, lines: .init(additions: 554, deletions: 81)))
         #expect(large.files.filter { $0.kind == .deleted }.map(\.path) == ["Core/Sources/RemoteCoderCore/Drafts/LegacyDraftCache.swift"])
         #expect(records["twoFiles"]?.totals.lines == ChangeTotals.Lines(additions: 5, deletions: 3))
         let split = try #require(records["twoCheckouts"])
         #expect(Set(split.files.map(split.id)).count == 2)
-        #expect(records["incomplete"]?.totals == ChangeTotals(counted: [nil], unlistedFiles: 340, isComplete: false))
+        #expect(records["incomplete"]?.totals == ChangeTotals(files: 341, lines: nil))
+        #expect(records["huge"]?.totals == ChangeTotals(files: 341, lines: .init(additions: 5102, deletions: 12)))
         #expect(records["unknown"].map { !$0.complete && $0.files.isEmpty } == true)
         #expect(records["undone"].map { $0.complete && $0.files.isEmpty } == true)
     }
@@ -23,7 +24,7 @@ struct TurnEditsTests: ConversationHistoryFixtures {
 
     @Test func historyAndUpdatesKeepTheNewestRecordOfATurn() throws {
         let live = try #require(try fixture()["twoFiles"])
-        let settled = TurnEdits(turnId: live.turnId, revision: live.revision + 1, complete: true, checkouts: [], files: [], unlistedFiles: 0)
+        let settled = TurnEdits(turnId: live.turnId, revision: live.revision + 1, complete: true, checkouts: [], files: [])
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         func read(_ edits: TurnEdits) {
             var rows = entries([.agentMessage(id: "reply", text: "Done")], turnID: live.turnId)

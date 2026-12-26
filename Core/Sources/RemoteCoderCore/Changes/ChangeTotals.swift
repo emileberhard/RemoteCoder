@@ -9,6 +9,11 @@ struct ChangeTotals: Equatable, Sendable {
     let files: Int
     let lines: Lines?
 
+    init(files: Int, lines: Lines?) {
+        self.files = files
+        self.lines = lines
+    }
+
     init(counted: some Sequence<Lines?>, unlistedFiles: Int, isComplete: Bool) {
         var listed = 0
         var additions = 0

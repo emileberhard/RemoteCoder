@@ -69,6 +69,19 @@
     ],
     "unlistedFiles": 340
   },
+  "huge": {
+    "turnId": "turn-huge",
+    "revision": 1798250350001,
+    "complete": true,
+    "checkouts": [
+      "/Users/agent/RemoteCoder"
+    ],
+    "files": [
+      { "path": "Core/Package.swift", "checkout": 0, "kind": "edited", "lines": { "additions": 2, "deletions": 0 }, "hasPatch": true }
+    ],
+    "unlistedFiles": 340,
+    "unlistedLines": { "additions": 5100, "deletions": 12 }
+  },
   "unknown": {
     "turnId": "turn-unknown",
     "revision": 1798250400001,

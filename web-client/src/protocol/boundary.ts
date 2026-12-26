@@ -99,11 +99,12 @@ export type ShellChange = Omit<FileEdit, "diff"> & {
   rcPreviewOmitted?: boolean;
 };
 type ShellEdits = { changes: ShellChange[]; incomplete: boolean };
+type EditedLines = Readonly<{ additions: number; deletions: number }>;
 export type EditedFile = Readonly<{
   path: string;
   checkout: number;
   kind: "added" | "edited" | "deleted";
-  lines?: Readonly<{ additions: number; deletions: number }>;
+  lines?: EditedLines;
   hasPatch: boolean;
 }>;
 export type TurnEdits = Readonly<{
@@ -113,6 +114,7 @@ export type TurnEdits = Readonly<{
   checkouts: readonly string[];
   files: readonly EditedFile[];
   unlistedFiles: number;
+  unlistedLines?: EditedLines;
 }>;
 export type Entry = Omit<ThreadItemEntry, "item"> & {
   item: Item;
@@ -129,6 +131,10 @@ const editFlag = (value: unknown) => {
   if (typeof value !== "boolean") throw new Error("Invalid edit record");
   return value;
 };
+const editLines = (value: unknown): EditedLines => {
+  const lines = object(value);
+  return { additions: editCount(lines.additions), deletions: editCount(lines.deletions) };
+};
 export function turnEdits(value: unknown): TurnEdits {
   const record = object(value);
   const checkouts = array(record.checkouts, 256).map((root) => identifier(root));
@@ -143,18 +149,16 @@ export function turnEdits(value: unknown): TurnEdits {
       if (checkout >= checkouts.length) throw new Error("Unknown edit checkout");
       const { kind } = file;
       if (kind !== "added" && kind !== "edited" && kind !== "deleted") throw new Error("Invalid edit kind");
-      const lines = file.lines == null ? undefined : object(file.lines);
       return {
         path: identifier(file.path),
         checkout,
         kind,
-        ...(lines
-          ? { lines: { additions: editCount(lines.additions), deletions: editCount(lines.deletions) } }
-          : {}),
+        ...(file.lines != null ? { lines: editLines(file.lines) } : {}),
         hasPatch: editFlag(file.hasPatch),
       };
     }),
     unlistedFiles: editCount(record.unlistedFiles),
+    ...(record.unlistedLines != null ? { unlistedLines: editLines(record.unlistedLines) } : {}),
   };
 }
 
