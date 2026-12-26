@@ -19,7 +19,7 @@ struct TranscriptRowIndex {
     private var rows: [Row]
     private let positions: [String: Int]
     private let longRunwayStart: Int
-    private(set) var latestEnd: CGFloat?
+    var latestEnd: CGFloat? { rows.last(where: { $0.role != .bottom })?.maxY }
 
     init?(rows: [Row], bounds: CGRect, following previous: TranscriptRowIndex?) {
         let span = PerfBuild.span("native.index"); defer { span.end() }
@@ -55,7 +55,6 @@ struct TranscriptRowIndex {
         self.rows = rows
         self.positions = positions
         longRunwayStart = Self.longRunwayStart(in: rows)
-        latestEnd = rows.last(where: { $0.role != .bottom })?.maxY
     }
 
     #if os(iOS)
@@ -81,7 +80,6 @@ struct TranscriptRowIndex {
         for position in suffixStart..<rows.count {
             rows[position].minY = rows[position - 1].maxY + TranscriptLayout.spacing
         }
-        latestEnd = rows.last?.maxY
         return true
     }
     #endif

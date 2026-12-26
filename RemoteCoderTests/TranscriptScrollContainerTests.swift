@@ -5,9 +5,10 @@ import UIKit
 
 extension TranscriptScrollRenderingTests {
     @Test func aBatchOfMeasurementsMovesOnlyRowsBeyondEachChange() throws {
-        let rows = (0..<7).map { position in
-            TranscriptRowIndex.Row(id: String(position), role: .reading, startsTurn: false, mountCost: 1,
-                                   minY: CGFloat(position - 3) * 32, height: 20)
+        let rows = (0..<7).map { (position: Int) -> TranscriptRowIndex.Row in
+            let role: TranscriptRowIndex.Row.Role = position == 6 ? .bottom : .reading
+            return TranscriptRowIndex.Row(id: String(position), role: role, startsTurn: false, mountCost: 1,
+                                          minY: CGFloat(position - 3) * 32, height: 20)
         }
         var index = try #require(TranscriptRowIndex(rows: rows, bounds: CGRect(x: 0, y: -96, width: 300, height: 224),
                                                     following: nil))
@@ -15,7 +16,7 @@ extension TranscriptScrollRenderingTests {
         try #require(resized)
         let positions = rows.compactMap { index.row(for: $0.id)?.minY }
         #expect(positions == [-91.5, -59.5, -37.5, 0, 33, 65, 107])
-        #expect(index.latestEnd == 127)
+        #expect(index.latestEnd == 95)
         #expect(index.rowID(at: -13) == "2")
         #expect(index.rowID(at: 100) == nil)
     }
