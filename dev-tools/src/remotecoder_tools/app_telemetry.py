@@ -465,7 +465,8 @@ async def cmd_slowdowns(args: argparse.Namespace) -> int:
     entries, coverage = _select(args, "logs", listings)
     runs = _telemetry(args, listings)[0]
     moments = [tuple(moment) for _, entry in entries for moment in entry.get("moments", [])]
-    moments += [opening for run in runs for opening in openings(sample_intervals(run["records"]))]
+    opened = [tuple(chat) for _, entry in entries for chat in entry.get("openedChats", [])]
+    moments += [opening for run in runs for opening in openings(sample_intervals(run["records"]), opened)]
     return _emit({"coverage": coverage, "note": WAITS_NOTE,
                   "slowdowns": [slowdown.as_json() for slowdown in slowdowns(run_spans(runs), moments)]})
 

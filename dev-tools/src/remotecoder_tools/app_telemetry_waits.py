@@ -1,3 +1,4 @@
+import datetime
 import statistics
 from bisect import bisect, bisect_left, bisect_right
 from collections.abc import Iterable, Iterator
@@ -8,9 +9,13 @@ from .app_telemetry_builds import RunSpan, parse_instant
 WAITS = {
     "drawerSwipe": "longest pause under the finger while swiping the drawer open",
     "dictation": "from stopping a dictation to its text",
-    "chatOpen": "from choosing a chat to its messages on screen, averaged over the openings in one sample",
+    "chatOpen": "from choosing a chat the app has to build to its messages on screen",
+    "chatReturn": "from choosing a chat the app still keeps built to its messages on screen",
 }
 DEVELOPMENT_VERSION = "0.0.0"
+CHATS_BUILT_AT_ONCE = 6
+CHOSEN_BEFORE_SAMPLE = datetime.timedelta(seconds=0.6)
+LOGGED_AFTER_SAMPLE = datetime.timedelta(seconds=2)
 FEWEST_READINGS = 20
 FEWEST_EARLIER_READINGS = 40
 SLOWER_RATIO = 1.3
@@ -39,10 +44,24 @@ class Slowdown:
                 "medianMs": round(self.median_ms, 1), "earlierMedianMs": round(self.earlier_median_ms, 1), "at": self.at}
 
 
-def openings(intervals: Iterable[dict]) -> Iterator[tuple[str, str, float]]:
+def openings(intervals: list[dict], opened: Iterable[tuple[str, str]]) -> Iterator[tuple[str, str, float]]:
+    if not intervals:
+        return
+    first, last = parse_instant(intervals[0]["start"]), parse_instant(intervals[-1]["end"]) + LOGGED_AFTER_SAMPLE
+    chosen: list[tuple[datetime.datetime, str]] = []
+    recent: list[str] = []
+    for stamp, thread in sorted(set(opened)):
+        if first <= (moment := parse_instant(stamp)) <= last:
+            chosen.append((moment, "chatReturn" if thread in recent[-CHATS_BUILT_AT_ONCE:] else "chatOpen"))
+            recent = [other for other in recent if other != thread] + [thread]
+    moments = [moment for moment, _ in chosen]
     for interval in intervals:
-        if (opens := interval["historyOpens"]) and opens["completed"]:
-            yield interval["end"], "chatOpen", opens["completedSeconds"] / opens["completed"] * 1000
+        if not (opens := interval["historyOpens"]) or opens["completed"] != 1:
+            continue
+        since = bisect_left(moments, parse_instant(interval["start"]) - CHOSEN_BEFORE_SAMPLE)
+        until = bisect_right(moments, parse_instant(interval["end"]) + LOGGED_AFTER_SAMPLE)
+        if until - since == 1:
+            yield interval["end"], chosen[since][1], opens["completedSeconds"] * 1000
 
 
 def slowdowns(spans: Iterable[RunSpan], moments: Iterable[tuple[str, str, float]]) -> list[Slowdown]:
