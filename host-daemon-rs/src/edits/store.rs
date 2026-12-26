@@ -501,6 +501,11 @@ impl Store {
                  (SELECT 1 FROM turns WHERE turns.thread=credits.thread AND turns.turn=credits.turn)",
                 [],
             )?;
+            transaction.execute(
+                "DELETE FROM remotes WHERE NOT EXISTS
+                 (SELECT 1 FROM turns WHERE turns.thread=remotes.thread)",
+                [],
+            )?;
             remove_uncredited(&transaction)?;
         }
         transaction.commit()?;
