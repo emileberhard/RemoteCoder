@@ -334,7 +334,18 @@ struct ChatSettingsTests {
         #expect(model.fastModeSelection == false)
     }
 
-    @Test func theChangesPillFollowsWhatTheSwitchHeaderAllows() async throws {
+    @Test func aMissingConversationFolderDoesNotDisplayThePreviousFolder() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        let first = try fixture.thread("with-folder", updatedAt: 100)
+        screen.resumeConversation(first)
+        #expect(screen.conversationDirectory == first.cwd)
+        screen.resumeConversation(try ThreadFixture.basic("missing-folder", updatedAt: 101, fields: ["cwd": ""]))
+        #expect(screen.conversationDirectory == nil)
+    }
+
+    @Test func changesAvailabilityFollowsWhatTheSwitchHeaderAllows() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
         let screen = try #require(fixture.workspace.selectedScreen)
@@ -346,16 +357,17 @@ struct ChatSettingsTests {
         }
 
         screen.resumeConversation(thread)
-        #expect(screen.target.supports(.changes, threadID: thread.id))
+        #expect(screen.canReviewChanges)
         screen.target.acceptSwitchHeader(header(revision: 1, actions: [.start]), authoritative: true)
-        #expect(!screen.target.supports(.changes, threadID: thread.id))
+        #expect(!screen.canReviewChanges)
         screen.target.acceptSwitchHeader(header(revision: 2, actions: [.start, .changes]), authoritative: true)
-        #expect(screen.target.supports(.changes, threadID: thread.id))
+        #expect(screen.canReviewChanges)
 
         screen.startNewConversation()
+        #expect(!screen.canReviewChanges)
         thread.switching = header(revision: 3, actions: [.start])
         screen.resumeConversation(thread)
-        #expect(!screen.target.supports(.changes, threadID: thread.id))
+        #expect(!screen.canReviewChanges)
         #expect(screen.target.switchDirectory.replaysFromGatewayHistory(threadID: thread.id))
     }
 

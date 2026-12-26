@@ -3114,7 +3114,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let cwd: String
         if let path = command.cwd, path.hasPrefix("/") {
             cwd = path
-        } else if let folder = visualCommandDirectory {
+        } else if let folder = conversationDirectory {
             cwd = command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
                 ?? folder
         } else {
@@ -3125,7 +3125,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             finishOnDisconnect: command.finishOnDisconnect)
     }
 
-    private var visualCommandDirectory: String? {
+    var canReviewChanges: Bool {
+        guard let activeSessionID else { return false }
+        return target.supports(.changes, threadID: activeSessionID)
+    }
+
+    var conversationDirectory: String? {
         guard let activeConversation else { return workingDirectory }
         guard activeConversation.id == openThreadID, !activeConversation.cwd.isEmpty else { return nil }
         return activeConversation.cwd

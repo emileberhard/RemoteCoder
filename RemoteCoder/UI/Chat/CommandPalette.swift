@@ -54,7 +54,8 @@ struct CommandPalette: View {
     let catalog: CommandPaletteCatalog
     let dismiss: () -> Void
     @State private var query = ""
-    @State private var results: [Int]?
+    @State private var results: (query: String, indices: [Int])?
+    @State private var submitWhenReady = false
     @State private var selection: Int?
     @State private var listHeight: CGFloat = 0
     @FocusState private var isFieldFocused: Bool
@@ -66,17 +67,28 @@ struct CommandPalette: View {
         ZStack(alignment: .top) {
             Color.clear
                 .contentShape(.rect)
-                .onTapGesture(perform: dismiss)
+                .onTapGesture(perform: cancel)
                 .accessibilityHidden(true)
             card
-                .padding(.top, 56)
+                .padding(.horizontal, 24)
+                .padding(.top, 44)
+                .padding(.bottom, 16)
         }
-        .task(id: query) {
+        .task(id: query) { [query] in
             let ranked = await Self.rank(query, in: catalog.candidates)
-            guard !Task.isCancelled else { return }
-            results = ranked
+            guard !Task.isCancelled, query == self.query else { return }
+            results = (query, ranked)
             selection = ranked.first
+            if submitWhenReady, let first = ranked.first { run(first) }
+            submitWhenReady = false
         }
+    }
+
+    private var queryText: Binding<String> {
+        Binding(get: { query }, set: { value in
+            if value != query { submitWhenReady = false }
+            query = value
+        })
     }
 
     private var card: some View {
@@ -85,7 +97,7 @@ struct CommandPalette: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TextField("Go to a conversation, folder, model or command", text: $query)
+                TextField("Go to a conversation, folder, model or command", text: queryText)
                     .textFieldStyle(.plain)
                     .scaledFont(.title3)
                     .focused($isFieldFocused)
@@ -93,7 +105,7 @@ struct CommandPalette: View {
                     .onKeyPress(.upArrow) { moveSelection(by: -1) }
                     .onKeyPress(.downArrow) { moveSelection(by: 1) }
                     .onKeyPress(.escape) {
-                        dismiss()
+                        cancel()
                         return .handled
                     }
             }
@@ -101,17 +113,18 @@ struct CommandPalette: View {
             .padding(.vertical, 12)
             if let results {
                 Divider()
-                if results.isEmpty {
+                if results.indices.isEmpty {
                     Text("No results")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(14)
                 } else {
-                    resultList(results)
+                    resultList(results.indices)
+                        .disabled(results.query != query)
                 }
             }
         }
-        .frame(width: 560)
+        .scaledFrame(maxWidth: 560)
         .appGlass(in: .rect(cornerRadius: 18))
         .onAppear { isFieldFocused = true }
     }
@@ -139,19 +152,28 @@ struct CommandPalette: View {
     }
 
     private func moveSelection(by step: Int) -> KeyPress.Result {
-        guard let results, !results.isEmpty else { return .handled }
-        let current = selection.flatMap(results.firstIndex(of:)) ?? 0
-        selection = results[min(max(current + step, 0), results.count - 1)]
+        guard let results, results.query == query, !results.indices.isEmpty else { return .handled }
+        let current = selection.flatMap(results.indices.firstIndex(of:)) ?? 0
+        selection = results.indices[min(max(current + step, 0), results.indices.count - 1)]
         return .handled
     }
 
     private func runSelection() {
-        if let selection { run(selection) }
+        if results?.query != query {
+            submitWhenReady = true
+        } else if let selection {
+            run(selection)
+        }
+    }
+
+    private func cancel() {
+        submitWhenReady = false
+        dismiss()
     }
 
     private func run(_ index: Int) {
         let entry = catalog.entries[index]
-        dismiss()
+        cancel()
         catalog.run(entry)
     }
 
@@ -169,12 +191,13 @@ private struct CommandPaletteRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: systemImage)
-                .frame(width: 20)
+            icon
+                .scaledFrame(width: 20, height: 20)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.title)
+                    .scaledFont(.body)
                     .lineLimit(1)
                 if let subtitle {
                     Text(subtitle)
@@ -191,7 +214,9 @@ private struct CommandPaletteRow: View {
             }
             if let shortcut {
                 Text(shortcut)
+                    .scaledFont(.callout)
                     .foregroundStyle(.secondary)
+                    .fixedSize()
             }
         }
         .foregroundStyle(isSelected ? Color.white : Color.primary)
@@ -204,12 +229,13 @@ private struct CommandPaletteRow: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var systemImage: String {
+    @ViewBuilder private var icon: some View {
         switch entry.item {
-        case .conversation: "text.bubble"
-        case .folder: "folder"
-        case .model: "sparkles"
-        case .command(let command): command.systemImage
+        case .conversation(let row):
+            Image(row.provider.markImage).resizable().scaledToFit().scaledFrame(width: 15, height: 15)
+        case .folder: Image(systemName: "folder")
+        case .model: Image(systemName: "sparkles")
+        case .command(let command): Image(systemName: command.systemImage)
         }
     }
 
@@ -226,7 +252,8 @@ private struct CommandPaletteRow: View {
         switch entry.item {
         case .model(let model): model.id == actions.selectedModelID
         case .command(let command): actions.isOn(command) == true
-        case .conversation, .folder: false
+        case .conversation(let row): row.address == actions.conversation
+        case .folder: false
         }
     }
 

@@ -293,7 +293,7 @@ struct ChatWindowActionContext {
         if !acceptsComposerAttachments { enabled.remove(.attachFile) }
         if fastModel == nil { enabled.remove(.toggleFastMode) }
         if (screen.conversationAgents?.roster.count ?? 0) == 0 { enabled.remove(.showAgents) }
-        if conversation.map({ screen.target.supports(.changes, threadID: $0.threadID) }) != true { enabled.remove(.reviewChanges) }
+        if !screen.canReviewChanges { enabled.remove(.reviewChanges) }
         if conversation.map({ screen.target.supports(.fork, threadID: $0.threadID) }) != true { enabled.remove(.fork) }
         if screen.agentParent == nil { enabled.remove(.returnToParent) }
         let canSettle = settlement == .unsettled && conversation.map { workspace.isRunning($0) } == false

@@ -1102,13 +1102,16 @@ entrypoint linked above.
   header: the iOS arm keeps `ChatScreenToolbar` as a top inset, and the Mac arm
   puts the chat into the detail column's window toolbar instead.
   - The title is the conversation's sidebar title (or "New Chat"), and the
-    subtitle reads "host · condensed folder" (or "Choose Folder").
+    subtitle uses the host and conversation folder. A missing folder in a
+    conversation is unknown. Only a new chat uses the working directory default.
   - Items: Back to the parent while an agent child is shown; a folder pulldown
     whose click opens the directory picker and whose menu lists every host's
-    favorites; Stop, always present and enabled only for a stoppable turn
-    (the composer's `TurnStops` path); New Chat, whose click keeps the folder
+    favorites; New Chat, whose click keeps the folder
     and whose menu offers New Chat in Home and one entry per host; Changes, which
     opens or hides the inspector's change review; and the inspector toggle.
+    Give New Chat and the inspector priority in overflow. Stop is available
+    through customization and uses the composer's `TurnStops` state. Changes
+    and its menu command share `ChatScreenModel.canReviewChanges`.
   - It is a customizable `toolbar(id:)` with stable item ids, grouped with
     `ToolbarSpacer`, on system toolbar glass. `AppMenu(trigger: .toolbarItem)`
     leaves a toolbar menu in the system style. The connection edge glow appears
