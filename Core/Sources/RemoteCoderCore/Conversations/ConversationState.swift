@@ -1065,9 +1065,13 @@ struct ConversationState: Sendable {
         for (entry, isLive) in history.entries.map({ ($0, false) }) + checkpoint.liveItems.map({ ($0, true) }) {
             var turn = ensureTurn(resolvedTurnID(entry.turnId))
             if checkpoint.historyUnavailable { turn.hasDiscardedLiveItems = true }
+            if let edits = entry.rcTurnEdits { turn.adopt(edits) }
             let previous = turn.items[entry.item.id]
             let complete = entry.isComplete == true
-            if previous?.completed == true && !complete { continue }
+            if previous?.completed == true && !complete {
+                turns.storeIfChanged(turn)
+                continue
+            }
             if !complete, !isLive, previous?.hasStreamingPrefix == true {
                 turns.storeIfChanged(turn)
                 continue

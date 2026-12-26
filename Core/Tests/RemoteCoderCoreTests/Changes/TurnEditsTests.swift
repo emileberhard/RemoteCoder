@@ -42,6 +42,13 @@ struct TurnEditsTests: ConversationHistoryFixtures {
         read(decoded)
         read(live)
         #expect(state.turns[live.turnId]?.edits == settled)
+
+        let resumed = TurnEdits(turnId: live.turnId, revision: settled.revision + 1, complete: false, checkouts: [], files: [])
+        state.mergeObservation(header: .historyFixture(), checkpoint: .init(turnsBackwardsCursor: nil,
+            itemsBackwardsCursor: nil, activeTurn: nil, historyUnavailable: false, liveItems: [
+                .init(turnId: live.turnId, item: .agentMessage(id: "reply", text: "Do"), isComplete: false, rcTurnEdits: resumed)
+            ]), history: .init(turns: [], entries: [], update: nil))
+        #expect(state.turns[live.turnId]?.edits == resumed)
     }
 
     private struct Update: Encodable {
