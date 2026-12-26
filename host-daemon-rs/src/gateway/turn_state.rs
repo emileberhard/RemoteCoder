@@ -251,7 +251,6 @@ impl Gateway {
 
         let now = unix_seconds();
 
-        self.note_edit_event(message);
         match method.as_str() {
             "turn/started" => {
                 let (key, live_activity) = {

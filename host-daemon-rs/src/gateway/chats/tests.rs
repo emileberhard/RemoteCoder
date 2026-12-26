@@ -439,7 +439,7 @@ async fn switched_codex_replay_keeps_the_native_sender_proof() {
         params["item"]["rcInput"]["agent"]["sender"]["threadId"],
         "sender"
     );
-    assert!(gateway.project_inputs(member, &mut item).await);
+    assert!(gateway.project_inputs(&mut item).await);
     assert_eq!(params["item"], item);
 }
 

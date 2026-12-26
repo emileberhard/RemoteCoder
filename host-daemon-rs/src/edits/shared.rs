@@ -1,4 +1,6 @@
-use anyhow::{Context, Result};
+use std::collections::HashSet;
+
+use anyhow::Result;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -8,8 +10,9 @@ use super::content::Content;
 use super::store::{Key, Row, Store};
 use crate::turns::TurnKey;
 
-const MAXIMUM_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const MAXIMUM_TEXT_BYTES: usize = 1024 * 1024;
 const MAXIMUM_PAGE_BYTES: usize = 4 * 1024 * 1024;
+const ROW_BYTES: usize = 512;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
@@ -54,12 +57,13 @@ pub(crate) struct Source {
     pub(crate) name: String,
 }
 
-impl SharedContent {
+impl SharedRow {
     fn bytes(&self) -> usize {
-        match self {
-            Self::Text(text) => text.len(),
+        let text = |content: &SharedContent| match content {
+            SharedContent::Text(text) => text.len(),
             _ => 0,
-        }
+        };
+        ROW_BYTES + self.checkout.len() + self.path.len() + text(&self.before) + text(&self.after)
     }
 }
 
@@ -120,10 +124,6 @@ impl Store {
         let mut found = statement.query(params![after, threads])?;
         let mut bytes = 0;
         while let Some(row) = found.next()? {
-            if bytes > MAXIMUM_PAGE_BYTES {
-                page.more = true;
-                break;
-            }
             let row = SharedRow {
                 id: row.get(0)?,
                 at_ms: row.get(1)?,
@@ -132,7 +132,11 @@ impl Store {
                 before: self.shared_content(Key::restored(row.get(4)?)?)?,
                 after: self.shared_content(Key::restored(row.get(5)?)?)?,
             };
-            bytes += row.path.len() + row.before.bytes() + row.after.bytes();
+            bytes += row.bytes();
+            if bytes > MAXIMUM_PAGE_BYTES {
+                page.more = true;
+                break;
+            }
             page.rows.push(row);
         }
         Ok(page)
@@ -155,21 +159,14 @@ impl Store {
             .optional()?)
     }
 
-    pub(super) fn set_position(&self, thread: &str, host: &str, position: Position) -> Result<()> {
-        save_position(&self.db, thread, host, position)
-    }
-
     pub(super) fn receive(
         &mut self,
-        credits: &[TurnKey],
-        began_ms: i64,
+        thread: &str,
         source: &Source,
         page: SharedPage,
-    ) -> Result<bool> {
-        let turn = credits.first().context("edits belong to nobody")?;
-        let mut position = self
-            .position(turn.thread_id(), &source.host)?
-            .unwrap_or_default();
+        credits: impl Fn(i64) -> Vec<TurnKey>,
+    ) -> Result<HashSet<TurnKey>> {
+        let mut position = self.position(thread, &source.host)?.unwrap_or_default();
         position.working = page.working;
         position.read_at_ms = page.read_at_ms;
         let mut rows = Vec::with_capacity(page.rows.len());
@@ -178,23 +175,27 @@ impl Store {
                 continue;
             }
             position.after = row.id;
-            let mut credits = credits.to_vec();
-            if row.at_ms < began_ms {
-                credits[0] = TurnKey::new(turn.thread_id(), "");
-            }
             rows.push(Row {
                 at_ms: row.at_ms,
                 checkout: format!("{}:{}", source.name, row.checkout),
                 path: row.path,
                 before: row.before.try_into()?,
                 after: row.after.try_into()?,
-                credits,
+                credits: credits(row.at_ms),
             });
         }
         self.append_with(&rows, |transaction| {
-            save_position(transaction, turn.thread_id(), &source.host, position)
+            save_position(transaction, thread, &source.host, position)
         })?;
-        Ok(!rows.is_empty())
+        Ok(rows.into_iter().flat_map(|row| row.credits).collect())
+    }
+
+    pub(super) fn miss_host(&self, thread: &str, host: &str) -> Result<()> {
+        let position = Position {
+            working: true,
+            ..self.position(thread, host)?.unwrap_or_default()
+        };
+        save_position(&self.db, thread, host, position)
     }
 }
 

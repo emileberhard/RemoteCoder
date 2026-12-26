@@ -6,11 +6,12 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::content::Content;
-use super::patch::{self, Lines};
+use super::patch::{Comparison, Lines};
 use crate::turns::TurnKey;
 
 const MAXIMUM_CONTENT_BYTES: i64 = 256 * 1024 * 1024;
 const MAXIMUM_TURNS: i64 = 10_000;
+const TURNS_KEPT: i64 = MAXIMUM_TURNS / 10 * 9;
 const MAXIMUM_LISTED_FILES: usize = 256;
 const MAXIMUM_COUNTED: usize = 8192;
 const MAXIMUM_REVIEWED_FILES: usize = 2000;
@@ -237,11 +238,7 @@ impl Store {
         let db = Connection::open(directory.join("edits.sqlite3"))?;
         db.busy_timeout(std::time::Duration::from_secs(1))?;
         db.execute_batch(SCHEMA)?;
-        let content_bytes = db.query_row(
-            "SELECT coalesce(sum(length(bytes)), 0) FROM contents",
-            [],
-            |row| row.get(0),
-        )?;
+        let content_bytes = stored_bytes(&db)?;
         Ok(Self {
             db,
             content_bytes,
@@ -262,6 +259,7 @@ impl Store {
         finish: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
         let now = crate::time::unix_millis();
+        let mut content_bytes = self.content_bytes;
         let transaction = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -280,7 +278,7 @@ impl Store {
                         "INSERT INTO contents(hash, bytes, used_at) VALUES(?, ?, ?)",
                         params![hash.as_bytes(), &bytes[..], now],
                     )?;
-                    self.content_bytes += i64::try_from(bytes.len())?;
+                    content_bytes += i64::try_from(bytes.len())?;
                 }
             }
             transaction.execute(
@@ -302,21 +300,18 @@ impl Store {
                 )?;
             }
         }
-        if self.content_bytes > MAXIMUM_CONTENT_BYTES {
+        if content_bytes > MAXIMUM_CONTENT_BYTES {
             transaction.execute(
                 "DELETE FROM contents WHERE hash IN (SELECT hash FROM (
                  SELECT hash, sum(length(bytes)) OVER (ORDER BY used_at DESC, hash) AS total FROM contents)
                  WHERE total > ?)",
                 [MAXIMUM_CONTENT_BYTES / 4 * 3],
             )?;
-            self.content_bytes = transaction.query_row(
-                "SELECT coalesce(sum(length(bytes)), 0) FROM contents",
-                [],
-                |row| row.get(0),
-            )?;
+            content_bytes = stored_bytes(&transaction)?;
         }
         finish(&transaction)?;
         transaction.commit()?;
+        self.content_bytes = content_bytes;
         Ok(())
     }
 
@@ -421,7 +416,7 @@ impl Store {
                     let Some((old, new)) = self.pair(before, after)? else {
                         return Ok(Count::Unknown);
                     };
-                    let lines = patch::count(&old, &new);
+                    let lines = Comparison::new(&old, &new).lines();
                     if self.counted.len() >= MAXIMUM_COUNTED {
                         self.counted.clear();
                     }
@@ -432,6 +427,36 @@ impl Store {
             total += lines;
         }
         Ok(Count::Lines(total))
+    }
+
+    fn compare(&mut self, file: &Edited, maximum_bytes: usize) -> Result<(Count, Option<Vec<u8>>)> {
+        if maximum_bytes == 0 {
+            return Ok((self.count(file)?, None));
+        }
+        let mut lines = Lines::default();
+        let mut patch = Some(Vec::new());
+        for &(before, after) in &file.chains {
+            let Some((old, new)) = self.pair(before, after)? else {
+                let keys = file
+                    .chains
+                    .iter()
+                    .flat_map(|(before, after)| [before, after]);
+                let is_binary = keys.into_iter().any(|key| matches!(key, Key::Binary(_)));
+                let count = if is_binary {
+                    Count::Binary
+                } else {
+                    Count::Unknown
+                };
+                return Ok((count, None));
+            };
+            let comparison = Comparison::new(&old, &new);
+            lines += comparison.lines();
+            patch = patch.and_then(|mut patch: Vec<u8>| {
+                patch.extend(comparison.hunks(maximum_bytes - patch.len())?);
+                Some(patch)
+            });
+        }
+        Ok((Count::Lines(lines), patch))
     }
 
     pub(super) fn publish(&mut self, turn: &TurnKey) -> Result<Option<TurnEdits>> {
@@ -489,36 +514,56 @@ impl Store {
     }
 
     fn retain_newest_turns(&mut self) -> Result<()> {
-        let transaction = self.db.transaction()?;
-        let expired = transaction.execute(
-            "DELETE FROM turns WHERE rowid IN
-             (SELECT rowid FROM turns ORDER BY touched_at DESC LIMIT -1 OFFSET ?)",
-            [MAXIMUM_TURNS],
-        )?;
-        if expired > 0 {
-            transaction.execute(
-                "DELETE FROM credits WHERE NOT EXISTS
-                 (SELECT 1 FROM turns WHERE turns.thread=credits.thread AND turns.turn=credits.turn)",
-                [],
-            )?;
-            transaction.execute(
-                "DELETE FROM remotes WHERE NOT EXISTS
-                 (SELECT 1 FROM turns WHERE turns.thread=remotes.thread)",
-                [],
-            )?;
-            remove_uncredited(&transaction)?;
+        let kept: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM turns", [], |row| row.get(0))?;
+        if kept > MAXIMUM_TURNS {
+            self.expire_turns(TURNS_KEPT)?;
         }
-        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn expire_turns(&mut self, kept: i64) -> Result<()> {
+        const OLDEST: &str = "SELECT rowid FROM turns ORDER BY touched_at DESC LIMIT -1 OFFSET ?";
+        let transaction = self.db.transaction()?;
+        let shortened: Vec<String> = transaction
+            .prepare(&format!(
+                "SELECT DISTINCT thread FROM turns WHERE rowid IN ({OLDEST})"
+            ))?
+            .query_map([kept], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        transaction.execute(
+            &format!("DELETE FROM turns WHERE rowid IN ({OLDEST})"),
+            [kept],
+        )?;
+        for thread in shortened {
+            transaction.execute(
+                "INSERT INTO turns(thread, turn, touched_at, incomplete)
+                 SELECT ?1, '', 0, 1 WHERE EXISTS (SELECT 1 FROM turns WHERE thread=?1)
+                 ON CONFLICT(thread, turn) DO UPDATE SET incomplete=1",
+                [thread],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM credits WHERE NOT EXISTS
+             (SELECT 1 FROM turns WHERE turns.thread=credits.thread AND turns.turn=credits.turn)",
+            [],
+        )?;
+        transaction.execute(
+            "DELETE FROM remotes WHERE NOT EXISTS
+             (SELECT 1 FROM turns WHERE turns.thread=remotes.thread)",
+            [],
+        )?;
+        self.content_bytes = remove_uncredited(transaction)?;
         Ok(())
     }
 
     pub(super) fn forget(&mut self, thread: &str) -> Result<()> {
         let transaction = self.db.transaction()?;
-        transaction.execute("DELETE FROM turns WHERE thread=?", [thread])?;
-        transaction.execute("DELETE FROM credits WHERE thread=?", [thread])?;
-        transaction.execute("DELETE FROM remotes WHERE thread=?", [thread])?;
-        remove_uncredited(&transaction)?;
-        transaction.commit()?;
+        for table in ["turns", "credits", "remotes"] {
+            transaction.execute(&format!("DELETE FROM {table} WHERE thread=?"), [thread])?;
+        }
+        self.content_bytes = remove_uncredited(transaction)?;
         Ok(())
     }
 
@@ -563,7 +608,8 @@ impl Store {
         };
         let mut patch_bytes = 0;
         for edited in edited.iter().take(MAXIMUM_REVIEWED_FILES) {
-            let count = self.count(edited)?;
+            let room = MAXIMUM_PATCH_BYTES - patch_bytes;
+            let (count, patch) = self.compare(edited, room.min(MAXIMUM_FILE_PATCH_BYTES))?;
             review.complete &= !matches!(count, Count::Unknown);
             let mut file = ReviewedFile {
                 file: edited.file(&count),
@@ -585,28 +631,23 @@ impl Store {
                         Omission::Expired
                     });
                 }
-                Count::Lines(_) => {
-                    let mut patch = Vec::new();
-                    for &(before, after) in &edited.chains {
-                        match self.pair(before, after)? {
-                            Some((before, after)) => patch.extend(patch::hunks(&before, &after)),
-                            None => file.omitted = Some(Omission::Expired),
-                        }
-                    }
-                    if patch.len() > MAXIMUM_FILE_PATCH_BYTES {
-                        file.omitted = Some(Omission::TooLarge);
-                    } else if patch_bytes + patch.len() > MAXIMUM_PATCH_BYTES {
-                        file.omitted = Some(Omission::ReviewFull);
-                    }
-                    if file.omitted.is_none() {
+                Count::Lines(_) => match patch {
+                    Some(patch) => {
                         patch_bytes += patch.len();
                         file.patch = String::from_utf8(patch).unwrap_or_else(|error| {
                             file.replaced_invalid_utf8 = true;
                             String::from_utf8_lossy(error.as_bytes()).into_owned()
                         });
                     }
-                    file.file.has_patch = file.omitted.is_none();
-                }
+                    None => {
+                        file.file.has_patch = false;
+                        file.omitted = Some(if room < MAXIMUM_FILE_PATCH_BYTES {
+                            Omission::ReviewFull
+                        } else {
+                            Omission::TooLarge
+                        });
+                    }
+                },
             }
             review.files.push(file);
         }
@@ -632,10 +673,22 @@ fn touch(transaction: &Transaction<'_>, turn: &TurnKey, now: i64) -> Result<()> 
     Ok(())
 }
 
-fn remove_uncredited(transaction: &Transaction<'_>) -> Result<()> {
-    transaction.execute(
-        "DELETE FROM rows WHERE NOT EXISTS (SELECT 1 FROM credits WHERE credits.row=rows.id)",
+fn stored_bytes(db: &Connection) -> Result<i64> {
+    Ok(db.query_row(
+        "SELECT coalesce(sum(length(bytes)), 0) FROM contents",
         [],
+        |row| row.get(0),
+    )?)
+}
+
+fn remove_uncredited(transaction: Transaction<'_>) -> Result<i64> {
+    transaction.execute_batch(
+        "DELETE FROM rows WHERE NOT EXISTS (SELECT 1 FROM credits WHERE credits.row=rows.id);
+         DELETE FROM contents WHERE hash NOT IN (
+           SELECT substr(before, 2) FROM rows WHERE before IS NOT NULL
+           UNION SELECT substr(after, 2) FROM rows WHERE after IS NOT NULL);",
     )?;
-    Ok(())
+    let kept = stored_bytes(&transaction)?;
+    transaction.commit()?;
+    Ok(kept)
 }

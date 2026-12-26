@@ -18,19 +18,23 @@ one file: `(thread, turn, time, checkout, path, before, after)`. Rows whose
 contents meet join when they are read, so an undone edit cancels out. If
 something else changed the file in between, that part is never counted.
 
-A row credits the conversation that made it and each of its ancestors, in the
-turn each had running. Work an agent does while its parent is idle belongs to
-the parent's Whole Chat and to none of its turns.
+A row credits the turn that started the command and each ancestor's turn
+running then. Work an agent starts while its parent is idle belongs to the
+parent's Whole Chat and to none of its turns.
 
 ### Checking a checkout
 
 A command or edit tool opens a window. When it ends, the owner checks the
-checkouts it could have written to:
+checkouts it could have written to. A command seen only when it ends gets its
+window from the start its event proves. If the event proves none, its turn and
+its ancestors' running turns are incomplete.
 
 1. The folders are the working folder, unless the command `cd`s elsewhere, and
    the literal paths in the command, or the edit tool's paths.
 2. One `git status` lists candidates. A file counts when its change time lies
-   inside a window. A deleted file uses its nearest existing folder's.
+   inside a window. A deleted file uses its nearest existing folder's. Agents
+   announce a command after starting it, so a window also holds the half second
+   before, unless another command was running then.
 3. `before` is the content at the previous check, else the version in `HEAD`.
    A checkout the command created started clean.
 4. A file that is clean again without a commit was undone.
@@ -38,9 +42,12 @@ checkouts it could have written to:
    reverts count, limited to files changed inside the window. Pull, merge,
    rebase and switch count nothing.
 6. During an unfinished merge only files edited on top of it count.
-7. If a checkout the command named is gone afterwards, commits written during
-   the window that reached the main checkout count.
-8. If an unrelated conversation also had a window in the checkout since the last
+7. If a checkout the command used is gone afterwards, commits written during
+   the window that reached the main checkout count. A path that never was a
+   checkout proves nothing.
+8. A change or commit from the last second that no window holds may belong to a
+   command not announced yet. The previous state stays until the next check.
+9. If an unrelated conversation also had a window in the checkout since the last
    check, the change is left out and every affected turn is incomplete.
 
 A background command keeps its window until its task ends. The end of a turn
@@ -50,17 +57,20 @@ forces a check. A turn ends its own windows except background ones.
 
 One queue serves the whole host. It runs one single-threaded Git check at a
 time, then rests three times as long as the check took, so checks use at most a
-quarter of one core however many agents run. Requests for one checkout merge.
+quarter of one core however many agents run. Requests for one checkout merge. A
+check that meets an unclaimed change from the last second runs again once, a
+second later.
 No agent waits for a check. There is no file watcher, polling or idle work.
 
 | Bound | Limit | Beyond it |
 |---|---|---|
 | Git processes per check | 3 | |
 | Time per check | 2 s | The turn is incomplete |
-| Files and bytes read per check | 512 and 8 MiB | The file has no line counts and the turn is incomplete |
-| Content kept in memory | 64 MiB | The oldest checkout starts from `HEAD` and the record again |
+| Files opened and bytes read per check | 512 and 8 MiB | The file has no line counts and the turn is incomplete |
+| Content and paths kept in memory | 64 MiB | The oldest checkout starts from `HEAD` and the record again |
 | Content kept on disk | 256 MiB | The oldest patches expire. Their turns become incomplete in review |
-| Turns kept | 10,000 | The oldest are deleted |
+| Turns kept | 10,000 | The oldest tenth is deleted. Whole Chat is incomplete for their conversations |
+| Reviews read at once | 2 | The next one waits |
 | Agent events waiting | 4,096 | Every running turn is incomplete |
 
 ### Agents on other hosts
@@ -69,16 +79,20 @@ Each gateway records its own agents. When a turn ends, and when a review opens
 on a running turn or Whole Chat, the parent's gateway asks each host where the
 conversation started agents for rows it hasn't received (`agent/edits/read` over
 the cluster link). It asks nothing else and keeps no connection open for this.
-Rows are credited by their time, and the checkout reads `host:path`. If the host
-can't answer and an agent there may have worked, the turn is incomplete. A file
-over 2 MiB arrives without content.
+The other host first checks what its ended commands changed. Rows are credited by
+the start of their command, and the checkout reads `host:path`. If the host can't
+answer and an agent there may have worked, the turn is incomplete. A file over
+1 MiB arrives without content.
 
 ### What is not recorded
 
 Files outside Git and ignored files are not shown. Mode-only changes are not
-shown. A person editing the same file during a command is counted with it. A
-detached process is missed until something touches the checkout again.
-`cherry-pick -n` counts as the agent's own work. Tools other than commands and
+shown. A person editing the same file during a command, or in the half second
+before it, is counted with it. A detached process is missed until something
+touches the checkout again. A command that ends while the gateway is down is
+missed. `merge --squash` and `cherry-pick -n` copy other people's work without a
+merge to recognize, so what they change is left out and the turn is incomplete.
+Tools other than commands and
 edit tools open no window. Turns from before the record have none.
 
 ## Contracts
@@ -95,9 +109,10 @@ rest are counted in `unlistedFiles` and `unlistedLines`.
 - A complete record without files means the turn's edits cancelled out.
 - A file without `lines` in a complete turn is binary.
 
-History pages carry the record as `rcTurnEdits` on one entry per turn, at most
-512 KiB per page. `edits/updated` (`{threadId, edits}`) replaces it live, for
-clients subscribed to that conversation and no others. A busy turn sends one
+History pages and live items carry the record as `rcTurnEdits` on one entry per
+turn, at most 512 KiB per page. `edits/updated` (`{threadId, edits}`) replaces it
+live and on replay, for clients that subscribed to that conversation and no
+others. A busy turn sends one
 every two seconds at most, and its end sends one at once. Clients keep the
 record with the higher `revision`.
 

@@ -718,7 +718,7 @@ impl Gateway {
                 "The provider returned an incomplete turn page.",
             ));
         }
-        self.project_inputs(member, &mut page).await;
+        self.project_inputs(&mut page).await;
         Ok(page)
     }
 

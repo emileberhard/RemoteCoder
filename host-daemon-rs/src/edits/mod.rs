@@ -17,22 +17,22 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use book::Work;
+pub(crate) use book::{Ancestor, Work};
 pub(crate) use owner::Surroundings;
 pub(crate) use shared::{Position, SharedPage, Source};
 pub(crate) use store::{Review, TurnEdits};
 
 use crate::turns::TurnKey;
-use book::{Book, Moment};
+use book::{Book, Ended, Moment};
 use owner::{Event, Owner};
 use store::Store;
 
 const MAXIMUM_EVENTS: usize = 4096;
 const MAXIMUM_PAGE_BYTES: usize = 512 * 1024;
-const START_SLACK_NANOSECONDS: Moment = 100_000_000;
+const MAXIMUM_REVIEWS: usize = 2;
 
 pub(crate) struct Edits {
     directory: Option<PathBuf>,
@@ -40,6 +40,11 @@ pub(crate) struct Edits {
     received: Mutex<Option<mpsc::Receiver<(Moment, Event)>>>,
     lost: Arc<AtomicBool>,
     reader: Arc<Mutex<Option<Store>>>,
+    reviews: Arc<Semaphore>,
+}
+
+fn started(at_ms: i64) -> Moment {
+    Moment::from(at_ms) * 1_000_000
 }
 
 fn moment() -> Moment {
@@ -67,6 +72,7 @@ impl Edits {
             events,
             lost: Arc::default(),
             reader: Arc::default(),
+            reviews: Arc::new(Semaphore::new(MAXIMUM_REVIEWS)),
         }
     }
 
@@ -115,9 +121,9 @@ impl Edits {
         work: Work,
         started_at_ms: Option<i64>,
     ) {
-        let started = started_at_ms.map_or(Moment::MAX, |at| Moment::from(at) * 1_000_000);
+        let now = moment();
         self.send(
-            moment().min(started) - START_SLACK_NANOSECONDS,
+            started_at_ms.map_or(now, |at| started(at).min(now)),
             Event::WorkStarted {
                 turn,
                 folder,
@@ -127,13 +133,30 @@ impl Edits {
         );
     }
 
-    pub(crate) fn work_ended(&self, turn: TurnKey, item: String, background: Option<String>) {
+    pub(crate) fn work_ended(
+        &self,
+        turn: TurnKey,
+        folder: Option<PathBuf>,
+        item: String,
+        work: Work,
+        background: Option<String>,
+        started_at_ms: Option<i64>,
+    ) {
+        let at = moment();
+        let ended = Ended {
+            work,
+            ancestors: Vec::new(),
+            background,
+            started_at: started_at_ms.map(started),
+            at,
+        };
         self.send(
-            moment(),
+            at,
             Event::WorkEnded {
                 turn,
+                folder,
                 item,
-                background,
+                ended,
             },
         );
     }
@@ -170,7 +193,15 @@ impl Edits {
     }
 
     pub(crate) async fn project(&self, thread: &str, page: &mut Value, budget: usize) -> bool {
-        let Some(entries) = page.get_mut("data").and_then(Value::as_array_mut) else {
+        let live = page
+            .get("checkpoint")
+            .map_or("/liveItems", |_| "/checkpoint/liveItems");
+        let place = if page["data"].is_array() {
+            "/data"
+        } else {
+            live
+        };
+        let Some(entries) = page.pointer(place).and_then(Value::as_array) else {
             return false;
         };
         let mut turns: Vec<String> = Vec::new();
@@ -199,7 +230,8 @@ impl Edits {
         {
             return false;
         }
-        for entry in page["data"].as_array_mut().into_iter().flatten() {
+        let entries = page.pointer_mut(place).and_then(Value::as_array_mut);
+        for entry in entries.into_iter().flatten() {
             if let Some(summary) = entry["turnId"]
                 .as_str()
                 .and_then(|turn| summaries.remove(turn))
@@ -219,19 +251,27 @@ impl Edits {
     pub(crate) async fn receive(
         &self,
         turn: TurnKey,
-        began_ms: i64,
         source: Source,
-        page: Option<SharedPage>,
+        page: SharedPage,
     ) -> Result<()> {
         let (kept, answer) = oneshot::channel();
         self.ask(Event::Received {
             turn,
-            began_ms,
             source,
             page,
             kept,
         })
         .await?;
+        answer.await?
+    }
+
+    pub(crate) async fn gathered(&self, turn: TurnKey, missed: Option<Vec<String>>) -> Result<()> {
+        self.ask(Event::Gathered { turn, missed }).await
+    }
+
+    pub(crate) async fn settled(&self, threads: Vec<String>) -> Result<()> {
+        let (settled, answer) = oneshot::channel();
+        self.ask(Event::Settle { threads, settled }).await?;
         Ok(answer.await?)
     }
 
@@ -260,7 +300,9 @@ impl Edits {
 
     pub(crate) async fn review(&self, thread: String, turn: Option<String>) -> Result<Review> {
         let directory = self.directory()?;
+        let permit = Arc::clone(&self.reviews).acquire_owned().await?;
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             Store::open(&directory)?.review(&thread, turn.as_deref())
         })
         .await?

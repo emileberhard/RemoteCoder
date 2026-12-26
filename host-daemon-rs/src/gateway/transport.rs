@@ -1382,10 +1382,17 @@ impl Gateway {
                                 | "thread/items/list"
                                 | "thread/resume"
                         )
+                    ) && let Some(result) = parsed.as_mut().and_then(|m| m.get_mut("result"))
+                    {
+                        reencode |= self.project_inputs(result).await;
+                    }
+                    if matches!(
+                        history_method,
+                        Some("thread/turns/list" | "thread/items/list" | "thread/subscribe")
                     ) && let Some(thread) = request.as_ref().and_then(|r| r.thread_id.as_deref())
                         && let Some(result) = parsed.as_mut().and_then(|m| m.get_mut("result"))
                     {
-                        reencode |= self.project_inputs(thread, result).await;
+                        reencode |= self.project_edits(thread, result).await;
                     }
                     if history_method == Some("thread/queue/list")
                         && let Some(entries) = parsed

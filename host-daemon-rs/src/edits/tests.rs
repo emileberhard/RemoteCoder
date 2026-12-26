@@ -7,10 +7,11 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::book::{Book, Moment, Work};
+use super::book::{ANNOUNCEMENT_DELAY, Ancestor, Book, Checked, Ended, Fence, Moment, Work};
 use super::content::Stamp;
 use super::git::Leash;
 use super::owner::{Event, Owner, Surroundings};
+use super::shared::Source;
 use super::store::{Review, Store, TurnEdits};
 use crate::turns::TurnKey;
 
@@ -26,7 +27,7 @@ struct World {
     main: PathBuf,
     mine: PathBuf,
     book: Book,
-    ancestors: Vec<String>,
+    ancestors: Vec<Ancestor>,
     items: usize,
 }
 
@@ -44,6 +45,24 @@ fn now() -> Moment {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap();
     i128::try_from(elapsed.as_nanos()).unwrap()
+}
+
+fn work(folder: &Path, command: &str) -> Work {
+    Work {
+        folder: Some(folder.to_owned()),
+        command: command.to_owned(),
+        files: Vec::new(),
+    }
+}
+
+fn ended(work: Work, started_at: Option<Moment>) -> Ended {
+    Ended {
+        work,
+        ancestors: Vec::new(),
+        background: None,
+        started_at,
+        at: now(),
+    }
 }
 
 fn shell(folder: &Path, command: &str) {
@@ -116,9 +135,32 @@ impl World {
     }
 
     fn check(&mut self, due: impl IntoIterator<Item = PathBuf>) {
+        let fence = Fence {
+            settled_before: Moment::MAX,
+            may_postpone: false,
+        };
         for root in due {
-            self.book.check(&root, &Leash::default()).unwrap();
+            self.book.check(&root, fence, &Leash::default()).unwrap();
         }
+    }
+
+    fn check_early(&mut self, settled_before: Moment, may_postpone: bool) -> Checked {
+        let fence = Fence {
+            settled_before,
+            may_postpone,
+        };
+        let root = self.mine.clone();
+        self.book.check(&root, fence, &Leash::default()).unwrap()
+    }
+
+    fn end(&mut self, chat: &str, turn: &str, item: &str, background: Option<&str>) -> Moment {
+        let mut ended = ended(Work::default(), None);
+        ended.background = background.map(str::to_owned);
+        let at = ended.at;
+        let turn = TurnKey::new(chat, turn);
+        let due = self.book.end_work(&turn, item, ended).unwrap().due;
+        self.check(due);
+        at
     }
 
     fn start(
@@ -132,36 +174,42 @@ impl World {
         let turn = TurnKey::new(chat, turn);
         self.items += 1;
         let item = format!("item-{}", self.items);
-        let work = Work {
-            folder: Some(folder.to_owned()),
-            command: command.to_owned(),
-            files: Vec::new(),
-        };
-        let start = now();
+        let begun = now();
         let due = self
             .book
-            .begin_work(&turn, &item, work, &self.ancestors, start)
-            .unwrap();
+            .begin_work(
+                &turn,
+                &item,
+                work(folder, command),
+                &self.ancestors,
+                begun + ANNOUNCEMENT_DELAY,
+            )
+            .unwrap()
+            .due;
         if !late {
             self.check(due);
         }
-        self.pass(start);
+        self.pass(begun);
         item
     }
 
     fn act(&mut self, command: &str, run: Run<'_>) {
         let folder = run.folder.unwrap_or(&self.mine).to_owned();
         let (chat, turn) = (run.chat.unwrap_or("A"), run.turn.unwrap_or("1"));
-        if !self.book.follows(&TurnKey::new(chat, turn)) {
+        if self.book.current(chat).0 != TurnKey::new(chat, turn) {
             self.begin(chat, turn);
         }
         let item = self.start(chat, turn, &folder, command, run.late);
         shell(if folder.exists() { &folder } else { &self.top }, command);
-        let end = now();
-        let due = self.book.end_work(chat, &item, None, end);
-        if !run.unchecked {
-            self.check(due);
-        }
+        let end = if run.unchecked {
+            let ended = ended(Work::default(), None);
+            let at = ended.at;
+            let turn = TurnKey::new(chat, turn);
+            self.book.end_work(&turn, &item, ended).unwrap();
+            at
+        } else {
+            self.end(chat, turn, &item, None)
+        };
         self.pass(end);
     }
 
@@ -392,6 +440,29 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             w.run("git revert --no-edit HEAD");
         }),
         case(
+            "person commits between two agent commands",
+            &[("f1.py", 1, 1)],
+            |w| {
+                w.run("ed f1.py 5 x");
+                w.outside("ed f2.py 9 p; GIT_COMMITTER_DATE=2026-12-01T10:00:00 git commit -qam p");
+                w.run("ls");
+            },
+        ),
+        case("fast-forward beside a path that never was", &[], |w| {
+            w.run("ls ../never/here; git merge -q --ff-only theirs");
+        }),
+        case(
+            "a folder replaced by a link to another",
+            &[("d/a.py", 0, 3), ("d", 1, 0)],
+            |w| {
+                w.outside(
+                    "mkdir d e; seq 3 > d/a.py; seq 3 > e/a.py; git add -A; git commit -qm d",
+                );
+                w.run("ls");
+                w.run("rm -r d; ln -s e d");
+            },
+        ),
+        case(
             "leftovers and a colleague branch",
             &[("f6.py", 1, 1)],
             |w| {
@@ -468,8 +539,7 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             |w| {
                 let mine = w.mine.clone();
                 let item = w.start("A", "1", &mine, "job", false);
-                let due = w.book.end_work("A", &item, Some("task".into()), now());
-                w.check(due);
+                w.end("A", "1", &item, Some("task"));
                 w.book
                     .background("A", HashSet::from(["task".into()]), false, now());
                 w.run("ls");
@@ -483,7 +553,7 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
             ..case("own background job, other chat edits", &[], |w| {
                 let mine = w.mine.clone();
                 let item = w.start("A", "1", &mine, "job", false);
-                w.book.end_work("A", &item, Some("task".into()), now());
+                w.end("A", "1", &item, Some("task"));
                 w.act(
                     "ed f1.py 5 x",
                     Run {
@@ -596,8 +666,7 @@ fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
                     },
                 );
                 shell(&main, "git merge -q --ff-only mine");
-                let due = w.book.end_work("A", &item, None, now());
-                w.check(due);
+                w.end("A", "1", &item, None);
             },
         ),
         Case {
@@ -766,6 +835,20 @@ fn a_change_two_unrelated_chats_could_have_made_leaves_both_incomplete() {
 }
 
 #[test]
+fn copied_commits_leave_the_turn_incomplete() {
+    for command in [
+        "git merge --squash theirs; git commit -qm squashed",
+        "git cherry-pick -n theirs",
+    ] {
+        let mut world = World::new();
+        world.run(command);
+        let store = &mut world.book.store;
+        let edits = store.publish(&TurnKey::new("A", "1")).unwrap().unwrap();
+        assert!(!edits.complete && edits.files.is_empty(), "{command}");
+    }
+}
+
+#[test]
 fn a_restarted_gateway_continues_an_unfinished_edit() {
     let mut world = World::new();
     world.run("ed f1.py 5 x");
@@ -791,9 +874,8 @@ fn an_agents_edits_count_in_every_ancestor_that_is_running() {
     let folder = Some(world.mine.clone());
     let due = world.book.begin_turn(&child, folder, now());
     world.check(due);
-    world.ancestors = vec!["B".into(), "A".into()];
-    let ended = TurnKey::new("B", "1");
-    world.book.end_turn(&ended, now());
+    world.ancestors = ["B", "A"].map(ancestor).into();
+    world.book.end_turn(&TurnKey::new("B", "1"), now());
     world.act(
         "ed f1.py 5 x",
         Run {
@@ -809,10 +891,140 @@ fn an_agents_edits_count_in_every_ancestor_that_is_running() {
     assert_eq!(world.counts("B", Some("1")), Counts::new());
 }
 
+fn ancestor(thread: &str) -> Ancestor {
+    Ancestor {
+        thread: thread.to_owned(),
+        running: None,
+    }
+}
+
+#[test]
+fn work_seen_only_when_it_ended_counts_from_its_proven_start() {
+    let mut world = World::new();
+    let turn = TurnKey::new("A", "1");
+    let begun = now();
+    world.pass(begun);
+    shell(&world.mine, "ed f1.py 5 x");
+    let done = || ended(work(&world.mine, "ed f1.py 5 x"), Some(begun));
+    let (first, again) = (done(), done());
+    let due = world.book.end_work(&turn, "missed", first).unwrap().due;
+    world.check(due);
+    let edited = Counts::from([("f1.py".into(), (1, 1))]);
+    assert_eq!(world.counts("A", Some("1")), edited);
+
+    let repeated = world.book.end_work(&turn, "missed", again).unwrap();
+    assert!(repeated.due.is_empty() && repeated.touched.is_empty());
+    let edits = world.book.store.publish(&turn).unwrap().unwrap();
+    assert!(edits.complete);
+}
+
+#[test]
+fn work_without_a_proven_start_leaves_its_turn_and_running_ancestors_incomplete() {
+    let mut world = World::new();
+    let child = TurnKey::new("child", "c1");
+    world.begin("child", "c1");
+    let mut unproven = ended(work(&world.mine, "ls"), None);
+    unproven.ancestors = vec![ancestor("A")];
+    let outcome = world.book.end_work(&child, "missed", unproven).unwrap();
+    let marked = [child, TurnKey::new("A", "1")];
+    assert_eq!(outcome.touched, HashSet::from(marked.clone()));
+    for turn in marked {
+        let edits = world.book.store.publish(&turn).unwrap().unwrap();
+        assert!(!edits.complete && edits.files.is_empty());
+    }
+}
+
+#[test]
+fn a_change_nobody_has_claimed_yet_waits_for_the_command_that_made_it() {
+    let mut world = World::new();
+    world.run("ls");
+    let begun = now();
+    world.pass(begun);
+    shell(&world.mine, "ed f1.py 5 x; git commit -qam e; ed f2.py 5 x");
+    world.check_early(begun, true);
+    world.check_early(begun, false);
+    let done = ended(work(&world.mine, "job"), Some(begun));
+    let turn = TurnKey::new("A", "1");
+    let due = world.book.end_work(&turn, "job", done).unwrap().due;
+    world.check(due);
+    let edited = [("f1.py".into(), (1, 1)), ("f2.py".into(), (1, 1))];
+    assert_eq!(world.counts("A", None), Counts::from(edited));
+}
+
+#[test]
+fn a_repeated_start_never_moves_a_turn() {
+    let mut world = World::new();
+    let turn = TurnKey::new("A", "1");
+    let began = world.book.current("A");
+    let folder = Some(world.main.clone());
+    assert!(world.book.begin_turn(&turn, folder, now()).is_empty());
+    assert_eq!(world.book.current("A"), began);
+    world.book.end_turn(&turn, now());
+    world.book.begin_turn(&turn, None, now());
+    assert_ne!(world.book.current("A").0, turn);
+}
+
+#[test]
+fn agents_on_another_host_count_in_the_turn_that_ran_when_their_command_started() {
+    let mut world = World::new();
+    world.begin("parent", "1");
+    world.begin("child", "c1");
+    let run = Run {
+        chat: Some("child"),
+        turn: Some("c1"),
+        ..Run::default()
+    };
+    world.act("ed f1.py 5 x", run);
+    let first = TurnKey::new("parent", "1");
+    world.book.end_turn(&first, now() + ANNOUNCEMENT_DELAY);
+    let second = TurnKey::new("parent", "2");
+    let later = now() + 2 * ANNOUNCEMENT_DELAY;
+    world.book.begin_turn(&second, None, later);
+    let source = Source {
+        host: "host".into(),
+        name: "other".into(),
+    };
+    let children = ["child".to_owned()];
+    for _ in 0..2 {
+        let store = &mut world.book.store;
+        let position = store.position("parent", "host").unwrap();
+        let after = position.map_or(0, |position| position.after);
+        let page = store.shared(&children, after, 0, false).unwrap();
+        world.book.receive(&second, &[], &source, page).unwrap();
+    }
+    let edited = Counts::from([("f1.py".into(), (1, 1))]);
+    assert_eq!(world.counts("parent", Some("1")), edited);
+    assert_eq!(world.counts("parent", Some("2")), Counts::new());
+}
+
+#[test]
+fn expired_turns_free_their_contents_and_leave_the_rest_of_the_chat_incomplete() {
+    let mut world = World::new();
+    world.run("ed f1.py 5 x");
+    let run = Run {
+        turn: Some("2"),
+        ..Run::default()
+    };
+    world.act("ed f2.py 5 y", run);
+    let database = rusqlite::Connection::open(world.top.join("state/edits.sqlite3")).unwrap();
+    let contents = || {
+        let count = database.query_row("SELECT count(*) FROM contents", [], |row| row.get(0));
+        count.unwrap()
+    };
+    let kept: i64 = contents();
+    world.book.store.expire_turns(1).unwrap();
+    assert!(!world.review("A", None).complete && world.review("A", Some("2")).complete);
+    let edited = Counts::from([("f2.py".into(), (1, 1))]);
+    assert_eq!(world.counts("A", None), edited);
+    assert!(contents() < kept);
+    world.book.store.forget("A").unwrap();
+    assert_eq!(contents(), 0);
+}
+
 struct Alone(mpsc::UnboundedSender<(Instant, TurnEdits)>);
 
 impl Surroundings for Alone {
-    async fn ancestors(&self, _: &str) -> Vec<String> {
+    async fn ancestors(&self, _: &str) -> Vec<Ancestor> {
         Vec::new()
     }
 
@@ -840,22 +1052,20 @@ async fn a_busy_turn_publishes_every_other_second_and_at_once_when_it_ends() {
             turn: turn.clone(),
             folder: Some(world.mine.clone()),
             item: item.to_string(),
-            work: Work {
-                folder: Some(world.mine.clone()),
-                command: command.to_owned(),
-                files: Vec::new(),
-            },
+            work: work(&world.mine, command),
         };
         events.send((start, begun)).await.unwrap();
         world.pass(start);
         shell(&world.mine, command);
-        let end = now();
-        let ended = Event::WorkEnded {
+        let ended = ended(work(&world.mine, command), None);
+        let end = ended.at;
+        let done = Event::WorkEnded {
             turn: turn.clone(),
+            folder: Some(world.mine.clone()),
             item: item.to_string(),
-            background: None,
+            ended,
         };
-        events.send((end, ended)).await.unwrap();
+        events.send((end, done)).await.unwrap();
         world.pass(end);
     };
     let lines = |edits: &TurnEdits| {
@@ -880,8 +1090,11 @@ async fn a_busy_turn_publishes_every_other_second_and_at_once_when_it_ends() {
         .unwrap();
     let (last, edits) = published.recv().await.unwrap();
     assert_eq!((lines(&edits), last - second), (4, Duration::ZERO));
+    assert!(edits.complete);
     shutdown.cancel();
     running.await.unwrap().unwrap();
+    let (_, unanswered) = published.recv().await.unwrap();
+    assert!(!unanswered.complete && lines(&unanswered) == 4);
     assert!(published.recv().await.is_none());
 }
 

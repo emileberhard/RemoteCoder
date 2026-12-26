@@ -12,14 +12,15 @@ use tokio_util::sync::CancellationToken;
 use super::Gateway;
 use super::rpc_methods::decode_params;
 use super::transport::ClientFrame;
-use crate::edits::{Edits, SharedPage, Source, Surroundings, TurnEdits, Work};
+use crate::edits::{Ancestor, Edits, SharedPage, Source, Surroundings, TurnEdits, Work};
 use crate::notifications::history::NotificationOrigin;
-use crate::rpc::RpcResult;
+use crate::rpc::{HISTORY_PAGE_RESPONSE_BUDGET, RpcResult};
 use crate::turns::TurnKey;
 use crate::wire::cluster::{AgentAddress, EditsParams, PROTOCOL};
 
 const REVIEW_WAIT: Duration = Duration::from_secs(2);
 const TURN_END_WAIT: Duration = Duration::from_secs(10);
+const SETTLE_WAIT: Duration = Duration::from_secs(8);
 const MAXIMUM_HEADERS: usize = 1024;
 const MAXIMUM_ANCESTORS: usize = 16;
 
@@ -36,7 +37,7 @@ pub(crate) struct Recorder {
 struct Conversations(Weak<Gateway>);
 
 impl Surroundings for Conversations {
-    async fn ancestors(&self, thread: &str) -> Vec<String> {
+    async fn ancestors(&self, thread: &str) -> Vec<Ancestor> {
         match self.0.upgrade() {
             Some(gateway) => gateway.local_ancestors(thread).await,
             None => Vec::new(),
@@ -55,10 +56,8 @@ impl Surroundings for Conversations {
             gateway
                 .edit_tasks
                 .spawn("edits on other hosts", async move {
-                    edits
-                        .gather_edits(&turn, began_ms, TURN_END_WAIT, true)
-                        .await;
-                    Ok(())
+                    let missed = edits.gather_edits(&turn, began_ms, TURN_END_WAIT).await;
+                    edits.turn_edits.edits.gathered(turn, missed).await
                 });
         }
     }
@@ -69,6 +68,17 @@ fn folder(value: &Value) -> Option<PathBuf> {
         .as_str()
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+}
+
+fn started_at_ms(params: &Value) -> Option<i64> {
+    let item = &params["item"];
+    params["startedAtMs"]
+        .as_i64()
+        .or_else(|| item["startedAtMs"].as_i64())
+        .or_else(|| {
+            let completed_at_ms = params["completedAtMs"].as_i64()?;
+            Some(completed_at_ms - item["durationMs"].as_i64()?)
+        })
 }
 
 fn work(item: &Value) -> Option<Work> {
@@ -173,18 +183,24 @@ impl Gateway {
         };
         let edits = &self.turn_edits.edits;
         let item = &params["item"];
-        match (method, item["id"].as_str()) {
+        match (method, item["id"].as_str().zip(work(item))) {
             ("turn/started", _) => edits.turn_started(turn, folder()),
             ("turn/completed", _) => edits.turn_ended(turn),
-            ("item/started", Some(id)) => {
-                if let Some(work) = work(item) {
-                    let at = params["startedAtMs"].as_i64();
-                    edits.work_started(turn, folder(), id.to_owned(), work, at);
-                }
+            ("item/started", Some((id, work))) => {
+                let started_at_ms = params["startedAtMs"].as_i64();
+                edits.work_started(turn, folder(), id.to_owned(), work, started_at_ms);
             }
-            ("item/completed", Some(id)) if work(item).is_some() => {
+            ("item/completed", Some((id, work))) => {
                 let background = item["rcBackgroundTaskId"].as_str().map(str::to_owned);
-                edits.work_ended(turn, id.to_owned(), background);
+                let started_at_ms = started_at_ms(params);
+                edits.work_ended(
+                    turn,
+                    folder(),
+                    id.to_owned(),
+                    work,
+                    background,
+                    started_at_ms,
+                );
             }
             _ => {}
         }
@@ -201,17 +217,25 @@ impl Gateway {
             .background(self.public_thread(thread), running, stopped);
     }
 
-    async fn local_ancestors(&self, thread: &str) -> Vec<String> {
-        let mut found: Vec<String> = Vec::new();
+    async fn local_ancestors(&self, thread: &str) -> Vec<Ancestor> {
+        let mut found: Vec<Ancestor> = Vec::new();
         let mut current = thread.to_owned();
         while found.len() < MAXIMUM_ANCESTORS
             && let Some(parent) = self.local_parent(&current).await
         {
+            let running = {
+                let core = self.core.lock().await;
+                let active = core.turns.active_on_thread(&parent);
+                active.map(|active| active.turn_id.clone())
+            };
             let parent = self.public_thread(&parent);
-            if parent == thread || found.contains(&parent) {
+            if parent == thread || found.iter().any(|known| known.thread == parent) {
                 break;
             }
-            found.push(parent.clone());
+            found.push(Ancestor {
+                thread: parent.clone(),
+                running,
+            });
             current = parent;
         }
         found
@@ -233,6 +257,17 @@ impl Gateway {
             .parent?;
         let host = self.host_identity().await.ok()?;
         (parent.host_id == host.host_id).then_some(parent.thread_id)
+    }
+
+    pub(super) async fn project_edits(&self, thread: &str, page: &mut Value) -> bool {
+        let edits = &self.turn_edits.edits;
+        edits
+            .project(
+                &self.public_thread(thread),
+                page,
+                HISTORY_PAGE_RESPONSE_BUDGET - 4096,
+            )
+            .await
     }
 
     async fn publish_turn_edits(&self, thread: &str, edits: &TurnEdits) {
@@ -278,7 +313,10 @@ impl Gateway {
         let edits = &self.turn_edits.edits;
         let (turn, began_ms) = edits.current(thread.clone()).await?;
         let gathered = turn_id.as_deref().is_some_and(|id| id != turn.turn_id())
-            || self.gather_edits(&turn, began_ms, REVIEW_WAIT, false).await;
+            || self
+                .gather_edits(&turn, began_ms, REVIEW_WAIT)
+                .await
+                .is_none();
         let mut review = edits.review(thread, turn_id).await?;
         review.complete &= gathered;
         Ok(json!(review))
@@ -301,11 +339,12 @@ impl Gateway {
                     .map(|conversation| self.public_thread(&conversation.thread_id)),
             );
         }
-        let page = self
-            .turn_edits
-            .edits
+        let edits = &self.turn_edits.edits;
+        let settled = tokio::time::timeout(SETTLE_WAIT, edits.settled(threads.clone())).await;
+        let mut page = edits
             .shared(threads, request.after, request.since_ms, working)
             .await?;
+        page.complete &= matches!(settled, Ok(Ok(())));
         Ok(json!(page))
     }
 
@@ -314,8 +353,7 @@ impl Gateway {
         turn: &TurnKey,
         began_ms: i64,
         wait: Duration,
-        is_final: bool,
-    ) -> bool {
+    ) -> Option<Vec<String>> {
         let found = async {
             let parents = self.native_threads(turn.thread_id()).await?;
             let hosts = self.hosts_with_children(&parents).await?;
@@ -325,35 +363,35 @@ impl Gateway {
             Ok(found) => found,
             Err(error) => {
                 tracing::warn!(error = %format!("{error:#}"), "could not find agents on other hosts");
-                return false;
+                return Some(Vec::new());
             }
         };
         let parents = &parents;
         let reads = hosts.into_iter().map(|(host, launched_at_ms)| async move {
-            let read = self.read_host_edits(turn, began_ms, parents, &host);
+            let read = self.read_host_edits(turn, parents, &host);
             let error = match tokio::time::timeout(wait, read).await {
-                Ok(Ok(())) => return true,
+                Ok(Ok(())) => return None,
                 Ok(Err(error)) => format!("{error:#}"),
                 Err(_) => "no answer".to_owned(),
             };
             let edits = &self.turn_edits.edits;
-            let known = edits.position(turn.thread_id().to_owned(), host.clone()).await;
-            let may_miss = launched_at_ms >= began_ms
-                || known.map_or(true, |known| known.is_some_and(|position| position.working));
-            if may_miss && is_final {
-                tracing::warn!(%host, %error, "a turn goes without its agents' edits on another host");
-                let source = Source {
-                    name: host.clone(),
-                    host,
-                };
-                let _ = edits.receive(turn.clone(), began_ms, source, None).await;
+            let known = edits
+                .position(turn.thread_id().to_owned(), host.clone())
+                .await;
+            let is_settled = launched_at_ms < began_ms
+                && known.is_ok_and(|known| known.is_some_and(|position| !position.working));
+            if is_settled {
+                return None;
             }
-            !may_miss
+            tracing::warn!(%host, %error, "a turn goes without its agents' edits on another host");
+            Some(host)
         });
-        futures_util::future::join_all(reads)
+        let missed: Vec<_> = futures_util::future::join_all(reads)
             .await
             .into_iter()
-            .all(|gathered| gathered)
+            .flatten()
+            .collect();
+        (!missed.is_empty()).then_some(missed)
     }
 
     async fn native_threads(&self, thread: &str) -> Result<Vec<String>> {
@@ -380,13 +418,7 @@ impl Gateway {
         Ok(hosts)
     }
 
-    async fn read_host_edits(
-        &self,
-        turn: &TurnKey,
-        began_ms: i64,
-        parents: &[String],
-        host: &str,
-    ) -> Result<()> {
+    async fn read_host_edits(&self, turn: &TurnKey, parents: &[String], host: &str) -> Result<()> {
         let edits = &self.turn_edits.edits;
         let link = self.cluster_link().await?;
         let name = link.store.resolve(host).await?.name;
@@ -408,9 +440,7 @@ impl Gateway {
                 host: host.to_owned(),
                 name: name.clone(),
             };
-            edits
-                .receive(turn.clone(), began_ms, source, Some(page))
-                .await?;
+            edits.receive(turn.clone(), source, page).await?;
             if !more {
                 return Ok(());
             }

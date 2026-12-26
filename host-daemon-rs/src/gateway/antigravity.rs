@@ -225,14 +225,13 @@ impl Gateway {
         {
             self.end_turn_tools(&crate::turns::TurnKey::new(thread, turn));
         }
-        self.note_edit_event(&message);
         self.jobs.notify_provider_event(&message);
         if message["method"] == "antigravity/status/changed" {
             self.add_antigravity_voice_feature(&mut message["params"]);
         }
         self.forward_voice_agent_notification(&message).await;
         match Box::pin(self.chat_view(&message)).await {
-            super::chats::ChatView::Native => {}
+            super::chats::ChatView::Native => self.note_edit_event(&message),
             super::chats::ChatView::Drop => return,
             super::chats::ChatView::Chat(views) => {
                 Box::pin(self.record_chat_views(&message, views, NotificationOrigin::Provider))
@@ -358,7 +357,8 @@ impl Gateway {
         ) && let Some(thread) = params["threadId"].as_str()
             && let Ok(page) = &mut response
         {
-            self.project_inputs(thread, page).await;
+            self.project_inputs(page).await;
+            self.project_edits(thread, page).await;
         }
         self.respond(out, id, response, rpc_method)
             .await

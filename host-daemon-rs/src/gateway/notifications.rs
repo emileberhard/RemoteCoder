@@ -119,6 +119,9 @@ impl Gateway {
         if recorded.is_new && method == "thread/started" {
             self.turn_edits.observe_header(&message["params"]["thread"]);
         }
+        if recorded.is_new {
+            self.note_edit_event(message);
+        }
         self.review.ingest(view, recorded.is_new);
         if recorded.is_new && method == "thread/name/updated" {
             self.invalidate_live_activity_title(thread_id.as_deref());

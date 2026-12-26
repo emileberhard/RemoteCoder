@@ -311,9 +311,6 @@ async fn an_agents_edits_on_another_host_join_its_parents_turn_or_leave_it_incom
     child
         .gateway
         .note_edit_event(&turn("turn/completed", &agent));
-    while edits(&child, &agent, None).await["files"] == json!([]) {
-        tokio::task::yield_now().await;
-    }
 
     let seen = edits(&parent, &chat, Some("turn")).await;
     assert_eq!(seen["complete"], true);

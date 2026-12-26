@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,8 +11,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::book::{Book, Moment, Work};
-use super::git::Leash;
+use super::book::{Ancestor, Book, Checked, Ended, Fence, Moment, Outcome, Work};
+use super::git::{Leash, Leashing};
 use super::shared::{SharedPage, Source};
 use super::store::TurnEdits;
 use crate::turns::TurnKey;
@@ -21,9 +21,10 @@ const CHECK_LIMIT: Duration = Duration::from_secs(2);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
 const PUBLICATION_INTERVAL: Duration = Duration::from_secs(2);
 const REST_FACTOR: u32 = 3;
+const SETTLING: Duration = Duration::from_secs(1);
 
 pub(crate) trait Surroundings: Send + Sync + 'static {
-    fn ancestors(&self, thread: &str) -> impl Future<Output = Vec<String>> + Send;
+    fn ancestors(&self, thread: &str) -> impl Future<Output = Vec<Ancestor>> + Send;
     fn publish(&self, thread: &str, edits: TurnEdits) -> impl Future<Output = ()> + Send;
     fn turn_ended(&self, turn: TurnKey, began_ms: i64);
 }
@@ -44,8 +45,9 @@ pub(super) enum Event {
     },
     WorkEnded {
         turn: TurnKey,
+        folder: Option<PathBuf>,
         item: String,
-        background: Option<String>,
+        ended: Ended,
     },
     Background {
         thread: String,
@@ -58,10 +60,17 @@ pub(super) enum Event {
     },
     Received {
         turn: TurnKey,
-        began_ms: i64,
         source: Source,
-        page: Option<SharedPage>,
-        kept: oneshot::Sender<()>,
+        page: SharedPage,
+        kept: oneshot::Sender<Result<()>>,
+    },
+    Gathered {
+        turn: TurnKey,
+        missed: Option<Vec<String>>,
+    },
+    Settle {
+        threads: Vec<String>,
+        settled: oneshot::Sender<()>,
     },
     Forgotten {
         thread: String,
@@ -73,10 +82,13 @@ pub(super) struct Owner<S> {
     surroundings: S,
     lost: Arc<AtomicBool>,
     due: IndexSet<PathBuf>,
+    postponed: HashSet<PathBuf>,
     rested_at: Instant,
     unpublished: HashMap<TurnKey, Instant>,
     published: HashMap<TurnKey, Instant>,
     ending: HashSet<TurnKey>,
+    gathering: HashSet<TurnKey>,
+    waiting: Vec<(Vec<String>, oneshot::Sender<()>)>,
 }
 
 impl<S: Surroundings> Owner<S> {
@@ -86,10 +98,13 @@ impl<S: Surroundings> Owner<S> {
             surroundings,
             lost,
             due: IndexSet::new(),
+            postponed: HashSet::new(),
             rested_at: Instant::now(),
             unpublished: HashMap::new(),
             published: HashMap::new(),
             ending: HashSet::new(),
+            gathering: HashSet::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -110,7 +125,7 @@ impl<S: Surroundings> Owner<S> {
                 },
                 () = tokio::time::sleep_until(wake.unwrap_or(self.rested_at)), if wake.is_some() => {
                     if check.is_some_and(|at| at <= Instant::now()) {
-                        self.check().await;
+                        self.check(Self::fence()).await;
                     }
                     self.publish().await;
                 }
@@ -122,7 +137,14 @@ impl<S: Surroundings> Owner<S> {
                 self.take(at, event).await;
             }
             while !self.due.is_empty() {
-                self.check().await;
+                let settled = Fence {
+                    settled_before: Moment::MAX,
+                    may_postpone: false,
+                };
+                self.check(settled).await;
+            }
+            for turn in std::mem::take(&mut self.gathering) {
+                self.miss(turn, Vec::new()).await;
             }
             self.unpublished
                 .values_mut()
@@ -133,6 +155,13 @@ impl<S: Surroundings> Owner<S> {
             tracing::warn!("stopped before every edit was recorded");
         }
         Ok(())
+    }
+
+    fn fence() -> Fence {
+        Fence {
+            settled_before: super::moment() - SETTLING.as_nanos().cast_signed(),
+            may_postpone: true,
+        }
     }
 
     async fn book<T: Send + 'static>(
@@ -155,10 +184,12 @@ impl<S: Surroundings> Owner<S> {
             let turns = self.book(Book::lose_events).await;
             self.changed(turns);
         }
-        let due = match event {
+        let outcome = match event {
             Event::TurnStarted { turn, folder } => {
-                self.book(move |book| book.begin_turn(&turn, folder, at))
-                    .await
+                let due = self
+                    .book(move |book| book.begin_turn(&turn, folder, at))
+                    .await;
+                Ok(Outcome::due(due))
             }
             Event::TurnEnded { turn } => {
                 self.ending.insert(turn.clone());
@@ -167,9 +198,10 @@ impl<S: Surroundings> Owner<S> {
                     .book(move |book| (book.current(turn.thread_id()), book.end_turn(&turn, at)))
                     .await;
                 if current.0 == ended {
+                    self.gathering.insert(ended.clone());
                     self.surroundings.turn_ended(ended, current.1);
                 }
-                due
+                Ok(Outcome::due(due))
             }
             Event::WorkStarted {
                 turn,
@@ -178,86 +210,128 @@ impl<S: Surroundings> Owner<S> {
                 work,
             } => {
                 let ancestors = self.surroundings.ancestors(turn.thread_id()).await;
-                let begun = self
-                    .book(move |book| {
-                        if !book.follows(&turn) {
-                            book.begin_turn(&turn, folder, at);
-                        }
-                        book.begin_work(&turn, &item, work, &ancestors, at)
-                    })
-                    .await;
-                begun.unwrap_or_else(|error| {
-                    tracing::warn!(error = %format!("{error:#}"), "could not record a command");
-                    BTreeSet::new()
+                self.book(move |book| {
+                    let due = book.resume_turn(&turn, folder, at);
+                    let begun = book.begin_work(&turn, &item, work, &ancestors, at)?;
+                    Ok(begun.and(due))
                 })
+                .await
             }
             Event::WorkEnded {
                 turn,
+                folder,
                 item,
-                background,
+                mut ended,
             } => {
-                self.book(move |book| book.end_work(turn.thread_id(), &item, background, at))
-                    .await
+                ended.ancestors = self.surroundings.ancestors(turn.thread_id()).await;
+                self.book(move |book| {
+                    let due = book.resume_turn(&turn, folder, at);
+                    Ok(book.end_work(&turn, &item, ended)?.and(due))
+                })
+                .await
             }
             Event::Background {
                 thread,
                 running,
                 stopped,
             } => {
-                self.book(move |book| book.background(&thread, running, stopped, at))
-                    .await
+                let due = self
+                    .book(move |book| book.background(&thread, running, stopped, at))
+                    .await;
+                Ok(Outcome::due(due))
             }
             Event::Asked { thread, current } => {
                 let _ = current.send(self.book(move |book| book.current(&thread)).await);
-                BTreeSet::new()
+                Ok(Outcome::default())
             }
             Event::Received {
                 turn,
-                began_ms,
                 source,
                 page,
                 kept,
             } => {
                 let ancestors = self.surroundings.ancestors(turn.thread_id()).await;
                 let turns = self
-                    .book(move |book| book.receive(&turn, began_ms, &ancestors, &source, page))
+                    .book(move |book| book.receive(&turn, &ancestors, &source, page))
                     .await;
-                self.changed(turns);
-                let _ = kept.send(());
-                BTreeSet::new()
+                let (turns, received) = match turns {
+                    Ok(turns) => (turns, Ok(())),
+                    Err(error) => (HashSet::new(), Err(error)),
+                };
+                self.changed(Ok(turns));
+                let _ = kept.send(received);
+                Ok(Outcome::default())
+            }
+            Event::Gathered { turn, missed } => {
+                self.gathering.remove(&turn);
+                if let Some(hosts) = missed {
+                    self.miss(turn, hosts).await;
+                }
+                Ok(Outcome::default())
+            }
+            Event::Settle { threads, settled } => {
+                self.waiting.push((threads, settled));
+                Ok(Outcome::default())
             }
             Event::Forgotten { thread } => {
                 if let Err(error) = self.book(move |book| book.store.forget(&thread)).await {
                     tracing::warn!(error = %format!("{error:#}"), "a deleted conversation kept its edits");
                 }
-                BTreeSet::new()
+                Ok(Outcome::default())
             }
         };
-        self.due.extend(due);
+        let touched = outcome.map(|outcome| {
+            self.due.extend(outcome.due);
+            outcome.touched
+        });
+        self.changed(touched);
         self.settle().await;
     }
 
-    async fn check(&mut self) {
+    async fn miss(&mut self, turn: TurnKey, hosts: Vec<String>) {
+        let ancestors = self.surroundings.ancestors(turn.thread_id()).await;
+        let turns = self
+            .book(move |book| {
+                for host in hosts {
+                    book.store.miss_host(turn.thread_id(), &host)?;
+                }
+                book.miss(&turn, &ancestors)
+            })
+            .await;
+        self.changed(turns);
+    }
+
+    async fn check(&mut self, mut fence: Fence) {
         let Some(root) = self.due.shift_remove_index(0) else {
             return;
         };
+        fence.may_postpone &= !self.postponed.remove(&root);
         let began = Instant::now();
-        let leash = Leash::default();
+        let leash = Leashing(Leash::default());
         let result = {
-            let held = leash.clone();
-            let checking = self.book(move |book| book.check(&root, &held));
+            let (root, held) = (root.clone(), leash.0.clone());
+            let checking = self.book(move |book| book.check(&root, fence, &held));
             tokio::pin!(checking);
             match tokio::time::timeout(CHECK_LIMIT, &mut checking).await {
                 Ok(result) => result,
                 Err(_) => {
-                    leash.expire();
+                    leash.0.expire();
                     checking.await
                 }
             }
         };
-        self.changed(result);
+        let mut rest = began.elapsed() * REST_FACTOR;
+        match result {
+            Ok(Checked::Postponed) => {
+                self.due.insert(root.clone());
+                self.postponed.insert(root);
+                rest = rest.max(SETTLING);
+            }
+            Ok(Checked::Done(turns)) => self.changed(Ok(turns)),
+            Err(error) => self.changed(Err(error)),
+        }
         self.settle().await;
-        self.rested_at = Instant::now() + began.elapsed() * REST_FACTOR;
+        self.rested_at = Instant::now() + rest;
     }
 
     fn changed(&mut self, turns: Result<HashSet<TurnKey>>) {
@@ -281,14 +355,34 @@ impl<S: Surroundings> Owner<S> {
     }
 
     async fn settle(&mut self) {
-        if self.ending.is_empty() {
+        self.waiting.retain(|(_, settled)| !settled.is_closed());
+        if self.ending.is_empty() && self.waiting.is_empty() {
             return;
         }
         let ending = std::mem::take(&mut self.ending);
-        let (waiting, settled): (HashSet<_>, HashSet<_>) = self
-            .book(move |book| ending.into_iter().partition(|turn| book.awaits(turn)))
+        let waiting = std::mem::take(&mut self.waiting);
+        let (awaited, settled, waiting) = self
+            .book(move |book| {
+                let (awaited, settled): (HashSet<_>, HashSet<_>) = ending
+                    .into_iter()
+                    .partition(|turn| book.awaits(|credit| credit == turn));
+                let waiting = waiting
+                    .into_iter()
+                    .filter_map(|(threads, settled)| {
+                        let is_among =
+                            |credit: &TurnKey| threads.iter().any(|id| id == credit.thread_id());
+                        if book.awaits(is_among) {
+                            return Some((threads, settled));
+                        }
+                        let _ = settled.send(());
+                        None
+                    })
+                    .collect();
+                (awaited, settled, waiting)
+            })
             .await;
-        self.ending = waiting;
+        self.ending = awaited;
+        self.waiting = waiting;
         for turn in settled {
             if let Some(at) = self.unpublished.get_mut(&turn) {
                 *at = Instant::now();

@@ -12,6 +12,7 @@ use super::content::{Budget, Content};
 
 const MAXIMUM_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 const MAXIMUM_WALKED_COMMITS: usize = 20;
+const OUT_OF_TIME: &str = "the check ran out of time";
 const CONFIGURATION: [&str; 5] = [
     "core.splitIndex=false",
     "splitIndex.sharedIndexExpire=never",
@@ -38,9 +39,15 @@ impl Leash {
         }
     }
 
+    pub(super) fn ensure(&self) -> Result<()> {
+        let leashed = self.0.lock().expect("Git processes poisoned");
+        ensure!(!leashed.expired, OUT_OF_TIME);
+        Ok(())
+    }
+
     fn spawn(&self, command: &mut Command) -> Result<Running> {
         let mut leashed = self.0.lock().expect("Git processes poisoned");
-        ensure!(!leashed.expired, "the check ran out of time");
+        ensure!(!leashed.expired, OUT_OF_TIME);
         let child = command
             .process_group(0)
             .stdout(Stdio::piped())
@@ -55,6 +62,14 @@ impl Leash {
             leash: self.clone(),
             finished: false,
         })
+    }
+}
+
+pub(super) struct Leashing(pub(super) Leash);
+
+impl Drop for Leashing {
+    fn drop(&mut self) {
+        self.0.expire();
     }
 }
 
