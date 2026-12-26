@@ -31,7 +31,10 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
         var press: DrawerRowPress?
         weak var row: ScrollItemMenuAnchor<ConversationAddress>.AnchorView?
         var address: ConversationAddress?
+        private static let highlightDelay = Duration.milliseconds(50)
+        private static let stillTouchTolerance: CGFloat = 2
         private weak var motion: DrawerMotion?
+        private var lighting: Task<Void, Never>?
         private var isLit = false
         private var lifted = false
 
@@ -50,18 +53,23 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
             press.menu.directPress = self
             super.touchesBegan(touches, with: event)
             guard let motion = press.motion, motion.acceptsRowPress else { return }
-            isLit = true
-            anchor.layer.removeAnimation(forKey: "backgroundColor")
-            anchor.layer.cornerRadius = anchor.content.cornerRadius
-            anchor.backgroundColor = UIColor.label.withAlphaComponent(0.13)
-            if !press.reduceMotion {
-                self.motion = motion
-                motion.pressRow()
+            let start = touch.location(in: nil)
+            lighting = Task { [weak self] in
+                try? await Task.sleep(for: Self.highlightDelay, tolerance: .zero)
+                guard !Task.isCancelled, let self else { return }
+                let current = touch.location(in: nil)
+                guard hypot(current.x - start.x, current.y - start.y) <= Self.stillTouchTolerance else { return }
+                lightRow()
+                if !press.reduceMotion {
+                    self.motion = motion
+                    motion.pressRow()
+                }
             }
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
             lifted = true
+            if lighting != nil { lightRow() }
             super.touchesEnded(touches, with: event)
         }
 
@@ -74,7 +82,19 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
             super.reset()
         }
 
+        private func lightRow() {
+            lighting?.cancel()
+            lighting = nil
+            guard let row else { return }
+            isLit = true
+            row.layer.removeAnimation(forKey: "backgroundColor")
+            row.layer.cornerRadius = row.content.cornerRadius
+            row.backgroundColor = UIColor.label.withAlphaComponent(0.13)
+        }
+
         func releaseRow() {
+            lighting?.cancel()
+            lighting = nil
             motion?.releaseRow()
             motion = nil
             guard isLit, let row else { return }
