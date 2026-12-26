@@ -98,6 +98,18 @@ final class DictationFixtureBackground: BackgroundExecution {
         #expect(fixture.background.releases == 1)
     }
 
+    @Test func syntheticProbePublishesBothVersionsAndTheSealedOriginal() async throws {
+        let fixture = try await fixture()
+        defer { fixture.cleanUp() }
+        let request = try #require(SyntheticDictationProbe.Request(arguments: [
+            SyntheticDictationProbe.launchArgument, "-dictation-synthetic-only-mine"
+        ]))
+        let receipt = await SyntheticDictationProbe.run(request, library: fixture.library) { _ in }
+        #expect(receipt.status == .published)
+        #expect(receipt.original?.fileMatches == true)
+        #expect(await fixture.cloud.resultCount == 2)
+    }
+
     @Test func voiceHistoryVerifiesTheAccountAtAColdLaunch() async throws {
         let root = URL.temporaryDirectory.appending(path: "SyntheticVoiceHistory.\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -163,6 +175,7 @@ final class DictationFixtureBackground: BackgroundExecution {
         await library.publish()
         #expect(try await store.ownership(ofCapture: capture.id) == .current)
         #expect(try await store.status().pendingCaptureCount == 0)
+        #expect(await cloud.createCount == 1)
         #expect(await cloud.resultCount == 1)
     }
 
@@ -229,14 +242,14 @@ actor DictationPublicationCloud: LibraryCloud {
     func profile() -> DictationProfile? { profileReads += 1; return value }
     func saveProfile(_ profile: DictationProfile) { savedProfiles.append(profile) }
     func holdNextCreate() { holdNext = true }
-    func create(_ record: CKRecord) async throws {
+    func create(_ records: [CKRecord]) async throws {
         createCount += 1
         if holdNext {
             holdNext = false
             await withCheckedContinuation { held = $0; waiter?.resume(); waiter = nil }
         }
-        if Task.isCancelled { throw CancellationError() }
-        if record.recordType == DictationLibrarySchema.resultRecordType { resultCount += 1 }
+        try Task.checkCancellation()
+        resultCount += records.count { $0.recordType == DictationLibrarySchema.resultRecordType }
     }
     func waitUntilHeld() async {
         if held != nil { return }
