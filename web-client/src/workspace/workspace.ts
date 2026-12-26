@@ -1348,7 +1348,6 @@ export class Workspace {
   unfoldedConversationRows() {
     return this.sidebar.unfoldedRows(
       this.state.selected,
-      this.drafts.snapshot,
       this.sessions.snapshot,
       this.drawerPreferences.snapshot,
       this.homePath,

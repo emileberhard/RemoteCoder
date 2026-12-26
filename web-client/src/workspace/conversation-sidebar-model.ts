@@ -35,6 +35,7 @@ import {
   captureDrawerLayout,
   conversationRowMarkState,
   projectConversationSidebar,
+  projectUnsentDrafts,
 } from "./conversation-sidebar-projection";
 import { type DrawerUndo, drawerUndo } from "./drawer-undo";
 import { isHostUnavailable } from "./host-presentation";
@@ -67,7 +68,11 @@ export class ConversationSidebarModel {
   private readonly states = new Map<string, HostInputState>();
   private layout?: ConversationDrawerLayout;
   private capturedAt?: number;
-  private memo?: { inputs: readonly unknown[]; value: ConversationSidebarSnapshot };
+  private memo?: {
+    inputs: readonly unknown[];
+    drafts: ReadonlyMap<string, Draft>;
+    value: ConversationSidebarSnapshot;
+  };
   constructor(
     private readonly hosts: HostServices,
     private readonly storage: Storage | undefined,
@@ -502,27 +507,23 @@ export class ConversationSidebarModel {
     now: number,
   ): ConversationSidebarSnapshot {
     const hosts = this.inputs(conversations, home);
-    const references: unknown[] = [
-      selected ? addressKey(selected) : undefined,
-      drafts,
-      arrangement,
-      Math.floor(now / 60),
-      ...hosts,
-    ];
-    if (
-      this.memo &&
-      references.length === this.memo.inputs.length &&
-      references.every((value, index) => value === this.memo?.inputs[index])
-    )
-      return this.memo.value;
-    if (this.layout) this.layout = admitDrawerLayout(this.layout, hosts, this.capturedAt ?? now);
-    const value = projectConversationSidebar(hosts, selected, drafts, arrangement, now, this.layout);
-    this.memo = { inputs: references, value };
+    const inputs = [selected ? addressKey(selected) : undefined, arrangement, Math.floor(now / 60), ...hosts];
+    const memo = this.memo;
+    const retained =
+      memo &&
+      inputs.length === memo.inputs.length &&
+      inputs.every((value, index) => value === memo.inputs[index]);
+    if (retained && drafts === memo.drafts) return memo.value;
+    if (!retained && this.layout) this.layout = admitDrawerLayout(this.layout, hosts, this.capturedAt ?? now);
+    const history = retained
+      ? memo.value
+      : projectConversationSidebar(hosts, selected, arrangement, now, this.layout);
+    const value = { ...history, drafts: projectUnsentDrafts(hosts, drafts, arrangement.query) };
+    this.memo = { inputs, drafts, value };
     return value;
   }
   unfoldedRows(
     selected: Address | undefined,
-    drafts: ReadonlyMap<string, Draft>,
     conversations: ReadonlyMap<string, Conversation>,
     arrangement: ConversationDrawerArrangement,
     home: (hostId: string) => string | undefined,
@@ -541,7 +542,6 @@ export class ConversationSidebarModel {
     return projectConversationSidebar(
       this.inputs(conversations, home),
       selected,
-      drafts,
       unfolded,
       now,
       this.layout,

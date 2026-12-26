@@ -7,6 +7,7 @@ import {
   type ConversationSidebarHostInput,
   captureDrawerLayout,
   projectConversationSidebar,
+  projectUnsentDrafts,
 } from "../src/workspace/conversation-sidebar-projection";
 import { header } from "./fixtures/workspace";
 
@@ -54,7 +55,7 @@ const host = (
 const project = (
   hosts: ConversationSidebarHostInput[],
   change: Partial<ConversationDrawerArrangement> = {},
-) => projectConversationSidebar(hosts, undefined, new Map(), { ...arrangement, ...change }, now);
+) => projectConversationSidebar(hosts, undefined, { ...arrangement, ...change }, now);
 const ids = (snapshot: ReturnType<typeof project>) =>
   snapshot.sections.flatMap((section) => section.rows.map((row) => row.address.threadId));
 
@@ -84,9 +85,7 @@ describe("native conversation sidebar projection", () => {
       ],
     ]);
     const result = (query: string, inputs = [mini, book]) =>
-      projectConversationSidebar(inputs, undefined, drafts, { ...arrangement, query }, now).drafts.map(
-        (draft) => draft.key,
-      );
+      projectUnsentDrafts(inputs, drafts, query).map((draft) => draft.key);
     expect(result("MINI drawer remotecoder")).toEqual([fix]);
     expect(result("~/RemoteCoder")).toEqual([fix]);
     expect(result("macbook release")).toEqual([release]);
@@ -229,7 +228,6 @@ describe("native conversation sidebar projection", () => {
     const selected = projectConversationSidebar(
       [state],
       { hostId: "mini", threadId: "settled" },
-      new Map(),
       arrangement,
       now,
     );
@@ -263,7 +261,6 @@ describe("native conversation sidebar projection", () => {
       const snapshot = projectConversationSidebar(
         [state],
         { hostId: "mini", threadId: "selected" },
-        new Map(),
         { ...arrangement, mode, isSettledFolded: false },
         now,
       );
@@ -300,7 +297,6 @@ describe("native conversation sidebar projection", () => {
     const limited = projectConversationSidebar(
       [state],
       { hostId: "mini", threadId: "auto-7" },
-      new Map(),
       { ...arrangement, automationRowLimit: 5 },
       now,
     ).sections[0];
@@ -350,19 +346,12 @@ describe("native conversation sidebar projection", () => {
       activity: new Map([["a", "working"]]),
       marks: { ...marks, threads: { a: { revision: 2, markedUnread: true } } },
     });
-    const held = projectConversationSidebar([changed], undefined, new Map(), arrangement, now, layout);
+    const held = projectConversationSidebar([changed], undefined, arrangement, now, layout);
     expect(ids(held)).toEqual(["b", "a"]);
     expect(held.sections[0]?.rows[1]?.isUnread).toBe(true);
     expect(
       ids(
-        projectConversationSidebar(
-          [changed],
-          undefined,
-          new Map(),
-          { ...arrangement, unreadOnly: true },
-          now,
-          layout,
-        ),
+        projectConversationSidebar([changed], undefined, { ...arrangement, unreadOnly: true }, now, layout),
       ),
     ).toEqual(["a"]);
   });
@@ -398,7 +387,7 @@ test("unsent drafts sort newest first, known times before historical unknowns, w
     [key("unknown-a"), { ...blank(), text: "Unknown first", cwd: "/Users/developer/repo" }],
     [key("tie-a"), { ...blank(), text: "Recent A", modifiedAt: 2000, cwd: "/Users/developer/repo" }],
   ]);
-  const result = projectConversationSidebar([input], undefined, drafts, arrangement, now).drafts;
+  const result = projectUnsentDrafts([input], drafts, arrangement.query);
   expect(result.map((row) => row.key)).toEqual([
     key("tie-a"),
     key("tie-z"),
@@ -407,15 +396,10 @@ test("unsent drafts sort newest first, known times before historical unknowns, w
     key("unknown-z"),
   ]);
   expect(result[0]).toMatchObject({ cwd: "/Users/developer/repo", workingDirectory: "~/repo" });
-  expect(
-    projectConversationSidebar(
-      [input],
-      undefined,
-      drafts,
-      { ...arrangement, query: "recent repo" },
-      now,
-    ).drafts.map((row) => row.key),
-  ).toEqual([key("tie-a"), key("tie-z")]);
+  expect(projectUnsentDrafts([input], drafts, "recent repo").map((row) => row.key)).toEqual([
+    key("tie-a"),
+    key("tie-z"),
+  ]);
 });
 
 test("schema 5 pins use conversation titles for sorting and search, with unknown unloaded titles", () => {

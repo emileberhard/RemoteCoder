@@ -167,7 +167,7 @@ test("sidebar history distinguishes loading, partial failure and successfully em
   expect(workspace.getSnapshot().sidebar.hostStates[0]?.errors).toContain("Codex history offline");
 });
 
-test("Workspace caches sidebar projection across unrelated and streamed usage publications", async () => {
+test("Workspace reuses sidebar history across draft edits, unrelated and streamed usage publications", async () => {
   const { workspace, harness } = await setup();
   await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
   const clock = spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 1, 0, 0, 30));
@@ -191,6 +191,16 @@ test("Workspace caches sidebar projection across unrelated and streamed usage pu
     }
     expect(workspace.getSnapshot().sidebar).toBe(first);
     expect(workspace.contextWindowUsage).toMatchObject({ usedTokens: 745, usedPercent: 75, level: "amber" });
+
+    workspace.updateDraft({ text: "Reply" });
+    expect(workspace.getSnapshot().sidebar.sections).toBe(first.sections);
+    expect(workspace.getSnapshot().sidebar.drafts).toEqual([]);
+
+    workspace.newConversation();
+    const history = workspace.getSnapshot().sidebar.sections;
+    workspace.updateDraft({ text: "Unsent" });
+    expect(workspace.getSnapshot().sidebar.sections).toBe(history);
+    expect(workspace.getSnapshot().sidebar.drafts.map((draft) => draft.text)).toEqual(["Unsent"]);
   } finally {
     clock.mockRestore();
   }

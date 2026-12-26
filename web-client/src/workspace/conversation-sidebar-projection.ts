@@ -307,17 +307,64 @@ function matches(title: string, directory: string, hostName: string, terms: read
     [title, directory, hostName].some((text) => foldSearchText(text).includes(term)),
   );
 }
+function sidebarFilter(hosts: readonly ConversationSidebarHostInput[], query: string) {
+  const terms = foldSearchText(query).trim().split(/\s+/).filter(Boolean);
+  const showsHostLabel = new Set(hosts.map((host) => host.target.hostId)).size > 1;
+  return { terms, showsHostLabel };
+}
+
+export function projectUnsentDrafts(
+  hosts: readonly ConversationSidebarHostInput[],
+  drafts: ReadonlyMap<string, Draft>,
+  query: string,
+): UnsentDraftRow[] {
+  const { terms, showsHostLabel } = sidebarFilter(hosts, query);
+  return [...drafts]
+    .filter(([key, draft]) => key.startsWith("new:") && (draft.text.trim() || draft.attachments.length))
+    .map(([key, draft]) => {
+      const host = hosts.find((input) =>
+        key.startsWith(`new:${encodeURIComponent(JSON.stringify(input.target))}:`),
+      );
+      return { key, draft, host, workingDirectory: condensedPath(draft.cwd, host?.homePath) };
+    })
+    .filter(({ draft, host, workingDirectory }) => {
+      const title = draft.text
+        .split(/\r?\n/)
+        .find((line) => line.trim())
+        ?.trim()
+        .slice(0, 160);
+      return matches(
+        title ?? `${draft.attachments.length} attachment${draft.attachments.length === 1 ? "" : "s"}`,
+        workingDirectory,
+        showsHostLabel ? (host?.hostName ?? "") : "",
+        terms,
+      );
+    })
+    .sort(
+      (left, right) =>
+        (right.draft.modifiedAt ?? -Infinity) - (left.draft.modifiedAt ?? -Infinity) ||
+        (left.key < right.key ? -1 : left.key > right.key ? 1 : 0),
+    )
+    .map(({ key, draft, host, workingDirectory }) => ({
+      key,
+      text: draft.text,
+      cwd: draft.cwd,
+      workingDirectory,
+      attachmentCount: draft.attachments.length,
+      hostName: showsHostLabel ? host?.hostName : undefined,
+      modifiedAt: draft.modifiedAt,
+    }));
+}
+
 export function projectConversationSidebar(
   hosts: readonly ConversationSidebarHostInput[],
   selected: Address | undefined,
-  drafts: ReadonlyMap<string, Draft>,
   arrangement: ConversationDrawerArrangement,
   now: number,
   layout?: ConversationDrawerLayout,
-): ConversationSidebarSnapshot {
-  const terms = foldSearchText(arrangement.query).trim().split(/\s+/).filter(Boolean);
+): Omit<ConversationSidebarSnapshot, "drafts"> {
+  const { terms, showsHostLabel } = sidebarFilter(hosts, arrangement.query);
   const searching = terms.length > 0;
-  const showsHostLabel = new Set(hosts.map((host) => host.target.hostId)).size > 1;
   const slots: {
     row: ConversationSidebarRow;
     rank: Rank;
@@ -500,41 +547,6 @@ export function projectConversationSidebar(
   );
   return {
     sections,
-    drafts: [...drafts]
-      .filter(([key, draft]) => key.startsWith("new:") && (draft.text.trim() || draft.attachments.length))
-      .map(([key, draft]) => {
-        const host = hosts.find((input) =>
-          key.startsWith(`new:${encodeURIComponent(JSON.stringify(input.target))}:`),
-        );
-        return { key, draft, host, workingDirectory: condensedPath(draft.cwd, host?.homePath) };
-      })
-      .filter(({ draft, host, workingDirectory }) => {
-        const title = draft.text
-          .split(/\r?\n/)
-          .find((line) => line.trim())
-          ?.trim()
-          .slice(0, 160);
-        return matches(
-          title ?? `${draft.attachments.length} attachment${draft.attachments.length === 1 ? "" : "s"}`,
-          workingDirectory,
-          showsHostLabel ? (host?.hostName ?? "") : "",
-          terms,
-        );
-      })
-      .sort(
-        (left, right) =>
-          (right.draft.modifiedAt ?? -Infinity) - (left.draft.modifiedAt ?? -Infinity) ||
-          (left.key < right.key ? -1 : left.key > right.key ? 1 : 0),
-      )
-      .map(({ key, draft, host, workingDirectory }) => ({
-        key,
-        text: draft.text,
-        cwd: draft.cwd,
-        workingDirectory,
-        attachmentCount: draft.attachments.length,
-        hostName: showsHostLabel ? host?.hostName : undefined,
-        modifiedAt: draft.modifiedAt,
-      })),
     hostStates: hosts.map((host) => ({
       target: host.target,
       hostName: host.hostName,
