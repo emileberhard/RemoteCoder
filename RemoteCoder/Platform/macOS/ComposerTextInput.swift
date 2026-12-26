@@ -3,26 +3,47 @@ import AppKit
 import SwiftUI
 
 struct ComposerTextInput: View {
-    let document: ComposerDocument
+    let document: ComposerDocument?
     let prompt: String
     let focus: ComposerFocus
     let actions: ComposerInputActions
     let maximumLines: Int
+    @Environment(\.interfaceScale) private var scale
 
     var body: some View {
-        ComposerTextView(document: document, prompt: prompt, actions: actions, maximumLines: maximumLines)
-            .focused(focus)
-            .focusEffectDisabled()
-            .overlay(alignment: .topLeading) {
-                if document.isEmpty {
-                    Text(prompt)
-                        .scaledFont(.body)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+        Group {
+            if let document {
+                ComposerTextView(document: document, prompt: prompt, actions: actions, maximumLines: maximumLines)
+                    .focused(focus)
+                    .focusEffectDisabled()
+                    .id(document.id)
+            } else {
+                Color.clear.frame(height: ComposerTypography(scale: scale).lineHeight)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topLeading) {
+            if document?.isEmpty != false {
+                Text(prompt)
+                    .scaledFont(.body)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct ComposerTypography {
+    let font: NSFont
+    let lineHeight: CGFloat
+
+    init(scale: CGFloat) {
+        let body = NSFont.preferredFont(forTextStyle: .body)
+        font = body.withSize(body.pointSize * scale)
+        lineHeight = ceil(font.ascender - font.descender + font.leading)
     }
 }
 
@@ -90,7 +111,7 @@ private final class ComposerTextCoordinator: NSObject, NSTextViewDelegate {
     var actions: ComposerInputActions
 
     init(document: ComposerDocument, actions: ComposerInputActions, theme: AppThemeStore, scale: CGFloat) {
-        session = ComposerEditorSession(document: document, theme: theme, fontSize: NSFont.preferredFont(forTextStyle: .body).pointSize * scale)
+        session = ComposerEditorSession(document: document, theme: theme, fontSize: ComposerTypography(scale: scale).font.pointSize)
         self.actions = actions
     }
 
@@ -370,9 +391,9 @@ private final class ComposerScrollView: NSScrollView {
     }
 
     private func applyTypography() {
-        let body = NSFont.preferredFont(forTextStyle: .body)
-        let font = body.withSize(body.pointSize * scale)
-        lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let typography = ComposerTypography(scale: scale)
+        let font = typography.font
+        lineHeight = typography.lineHeight
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
@@ -386,6 +407,7 @@ private final class ComposerScrollView: NSScrollView {
     }
 
     func fittingHeight(forWidth width: CGFloat, maximumLines: Int) -> CGFloat {
+        if textView.textStorage?.length == 0 { return lineHeight }
         let cap = lineHeight * CGFloat(maximumLines)
         let height = if abs(textView.frame.width - width) <= 0.5, let layout = textView.textLayoutManager {
             Self.usedHeight(of: layout, upTo: cap)

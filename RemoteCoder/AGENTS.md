@@ -1196,7 +1196,7 @@ entrypoint linked above.
     control keys pass through. Switching conversations keeps composer focus.
   - While a turn runs in a thread whose gateway serves its queue and the draft
     is an ordinary message, the send control is an `AppMenu` with a primary action: a tap or Return steers, and
-    a long press (click and hold on the Mac) offers Steer and Queue. Queue keeps
+    a long press or the Mac menu indicator offers Steer and Queue. Queue keeps
     the keyboard up and is also a named accessibility action.
     Shift- or Option-Return inserts a newline, and Return never sends while IME
     text is marked. In Mac Quick Entry, Up Arrow in an empty field inserts the conversation's last
@@ -1259,16 +1259,20 @@ entrypoint linked above.
     roll and hands it to `FileAttachmentImports`; a failed save is reported and
     never blocks the attachment. Nothing is sent. Agent `take_photo` captures
     stay out of the camera roll.
-  - Settings, input and action controls share one neutral glass surface. The
-    focused iOS composer keeps its multiline editor above the action row.
+  - On iOS, settings, input and actions share one glass surface. The
+    focused composer keeps its multiline editor above the action row.
     Unfocused, it folds that same editor to one line between the leading
     attachment control and the trailing actions, and
     gently narrows when space permits. `ComposerInputLayout` keeps the leading
     group bottom-left in both arrangements, retaining every control and its touch
     target. Narrow windows and accessibility text sizes keep separate input and
-    action rows. The Mac keeps its multiline layout when focus changes. Focus and
-    dictation transitions animate the surface together and respect Reduce Motion;
-    managed work alone never resizes it. Its maximum width is
+    action rows. Focus and dictation transitions respect Reduce Motion.
+  - On Mac, keep one neutral writing surface with the system keyboard focus
+    color. The loading prompt and empty editor share a leading baseline and
+    height. Only the native editor follows document identity. Settings and
+    actions share the row below, wrapping together by available width and
+    zoom. Managed work alone never resizes the composer.
+  - The maximum width is
     `ReadableContentWidth.composer`: 600 points on iOS, the transcript's readable
     width on the Mac. Action controls
     are native buttons with `ControlMetrics.minimumTarget` targets (44 points on
@@ -1324,7 +1328,7 @@ entrypoint linked above.
     UIKit `UIControl` owns the touch; VoiceOver activation acts directly. The
     Mac arm is a plain button.
   - A compact context-window gauge appears in the upper-right group before
-    reasoning and Fast on iOS, and beside the attachment controls on Mac, when
+    reasoning and Fast on iOS, and before the trailing Mac controls, when
     the active thread reports typed token usage, for both providers. Ring and
     popover show one quantity, how full the window is, and turn amber at 75 %
     and red at 90 %, as both providers' automatic compaction nears. The popover
@@ -2482,7 +2486,8 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   non-activating `FloatingPanel` is key (`setWindowKey`), sends through
   `workspace.send(from:)` and detaches it on close. Open in Window delivers
   `.openConversation(address)` through `summon`; the panel's screen never
-  registers with the router. Do not add a second send path for the panel.
+  registers with the router. Keep the shared send path, attachment strip
+  and recording controls so every item in the destination draft is visible.
 - **Voice Mode intent parameters: Model, Reasoning Effort, Fast Mode.**
   - `App/CodexIntentOptions.swift` projects the same visible new-chat models the
     composer offers, and `VoiceModeIntentOptions.swift` filters effort and speed

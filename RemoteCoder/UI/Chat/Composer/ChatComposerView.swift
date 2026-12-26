@@ -101,22 +101,20 @@ struct ChatComposerView: View {
         static let actionSpacing: CGFloat = 2
     }
 
+    #if os(iOS)
     private enum Presentation: Equatable {
         case focused, compact, recording
     }
 
     private var presentation: Presentation {
         if showsRecordingBar { return .recording }
-        #if os(iOS)
         return focus.wrappedValue ? .focused : .compact
-        #else
-        return .focused
-        #endif
     }
 
     private var isCompact: Bool {
         presentation != .focused
     }
+    #endif
 
     private var showsRecordingBar: Bool {
         screen.target.voice.isRecording && quickDictationPhase == nil && surfaceVisibility.isVisible
@@ -134,24 +132,21 @@ struct ChatComposerView: View {
     }
 
     private var surfaceCornerRadius: CGFloat {
+        #if os(macOS)
+        ComposerMetrics.surfaceRadius * interfaceScale
+        #else
         (isCompact ? 34 : 28) * interfaceScale
+        #endif
     }
 
+    #if os(iOS)
     private var minimumInlineWidth: CGFloat {
-        #if os(iOS)
         let maximumActionCount = 4 + (onOpenVoiceMode == nil ? 0 : 1)
         return ControlMetrics.minimumTarget * CGFloat(maximumActionCount + 1) * interfaceScale
             + LayoutMetrics.actionSpacing * CGFloat(maximumActionCount - 2)
             + LayoutMetrics.inputSpacing * 2
-        #else
-        let actionCount = 3 + (onOpenVoiceMode == nil ? 0 : 1)
-            + (screen.contextWindowUsage == nil ? 0 : 1) + (screen.composerStopState == .hidden ? 0 : 1)
-        let minimumPreviewWidth = 96 * interfaceScale
-        return minimumPreviewWidth + 24 + ControlMetrics.minimumTarget * CGFloat(actionCount) * interfaceScale
-            + LayoutMetrics.actionSpacing * CGFloat(actionCount - 1)
-            + LayoutMetrics.inputSpacing * 2
-        #endif
     }
+    #endif
 
     private var hidesEmptyRecordingEditor: Bool {
         guard let document = screen.composerDocument,
@@ -159,6 +154,7 @@ struct ChatComposerView: View {
         return !document.hasEditableContent
     }
 
+    #if os(iOS)
     private var inputLayout: ComposerInputLayout {
         ComposerInputLayout(
             allowsInline: isCompact && !dynamicTypeSize.isAccessibilitySize,
@@ -166,41 +162,60 @@ struct ChatComposerView: View {
             spacing: LayoutMetrics.inputSpacing
         )
     }
+    #endif
 
     var body: some View {
+        #if os(macOS)
+        composerSurface
+        #else
         ComposerSurfaceLayout(narrows: isCompact && !dynamicTypeSize.isAccessibilitySize,
                               minimumInlineWidth: minimumInlineWidth + LayoutMetrics.surfaceInset * 2) {
             composerSurface
         }
         .animation(reduceMotion ? nil : AppControlMotion.move, value: presentation)
+        #endif
+    }
+
+    @ViewBuilder
+    private var settings: some View {
+        if screen.isLoadingConversationSettings {
+            #if os(iOS)
+            LateContent {
+                ProgressView("Loading conversation settings…").scaledFont(.subheadline)
+            }
+            .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget)
+            .id(screen.transcriptIdentity)
+            #else
+            LateContent {
+                ProgressView().controlSize(.small).accessibilityLabel("Loading conversation settings")
+            }
+            .scaledFrame(width: ControlMetrics.minimumTarget, height: ControlMetrics.minimumTarget)
+            #endif
+        } else if let reason = screen.newChatModelUnavailableReason {
+            UnresolvedModelControls(
+                reason: reason,
+                models: modelOptions,
+                selection: Binding(get: { screen.selectedModel }, set: { $0.map(onSelectModel) }),
+                retry: canRetryCodexModels ? { Task { await screen.target.refreshCodexModels() } } : nil
+            )
+            .padding(.horizontal, 12)
+        } else if screen.showsConversationSettings, let selectedModel = screen.selectedModel {
+            if showsSettings { settingsControls(selectedModel) }
+        } else {
+            Button("Retry conversation settings") {
+                if let thread = screen.activeConversation { screen.resumeConversation(thread) }
+            }
+            .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget)
+            .buttonStyle(ResponsiveButtonStyle())
+            .composerControlHitRegion()
+        }
     }
 
     private var composerSurface: some View {
         VStack(spacing: 0) {
-            if screen.isLoadingConversationSettings {
-                LateContent {
-                    ProgressView("Loading conversation settings…").scaledFont(.subheadline)
-                }
-                .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget)
-                .id(screen.transcriptIdentity)
-            } else if let reason = screen.newChatModelUnavailableReason {
-                UnresolvedModelControls(
-                    reason: reason,
-                    models: modelOptions,
-                    selection: Binding(get: { screen.selectedModel }, set: { $0.map(onSelectModel) }),
-                    retry: canRetryCodexModels ? { Task { await screen.target.refreshCodexModels() } } : nil
-                )
-                .padding(.horizontal, 12)
-            } else if screen.showsConversationSettings, let selectedModel = screen.selectedModel {
-                if showsSettings { settingsControls(selectedModel) }
-            } else {
-                Button("Retry conversation settings") {
-                    if let thread = screen.activeConversation { screen.resumeConversation(thread) }
-                }
-                .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget)
-                .buttonStyle(ResponsiveButtonStyle())
-                .composerControlHitRegion()
-            }
+            #if os(iOS)
+            settings
+            #endif
             if let reason = screen.missingClaudeGeminiReason {
                 Label(reason, systemImage: "exclamationmark.triangle")
                     .scaledFont(.footnote)
@@ -265,19 +280,30 @@ struct ChatComposerView: View {
                     .padding(.bottom, 8)
                     .transition(.opacity)
             }
-            attachmentStrip
+            ComposerAttachmentStrip(screen: screen)
             composerBar
-                .disabled(screen.currentDraft == nil || !screen.drafts.acceptsInput)
+                .disabled(inputDisabled)
+            #if os(macOS)
+            desktopControls
+            #endif
         }
         .animation(reduceMotion ? nil : AppControlMotion.move, value: screen.pendingQuestion?.itemID)
-        .animation(reduceMotion ? nil : AppControlMotion.move, value: attachmentStripState)
+        #if os(iOS)
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: ComposerAttachmentStrip.Contents(screen))
+        #endif
         .environment(\.providerHealth, screen.target.providerHealth)
         .environment(\.modelSwitching, screen.modelSwitching)
         .padding(.horizontal, LayoutMetrics.surfaceInset)
         .padding(.top, 4)
+        #if os(macOS)
+        .padding(.bottom, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(ComposerSurface(focus: focus, radius: surfaceCornerRadius))
+        #else
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .appGlass(in: .rect(cornerRadius: surfaceCornerRadius))
+        #endif
         .containerShape(.rect(cornerRadius: surfaceCornerRadius))
         .overlay { attachmentDropHighlight }
         .sheet(item: $presentations.editingAttachment) { editing in
@@ -338,6 +364,24 @@ struct ChatComposerView: View {
         }
     }
 
+    private var inputDisabled: Bool { screen.currentDraft == nil || !screen.drafts.acceptsInput }
+
+    #if os(macOS)
+    private var desktopControls: some View {
+        let showsActions = !showsRecordingBar && !isOpenInOtherClient
+        return ComposerControlLayout(target: ControlMetrics.minimumTarget * interfaceScale) {
+            HStack(spacing: LayoutMetrics.actionSpacing) {
+                if showsActions { leadingActions.disabled(inputDisabled) }
+                settings
+            }
+            HStack(spacing: LayoutMetrics.actionSpacing) {
+                conversationIndicators
+                if showsActions { trailingActions.disabled(inputDisabled) }
+            }
+        }
+    }
+    #endif
+
     private var canRetryCodexModels: Bool {
         let catalog = screen.target.codexModels
         return catalog.catalog == nil && !catalog.isRefreshing
@@ -351,29 +395,32 @@ struct ChatComposerView: View {
             speed: speedSelection
         ) {
             #if os(iOS)
-            if let usage = screen.contextWindowUsage {
-                contextWindowButton(usage)
-                    .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress))
-                    .foregroundStyle(.primary)
-                    .composerControlHitRegion()
-            }
+            conversationIndicators
             #endif
-            observationStatusControl
         }
         .allowsHitTesting(screen.areConversationSettingsReady || screen.activeSessionID == nil)
+        #if os(iOS)
         .id(screen.transcriptIdentity)
+        #endif
+    }
+
+    @ViewBuilder
+    private var conversationIndicators: some View {
+        if let usage = screen.contextWindowUsage {
+            contextWindowButton(usage)
+                .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress))
+                .foregroundStyle(.primary)
+                .composerControlHitRegion()
+        }
+        observationStatusControl
     }
 
     private var observationStatusControl: some View {
         let state = screen.target.observation.state(of: screen.activeSessionID)
-        #if os(iOS)
         let controlWidth: CGFloat = switch state {
         case .attaching, .catchingUp, .failed: ControlMetrics.minimumTarget
         default: 0
         }
-        #else
-        let controlWidth = ControlMetrics.minimumTarget
-        #endif
         return ZStack {
             switch state {
             case .attaching, .catchingUp:
@@ -420,13 +467,6 @@ struct ChatComposerView: View {
                 .accessibilityLabel("Add text")
                 .composerControlHitRegion()
             }
-
-            #if os(macOS)
-            if let usage = screen.contextWindowUsage {
-                contextWindowButton(usage)
-                    .composerControlHitRegion()
-            }
-            #endif
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress))
         .foregroundStyle(.primary)
@@ -598,74 +638,6 @@ struct ChatComposerView: View {
             .contentShape(.rect)
     }
 
-    private var pendingImportCount: Int {
-        guard let draft = screen.currentDraft else { return 0 }
-        return screen.target.fileImports.pendingCount(for: draft.id)
-    }
-
-    private struct AttachmentStripState: Equatable {
-        let tileIDs: [UUID]
-        let pendingCount: Int
-    }
-
-    private var attachmentStripState: AttachmentStripState {
-        AttachmentStripState(tileIDs: screen.recoverableDictations.map(\.id) + screen.composerAttachments.map(\.id),
-                             pendingCount: pendingImportCount)
-    }
-
-    @ViewBuilder
-    private var attachmentStrip: some View {
-        let pendingCount = pendingImportCount
-        if !screen.recoverableDictations.isEmpty || !screen.composerAttachments.isEmpty || pendingCount > 0 {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(0..<pendingCount, id: \.self) { _ in
-                        PendingComposerImportTile()
-                    }
-                    ForEach(screen.recoverableDictations) { dictation in
-                        RecoverableDictationTile(
-                            dictation: dictation,
-                            transcribeAction: { screen.transcribeRecoverableDictation(dictation.id) },
-                            deleteAction: { screen.deleteRecoverableDictation(dictation.id) }
-                        )
-                        .transition(.scale(scale: 0.8).combined(with: .opacity))
-                    }
-                    ForEach(screen.composerAttachments) { attachment in
-                        if let pin = attachment.visualPin {
-                            let number = screen.composerAttachments.prefix { $0.id != attachment.id }
-                                .filter { $0.visualPin?.title.utf8.elementsEqual(pin.title.utf8) == true }.count + 1
-                            Button { screen.removeAttachment(attachment) } label: {
-                                Label("\(number) · \(pin.label)", systemImage: "pin")
-                                    .lineLimit(1).padding(.horizontal, 12).padding(.vertical, 8)
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel("Pin \(number), \(pin.label)")
-                            .accessibilityHint("Removes pin")
-                            .transition(.opacity)
-                        } else if let content = ComposerMediaTile.Content(attachment.content) {
-                            ComposerMediaTile(attachment: content,
-                                stagedCopy: attachment.file.flatMap(screen.target.fileImports.stagedCopy),
-                                uploadState: screen.fileUploads[attachment.id],
-                                removeAction: { screen.removeAttachment(attachment) },
-                                retryAction: { screen.retryUpload(attachment.id) })
-                                .transition(.scale(scale: 0.8).combined(with: .opacity))
-                        }
-                    }
-                }
-                .padding(.horizontal, 8)
-            }
-            .scrollIndicators(.hidden)
-            .environment(\.chatImageSource, ChatImageSource(screen: screen))
-            .defaultScrollAnchor(.trailing, for: .sizeChanges)
-            .animation(reduceMotion ? nil : AppControlMotion.move,
-                       value: attachmentStripState)
-            .padding(.horizontal, -8)
-            .composerControlHitRegion()
-            .padding(.bottom, 8)
-            .transition(.opacity)
-        }
-    }
-
     private var composerBar: some View {
         Group {
             if showsRecordingBar {
@@ -740,39 +712,31 @@ struct ChatComposerView: View {
                 DictationRestoreControl(document: document)
                 ComposerRecordingStrip(screen: screen, document: document)
             }
+            #if os(macOS)
+            writingArea
+            #else
             inputLayout {
                 leadingActions
-
-                composerInput
-                    .composerControlHitRegion()
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, isCompact ? 0 : 10)
-                    .frame(minWidth: isCompact && !hidesEmptyRecordingEditor ? ControlMetrics.minimumTarget * interfaceScale : nil,
-                           maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget * interfaceScale)
-                    .frame(height: hidesEmptyRecordingEditor ? 0 : nil)
-                    .opacity(hidesEmptyRecordingEditor ? 0 : 1)
-                    .allowsHitTesting(!hidesEmptyRecordingEditor)
-                    .accessibilityHidden(hidesEmptyRecordingEditor)
-                    .accessibilityIdentifier("codex-composer-input")
-                    .yieldsToQuickDictation(isQuickDictating && isCompact)
-
+                writingArea.yieldsToQuickDictation(isQuickDictating && isCompact)
                 trailingActions
             }
             .background(alignment: .bottom) {
                 quickDictationBar
             }
             .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isQuickDictating)
-            .onChange(of: screen.isPreparingComposerRecording, initial: true) { _, preparing in
-                if preparing && screen.composerDocument?.hasEditableContent != true { focus.wrappedValue = false }
-            }
             .task(id: quickDictation) {
                 guard let linger = quickDictation?.phase.linger else { return }
                 try? await Task.sleep(for: linger)
                 if !Task.isCancelled { quickDictation = nil }
             }
+            #endif
+        }
+        .onChange(of: screen.isPreparingComposerRecording, initial: true) { _, preparing in
+            if preparing && screen.composerDocument?.hasEditableContent != true { focus.wrappedValue = false }
         }
     }
 
+    #if os(iOS)
     private var quickDictationBar: some View {
         let phase = quickDictationPhase
         return ZStack {
@@ -819,9 +783,34 @@ struct ChatComposerView: View {
         .padding(.leading, 17)
         .padding(.trailing, (ControlMetrics.minimumTarget * 2 + 14) * interfaceScale)
     }
+    #endif
+
+    private var writingArea: some View {
+        composerInput
+            .composerControlHitRegion()
+            #if os(macOS)
+            .padding(.horizontal, 6 * interfaceScale)
+            .padding(.vertical, 7 * interfaceScale)
+            #else
+            .padding(.horizontal, 12)
+            .padding(.vertical, isCompact ? 0 : 10)
+            .frame(minWidth: isCompact && !hidesEmptyRecordingEditor ? ControlMetrics.minimumTarget * interfaceScale : nil,
+                   maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget * interfaceScale)
+            #endif
+            .frame(height: hidesEmptyRecordingEditor ? 0 : nil)
+            .opacity(hidesEmptyRecordingEditor ? 0 : 1)
+            .allowsHitTesting(!hidesEmptyRecordingEditor)
+            .accessibilityHidden(hidesEmptyRecordingEditor)
+            .accessibilityIdentifier("codex-composer-input")
+    }
 
     @ViewBuilder
     private var composerInput: some View {
+        #if os(macOS)
+        ComposerTextInput(document: screen.composerDocument, prompt: inputPrompt, focus: focus, actions: inputActions, maximumLines: 8)
+            .onChange(of: focus.wrappedValue, initial: true) { _, focused in screen.isComposerFocused = focused }
+            .onDisappear { screen.isComposerFocused = false }
+        #else
         if let document = screen.composerDocument {
             ComposerTextInput(document: document, prompt: inputPrompt, focus: focus,
                               actions: inputActions, maximumLines: isCompact ? 1 : 6)
@@ -833,6 +822,7 @@ struct ChatComposerView: View {
         } else {
             Text(inputPrompt).scaledFont(.body).foregroundStyle(.secondary)
         }
+        #endif
     }
 
     private var recordingComposerBar: some View {
@@ -1076,6 +1066,78 @@ private extension ContextWindowUsage {
         case 75..<90: Color("UsageLow")
         default: .primary
         }
+    }
+}
+
+struct ComposerAttachmentStrip: View {
+    let screen: ChatScreenModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    struct Contents: Equatable {
+        let tileIDs: [UUID]
+        let pendingCount: Int
+
+        @MainActor init(_ screen: ChatScreenModel) {
+            tileIDs = screen.recoverableDictations.map(\.id) + screen.composerAttachments.map(\.id)
+            pendingCount = screen.currentDraft.map { screen.target.fileImports.pendingCount(for: $0.id) } ?? 0
+        }
+    }
+
+    var body: some View {
+        let state = Contents(screen)
+        VStack(spacing: 0) {
+            if !state.tileIDs.isEmpty || state.pendingCount > 0 {
+                tiles(pendingCount: state.pendingCount)
+            }
+        }
+        .animation(reduceMotion ? nil : AppControlMotion.move, value: state)
+    }
+
+    private func tiles(pendingCount: Int) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(0..<pendingCount, id: \.self) { _ in
+                    PendingComposerImportTile()
+                }
+                ForEach(screen.recoverableDictations) { dictation in
+                    RecoverableDictationTile(
+                        dictation: dictation,
+                        transcribeAction: { screen.transcribeRecoverableDictation(dictation.id) },
+                        deleteAction: { screen.deleteRecoverableDictation(dictation.id) }
+                    )
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
+                ForEach(screen.composerAttachments) { attachment in
+                    if let pin = attachment.visualPin {
+                        let number = screen.composerAttachments.prefix { $0.id != attachment.id }
+                            .filter { $0.visualPin?.title.utf8.elementsEqual(pin.title.utf8) == true }.count + 1
+                        Button { screen.removeAttachment(attachment) } label: {
+                            Label("\(number) · \(pin.label)", systemImage: "pin")
+                                .lineLimit(1).padding(.horizontal, 12).padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Pin \(number), \(pin.label)")
+                        .accessibilityHint("Removes pin")
+                        .transition(.opacity)
+                    } else if let content = ComposerMediaTile.Content(attachment.content) {
+                        ComposerMediaTile(attachment: content,
+                            stagedCopy: attachment.file.flatMap(screen.target.fileImports.stagedCopy),
+                            uploadState: screen.fileUploads[attachment.id],
+                            removeAction: { screen.removeAttachment(attachment) },
+                            retryAction: { screen.retryUpload(attachment.id) })
+                            .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+        }
+        .scrollIndicators(.hidden)
+        .environment(\.chatImageSource, ChatImageSource(screen: screen))
+        .defaultScrollAnchor(.trailing, for: .sizeChanges)
+        .padding(.horizontal, -8)
+        .composerControlHitRegion()
+        .padding(.bottom, 8)
+        .transition(.opacity)
     }
 }
 

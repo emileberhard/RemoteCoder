@@ -9,27 +9,28 @@ struct ConversationSettingsControls<Status: View>: View {
     @ViewBuilder var status: Status
 
     @Environment(ModelPickerPreferences.self) private var preferences
-    private let symbolHeight: CGFloat = 15
+    @Environment(\.interfaceScale) private var scale
+    private var symbolHeight: CGFloat { ComposerMetrics.iconSize * scale }
 
     private var availableEfforts: [ReasoningEffort] {
         preferences.reasoningEfforts(for: model)
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ConversationModelMenu(models: models, selection: $model)
                 .menuIndicator(.hidden)
-                .fixedSize()
-                .tooltip("Model")
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .tooltip("Model · \(model.displayName)")
                 .composerControlHitRegion()
             status
-            Spacer(minLength: 0)
             reasoningMenu
             ConversationSpeedControl(model: model, speed: $speed, symbolHeight: symbolHeight)
                 .tooltip(model.supportsUltrafast ? "Speed · Hold for Ultrafast" : "Fast mode")
                 .composerControlHitRegion()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: ControlMetrics.minimumTarget * scale)
     }
 
     private var reasoningMenu: some View {
@@ -41,31 +42,35 @@ struct ConversationSettingsControls<Status: View>: View {
             }
             .pickerStyle(.inline)
         } label: {
-            HStack(spacing: 6) {
-                ReasoningEffortIndicator(
-                    position: ReasoningGaugePosition(efforts: availableEfforts, selection: reasoning),
-                    height: symbolHeight
-                )
-                Text(reasoning.label)
-                Image(systemName: "chevron.down")
-                    .scaledFont(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    gauge
+                    Text(reasoning.label)
+                    Image(systemName: "chevron.down")
+                        .scaledFont(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .scaledFont(.subheadline.weight(.semibold))
+                .padding(.horizontal, 6)
+                gauge
             }
-            .scaledFont(.subheadline.weight(.semibold))
-            .padding(.horizontal, 8)
-            .frame(minHeight: ControlMetrics.minimumTarget)
+            .frame(minWidth: ControlMetrics.minimumTarget * scale, minHeight: ControlMetrics.minimumTarget * scale)
             .contentShape(.rect)
         }
         .menuIndicator(.hidden)
-        .fixedSize()
         .foregroundStyle(.primary)
         .disabled(availableEfforts.isEmpty)
-        .tooltip("Reasoning effort")
+        .tooltip("Reasoning effort · \(reasoning.label)")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Reasoning effort")
         .accessibilityValue(reasoning.label)
         .accessibilityIdentifier("conversation-reasoning-control")
         .composerControlHitRegion()
+    }
+
+    private var gauge: some View {
+        ReasoningEffortIndicator(position: ReasoningGaugePosition(efforts: availableEfforts, selection: reasoning),
+                                 height: symbolHeight)
     }
 }
 #endif

@@ -3,6 +3,7 @@ import SwiftUI
 struct ConversationSpeedControl: View {
     @Environment(AppThemeStore.self) private var themeStore
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.interfaceScale) private var scale
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var contactID = UUID()
@@ -111,7 +112,7 @@ struct ConversationSpeedControl: View {
             }
             .scaleEffect(isPressed && useMotion ? 0.945 : 1)
             .animation(useMotion ? AppControlMotion.press(isPressed) : nil, value: isPressed)
-            .frame(minWidth: ControlMetrics.minimumTarget, minHeight: ControlMetrics.minimumTarget)
+            .frame(minWidth: ControlMetrics.minimumTarget * scale, minHeight: ControlMetrics.minimumTarget * scale)
             .contentShape(.rect)
     }
 

@@ -34,36 +34,29 @@ struct QuickEntryView: View {
 
 private struct QuickEntryComposer: View {
     let session: QuickEntrySession
-    @Bindable var screen: ChatScreenModel
+    let screen: ChatScreenModel
     @FocusState private var isPromptFocused: Bool
+    @Environment(\.interfaceScale) private var scale
     @State private var editingAttachment: EditingTextAttachment?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !screen.composerAttachments.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(screen.composerAttachments) { attachment in
-                            if let content = ComposerMediaTile.Content(attachment.content) {
-                                ComposerMediaTile(attachment: content,
-                                    stagedCopy: attachment.file.flatMap(screen.target.fileImports.stagedCopy),
-                                    uploadState: screen.fileUploads[attachment.id],
-                                    removeAction: { screen.removeAttachment(attachment) }, retryAction: { screen.retryUpload(attachment.id) })
-                            }
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
-                .environment(\.chatImageSource, ChatImageSource(screen: screen))
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(spacing: 0) {
+                ComposerAttachmentStrip(screen: screen)
                 if let document = screen.composerDocument {
-                    ComposerTextInput(document: document, prompt: prompt, focus: $isPromptFocused,
-                                      actions: inputActions, maximumLines: 8)
-                        .id(document.id)
+                    ComposerRecordingStrip(screen: screen, document: document)
                 }
-                sendButton
+                HStack(alignment: .bottom, spacing: 10) {
+                    ComposerTextInput(document: screen.composerDocument, prompt: prompt, focus: $isPromptFocused,
+                                      actions: inputActions, maximumLines: 8)
+                        .padding(.leading, 6)
+                        .padding(.vertical, 6)
+                    sendButton
+                        .scaledFrame(width: ControlMetrics.minimumTarget, height: ControlMetrics.minimumTarget)
+                }
             }
+            .padding(8)
+            .modifier(ComposerSurface(focus: $isPromptFocused, radius: ComposerMetrics.surfaceRadius * scale))
             if let notice {
                 Text(notice)
                     .scaledFont(.callout)
@@ -87,7 +80,8 @@ private struct QuickEntryComposer: View {
     }
 
     private var notice: String? {
-        screen.alert?.message ?? screen.currentConversationDispatchBlock?.label ?? screen.newChatModelUnavailableReason
+        if let error = screen.alert?.message ?? screen.draftErrorMessage ?? screen.composerDocument?.errorMessage { return error }
+        return screen.currentConversationDispatchBlock?.label ?? screen.newChatModelUnavailableReason
     }
 
     @ViewBuilder
@@ -97,13 +91,7 @@ private struct QuickEntryComposer: View {
                 .controlSize(.small)
                 .accessibilityLabel("Sending")
         } else {
-            Button("Send", systemImage: "arrow.up", action: send)
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.circle)
-                .disabled(!screen.composerSendState.canSend)
-                .help(screen.composerSendState == .steer ? "Send guidance to the running turn" : "Send the prompt")
-                .accessibilityLabel(screen.composerSendState.accessibilityLabel)
+            ComposerSendControl(screen: screen, send: send, queue: nil)
         }
     }
 
@@ -143,7 +131,6 @@ private struct QuickEntryDestinationBar: View {
                         Text(host.displayName).tag(host.id)
                     }
                 }
-                .fixedSize()
                 .help("Choose the host for a new chat")
                 .disabled(!isNewChat)
             }
@@ -155,12 +142,13 @@ private struct QuickEntryDestinationBar: View {
                     Text(WorkingDirectoryPathFormatter.displayPath(path, remoteHomePath: screen.target.remoteHomePath)).tag(path)
                 }
             }
-            .fixedSize()
             .help("Choose the folder for a new chat")
             .disabled(!isNewChat)
             modelPicker
             Spacer(minLength: 0)
         }
+        .lineLimit(1)
+        .truncationMode(.middle)
         .pickerStyle(.menu)
         .labelsHidden()
         .controlSize(.small)
@@ -179,7 +167,6 @@ private struct QuickEntryDestinationBar: View {
                     Text(option.pickerTitle).tag(Optional(option))
                 }
             }
-            .fixedSize()
             .help("Choose the model")
         }
     }

@@ -20,6 +20,7 @@ struct ReasoningGaugePosition {
 struct ReasoningEffortIndicator: View {
     let position: ReasoningGaugePosition
     let height: CGFloat
+    @Environment(\.interfaceScale) private var scale
     @Environment(AppThemeStore.self) private var themeStore
 
     var body: some View {
@@ -45,7 +46,7 @@ struct ReasoningEffortIndicator: View {
                     .stroke(.foreground, lineWidth: lineWidth)
                     .frame(width: diameter * 0.22, height: diameter * 0.22)
             } else {
-                Text("A").scaledFont(.system(size: diameter * 0.45, weight: .semibold))
+                Text("A").scaledFont(.system(size: diameter * 0.45 / scale, weight: .semibold))
             }
         }
         .frame(width: diameter, height: diameter)
@@ -177,6 +178,7 @@ struct UnresolvedModelControls: View {
 }
 
 struct ConversationSettingLabel: View {
+    @Environment(\.interfaceScale) private var scale
     let title: String
     var daybreakBlue = false
 
@@ -194,8 +196,13 @@ struct ConversationSettingLabel: View {
                 .scaledFont(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
+        #if os(macOS)
+        .padding(.horizontal, 6)
+        .frame(minHeight: ControlMetrics.minimumTarget * scale)
+        #else
         .padding(.horizontal, 12)
         .frame(minHeight: ControlMetrics.minimumTarget)
+        #endif
         .contentShape(.rect)
     }
 }
