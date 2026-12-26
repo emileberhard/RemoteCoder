@@ -47,23 +47,30 @@ final class TranscriptScrollHalt {
     }
 
     static func forward(_ navigation: Navigation, from view: NSView) -> Bool {
-        guard let window = view.window, let container = transcriptScrollView(in: window) as? AppKitTranscriptContainer else { return false }
+        guard let window = view.window, let container = transcriptScrollView(in: window) else { return false }
         container.navigate(navigation)
         return true
     }
 
-    static func transcriptScrollView(in window: NSWindow) -> NSScrollView? {
+    static func transcriptScrollView(in window: NSWindow) -> AppKitTranscriptContainer? {
         window.contentView.flatMap(container(in:))
     }
 
     private static func container(in view: NSView) -> AppKitTranscriptContainer? {
-        if let container = view as? AppKitTranscriptContainer { return container }
+        if let viewport = view as? AppKitTranscriptViewport { return viewport.active }
         for subview in view.subviews {
             if let container = container(in: subview) { return container }
         }
         return nil
     }
 
+    func scrollTo(id: String, anchor: UnitPoint?, animated: Bool) {
+        scrollView?.alignRow(id, anchor: anchor, animated: animated, completion: {})
+    }
+
+    func latest(animated: Bool) { scrollView?.showLatest(animated: animated) }
     func stop() { scrollView?.haltScrolling() }
+    func suspend() { scrollView?.suspend() }
+    func resume() { scrollView?.resume() }
 }
 #endif

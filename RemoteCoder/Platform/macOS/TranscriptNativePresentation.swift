@@ -18,7 +18,6 @@ final class TranscriptSurfaceActivity {
 
 @MainActor
 final class TranscriptNativePresentation {
-    let endpoint = TranscriptNativeEndpoint()
     let halt = TranscriptScrollHalt()
     let visibility = TranscriptVisibility()
     let codeExport = TranscriptCodeExportPresenter()

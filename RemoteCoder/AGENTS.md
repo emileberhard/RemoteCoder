@@ -858,8 +858,12 @@ entrypoint linked above.
     page's `TranscriptScrollContainer` alone decides which rows are hosted,
     where they stand and when the content moves; the model never waits for
     scroll rest. Keep the measured status control height above the page.
-    On Mac `AppKitTranscriptContainer` owns the native scroll surface and
-    transient geometry keyed by transcript identity. The identity changes
+    On Mac `AppKitTranscriptViewport` stays in the window across switches.
+    Only its active `AppKitTranscriptContainer` handles input, layout and
+    scrolling. Reusable quiescent children stay hidden and suspended until
+    selected or evicted. Keep the viewport outside per-visit SwiftUI identity.
+    Consume explicit row commands once by token on the screen, independently
+    of the search highlight and the session bookmark. The identity changes
     only on explicit switches (resume, fork, new chat), never when a draft gains a
     session id mid-turn, and a switch publishes identity and `streamItems` in one
     main-actor tick.

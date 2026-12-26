@@ -1541,8 +1541,12 @@ Only user-owned geometry movement leaves following. Tracking without displacemen
 keeps it; layout changes do not change follow mode. No single automatic update
 mounts the whole transcript. An explicit row request prioritizes its own target
 and waits for its current measurement before positioning.
-The transcript owns viewport and bottom-bar heights. A new transcript identity
-replaces the content instantly on the Mac. On iOS each conversation has its own
+The transcript owns viewport and bottom-bar heights. On Mac a retained
+destination appears immediately. On a cold switch the viewport can cover the
+incoming layout with an inert image of the outgoing clip for up to 120 ms.
+The first fully placed visible rows, a replacement switch, an empty result,
+a resize or teardown end that handoff. A cold open without a picture or a
+longer load shows the system progress indicator. On iOS each conversation has its own
 page, a hosting controller owned by `TranscriptPager`. The five chats shown most
 recently keep their pages, detached from the window, so a return attaches a
 finished view tree instead of building one. A memory warning drops all but the
@@ -1607,8 +1611,12 @@ releases the flags. Surface-private adapters own focus/confirmation/diagram pins
 and their callbacks. Flag mutation evicts detached roots before notifying
 Observation, while another window keeps its live viewport.
 
-The workspace retains at most three detached Mac surfaces in
+The workspace retains at most three inactive Mac surfaces in
 `TranscriptSurfaceRetention`, keyed by session position and screen scope.
+`AppKitTranscriptViewport` remains in the window and sizes only the active
+child. Inactive children are hidden in place and detached from input and
+observation. Eviction removes the child from its superview. Closing the
+viewport retires its children and releases their retention entries.
 An unchanged return takes the native container,
 row hosts and stable follow, visibility, code-export and row-projection owners synchronously.
 The native presentation retains its projection across detach, so unchanged source
@@ -1623,7 +1631,12 @@ image/diagram preparation and active interaction
 remain outside this retention scope and rebuild from the saved session position.
 Releasing the session position also releases its detached native surface.
 
-The Mac transcript view is keyed by `transcriptIdentity`. On iOS the content
+The Mac visit is keyed by screen scope and `transcriptIdentity`. Its sheets,
+history demand and native presentation change together. Rebinding the session
+reading owner within a visit keeps the container and restores its bookmark.
+On Mac the screen consumes each accepted scroll token once. Search highlighting
+survives consumption independently, so a remount cannot replay a send or Find.
+On iOS the content
 is keyed by the visit’s reading owner. Both change only on
 explicit switches (resume, fork, new chat) and never when a draft gains a
 session id mid-turn; a switch publishes identity and items in one main-actor

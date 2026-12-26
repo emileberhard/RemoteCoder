@@ -14,7 +14,6 @@ struct TranscriptNativeGeometry: Equatable {
     let height: CGFloat
     let columnWidth: Int?
     let isNearTop: Bool
-    let isAtBottom: Bool
     let isFarFromLatest: Bool?
     let isRunwayShort: Bool?
 }
@@ -27,30 +26,14 @@ enum TranscriptNativeEvent {
     case userCancelled
 }
 
-@MainActor
-final class TranscriptNativeEndpoint {
-    private weak var container: AppKitTranscriptContainer?
-
-    func attach(_ container: AppKitTranscriptContainer) { self.container = container }
-    func detach(_ container: AppKitTranscriptContainer) {
-        if self.container === container { self.container = nil }
-    }
-
-    func scrollTo(id: String, anchor: UnitPoint?, animated: Bool, completion: @escaping () -> Void) {
-        container?.alignRow(id, anchor: anchor, animated: animated, completion: completion)
-    }
-
-    func latest(animated: Bool) { container?.showLatest(animated: animated) }
-    func suspend() { container?.suspend() }
-    func resume() { container?.resume() }
-}
-
 struct AppKitTranscriptScrollView<Content: View>: NSViewRepresentable {
+    let identity: MacTranscriptIdentity
+    let loading: Bool
+    let bindActions: () -> Void
     let presentation: TranscriptNativePresentation
     let retention: TranscriptSurfaceRetention.Scope?
     let readingPosition: TranscriptReadingPosition
     let rowPresentations: TranscriptRowPresentations
-    let readingScope: UUID
     let rows: [TranscriptRowInputs]
     let renderedMessages: RenderedMessageStore
     let reservedBottom: CGFloat
@@ -61,20 +44,16 @@ struct AppKitTranscriptScrollView<Content: View>: NSViewRepresentable {
     @Environment(AppThemeStore.self) private var themeStore
     @Environment(TranscriptCodeExportPresenter.self) private var codeExportPresenter
 
-    func makeNSView(context: Context) -> AppKitTranscriptContainer {
-        let saved = retention?.take(for: readingPosition) as? AppKitTranscriptContainer
-        let view = saved ?? AppKitTranscriptContainer(presentation: presentation, readingPosition: readingPosition, readingScope: readingScope)
-        if saved != nil {
-            view.restoreSavedReadingPosition(readingPosition)
-            PerfBuild.count("native.surfaceReused")
-        }
-        updateNSView(view, context: context)
-        return view
+    func makeNSView(context: Context) -> AppKitTranscriptViewport {
+        AppKitTranscriptViewport(frame: .zero)
     }
 
-    func updateNSView(_ view: AppKitTranscriptContainer, context: Context) {
+    func updateNSView(_ viewport: AppKitTranscriptViewport, context: Context) {
+        let destination: AppKitTranscriptViewport.Destination = rows.isEmpty ? (loading ? .loading : .empty) : .rows
+        guard let view = viewport.select(identity, presentation: presentation, position: readingPosition,
+                                         retention: retention, destination: destination) else { return }
+        bindActions()
         view.bindRetention(retention)
-        view.bindReadingPosition(readingPosition)
         view.isFollowingLatest = isFollowingLatest
         view.onEvent = onEvent
         view.onNavigate = onNavigate
@@ -87,13 +66,145 @@ struct AppKitTranscriptScrollView<Content: View>: NSViewRepresentable {
                      environmentInputs: TranscriptHostEnvironment(environment, themeStore: themeStore,
                                                                   codeExportPresenter: codeExportPresenter),
                      content: rowContent)
+        view.bindReadingPosition(readingPosition)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AppKitTranscriptContainer, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AppKitTranscriptViewport, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: .zero)
     }
 
-    static func dismantleNSView(_ view: AppKitTranscriptContainer, coordinator: ()) { view.detachSurface() }
+    static func dismantleNSView(_ view: AppKitTranscriptViewport, coordinator: ()) { view.tearDown() }
+}
+
+final class AppKitTranscriptViewport: NSView {
+    enum Destination { case empty, loading, rows }
+
+    private(set) var active: AppKitTranscriptContainer?
+    private var identity: MacTranscriptIdentity?
+    private var handoff: NSView?
+    private var expiry: Task<Void, Never>?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        autoresizesSubviews = false
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func select(_ id: MacTranscriptIdentity, presentation: TranscriptNativePresentation, position: TranscriptReadingPosition,
+                retention: TranscriptSurfaceRetention.Scope?, destination: Destination) -> AppKitTranscriptContainer? {
+        if identity == id, destination == .rows, let active, active.presentation === presentation { return active }
+        let saved = destination == .rows ? (retention?.take(for: position) as? AppKitTranscriptContainer) : nil
+        if id != identity {
+            let interrupted = handoff != nil
+            endHandoff()
+            if !interrupted, saved == nil, destination != .empty { beginHandoff() }
+            identity = id
+        }
+        if saved == nil, destination != .empty, handoff == nil { showLoading() }
+        if let outgoing = active {
+            active = nil
+            outgoing.detachSurface()
+        }
+        guard destination == .rows else {
+            if destination == .empty { endHandoff() }
+            return nil
+        }
+        let view: AppKitTranscriptContainer
+        if let saved, saved.presentation === presentation {
+            view = saved
+            endHandoff()
+            PerfBuild.count("native.surfaceReused")
+        } else {
+            saved?.tearDown()
+            view = AppKitTranscriptContainer(presentation: presentation, readingPosition: position, readingScope: id.scope)
+        }
+        active = view
+        view.frame = bounds
+        if view.superview !== self { addSubview(view, positioned: .below, relativeTo: handoff) }
+        view.isHidden = false
+        if saved === view { view.reactivate(position) }
+        return view
+    }
+
+    override func layout() {
+        super.layout()
+        if active?.frame != bounds { active?.frame = bounds }
+        if handoff is NSImageView, handoff?.frame.size != bounds.size { showLoading() }
+        if let indicator = handoff as? NSProgressIndicator { center(indicator) }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard handoff is NSImageView, !isHiddenOrHasHiddenAncestor,
+              bounds.contains(convert(point, from: superview)) else { return super.hitTest(point) }
+        return self
+    }
+
+    private func beginHandoff() {
+        guard let active, active.hasDrawnContent, !isHiddenOrHasHiddenAncestor,
+              window?.occlusionState.contains(.visible) == true, !bounds.isEmpty else { return }
+        let span = PerfBuild.span("native.handoff"); defer { span.end() }
+        let deadline = ContinuousClock.now + .milliseconds(120)
+        let clip = active.contentView
+        guard let bitmap = clip.bitmapImageRepForCachingDisplay(in: clip.bounds) else { return }
+        clip.cacheDisplay(in: clip.bounds, to: bitmap)
+        guard ContinuousClock.now < deadline else { return }
+        let image = NSImage(size: clip.bounds.size)
+        image.addRepresentation(bitmap)
+        let cover = NSImageView(frame: bounds)
+        cover.image = image
+        cover.imageScaling = .scaleNone
+        cover.wantsLayer = true
+        cover.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        cover.setAccessibilityElement(false)
+        addSubview(cover)
+        handoff = cover
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: ContinuousClock()) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.showLoading()
+        }
+    }
+
+    private func showLoading() {
+        endHandoff()
+        let indicator = NSProgressIndicator(frame: .zero)
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.sizeToFit()
+        indicator.setAccessibilityLabel(String(localized: "Loading conversation"))
+        center(indicator)
+        addSubview(indicator)
+        indicator.startAnimation(nil)
+        handoff = indicator
+    }
+
+    private func center(_ indicator: NSProgressIndicator) {
+        indicator.setFrameOrigin(NSPoint(x: (bounds.midX - indicator.frame.width / 2).rounded(),
+                                         y: (bounds.midY - indicator.frame.height / 2).rounded()))
+    }
+
+    fileprivate var hasHandoff: Bool { handoff != nil }
+
+    fileprivate func endHandoff() {
+        expiry?.cancel()
+        expiry = nil
+        (handoff as? NSProgressIndicator)?.stopAnimation(nil)
+        handoff?.removeFromSuperview()
+        handoff = nil
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window, window != nil { endHandoff() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    func tearDown() {
+        endHandoff()
+        active = nil
+        for case let child as AppKitTranscriptContainer in subviews { child.retireFromViewport() }
+    }
 }
 
 final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCapturing, RetainedTranscriptSurface {
@@ -110,7 +221,6 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
 
     let presentation: TranscriptNativePresentation
     private let readingScope: UUID
-    private var endpoint: TranscriptNativeEndpoint { presentation.endpoint }
     private var halt: TranscriptScrollHalt { presentation.halt }
     private weak var readingPosition: TranscriptReadingPosition?
     private var retention: TranscriptSurfaceRetention.Scope?
@@ -203,19 +313,36 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         let start: CFTimeInterval
     }
 
+    fileprivate var hasDrawnContent: Bool { lastVisibleIDs?.isEmpty == false }
+
     func bindReadingPosition(_ position: TranscriptReadingPosition) {
+        guard readingPosition !== position else { return }
         readingPosition?.detach(self, scope: readingScope)
         readingPosition = position
         position.attach(self, scope: readingScope)
+        if command == nil, animation == nil, !isUserScrolling {
+            presentation.restoreFollowing(position.isFollowingLatest)
+            restoreSavedReadingPosition(position)
+            scheduleCommit()
+        }
+    }
+
+    fileprivate func reactivate(_ position: TranscriptReadingPosition) {
+        presentation.activity.state = .mounted
+        position.attach(self, scope: readingScope)
+        presentation.restoreFollowing(position.isFollowingLatest)
+        restoreSavedReadingPosition(position)
+        halt.attach(self)
+        resume()
     }
 
     func restoreSavedReadingPosition(_ position: TranscriptReadingPosition) {
-        let current = readingAnchor(in: documentViewport)
+        initialBottom = false
         if position.isFollowingLatest {
             cancelReadingRestoration()
             initialBottom = !atBottom
             if initialBottom { geometryDirty = true }
-        } else if let anchor = position.anchor, !anchor.matchesDisplayedPoint(current) {
+        } else if let anchor = position.anchor, !anchor.matchesDisplayedPoint(readingAnchor(in: documentViewport)) {
             beginReadingRestoration(anchor)
             if let row = logicalRows[anchor.rowID], rowHosts[anchor.rowID] == nil { row.height = anchor.rowHeight }
             geometryDirty = true
@@ -314,7 +441,6 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         transcriptDocument.autoresizesSubviews = false
         transcriptDocument.container = self
         documentView = transcriptDocument
-        endpoint.attach(self)
         frameTarget.container = self
         observeNativeLifecycle()
     }
@@ -369,6 +495,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             pinnedRows.remove(id)
             if interactionRowID == id { interactionRowID = nil }
         }
+        if rowOrder != order { presentation.visibility.retainRows(ids) }
         rowOrder = order
         let estimateWidth = max(320, min(contentView.bounds.width - 32,
                                          ReadableContentWidth.transcript * environmentInputs.interfaceScale))
@@ -492,10 +619,24 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
     override func layout() {
         let span = PerfBuild.span("native.layout"); defer { span.end() }
         super.layout()
-        if contentView.bounds.size != committedViewportSize {
-            geometryDirty = true
-            scheduleCommit()
+        let viewport = contentView.bounds.size
+        guard !isSuspended, !isWritingGeometry, viewport != committedViewportSize else { return }
+        if !geometryDirty, committedViewportSize?.height == viewport.height,
+           let width = columnWidth, let environmentInputs, let window,
+           width == Self.readableWidth(in: viewport, environment: environmentInputs) {
+            var bounds = transcriptDocument.bounds
+            bounds.size.width = viewport.width
+            resizeDocument(to: bounds)
+            committedViewportSize = viewport
+            placeRows(width: width, viewport: viewport, scale: window.backingScaleFactor)
+            return
         }
+        geometryDirty = true
+        scheduleCommit()
+    }
+
+    private static func readableWidth(in viewport: CGSize, environment: TranscriptHostEnvironment) -> CGFloat {
+        max(1, min(viewport.width - 32, ReadableContentWidth.transcript * environment.interfaceScale))
     }
 
     private func commitLayout() {
@@ -516,7 +657,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         }
         let previousViewport = documentViewport
         let target = restoringReadingAnchor ?? reflowAnchor ?? readingAnchor(in: previousViewport)
-        let width = max(1, min(viewportSize.width - 32, ReadableContentWidth.transcript * environmentInputs.interfaceScale))
+        let width = Self.readableWidth(in: viewportSize, environment: environmentInputs)
         if columnWidth != width {
             reflowAnchor = target
             columnWidth = width
@@ -558,15 +699,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             _ = executeCommand()
         }
         reconcileHosts(width: width)
-        let placementSpan = PerfBuild.span("native.placement")
-        let x = Self.pixelAligned((viewportSize.width - width) / 2, scale: scale, .toNearestOrAwayFromZero)
-        for (id, host) in rowHosts {
-            guard let placement = index?.row(for: id), let measurement = host.measurement,
-                  abs(Self.pixelAligned(measurement.height, scale: scale) - placement.height) < 0.001,
-                  host.hasMeasurement(for: width) else { continue }
-            host.place(in: CGRect(x: x, y: placement.minY, width: width, height: placement.height))
-        }
-        placementSpan.end()
+        placeRows(width: width, viewport: viewportSize, scale: scale)
         if let anchor = restoringReadingAnchor, let placement = index?.row(for: anchor.rowID),
            let host = rowHosts[anchor.rowID], let measurement = host.measurement,
            host.hasMeasurement(for: width),
@@ -590,6 +723,18 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         PerfBuild.gauge("transcriptLogicalRows", logicalRows.count)
         #endif
         markSampleDirty()
+    }
+
+    private func placeRows(width: CGFloat, viewport: CGSize, scale: CGFloat) {
+        let placementSpan = PerfBuild.span("native.placement")
+        let x = Self.pixelAligned((viewport.width - width) / 2, scale: scale, .toNearestOrAwayFromZero)
+        for (id, host) in rowHosts {
+            guard let placement = index?.row(for: id), let measurement = host.measurement,
+                  abs(Self.pixelAligned(measurement.height, scale: scale) - placement.height) < 0.001,
+                  host.hasMeasurement(for: width) else { continue }
+            host.place(in: CGRect(x: x, y: placement.minY, width: width, height: placement.height))
+        }
+        placementSpan.end()
     }
 
     private static func pixelAligned(_ value: CGFloat, scale: CGFloat, _ rule: FloatingPointRoundingRule = .up) -> CGFloat {
@@ -640,22 +785,26 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                                   height: max(documentBottom - documentTop, Self.pixelAligned(viewportSize.height, scale: scale)))
         let bounds = CGRect(origin: CGPoint(x: 0, y: documentTop), size: documentSize)
         guard let nextIndex = TranscriptRowIndex(rows: placements, bounds: bounds, following: index) else { return false }
-        isWritingGeometry = true
-        defer { isWritingGeometry = false }
         geometryDirty = false
-        let resizeSpan = PerfBuild.span("native.documentResize")
-        if transcriptDocument.frame.size != documentSize { transcriptDocument.setFrameSize(documentSize) }
-        if transcriptDocument.bounds != bounds {
-            transcriptDocument.bounds = bounds
-            transcriptDocument.needsDisplay = true
-        }
-        resizeSpan.end()
+        resizeDocument(to: bounds)
         index = nextIndex
         committedViewportSize = viewportSize
         committedContentRevision = contentRevision
         hostsDirty = true
         PerfBuild.count("transcriptIndexCommits")
         return true
+    }
+
+    private func resizeDocument(to bounds: CGRect) {
+        isWritingGeometry = true
+        defer { isWritingGeometry = false }
+        let resizeSpan = PerfBuild.span("native.documentResize")
+        if transcriptDocument.frame.size != bounds.size { transcriptDocument.setFrameSize(bounds.size) }
+        if transcriptDocument.bounds != bounds {
+            transcriptDocument.bounds = bounds
+            transcriptDocument.needsDisplay = true
+        }
+        resizeSpan.end()
     }
 
     private func reconcileHosts(width: CGFloat) {
@@ -1263,7 +1412,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         saveReadingPosition()
         let visible = index.visibility(in: viewport)
         let geometry = TranscriptNativeGeometry(height: viewport.height, columnWidth: columnWidth.map { Int($0.rounded()) },
-            isNearTop: viewport.minY - transcriptDocument.bounds.minY < viewport.height * 1.5, isAtBottom: atBottom,
+            isNearTop: viewport.minY - transcriptDocument.bounds.minY < viewport.height * 1.5,
             isFarFromLatest: index.latestEnd.map { TranscriptLayout.isFarFromLatest(
                 latestEnd: $0, visibleBottom: viewport.maxY, viewportHeight: viewport.height) },
             isRunwayShort: visible.isRunwayShort)
@@ -1272,6 +1421,10 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             onEvent(.geometry(geometry))
         }
         let ids = visible.ids.filter { rowHosts[$0]?.view.alphaValue == 1 }
+        if let owner = superview as? AppKitTranscriptViewport, owner.active === self, owner.hasHandoff,
+           !ids.isEmpty, ids == visible.ids, isLayoutReady, restoringReadingAnchor == nil {
+            owner.endHandoff()
+        }
         #if RC_PERF_HARNESS
         if !ids.isEmpty, ids == visible.ids, let address = presentedAddressForBench {
             PerfHarness.shared.contentBecameReady(at: address, container: self)
@@ -1286,13 +1439,13 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else { return }
+        guard window != nil, presentation.activity.state == .mounted else { return }
         halt.attach(self)
         resume()
     }
 
     func resume() {
-        guard !isTornDown, window != nil else { return }
+        guard !isTornDown, presentation.activity.state == .mounted, window != nil else { return }
         observeNativeLifecycle()
         isSuspended = false
         startReadingReadiness()
@@ -1349,7 +1502,15 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         halt.setScrollPhase(.idle)
     }
 
+    fileprivate func retireFromViewport() {
+        if presentation.activity.state == .detached {
+            retention?.cache?.invalidate { $0 === self }
+        }
+        tearDown()
+    }
+
     func tearDown() {
+        guard !isTornDown else { return }
         finishReadingRestoration(.detached)
         saveReadingPosition()
         presentation.activity.state = .retired
@@ -1373,11 +1534,11 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         hitCache = nil
         index = nil
         transcriptDocument.container = nil
-        endpoint.detach(self)
         halt.detach(self)
         NotificationCenter.default.removeObserver(self)
         observesNativeLifecycle = false
         isFollowingLatest = { true }
+        removeFromSuperview()
     }
 
     func observesRenderedMessage(_ id: UUID, in store: ObjectIdentifier) -> Bool {
@@ -1389,8 +1550,9 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
     func discardRetainedSurface() { tearDown() }
 
     func detachSurface() {
-        finishReadingRestoration(.detached)
-        let retainable = isLayoutReady && !rowHosts.isEmpty && rowHosts.count <= 96
+        let responder = window?.firstResponder as? NSView
+        let ownsFocus = responder === self || responder?.isDescendant(of: self) == true
+        let retainable = !ownsFocus && isLayoutReady && !rowHosts.isEmpty && rowHosts.count <= 96
             && restoringReadingAnchor == nil && reflowAnchor == nil && command == nil && animation == nil
             && pinnedRows.isEmpty && !selectionTracking && !isUserScrolling && !presentation.codeExport.isPresented
             && presentation.codeExport.failure == nil
@@ -1412,20 +1574,27 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                 }
                 return true
             }
-        suspend()
-        NotificationCenter.default.removeObserver(self)
-        observesNativeLifecycle = false
-        readingPosition?.detach(self, scope: readingScope)
-        presentation.actions.clear()
+        guard retainable, let readingPosition, let retention else {
+            if ownsFocus { isHidden = true }
+            tearDown()
+            return
+        }
         onEvent = { _ in }
         onNavigate = { _ in }
+        suspend()
+        presentation.activity.state = .detached
+        NotificationCenter.default.removeObserver(self)
+        observesNativeLifecycle = false
+        readingPosition.detach(self, scope: readingScope)
+        halt.detach(self)
+        presentation.actions.clear()
         isFollowingLatest = { [follow = presentation.follow] in follow.isFollowingLatest }
         rowContent = nil
         lastGeometry = nil
         interactionRowID = nil
         lastVisibleIDs = nil
-        if retainable, let readingPosition, let retention, retention.retain(self, for: readingPosition) {
-            presentation.activity.state = .detached
+        isHidden = true
+        if retention.retain(self, for: readingPosition) {
             PerfBuild.count("native.surfaceRetained")
         } else {
             tearDown()

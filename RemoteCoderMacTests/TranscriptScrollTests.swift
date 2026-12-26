@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
@@ -33,6 +34,62 @@ struct TranscriptScrollTests {
         #expect(projection.rows(for: TranscriptStream([older, older], following: stream)) == shown)
         expectFreshRows([older, .message(reply), queued])
         expectFreshRows([])
+    }
+
+    @MainActor @Test func returningToAnOpenHostKeepsTheBookmarkAndDoesNotReplayAcceptedCommands() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let workspace = fixture.workspace
+        let screen = try #require(workspace.screen(for: fixture.mini.id))
+        screen.activeConversation = try fixture.thread("reading", updatedAt: 1)
+        let address = try #require(screen.openAddress)
+        screen.requestTranscriptRow("send", anchor: .top, motion: .animated)
+        let send = try #require(screen.pendingTranscriptRequest)
+        screen.revealTranscriptRow("match", highlighted: true)
+        let find = try #require(screen.pendingTranscriptRequest)
+        #expect(!screen.consumeTranscriptRequest(send.token))
+        #expect(screen.consumeTranscriptRequest(find.token))
+        #expect(!screen.consumeTranscriptRequest(find.token))
+        #expect(screen.highlightedTranscriptRowID == "match")
+        let position = screen.transcriptReadingPosition
+        let anchor = try #require(TranscriptReadingAnchor(rowID: "older",
+            frame: CGRect(x: 0, y: -70, width: 400, height: 600),
+            viewport: CGRect(x: 0, y: 0, width: 400, height: 300)))
+        position.record(isFollowingLatest: false, anchor: anchor)
+        workspace.select(hostID: fixture.book.id)
+        workspace.selectConversation(at: address)
+        #expect(workspace.selectedScreen === screen)
+        #expect(screen.pendingTranscriptRequest == nil)
+        #expect(screen.transcriptReadingPosition === position)
+        #expect(position.anchor == anchor)
+        screen.requestTranscriptRow("send", anchor: .top, motion: .animated)
+        #expect(screen.highlightedTranscriptRowID == nil)
+        let repeated = try #require(screen.pendingTranscriptRequest)
+        #expect(screen.consumeTranscriptRequest(repeated.token))
+    }
+
+    @MainActor @Test func aLateBookmarkBindsToTheSameViewportUntilAnExplicitSwitch() throws {
+        let viewport = AppKitTranscriptViewport(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
+        defer { viewport.tearDown() }
+        let initial = TranscriptReadingPosition()
+        let presentation = TranscriptNativePresentation(readingPosition: initial)
+        let id = MacTranscriptIdentity(scope: UUID(), transcript: "first")
+        let first = try #require(viewport.select(id, presentation: presentation, position: initial,
+            retention: nil, destination: .rows))
+        let position = TranscriptReadingPosition()
+        position.record(isFollowingLatest: false, anchor: TranscriptReadingAnchor(rowID: "older",
+            frame: CGRect(x: 0, y: -30, width: 640, height: 600), viewport: viewport.bounds))
+        let rebound = try #require(viewport.select(id, presentation: presentation, position: position,
+            retention: nil, destination: .rows))
+        rebound.bindReadingPosition(position)
+        #expect(rebound === first)
+        #expect(!presentation.follow.isFollowingLatest)
+        let draft = MacTranscriptIdentity(scope: id.scope, transcript: "draft")
+        _ = viewport.select(draft, presentation: TranscriptNativePresentation(readingPosition: initial),
+            position: initial, retention: nil, destination: .empty)
+        #expect(viewport.active == nil)
+        #expect(first.superview == nil)
+        #expect(position.anchor?.rowOffset == 30)
     }
 
     @Test func onlyAShortLatestTurnGetsTheMissingViewportHeight() {
