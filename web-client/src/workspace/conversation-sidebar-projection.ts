@@ -250,26 +250,19 @@ export function conversationRowMarkState(
 export function captureDrawerLayout(
   hosts: readonly ConversationSidebarHostInput[],
   now: number,
-): ConversationDrawerLayout {
-  const layout = new Map<string, Rank>();
-  for (const host of hosts)
-    for (const thread of host.threads)
-      if (!isDelegatedAgent(thread))
-        layout.set(addressKey(conversationAddress(host.target, thread.id)), rank(thread, host, now));
-  return layout;
-}
-export function admitDrawerLayout(
   previous: ConversationDrawerLayout,
-  hosts: readonly ConversationSidebarHostInput[],
-  now: number,
+  order: "live" | "held",
 ): ConversationDrawerLayout {
   const next = new Map<string, Rank>();
   for (const host of hosts)
     for (const thread of host.threads) {
+      if (isDelegatedAgent(thread)) continue;
       const key = addressKey(conversationAddress(host.target, thread.id));
       const live = rank(thread, host, now);
       const held = previous.get(key);
-      next.set(key, held?.settlementMark === live.settlementMark ? held : live);
+      if (held?.settlementMark !== live.settlementMark) next.set(key, live);
+      else if (order === "held") next.set(key, held);
+      else next.set(key, held.isUnread === true ? { ...live, isUnread: true } : live);
     }
   return next;
 }

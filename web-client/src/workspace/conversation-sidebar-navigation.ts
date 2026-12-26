@@ -38,7 +38,7 @@ export function nextNeedingAttention(
   const index = currentIndex(after, rows);
   const candidates = index === -1 ? rows : [...rows.slice(index + 1), ...rows.slice(0, index)];
   return (
-    candidates.find((row) => (row.questionCount ?? 0) > 0)?.address ??
+    candidates.find((row) => row.needsInput)?.address ??
     candidates.find((row) => row.isUnread === true)?.address
   );
 }

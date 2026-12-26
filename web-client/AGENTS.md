@@ -31,7 +31,7 @@ All paths below are under `src/workspace/`.
 | `favorite-folder.ts`, `working-directory-path.ts` | Favorite titles/identities and home-relative paths | `FavoriteFolder`, directory path formatting |
 | `context-window-usage.ts` | Last-request token usage and composer fill thresholds | `ContextWindowUsage` |
 | `command-palette-search.ts`, `search-text.ts` | Folded token matching and stable ranking, shared drawer text folding | `CommandPaletteSearch` and native localized search |
-| `conversation-sidebar-navigation.ts` | Visible neighbors and circular question-first attention traversal | `ConversationSidebarNavigation` |
+| `conversation-sidebar-navigation.ts` | Visible neighbors and circular input-first attention traversal | `ConversationSidebarNavigation` |
 | `conversation-header.ts` | Header decoding, native ancestry and drawer classification vocabulary | `ConversationHeader` |
 | `conversation-agent-classifier.ts` | Coalesced, host-scoped ancestry reads in batches of 200; warnings preserve unresolved entries | `GatewayHistoryService.classifyAgents` |
 | `conversation-sessions.ts` | Bounded session admission/eviction, conversation header resolution and serialized gateway content subscription intent | Native `ConversationSessions`; unlike `RecentConversationCache`, retains owners rather than presentation copies |
@@ -160,7 +160,9 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
   time cannot become zero or the browser clock. Questions use canonical pending
   inventory and unseen request times; activity coverage never invents idle.
 - Drawer mode syncs only `conversationDrawer.mode`; unread-only and folds stay
-  local. Open drawers hold ranks until settlement marks change. Projects use
+  local. Compact drawers hold ranks until settlement marks change. Persistent sidebars
+  re-rank with activity, holding positions while scrolling and keeping unread
+  membership separate from live status. Projects use
   gateway identities, group remote repositories across hosts, and show five
   rows initially. The Settled shelf starts folded, expands ten rows, then 25.
   Reveals reset on closed-to-open transitions, not focus recapture. Draft edits

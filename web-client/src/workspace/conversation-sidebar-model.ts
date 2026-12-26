@@ -28,7 +28,6 @@ import { ConversationMarksStore } from "./conversation-marks-store";
 import { ConversationProjects } from "./conversation-projects";
 import type { Conversation } from "./conversation-session";
 import {
-  admitDrawerLayout,
   type ConversationDrawerLayout,
   type ConversationSidebarHostInput,
   type ConversationSidebarSnapshot,
@@ -68,6 +67,7 @@ export class ConversationSidebarModel {
   private readonly states = new Map<string, HostInputState>();
   private layout?: ConversationDrawerLayout;
   private capturedAt?: number;
+  private scrolling = false;
   private memo?: {
     inputs: readonly unknown[];
     drafts: ReadonlyMap<string, Draft>;
@@ -483,19 +483,23 @@ export class ConversationSidebarModel {
       return input;
     });
   }
-  open(
-    conversations: ReadonlyMap<string, Conversation>,
-    home: (hostId: string) => string | undefined,
-    now: number,
-  ) {
-    this.capturedAt = now;
-    this.layout = captureDrawerLayout(this.inputs(conversations, home), now);
+  open(presentation: "sidebar" | "drawer") {
+    this.capturedAt = presentation === "drawer" ? Math.floor(Date.now() / 1000) : undefined;
+    this.layout = new Map();
+    this.scrolling = false;
     this.memo = undefined;
     this.publish();
   }
+  setScrolling(scrolling: boolean) {
+    if (!this.layout || this.capturedAt !== undefined || this.scrolling === scrolling) return;
+    this.scrolling = scrolling;
+    if (!scrolling) {
+      this.memo = undefined;
+      this.publish();
+    }
+  }
   close() {
     this.layout = undefined;
-    this.capturedAt = undefined;
     this.memo = undefined;
   }
   snapshot(
@@ -514,7 +518,13 @@ export class ConversationSidebarModel {
       inputs.length === memo.inputs.length &&
       inputs.every((value, index) => value === memo.inputs[index]);
     if (retained && drafts === memo.drafts) return memo.value;
-    if (!retained && this.layout) this.layout = admitDrawerLayout(this.layout, hosts, this.capturedAt ?? now);
+    if (!retained && this.layout)
+      this.layout = captureDrawerLayout(
+        hosts,
+        this.capturedAt ?? now,
+        this.layout,
+        this.scrolling || this.capturedAt !== undefined ? "held" : "live",
+      );
     const history = retained
       ? memo.value
       : projectConversationSidebar(hosts, selected, arrangement, now, this.layout);

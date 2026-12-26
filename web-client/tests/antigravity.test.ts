@@ -212,7 +212,7 @@ test("Gemini jobs stay with their parent and open with the subagent return route
   harness.emit("daemon/ready", { capabilities: { antigravity: true }, antigravity: status });
   await workspace.refreshHost("mini");
   workspace.setSettledFolded(false);
-  workspace.openDrawer();
+  workspace.openDrawer("drawer");
   const rows = workspace.conversationDrawer.sections.flatMap((section) =>
     section.rows.map((row) => row.address.threadId),
   );
@@ -260,7 +260,7 @@ test("a legacy gateway refusal leaves Gemini visible while Codex and Claude are 
   await reading;
   await new Promise((resolve) => setTimeout(resolve, 0));
   workspace.setSettledFolded(false);
-  workspace.openDrawer();
+  workspace.openDrawer("drawer");
   await new Promise((resolve) => setTimeout(resolve, 0));
   const rows = workspace.conversationDrawer.sections.flatMap((section) =>
     section.rows.map((row) => row.address.threadId),
