@@ -1459,8 +1459,8 @@ so uncooperative rendering cannot extend the publication deadline.
 On iOS, the scroll view appears with its first content. `RecentConversationCache` keeps the last published
 presentation and composer settings of the eight most recent conversations:
 presentations at publication and background warm-up, settings when a
-conversation is left, each conversation's agents model with its last list,
-and the changes pill's latest published result, so known
+conversation is left and each conversation's agents model with its last list. The
+changes pill reads the cached presentation, so known
 subagents and changes pills are present in the switch's first frame. An uncached
 agents model has no roster until its first read. Each model coalesces selection,
 roster and warmer reads into one cancellable RPC, reuses successful
@@ -3360,7 +3360,7 @@ the turn seen. Rows also offer Mark as Read and Mark as Unread, a selection mode
 marks or settles many at once, and Mark All as Read moves the read baseline
 to the time it was chosen, even when the change reaches the gateway later.
 
-Pins, read state, purposes, settlement, done suggestions, changes views and mutes are conversation marks, owned by
+Pins, read state, purposes, settlement, done suggestions and mutes are conversation marks, owned by
 each gateway in `conversation-marks.v6.json` beside its turn state and shared by
 every device. `conversation/marks/read` returns the whole document;
 `conversation/marks/update` applies up to 500 changes and returns a revisioned
@@ -3380,8 +3380,7 @@ other failures for retry. Manual rename,
 regeneration and forgetting a thread cancel its pending carry-over. A schema 5
 pin is a flag; the provider thread's name, then preview, supplies its title.
 Clients retain the old named-pin behavior against gateways below schema 5.
-The app offers changes views only from schema 4 and drops
-pending view changes when a gateway reports an older schema. `doneThrough` is gateway-written and is not an update operation.
+`doneThrough` is gateway-written and is not an update operation.
 Each host's `ConversationList` keeps a
 `ConversationMarksReplica` in `conversation-marks.v2.json` in its storage
 directory: the last acknowledged document plus unsent changes (at most 2,000),

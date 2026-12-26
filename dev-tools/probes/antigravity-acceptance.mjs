@@ -519,9 +519,8 @@ async function parityPhases(client, lab, model, cwd) {
     const edit = await turn(client, thread, "Use your native edit tool to replace before-parity with after-parity in parity-patch.txt. Keep the final newline.");
     await completed(edit);
     assert((await history(client, thread)).turns.at(-1).items.some(item => item.type === "fileChange"));
-    const changes = await okRequest("changes/turn", { threadId: thread });
-    assert.equal(changes.status, "ready");
-    assert(changes.files.some(file => file.patch?.includes("-before-parity\n+after-parity")));
+    const changes = await okRequest("edits/read", { threadId: thread });
+    assert(changes.files.some(file => file.patch.includes("-before-parity\n+after-parity")));
     await assertForksSwept(lab, thread);
     record("reversible-edit", { checked: true });
 
