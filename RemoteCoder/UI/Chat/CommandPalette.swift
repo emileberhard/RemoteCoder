@@ -137,7 +137,11 @@ struct CommandPalette: View {
             }
         }
         .scaledFrame(maxWidth: 560)
-        .appGlass(in: .rect(cornerRadius: 18))
+        .background(.regularMaterial, in: .rect(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18).strokeBorder(Color.appHairline).allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 15, y: 7)
         .defaultFocus($isFieldFocused, true)
         .onAppear { isFieldFocused = true }
     }
@@ -227,18 +231,28 @@ private struct CommandPaletteRow: View {
                 Image(systemName: "checkmark")
                     .accessibilityLabel("Current")
             }
-            if let shortcut {
+            if case .conversation(let row) = entry.item {
+                Text(row.sidebarDate, format: .dateTime.month(.abbreviated).day().hour().minute())
+                    .scaledFont(.callout)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+            } else if let shortcut {
                 Text(shortcut)
                     .scaledFont(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
         }
-        .foregroundStyle(isSelected ? Color.white : Color.primary)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? AnyShapeStyle(.selection) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 8))
+        .background(isSelected ? Color.appSelectedFill : .clear, in: .rect(cornerRadius: 8))
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Capsule().fill(.tint).frame(width: 3).padding(.vertical, 7)
+            }
+        }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

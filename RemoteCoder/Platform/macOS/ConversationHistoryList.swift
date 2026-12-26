@@ -242,7 +242,7 @@ struct ConversationHistoryList: View, Equatable {
 
     private func rows(_ rows: [ConversationSidebarRow]) -> some View {
         ForEach(rows) { row in
-            ConversationSourceRow(row: row) { actions.settle([row.address]) }
+            ConversationSourceRow(row: row, onTarget: history.pauseForNavigation) { actions.settle([row.address]) }
                 .equatable()
                 .contentTransition(.identity)
                 .tag(row.address)
@@ -414,6 +414,7 @@ private extension ConversationHistoryList {
 
 struct ConversationSourceRow: View, Equatable {
     let row: ConversationSidebarRow
+    let onTarget: @MainActor () -> Void
     let settle: () -> Void
     @State private var isHovered = false
     @Environment(\.sidebarRowSize) private var rowSize
@@ -501,7 +502,10 @@ struct ConversationSourceRow: View, Equatable {
         }
         .contentShape(.rect)
         .help("\(row.title)\n\(row.hostName) · \(row.workingDirectory)")
-        .onHover { isHovered = $0 }
+        .onHover { hovered in
+            isHovered = hovered
+            if hovered { onTarget() }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityValue(row.isUnread ? "Unread" : "")
     }

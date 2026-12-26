@@ -36,6 +36,8 @@ struct ComposerSettingsTests {
         let wide = height(width: 740, actionsWidth: 300)
         #expect(wide == height(width: 740, actionsWidth: 112))
         #expect(narrow > wide)
+        #expect(height(width: 650, actionsWidth: 112) == wide)
+        #expect(height(width: 740, actionsWidth: 450) == narrow)
     }
 
     @Test func pendingSettingsAndFailuresStayWithTheirConversation() async throws {

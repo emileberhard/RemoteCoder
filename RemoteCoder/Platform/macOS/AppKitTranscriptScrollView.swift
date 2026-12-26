@@ -128,8 +128,8 @@ final class AppKitTranscriptViewport: NSView {
         active = view
         view.frame = bounds
         if view.superview !== self { addSubview(view, positioned: .below, relativeTo: handoff) }
-        view.isHidden = false
         if saved === view { view.reactivate(position) }
+        view.isHidden = false
         return view
     }
 

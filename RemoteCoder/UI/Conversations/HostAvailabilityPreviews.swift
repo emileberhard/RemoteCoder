@@ -60,7 +60,7 @@ private struct AvailabilityDrawerFixture: View {
             HostAvailabilityLineList(lines: presentation.strip, detail: { nil }, retry: {}).padding(.horizontal)
             List {
                 Section("Chats") {
-                    ForEach(rows) { row in ConversationSourceRow(row: row, settle: {}) }
+                    ForEach(rows) { row in ConversationSourceRow(row: row, onTarget: {}, settle: {}) }
                 }
             }
             .listStyle(.sidebar)

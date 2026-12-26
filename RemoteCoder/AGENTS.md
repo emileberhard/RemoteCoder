@@ -861,7 +861,9 @@ entrypoint linked above.
     On Mac `AppKitTranscriptViewport` stays in the window across switches.
     Only its active `AppKitTranscriptContainer` handles input, layout and
     scrolling. Reusable quiescent children stay hidden and suspended until
-    selected or evicted. Keep the viewport outside per-visit SwiftUI identity.
+    selected or evicted. Defer host layout requests while suspended. Keep the
+    viewport outside per-visit SwiftUI identity. The session reading position
+    remembers which send needs top alignment when a surface is rebuilt.
     Consume explicit row commands once by token on the screen, independently
     of the search highlight and the session bookmark. The identity changes
     only on explicit switches (resume, fork, new chat), never when a draft gains a
@@ -1623,8 +1625,8 @@ entrypoint linked above.
     Settle N Chats, or Unsettle N Chats when every selected row is settled;
     only a single selection opens a conversation.
   - The visible Mac sidebar ranks observed snapshots live, including when
-    non-key. Retain unread membership independently of rank. Hold the latest
-    order during scroll, menu tracking and brief navigation bursts, while
+    non-key. Retain read rows only for the current Unread Only visit. Hold
+    order during scroll, menu tracking and brief pointer or key navigation, while
     refreshing row content. Pointer rest never freezes the list. Keep structural
     moves unanimated on macOS 27. The split view owns show and hide motion,
     and toggling the Mac sidebar leaves the composer’s focus alone.

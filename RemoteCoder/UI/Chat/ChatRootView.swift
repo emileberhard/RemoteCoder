@@ -375,7 +375,12 @@ private struct ChatScreen: View {
                 let current = screen.openAddress
                 #endif
                 if let address = key.destination(from: current, in: items) {
+                    #if os(macOS)
+                    if inputFocused { selectFromCommand(address) }
+                    else { selectConversation(address) }
+                    #else
                     selectConversation(address)
+                    #endif
                 }
                 return true
             }
