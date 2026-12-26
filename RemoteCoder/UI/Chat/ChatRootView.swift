@@ -646,7 +646,7 @@ private struct ChatScreen: View {
 
     private var conversationDetails: ConversationDetailsPresentation {
         #if os(macOS)
-        ConversationDetailsPresentation(screen: screen, workspace: workspace, onOpenAgent: { actions.selectConversation($0) },
+        ConversationDetailsPresentation(screen: screen, workspace: workspace, window: window, onOpenAgent: { actions.selectConversation($0) },
             isPresented: Binding(get: { isInspectorPresented }, set: { isInspectorPresented = $0 }),
             selection: Binding(get: { inspectorContent ?? .details }, set: { mode in
                 if mode == .changeReview, screen.canReviewChanges, reviews.visibleReview(for: screen) == nil {
@@ -738,7 +738,7 @@ private struct ChatScreen: View {
 
     private var isShowingAgents: Bool {
         #if os(macOS)
-        inspectorContent == .agents && screen.viewer.presented == nil
+        isInspectorPresented && inspectorContent == .agents && screen.viewer.presented == nil
         #else
         statusPanel == .agents
         #endif
@@ -752,6 +752,7 @@ private struct ChatScreen: View {
             statusPanel = nil
             screen.closeVisual()
             inspectorContent = .agents
+            isInspectorPresented = true
         }
         #else
         statusPanel = isShowingAgents ? nil : .agents

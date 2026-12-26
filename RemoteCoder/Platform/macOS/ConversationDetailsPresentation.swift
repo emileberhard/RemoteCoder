@@ -8,6 +8,7 @@ enum ConversationInspectorContent: String {
 struct ConversationDetailsPresentation: ViewModifier {
     let screen: ChatScreenModel
     let workspace: ChatWorkspaceModel
+    let window: ChatWindowModel
     let onOpenAgent: (ConversationAddress) -> Void
     @Binding var isPresented: Bool
     @Binding var selection: ConversationInspectorContent
@@ -35,7 +36,7 @@ struct ConversationDetailsPresentation: ViewModifier {
                     case .details:
                         ConversationInspector(screen: screen)
                     case .agents:
-                        AgentInspector(screen: screen, workspace: workspace, onOpen: onOpenAgent)
+                        AgentInspector(screen: screen, workspace: workspace, navigationAddress: window.navigationAddress, onOpen: onOpenAgent)
                     case .changeReview:
                         changes
                     }
