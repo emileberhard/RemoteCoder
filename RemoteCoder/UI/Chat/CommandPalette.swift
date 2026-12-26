@@ -2,14 +2,14 @@ import SwiftUI
 
 @MainActor
 struct CommandPaletteCatalog {
-    fileprivate enum Item {
+    fileprivate enum Item: Sendable {
         case conversation(ConversationSidebarRow)
         case folder(FavoriteFolder)
         case model(ModelOption)
         case command(ChatCommand)
     }
 
-    fileprivate struct Entry {
+    fileprivate struct Entry: Sendable {
         let item: Item
         let title: String
         let detail: String
@@ -17,7 +17,6 @@ struct CommandPaletteCatalog {
 
     fileprivate let actions: ChatWindowActions
     fileprivate let entries: [Entry]
-    fileprivate let candidates: [CommandPaletteCandidate<Int>]
 
     init(actions: ChatWindowActions) {
         let conversations = actions.unfoldedConversationRows().map { row in
@@ -54,14 +53,22 @@ struct CommandPalette: View {
     let catalog: CommandPaletteCatalog
     let dismiss: () -> Void
     @State private var query = ""
-    @State private var results: (query: String, indices: [Int])?
+    @State private var candidates: [CommandPaletteCandidate<Int>]?
+    @State private var results: (query: String, indices: [Int])
     @State private var submitWhenReady = false
     @State private var selection: Int?
-    @State private var listHeight: CGFloat = 0
     @FocusState private var isFieldFocused: Bool
 
     private nonisolated static let resultLimit = 50
     private static let maximumListHeight: CGFloat = 380
+
+    init(catalog: CommandPaletteCatalog, dismiss: @escaping () -> Void) {
+        self.catalog = catalog
+        self.dismiss = dismiss
+        let first = Array(catalog.entries.indices.prefix(Self.resultLimit))
+        _results = State(initialValue: ("", first))
+        _selection = State(initialValue: first.first)
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -74,8 +81,13 @@ struct CommandPalette: View {
                 .padding(.top, 44)
                 .padding(.bottom, 16)
         }
-        .task(id: query) { [query] in
-            let ranked = await Self.rank(query, in: catalog.candidates)
+        .task {
+            let index = await Self.index(catalog.entries)
+            if !Task.isCancelled { candidates = index }
+        }
+        .task(id: candidates == nil ? nil : query) { [query] in
+            guard let candidates, query != results.query else { return }
+            let ranked = await Self.rank(query, in: candidates)
             guard !Task.isCancelled, query == self.query else { return }
             results = (query, ranked)
             selection = ranked.first
@@ -111,17 +123,15 @@ struct CommandPalette: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            if let results {
-                Divider()
-                if results.indices.isEmpty {
-                    Text("No results")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(14)
-                } else {
-                    resultList(results.indices)
-                        .disabled(results.query != query)
-                }
+            Divider()
+            if results.indices.isEmpty {
+                Text("No results")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(14)
+            } else {
+                resultList(results.indices)
+                    .disabled(results.query != query)
             }
         }
         .scaledFrame(maxWidth: 560)
@@ -132,7 +142,7 @@ struct CommandPalette: View {
     private func resultList(_ results: [Int]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 2) {
+                LazyVStack(spacing: 2) {
                     ForEach(results, id: \.self) { index in
                         Button { run(index) } label: {
                             CommandPaletteRow(entry: catalog.entries[index], actions: catalog.actions, isSelected: index == selection)
@@ -142,9 +152,8 @@ struct CommandPalette: View {
                     }
                 }
                 .padding(6)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
             }
-            .frame(height: min(listHeight, Self.maximumListHeight))
+            .frame(maxHeight: Self.maximumListHeight)
             .onChange(of: selection) { _, selection in
                 if let selection { proxy.scrollTo(selection) }
             }
@@ -152,14 +161,14 @@ struct CommandPalette: View {
     }
 
     private func moveSelection(by step: Int) -> KeyPress.Result {
-        guard let results, results.query == query, !results.indices.isEmpty else { return .handled }
+        guard results.query == query, !results.indices.isEmpty else { return .handled }
         let current = selection.flatMap(results.indices.firstIndex(of:)) ?? 0
         selection = results.indices[min(max(current + step, 0), results.indices.count - 1)]
         return .handled
     }
 
     private func runSelection() {
-        if results?.query != query {
+        if results.query != query {
             submitWhenReady = true
         } else if let selection {
             run(selection)
@@ -175,6 +184,13 @@ struct CommandPalette: View {
         let entry = catalog.entries[index]
         cancel()
         catalog.run(entry)
+    }
+
+    @concurrent
+    private nonisolated static func index(_ entries: [CommandPaletteCatalog.Entry]) async -> [CommandPaletteCandidate<Int>] {
+        entries.enumerated().map { index, entry in
+            CommandPaletteCandidate(id: index, title: entry.title, detail: entry.detail)
+        }
     }
 
     @concurrent
