@@ -50,6 +50,11 @@ struct ConversationHeaderRetentionTests {
         #expect(list.threads.map(\.id) == [open.id, root.id])
         #expect(!list.hasDiscardedHeaders)
         #expect(await launch().knownThread(id: open.id) == open)
+
+        await list.forget(open.id)
+        let restored = launch()
+        #expect(await restored.knownThread(id: open.id) == nil)
+        #expect(await restored.knownThread(id: root.id) == root)
     }
 
     @Test func previewsAreBoundedWhenReadFromTheWireAndFromCaches() throws {

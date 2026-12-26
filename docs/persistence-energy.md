@@ -43,13 +43,15 @@ every decoded item and turn again. Pages changed by overlap still remeasure thei
 retained content before enforcing the window budget.
 
 
-Thread headers are a rebuildable launch cache with the gateway as source of
-truth. A changed header list saves immediately, then at most once per 30 seconds;
-reads always see the newest in-memory snapshot. Backgrounding, termination and
-retirement flush pending changes. A failed write remains pending for the next
-save or flush. A foreground kill can lose up to 30 seconds of header changes,
-which the next gateway refresh restores. Identical header content and freshness-only
-updates do not encode or write. The encoder preserves its existing unsorted keys.
+The gateway owns thread headers. The launch cache saves the first change
+immediately and coalesces further changes for up to five minutes. Reads see
+the newest in-memory snapshot. Removing a known header through an archive or
+deletion flushes immediately so a restart cannot restore its cached preview
+after a successful write. Backgrounding, termination and retirement also flush.
+A failed write stays pending for the next save or flush. After a foreground
+crash the offline list can be up to five minutes out of date, including missing
+new chats, until the gateway refreshes it. Identical header content and
+freshness-only updates skip encoding and writing.
 
 A MacBook Pro M1 Max Release Core workload (50 synthetic items, about 480 KB, one initial
 read and 20 unchanged forced tail refreshes) reduced logical persistence from
