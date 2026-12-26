@@ -1655,6 +1655,7 @@ export class Workspace {
         failures.push(`${host.host.name}: ${failure(error)}`);
       }
     }
+    this.sidebar.clearReadThrough();
     if (failures.length) this.report(new Error(failures.join("\n")));
   }
   discardDraft(key: string) {

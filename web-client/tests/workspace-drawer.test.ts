@@ -115,6 +115,12 @@ test("a persistent sidebar follows activity after scrolling and keeps read-throu
   expect(rows(workspace)[0]?.isUnread).toBe(false);
   workspace.setDrawerUnreadOnly(false);
   expect(order()).toEqual(["newer", "older"]);
+  workspace.setDrawerUnreadOnly(true);
+  expect(order()).toEqual([]);
+  workspace.markConversationUnread(older);
+  expect(order()).toEqual(["older"]);
+  workspace.markAllRead();
+  expect(order()).toEqual([]);
 });
 
 test("drawer reopening resets temporary reveals while focus recapture preserves them and pinning unfolds", async () => {

@@ -363,9 +363,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         }
         return transcriptSurface(rows)
             .onChange(of: readyRowRequest, initial: true) { _, token in
-                guard let token, native.scrollView != nil else { return }
+                guard let token, let request = scrollToRow, request.token == token, native.scrollView != nil else { return }
                 if let screen, !screen.consumeTranscriptRequest(token) { return }
-                applyRowRequest()
+                applyRowRequest(request)
             }
             .task(id: historyRead?.id) {
                 guard let read = historyRead else { return }
@@ -563,8 +563,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         historyRead = TranscriptHistoryRead(task: task)
     }
 
-    private func applyRowRequest() {
-        guard let request = scrollToRow else { return }
+    private func applyRowRequest(_ request: TranscriptRowRequest) {
         if request.rowID == TranscriptAnchor.bottom {
             scrollToBottom()
             return

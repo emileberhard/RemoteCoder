@@ -49,6 +49,7 @@ struct CommandPaletteCatalog {
 
 struct CommandPalette: View {
     let catalog: CommandPaletteCatalog
+    let cancel: () -> Void
     let dismiss: () -> Void
     @State private var query = ""
     @State private var candidates: [CommandPaletteCandidate<Int>]?
@@ -60,7 +61,8 @@ struct CommandPalette: View {
     private nonisolated static let resultLimit = 50
     private static let maximumListHeight: CGFloat = 380
 
-    init(catalog: CommandPaletteCatalog, dismiss: @escaping () -> Void) {
+    init(catalog: CommandPaletteCatalog, cancel: @escaping () -> Void, dismiss: @escaping () -> Void) {
+        self.cancel = cancel
         self.catalog = catalog
         self.dismiss = dismiss
         let first = Array(catalog.entries.indices.prefix(Self.resultLimit))
@@ -73,7 +75,7 @@ struct CommandPalette: View {
             Color.black.opacity(0.13)
                 .ignoresSafeArea()
                 .contentShape(.rect)
-                .onTapGesture(perform: cancel)
+                .onTapGesture { submitWhenReady = false; cancel() }
                 .accessibilityHidden(true)
             card
                 .padding(.horizontal, 24)
@@ -116,6 +118,7 @@ struct CommandPalette: View {
                     .onKeyPress(.upArrow) { moveSelection(by: -1) }
                     .onKeyPress(.downArrow) { moveSelection(by: 1) }
                     .onKeyPress(.escape) {
+                        submitWhenReady = false
                         cancel()
                         return .handled
                     }
@@ -175,14 +178,10 @@ struct CommandPalette: View {
         }
     }
 
-    private func cancel() {
-        submitWhenReady = false
-        dismiss()
-    }
-
     private func run(_ index: Int) {
         let entry = catalog.entries[index]
-        cancel()
+        submitWhenReady = false
+        dismiss()
         catalog.run(entry)
     }
 

@@ -375,7 +375,7 @@ struct ChatWindowActionContext {
         case .markUnread:
             if let address = screen.openAddress { workspace.markUnread(address) }
         case .unreadOnly: workspace.drawerPreferences.unreadOnly.toggle()
-        case .markAllRead: workspace.markAllRead()
+        case .markAllRead: history.markAllRead(in: workspace)
         case .collapseAllSections: workspace.setAllSectionsFolded(true, in: window)
         case .expandAllSections: workspace.setAllSectionsFolded(false, in: window)
         case .previousConversation: goToConversation(.previous)

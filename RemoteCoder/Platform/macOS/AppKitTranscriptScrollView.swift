@@ -51,7 +51,8 @@ struct AppKitTranscriptScrollView<Content: View>: NSViewRepresentable {
     func updateNSView(_ viewport: AppKitTranscriptViewport, context: Context) {
         let destination: AppKitTranscriptViewport.Destination = rows.isEmpty ? (loading ? .loading : .empty) : .rows
         guard let view = viewport.select(identity, presentation: presentation, position: readingPosition,
-                                         retention: retention, destination: destination) else { return }
+                                         retention: retention, destination: destination,
+                                         background: Color.appSystemBackground.resolve(in: context.environment).cgColor) else { return }
         bindActions()
         view.bindRetention(retention)
         view.isFollowingLatest = isFollowingLatest
@@ -93,16 +94,20 @@ final class AppKitTranscriptViewport: NSView {
     required init?(coder: NSCoder) { nil }
 
     func select(_ id: MacTranscriptIdentity, presentation: TranscriptNativePresentation, position: TranscriptReadingPosition,
-                retention: TranscriptSurfaceRetention.Scope?, destination: Destination) -> AppKitTranscriptContainer? {
+                retention: TranscriptSurfaceRetention.Scope?, destination: Destination, background: CGColor) -> AppKitTranscriptContainer? {
         if identity == id, destination == .rows, let active, active.presentation === presentation { return active }
         let saved = destination == .rows ? (retention?.take(for: position) as? AppKitTranscriptContainer) : nil
         if id != identity {
-            let interrupted = handoff != nil
+            let interrupted = hasHandoff
             endHandoff()
-            if !interrupted, saved == nil, destination != .empty { beginHandoff() }
+            if saved == nil, destination != .empty {
+                waitForContent()
+                if !interrupted { coverOutgoingContent(background: background) }
+            }
             identity = id
+        } else if destination == .loading, !hasHandoff {
+            waitForContent()
         }
-        if saved == nil, destination != .empty, handoff == nil { showLoading() }
         if let outgoing = active {
             active = nil
             outgoing.detachSurface()
@@ -131,7 +136,10 @@ final class AppKitTranscriptViewport: NSView {
     override func layout() {
         super.layout()
         if active?.frame != bounds { active?.frame = bounds }
-        if handoff is NSImageView, handoff?.frame.size != bounds.size { showLoading() }
+        if handoff is NSImageView, handoff?.frame.size != bounds.size {
+            handoff?.removeFromSuperview()
+            handoff = nil
+        }
         if let indicator = handoff as? NSProgressIndicator { center(indicator) }
     }
 
@@ -141,30 +149,30 @@ final class AppKitTranscriptViewport: NSView {
         return self
     }
 
-    private func beginHandoff() {
+    private func waitForContent() {
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            self?.showLoading()
+        }
+    }
+
+    private func coverOutgoingContent(background: CGColor) {
         guard let active, active.hasDrawnContent, !isHiddenOrHasHiddenAncestor,
               window?.occlusionState.contains(.visible) == true, !bounds.isEmpty else { return }
         let span = PerfBuild.span("native.handoff"); defer { span.end() }
-        let deadline = ContinuousClock.now + .milliseconds(120)
         let clip = active.contentView
         guard let bitmap = clip.bitmapImageRepForCachingDisplay(in: clip.bounds) else { return }
         clip.cacheDisplay(in: clip.bounds, to: bitmap)
-        guard ContinuousClock.now < deadline else { return }
         let image = NSImage(size: clip.bounds.size)
         image.addRepresentation(bitmap)
         let cover = NSImageView(frame: bounds)
         cover.image = image
         cover.imageScaling = .scaleNone
         cover.wantsLayer = true
-        cover.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        cover.layer?.backgroundColor = background
         cover.setAccessibilityElement(false)
         addSubview(cover)
         handoff = cover
-        expiry = Task { [weak self] in
-            do { try await Task.sleep(until: deadline, clock: ContinuousClock()) } catch { return }
-            guard !Task.isCancelled else { return }
-            self?.showLoading()
-        }
     }
 
     private func showLoading() {
@@ -185,7 +193,7 @@ final class AppKitTranscriptViewport: NSView {
                                          y: (bounds.midY - indicator.frame.height / 2).rounded()))
     }
 
-    fileprivate var hasHandoff: Bool { handoff != nil }
+    fileprivate var hasHandoff: Bool { expiry != nil || handoff != nil }
 
     fileprivate func endHandoff() {
         expiry?.cancel()
@@ -272,7 +280,6 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
     private var commitRequested = false
     private var isTornDown = false
     private var initialBottom = true
-    private var topAlignedTurn: String?
     private var eventMonitor: Any?
     private var idleTimer: Timer?
     private var phase = ScrollPhase.idle
@@ -318,6 +325,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
 
     func bindReadingPosition(_ position: TranscriptReadingPosition) {
         guard readingPosition !== position else { return }
+        if readingPosition?.topAlignedTurn != position.topAlignedTurn { geometryDirty = true }
         readingPosition?.detach(self, scope: readingScope)
         readingPosition = position
         position.attach(self, scope: readingScope)
@@ -751,7 +759,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         }
         let bottomHeight = Self.pixelAligned(20 + reservedBottom, scale: scale)
         heights.append(bottomHeight)
-        let latestTurnIndex = topAlignedTurn.flatMap { id -> Int? in
+        let latestTurnIndex = readingPosition?.topAlignedTurn.flatMap { id -> Int? in
             guard let start = rowOrder.lastIndex(where: { logicalRows[$0]?.inputs.row.startsTurn == true }),
                   rowOrder[start] == id else { return nil }
             return start
@@ -1062,8 +1070,8 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
     }
 
     func alignRow(_ id: String, anchor: UnitPoint?, animated: Bool, completion: @escaping () -> Void) {
-        if anchor == .top, topAlignedTurn != id {
-            topAlignedTurn = id
+        if anchor == .top, readingPosition?.topAlignedTurn != id {
+            readingPosition?.topAlignedTurn = id
             geometryDirty = true
         }
         submit(.row(id, anchor), animated: animated, completion: completion)

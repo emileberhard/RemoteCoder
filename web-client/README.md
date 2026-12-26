@@ -176,7 +176,8 @@ neither typing nor streamed text re-projects history. Mutable
 transcripts remain inside conversation sessions. The compact drawer uses the
 native iOS five-row project cap and holds ranks while open. The desktop sidebar
 updates order as activity changes and holds positions during scrolling. Reading
-a chat keeps it in Unread Only until the next opening. Local folds, Unread Only
+a chat keeps it in the active Unread Only view until a filter reset, reopening,
+window activation or Mark All as Read. Local folds, Unread Only
 and reveals remain separate from the synced drawer mode.
 
 Keeping these rules in UI components or extending the old workspace state bag

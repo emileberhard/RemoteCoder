@@ -1138,7 +1138,9 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         let request = sidebarRequest(at: now, in: window)
         let admitted: ConversationDrawerLayout
         if request.arrangement.ranking == .live {
-            admitted = ConversationSidebarProjection.unreadLayout(hosts: request.hosts, previous: layout, at: now)
+            admitted = request.arrangement.unreadOnly
+                ? ConversationSidebarProjection.unreadLayout(hosts: request.hosts, previous: layout, at: now)
+                : .live(at: now)
         } else if let layout {
             admitted = ConversationSidebarProjection.admittingLayout(hosts: request.hosts, layout: layout)
         } else {

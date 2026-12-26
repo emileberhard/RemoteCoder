@@ -32,7 +32,7 @@ final class ReviewPresentation {
     }
 
     private func current(for screen: ChatScreenModel) -> ChangeReviewModel? {
-        guard let model, screen.canReviewChanges,
+        guard let model,
               model.reviews(conversation: screen.activeSessionID, through: screen.target.gatewayClient) else { return nil }
         return model
     }
@@ -45,7 +45,7 @@ final class ReviewPresentation {
             self.model = nil
             footprint = nil
         }
-        if let savedDraft, screen.canReviewChanges,
+        if let savedDraft,
            savedDraft.reviews(conversation: screen.activeSessionID, through: screen.target.gatewayClient) {
             model = savedDraft
             self.savedDraft = nil

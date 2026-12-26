@@ -753,6 +753,15 @@ struct ChatWorkspaceModelTests {
         #expect(ConversationSidebarNavigation.rows(of: next.items).map(\.address.threadID) == ["older", "newer"])
         #expect(ConversationSidebarNavigation.rows(of: history.navigationItems(in: window, workspace: workspace))
             .map(\.address.threadID) == ["newer", "older"])
+
+        let address = ConversationAddress(hostID: fixture.mini.id, threadID: "older")
+        workspace.markUnread(address)
+        let unfiltered = workspace.arrangeSidebar(by: first.admittedLayout, at: opened, in: window)
+        workspace.markRead([address])
+        workspace.drawerPreferences.unreadOnly = true
+        defer { workspace.drawerPreferences.unreadOnly = false }
+        let filtered = workspace.arrangeSidebar(by: unfiltered.admittedLayout, at: opened, in: window)
+        #expect(!ConversationSidebarNavigation.rows(of: filtered.snapshot.items).contains { $0.address == address })
     }
 
     @Test func eachWindowHasItsOwnScreensAndNewChatDraft() async throws {

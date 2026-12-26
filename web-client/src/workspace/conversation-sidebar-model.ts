@@ -498,7 +498,14 @@ export class ConversationSidebarModel {
       this.publish();
     }
   }
+  clearReadThrough() {
+    if (!this.layout || this.capturedAt !== undefined) return;
+    this.layout = new Map();
+    this.memo = undefined;
+    this.publish();
+  }
   close() {
+    this.capturedAt = undefined;
     this.layout = undefined;
     this.memo = undefined;
   }
@@ -523,7 +530,11 @@ export class ConversationSidebarModel {
         hosts,
         this.capturedAt ?? now,
         this.layout,
-        this.scrolling || this.capturedAt !== undefined ? "held" : "live",
+        this.scrolling || this.capturedAt !== undefined
+          ? "held"
+          : arrangement.unreadOnly
+            ? "readThrough"
+            : "live",
       );
     const history = retained
       ? memo.value

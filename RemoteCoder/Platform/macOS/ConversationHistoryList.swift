@@ -399,7 +399,7 @@ private extension ConversationHistoryList {
 
     var optionsMenu: some View {
         AppMenu(trigger: .icon) {
-            Button(ChatCommand.markAllRead.title(in: nil)) { workspace.markAllRead() }
+            Button(ChatCommand.markAllRead.title(in: nil)) { history.markAllRead(in: workspace) }
             Button(ChatCommand.collapseAllSections.title(in: nil)) { workspace.setAllSectionsFolded(true, in: window) }
             Button(ChatCommand.expandAllSections.title(in: nil)) { workspace.setAllSectionsFolded(false, in: window) }
         } label: {

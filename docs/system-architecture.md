@@ -3264,8 +3264,9 @@ transaction; its bottom status bar keeps its own animation.
 Date labels are projected once per snapshot using a day-keyed cache bounded to
 2,048 entries.
 Unread Only keeps rows unread at opening or since, plus the selected row.
-On Mac, this membership lasts while the sidebar stays visible, independent
-of rank. An explicit settlement change invalidates that row’s prior membership.
+On Mac, membership starts when the filter is enabled and resets on window
+activation, reopening, filter removal or Mark All as Read. Ranks stay live.
+An explicit settlement change invalidates that row’s prior membership.
 On iOS a row captured as settled that turns unread shows in Chats at its
 captured rank. Other settled rows stay hidden.
 

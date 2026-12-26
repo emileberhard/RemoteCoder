@@ -284,7 +284,7 @@ private struct ChatScreen: View {
         .overlay { HostEdgeGlow(target: screen.target) }
         .overlay {
             if let commandPalette {
-                CommandPalette(catalog: commandPalette, dismiss: dismissPalette)
+                CommandPalette(catalog: commandPalette, cancel: dismissPalette, dismiss: { self.commandPalette = nil })
             }
         }
         .chatRenamePrompt($renamingChat, workspace: workspace)
@@ -331,7 +331,7 @@ private struct ChatScreen: View {
                 focusComposer: { inputFocused = true },
                 chooseFolder: openDirectoryPickerFromHeader,
                 returnToParent: returnToAgentParent,
-                selectConversation: { selectConversation($0) },
+                selectConversation: selectFromCommand,
                 fork: forkConversation,
                 renameChat: { renamingChat = ChatRenameRequest(address: $0, title: screen.openConversationTitle) },
                 regenerateName: { address in
@@ -769,6 +769,11 @@ private struct ChatScreen: View {
         }
     }
 
+    private func selectFromCommand(_ address: ConversationAddress) {
+        guard selectConversation(address) != .refusedWhileDictating else { return }
+        window.focusAfterOpening(.conversation(address), perform: actions.focusComposer)
+    }
+
     private func togglePalette(_ actions: ChatWindowActions) {
         guard commandPalette == nil else { return dismissPalette() }
         let catalog = CommandPaletteCatalog(actions: actions, restoresComposerFocus: inputFocused)
@@ -1059,7 +1064,6 @@ private struct ReviewedConversationChange: ViewModifier {
         content
             .onChange(of: screen.activeSessionID) { action() }
             .onChange(of: ObjectIdentifier(screen.target.gatewayClient)) { action() }
-            .onChange(of: screen.canReviewChanges) { action() }
     }
 }
 

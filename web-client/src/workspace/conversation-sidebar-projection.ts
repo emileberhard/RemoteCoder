@@ -251,7 +251,7 @@ export function captureDrawerLayout(
   hosts: readonly ConversationSidebarHostInput[],
   now: number,
   previous: ConversationDrawerLayout,
-  order: "live" | "held",
+  order: "live" | "readThrough" | "held",
 ): ConversationDrawerLayout {
   const next = new Map<string, Rank>();
   for (const host of hosts)
@@ -262,7 +262,8 @@ export function captureDrawerLayout(
       const held = previous.get(key);
       if (held?.settlementMark !== live.settlementMark) next.set(key, live);
       else if (order === "held") next.set(key, held);
-      else next.set(key, held.isUnread === true ? { ...live, isUnread: true } : live);
+      else
+        next.set(key, order === "readThrough" && held.isUnread === true ? { ...live, isUnread: true } : live);
     }
   return next;
 }
@@ -379,13 +380,9 @@ export function projectConversationSidebar(
       const pin = marks ? isPinned(marks, thread.id) : false;
       const isSelected = selected !== undefined && addressKey(selected) === id;
       if (marks?.threads[thread.id]?.purpose === "probe" && live.tier > 1 && !isSelected) continue;
-      const settled = !pin && held.isSettled && !(arrangement.unreadOnly && live.isUnread === true);
-      if (
-        arrangement.unreadOnly &&
-        !isSelected &&
-        (settled || (live.isUnread !== true && held.isUnread !== true))
-      )
-        continue;
+      const retained = arrangement.unreadOnly && (live.isUnread === true || held.isUnread === true);
+      const settled = !pin && held.isSettled && !retained;
+      if (arrangement.unreadOnly && !isSelected && !retained) continue;
       const asks = host.questionAskTimes.get(thread.id);
       const activity = host.activity.get(thread.id) ?? "unknown";
       const markState = rowMarkState(

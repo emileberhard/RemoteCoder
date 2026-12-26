@@ -75,18 +75,21 @@ struct TranscriptScrollTests {
         let presentation = TranscriptNativePresentation(readingPosition: initial)
         let id = MacTranscriptIdentity(scope: UUID(), transcript: "first")
         let first = try #require(viewport.select(id, presentation: presentation, position: initial,
-            retention: nil, destination: .rows))
+            retention: nil, destination: .rows, background: CGColor.white))
         let position = TranscriptReadingPosition()
         position.record(isFollowingLatest: false, anchor: TranscriptReadingAnchor(rowID: "older",
             frame: CGRect(x: 0, y: -30, width: 640, height: 600), viewport: viewport.bounds))
         let rebound = try #require(viewport.select(id, presentation: presentation, position: position,
-            retention: nil, destination: .rows))
+            retention: nil, destination: .rows, background: CGColor.white))
         rebound.bindReadingPosition(position)
         #expect(rebound === first)
         #expect(!presentation.follow.isFollowingLatest)
+        rebound.alignRow("prompt", anchor: .top, animated: false, completion: {})
+        #expect(position.topAlignedTurn == "prompt")
+        #expect(initial.topAlignedTurn == nil)
         let draft = MacTranscriptIdentity(scope: id.scope, transcript: "draft")
         _ = viewport.select(draft, presentation: TranscriptNativePresentation(readingPosition: initial),
-            position: initial, retention: nil, destination: .empty)
+            position: initial, retention: nil, destination: .empty, background: CGColor.white)
         #expect(viewport.active == nil)
         #expect(first.superview == nil)
         #expect(position.anchor?.rowOffset == 30)

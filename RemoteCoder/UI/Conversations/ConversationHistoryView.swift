@@ -48,7 +48,7 @@ struct ConversationHistoryView: View {
             }
             .chatRenamePrompt($renamingChat, workspace: workspace)
             .modifier(WindowActivations(count: $windowActivations))
-            .task(id: isArranging) {
+            .task(id: Arrangement(isVisible: isArranging, windowActivations: windowActivations)) {
                 history.layout = nil
                 pending = nil
                 isInteracting = false
@@ -332,6 +332,11 @@ final class DrawerHistory {
     var snapshot: ConversationSidebarSnapshot?
     @ObservationIgnored var layout: ConversationDrawerLayout?
     var notice: DrawerNotice?
+
+    func markAllRead(in workspace: ChatWorkspaceModel) {
+        layout = nil
+        workspace.markAllRead()
+    }
 
     func navigationItems(in window: ChatWindowModel, workspace: ChatWorkspaceModel) -> [ConversationSidebarItem] {
         if window.drawer.isOpen, let snapshot { return snapshot.items }
