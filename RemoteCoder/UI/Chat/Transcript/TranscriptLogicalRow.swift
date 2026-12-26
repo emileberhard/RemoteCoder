@@ -105,6 +105,8 @@ final class TranscriptLogicalRow {
             case .content(.question): height = 260 * scale
             case .content(.viewedImages(_, let images)):
                 height = PhotoStripMetrics(count: images.count, width: width, scale: scale).height
+            case .content(.changeFootprint(let footprint)):
+                height = footprint.estimatedHeight(width: width, scale: scale)
             case .content(.visual(let visual)):
                 height = Self.visualHeight(visual, width: width, scale: scale, theme: htmlVisualTheme, source: htmlVisualSource)
             default: height = 24 * scale
@@ -118,6 +120,10 @@ final class TranscriptLogicalRow {
            case .content(.viewedImages(_, let images)) = next.row.kind, old.count != images.count {
             height = PhotoStripMetrics(count: images.count, width: width, scale: environment.interfaceScale).height
                 + next.row.verticalPadding
+        }
+        if case .content(.changeFootprint(let old)) = inputs.row.kind,
+           case .content(.changeFootprint(let footprint)) = next.row.kind, old != footprint {
+            height = footprint.estimatedHeight(width: width, scale: environment.interfaceScale) + next.row.verticalPadding
         }
         if case .content(.visual(let old)) = inputs.row.kind, case .content(.visual(let new)) = next.row.kind,
            old.placement != new.placement || old.version.reference.digest != new.version.reference.digest {

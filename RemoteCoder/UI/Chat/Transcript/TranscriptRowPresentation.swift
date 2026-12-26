@@ -33,9 +33,9 @@ final class TranscriptRowPresentation {
         return value
     }
 
-    var previewPath: String? {
-        get { state.previewPath }
-        set { state.previewPath = newValue }
+    var openArea: String? {
+        get { state.openArea }
+        set { state.openArea = newValue }
     }
     var timelineExpanded: Bool {
         get { state.timelineExpanded }

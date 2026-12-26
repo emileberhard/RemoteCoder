@@ -52,8 +52,7 @@ extension CodexAppServerV2 {
             commandActions: [JSONValue],
             aggregatedOutput: String?,
             exitCode: Int?,
-            durationMs: Int64?,
-            bashEdits: ShellEdits? = nil
+            durationMs: Int64?
         )
         case fileChange(id: String, changes: [FileUpdateChange], status: PatchApplyStatus)
         case mcpToolCall(
@@ -144,22 +143,13 @@ extension CodexAppServerV2 {
 
     typealias CollabAgentTool = String
 
-    struct ShellEdits: Codable, Sendable, Equatable {
-        let changes: [FileUpdateChange]
-        let incomplete: Bool
-    }
-
     struct FileUpdateChange: Codable, Sendable, Hashable {
         let path: String
         static let previewLimit = 2_400
         let kind: PatchChangeKind
         let diff: String?
-        let rcOrigin: String?
-        let rcPreviewOmitted: Bool?
 
-        init(path: String, kind: PatchChangeKind, diff: String?, rcOrigin: String? = nil, rcPreviewOmitted: Bool? = nil) {
-            self.rcOrigin = rcOrigin
-            self.rcPreviewOmitted = rcPreviewOmitted
+        init(path: String, kind: PatchChangeKind, diff: String?) {
             self.path = path
             self.kind = kind
             self.diff = diff.map { String($0.prefix(Self.previewLimit)) }
@@ -169,9 +159,7 @@ extension CodexAppServerV2 {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             self.init(path: try fields.decode(String.self, forKey: .path),
                       kind: try fields.decode(PatchChangeKind.self, forKey: .kind),
-                      diff: try fields.decodeIfPresent(String.self, forKey: .diff),
-                      rcOrigin: try fields.decodeIfPresent(String.self, forKey: .rcOrigin),
-                      rcPreviewOmitted: try fields.decodeIfPresent(Bool.self, forKey: .rcPreviewOmitted))
+                      diff: try fields.decodeIfPresent(String.self, forKey: .diff))
         }
     }
 
@@ -400,7 +388,6 @@ private enum ThreadItemPayload {
         let aggregatedOutput: String?
         let exitCode: Int?
         let durationMs: Int64?
-        let rcBashEdits: V2.ShellEdits?
     }
 
     struct FileChange: Codable {
@@ -510,7 +497,7 @@ extension CodexAppServerV2.ThreadItem: Codable {
             let payload = try Payload.CommandExecution(from: decoder)
             self = .commandExecution(id: id, command: payload.command, cwd: payload.cwd, status: payload.status,
                 commandActions: payload.commandActions, aggregatedOutput: payload.aggregatedOutput,
-                exitCode: payload.exitCode, durationMs: payload.durationMs, bashEdits: payload.rcBashEdits)
+                exitCode: payload.exitCode, durationMs: payload.durationMs)
         case "fileChange":
             let payload = try Payload.FileChange(from: decoder)
             self = .fileChange(id: id, changes: payload.changes, status: payload.status)
@@ -576,9 +563,9 @@ extension CodexAppServerV2.ThreadItem: Codable {
             try write("plan", id, Payload.Plan(text: text))
         case .reasoning(let id, let summary, let content):
             try write("reasoning", id, Payload.Reasoning(summary: summary, content: content))
-        case .commandExecution(let id, let command, let cwd, let status, let commandActions, let aggregatedOutput, let exitCode, let durationMs, let edits):
+        case .commandExecution(let id, let command, let cwd, let status, let commandActions, let aggregatedOutput, let exitCode, let durationMs):
             try write("commandExecution", id, Payload.CommandExecution(command: command, cwd: cwd, status: status,
-                commandActions: commandActions, aggregatedOutput: aggregatedOutput, exitCode: exitCode, durationMs: durationMs, rcBashEdits: edits))
+                commandActions: commandActions, aggregatedOutput: aggregatedOutput, exitCode: exitCode, durationMs: durationMs))
         case .fileChange(let id, let changes, let status):
             try write("fileChange", id, Payload.FileChange(changes: changes, status: status))
         case .mcpToolCall(let id, let server, let tool, let status, let arguments, let result, let error, let durationMs, let media, let visual):
@@ -666,7 +653,7 @@ extension CodexAppServerV2.ThreadItem {
              .exitedReviewMode(let id, _), .contextCompaction(let id): id
         case .reasoning(let id, _, _), .fileChange(let id, _, _),
              .webSearch(let id, _, _), .unknown(let id, _, _): id
-        case .commandExecution(let id, _, _, _, _, _, _, _, _): id
+        case .commandExecution(let id, _, _, _, _, _, _, _): id
         case .mcpToolCall(let id, _, _, _, _, _, _, _, _, _): id
         case .dynamicToolCall(let id, _, _, _, _, _, _, _, _, _): id
         case .subAgentActivity(let id, _, _, _): id

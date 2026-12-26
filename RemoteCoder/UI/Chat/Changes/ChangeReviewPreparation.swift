@@ -170,20 +170,6 @@ enum ChangeReviewPreparation {
         )
     }
 
-    static func plainPreview(_ lines: [DiffLine]) -> [DiffRow] {
-        lines.enumerated().map { index, line in
-            lineRow(id: index, revision: 0, line: line, shown: line.text, language: nil, emphasis: nil)
-        }
-    }
-
-    @concurrent static func preview(_ lines: [DiffLine], path: String) async -> [DiffRow] {
-        let emphasis = changedRanges(in: lines.map { ($0.kind, $0.text) })
-        let language = language(forPath: path)
-        return lines.enumerated().map { index, line in
-            lineRow(id: index, revision: 1, line: line, shown: line.text, language: language, emphasis: emphasis[index])
-        }
-    }
-
     static func language(forPath path: String) -> String? {
         switch (path as NSString).pathExtension.lowercased() {
         case "swift": "swift"

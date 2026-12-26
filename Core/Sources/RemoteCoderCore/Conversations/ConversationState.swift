@@ -53,7 +53,6 @@ struct ConversationState: Sendable {
         var terminalError: String?
         var completionObservedLive: Bool?
         var hasDiscardedLiveItems = false
-        var shellEdits: CodexAppServerV2.ShellEdits?
         private(set) var edits: TurnEdits?
         var harnessSwitch: TurnSwitch?
 
@@ -759,13 +758,6 @@ struct ConversationState: Sendable {
             if replaySequenceOrder.count > 4096 { replaySequences.remove(replaySequenceOrder.removeFirst()) }
         }
         let turnID = resolvedTurnID(event.turnID)
-        if case .shellEdits(_, let edits) = event.note.server {
-            guard var turn = turns[turnID], turn.shellEdits != edits else { return }
-            turn.shellEdits = edits
-            turns[turnID] = turn
-            markPersistedChange()
-            return
-        }
         if case .turnEdits(_, let edits) = event.note.server {
             guard var turn = turns[turnID], turn.adopt(edits) else { return }
             turns[turnID] = turn
@@ -1002,7 +994,6 @@ struct ConversationState: Sendable {
             }
             if rereadsTail { turn.hasDiscardedLiveItems = false }
             for entry in observed.entries {
-                if let edits = entry.rcShellEdits { turn.shellEdits = edits }
                 if let edits = entry.rcTurnEdits { turn.adopt(edits) }
                 let value = entry.item
                 let previous = turn.items[value.id]
