@@ -298,11 +298,33 @@ fn check_cases(cases: Vec<Case>) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+fn in_own_process(name: &str, test: fn()) {
+    const MARKER: &str = "RC_TEST_IN_OWN_PROCESS";
+    if std::env::var_os(MARKER).is_some() {
+        return test();
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("edits::tests::{name}")])
+        .env(MARKER, "1")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{printed}");
+    assert!(printed.contains("1 passed"), "{printed}");
+}
+
 const LAND: &str =
     "cd ../main; git merge -q --ff-only mine; git worktree remove ../mine; git branch -d mine";
 
 #[test]
 fn a_chat_is_credited_with_exactly_what_its_own_commands_changed() {
+    in_own_process(
+        "a_chat_is_credited_with_exactly_what_its_own_commands_changed",
+        check_git_cases,
+    );
+}
+
+fn check_git_cases() {
     check_cases(vec![
         case("plain edit", &[("f1.py", 1, 1)], |w| w.run("ed f1.py 5 x")),
         case(

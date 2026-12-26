@@ -854,9 +854,8 @@ fn examine(
     let mut landed: HashMap<String, Content> = HashMap::new();
     for (origin, file, author) in changes {
         if origin == Origin::Foreign {
-            if old.contains_key(&file.path) {
-                let content = objects.blob(file.after.as_deref(), &mut budget)?;
-                old.insert(file.path, Seen::unstamped(content));
+            if let Some(seen) = old.get_mut(&file.path) {
+                *seen = Seen::unstamped(objects.blob(file.after.as_deref(), &mut budget)?);
             }
             continue;
         }
