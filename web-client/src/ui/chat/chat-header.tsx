@@ -5,15 +5,18 @@ import { IconButton } from "../design-system/icon-button";
 import { directoryTitle } from "../formatting";
 import { useWorkspace } from "../workspace-context";
 import type { ChatWindowActions } from "./chat-commands";
+import type { ChatWindow } from "./chat-window-actions";
 
 export function ChatHeader({
   host,
   compact,
   actions,
+  panels,
 }: {
   host?: HostState;
   compact: boolean;
   actions: ChatWindowActions;
+  panels: Pick<ChatWindow, "inspectorOpen" | "changesOpen">;
 }) {
   const workspace = useWorkspace();
   const cwd = workspace.draft.cwd;
@@ -77,15 +80,19 @@ export function ChatHeader({
       <div className="header-actions">
         <IconButton
           label="Changes"
+          className="changes-action"
+          pressed={panels.changesOpen}
           onClick={() => actions.run("changes")}
           disabled={!actions.isEnabled("changes")}
         >
           <Diff size={19} />
+          <span>Changes</span>
         </IconButton>
-        <NewChatButton onStart={() => undefined} />
+        <NewChatButton onStart={() => undefined} chooseFolder={() => actions.run("chooseFolder")} />
         {!compact && (
           <IconButton
-            label={actions.title("toggleInspector")}
+            label="Inspector"
+            pressed={panels.inspectorOpen}
             onClick={() => actions.run("toggleInspector")}
             disabled={!actions.isEnabled("toggleInspector")}
           >

@@ -2,14 +2,17 @@
 import SwiftUI
 
 struct ChatScreenChrome: ViewModifier {
+    enum Destination {
+        case host(UUID)
+        case home
+        case favorite(FavoriteFolder)
+    }
+
     let workspace: ChatWorkspaceModel
     let screen: ChatScreenModel
     let onReturnToParent: () -> Void
-    let onOpenConversations: (() -> Void)?
     let onChooseFolder: () -> Void
-    let onNewChat: () -> Void
-    let onNewChatInHome: () -> Void
-    let onNewChatOnHost: (UUID) -> Void
+    let newChat: (Destination) -> Void
     let isInspectorOpen: Bool
     let toggleInspector: () -> Void
     let isReviewingChanges: Bool
@@ -27,14 +30,16 @@ struct ChatScreenChrome: ViewModifier {
             .toolbar(id: "chat") {
                 ToolbarItem(id: "return-to-parent", placement: .navigation) { returnToParentButton }
                     .hidden(screen.agentParent == nil)
-                ToolbarItem(id: "folder", placement: .primaryAction) { folderMenu }
-                    .visibilityPriority(.low)
                 ToolbarItem(id: "new-chat", placement: .primaryAction) { newChatMenu }
                     .visibilityPriority(.high)
+                ToolbarItem(id: "folder", placement: .primaryAction) { folderButton }
+                    .defaultCustomization(.hidden)
                 ToolbarItem(id: "stop", placement: .primaryAction) { stopButton }
                     .defaultCustomization(.hidden)
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(id: "changes", placement: .primaryAction) { changesButton }
+                    .visibilityPriority(.low)
+                ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(id: "inspector", placement: .primaryAction) { inspectorButton }
                     .visibilityPriority(.high)
             }
@@ -62,31 +67,11 @@ struct ChatScreenChrome: ViewModifier {
             .accessibilityIdentifier("return-to-parent")
     }
 
-    private var folderMenu: some View {
-        let contextID = screen.currentConversationID
-        let remoteHomePath = screen.target.remoteHomePath
-        let favorites = workspace.favoriteFolders
-        return AppMenu(trigger: .toolbarItem) {
-            ForEach(favorites) { favorite in
-                Button {
-                    workspace.selectFavorite(favorite, from: screen, ifStillShowing: contextID)
-                } label: {
-                    Text(favorite.displayPath)
-                    if favorite.showsHostLabel { Text(favorite.hostName) }
-                }
-            }
-            if !favorites.isEmpty { Divider() }
-            Button("Choose Folder…", action: onChooseFolder)
-        } label: {
-            Label("Working Folder", systemImage: "folder")
-        } primaryAction: {
-            onChooseFolder()
-        }
-        .help("Choose the working folder or open a favorite")
-        .accessibilityValue(screen.conversationDirectory.map {
-            WorkingDirectoryPathFormatter.displayPath($0, remoteHomePath: remoteHomePath)
-        } ?? folderTitle)
-        .accessibilityIdentifier("active-host")
+    private var folderButton: some View {
+        Button("Choose Folder…", systemImage: "folder", action: onChooseFolder)
+            .help("Choose a working folder")
+            .accessibilityValue(folderTitle)
+            .accessibilityIdentifier("choose-folder")
     }
 
     private var stopButton: some View {
@@ -101,26 +86,44 @@ struct ChatScreenChrome: ViewModifier {
     }
 
     private var newChatMenu: some View {
-        AppMenu(trigger: .toolbarItem) {
-            Button("New Chat in Home", action: onNewChatInHome)
+        let favorites = workspace.favoriteFolders
+        return AppMenu(trigger: .toolbarItem) {
+            Button("Choose Folder…", systemImage: "folder", action: onChooseFolder)
+            Button("New Chat in Home Folder", systemImage: "house") { newChat(.home) }
+            if !favorites.isEmpty {
+                Section("Favorites") {
+                    ForEach(favorites) { folder in
+                        Button { newChat(.favorite(folder)) } label: {
+                            Label(folder.title, systemImage: "folder")
+                            Text(folder.showsHostLabel ? "\(folder.hostName) · \(folder.displayPath)" : folder.displayPath)
+                        }
+                    }
+                }
+            }
             if workspace.hasMultipleHosts {
-                Divider()
-                ForEach(workspace.settings.hosts) { host in
-                    Button("New Chat on \(host.displayName)") { onNewChatOnHost(host.id) }
+                Section("New Chat On") {
+                    ForEach(workspace.settings.hosts) { host in
+                        Button(host.displayName, systemImage: "desktopcomputer") { newChat(.host(host.id)) }
+                    }
                 }
             }
         } label: {
             Label("New Chat", systemImage: "square.and.pencil")
+                .labelStyle(.titleAndIcon)
         } primaryAction: {
-            onNewChat()
+            newChat(.host(screen.hostID))
         }
-        .help("Start a new chat in this folder")
+        .help("Start a new chat, or choose a folder or host")
         .accessibilityIdentifier("new-chat")
     }
 
     private var changesButton: some View {
         let showing = isInspectorOpen && isReviewingChanges
-        return Button("Changes", systemImage: "plus.forwardslash.minus", action: reviewChanges)
+        return Toggle("Changes", isOn: Binding(
+            get: { showing },
+            set: { if $0 != showing { reviewChanges() } }
+        ))
+            .toggleStyle(.button)
             .disabled(!screen.canReviewChanges)
             .help(showing ? "Hide the changes" : "Review changes made in this conversation")
             .accessibilityLabel(showing ? "Hide Changes" : "Review Changes")
@@ -128,10 +131,13 @@ struct ChatScreenChrome: ViewModifier {
     }
 
     private var inspectorButton: some View {
-        Button("Inspector", systemImage: "sidebar.trailing", action: toggleInspector)
-            .help(isInspectorOpen ? "Hide the inspector" : "Show the inspector")
-            .accessibilityLabel(isInspectorOpen ? "Hide Inspector" : "Show Inspector")
-            .accessibilityIdentifier("toggle-inspector")
+        Toggle("Inspector", systemImage: "sidebar.trailing", isOn: Binding(
+            get: { isInspectorOpen },
+            set: { if $0 != isInspectorOpen { toggleInspector() } }
+        ))
+        .toggleStyle(.button)
+        .help(isInspectorOpen ? "Hide the inspector" : "Show the inspector")
+        .accessibilityIdentifier("toggle-inspector")
     }
 }
 #endif

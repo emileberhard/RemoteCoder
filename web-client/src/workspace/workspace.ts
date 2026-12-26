@@ -715,11 +715,13 @@ export class Workspace {
     this.newConversation();
     const { selectedHostId, newDraftId } = this.state;
     if (!selectedHostId) return;
+    const previousDirectory = this.draft.cwd;
     const home = await this.hostDirectories(selectedHostId).resolveHomePath();
     if (
       this.disposed ||
       this.state.selectedHostId !== selectedHostId ||
       this.state.newDraftId !== newDraftId ||
+      this.draft.cwd !== previousDirectory ||
       this.state.selected
     )
       return;

@@ -254,6 +254,7 @@ struct ChatWindowActionContext {
     let newChat: () -> Void
     let newChatInHomeFolder: () -> Void
     let newChatOnHost: (UUID) -> Void
+    let selectFavorite: (FavoriteFolder) -> Void
     let toggleSidebar: () -> Void
     let toggleInspector: () -> Void
     let reviewChanges: () -> Void
@@ -386,10 +387,6 @@ struct ChatWindowActionContext {
                 selectConversation(address)
             }
         }
-    }
-
-    func selectFavorite(_ favorite: FavoriteFolder) {
-        workspace.selectFavorite(favorite, from: screen, ifStillShowing: screen.currentConversationID)
     }
 
     func selectModel(_ model: ModelOption) { workspace.selectModel(model) }

@@ -1,41 +1,40 @@
-import { House, SquarePen } from "lucide-react";
-import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
+import { Folder, House, SquarePen } from "lucide-react";
+import { Menu, MenuItem } from "../design-system/menu";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 
-export function NewChatButton({ onStart, className }: { onStart(): void; className?: string }) {
+export function NewChatButton({
+  onStart,
+  chooseFolder,
+  className,
+}: {
+  onStart(): void;
+  chooseFolder(): void;
+  className?: string;
+}) {
   const workspace = useWorkspace();
   const run = useRun();
-  const { hosts, selectedHostId } = useSnapshot();
+  const { hosts, selectedHostId, favoriteFolders } = useSnapshot();
   const start = () => {
     workspace.newConversation();
     onStart();
   };
   return (
     <Menu
-      label={
-        hosts.length < 2 ? "New chat (hold to start in the home folder)" : "New chat (hold to choose a host)"
-      }
+      label="New chat (hold to choose a folder or host)"
       icon={<SquarePen size={19} />}
       className={className}
       primaryAction={start}
     >
-      {hosts.length > 1 && (
-        <>
-          {hosts.map((state) => (
-            <MenuChoice
-              key={state.host.id}
-              selected={state.host.id === selectedHostId}
-              onSelect={() => {
-                workspace.selectHost(state.host.id);
-                onStart();
-              }}
-            >
-              {state.host.name}
-            </MenuChoice>
-          ))}
-          <hr />
-        </>
-      )}
+      <MenuItem
+        icon={<Folder size={16} />}
+        disabled={!selectedHostId}
+        onSelect={() => {
+          onStart();
+          chooseFolder();
+        }}
+      >
+        Choose Folder…
+      </MenuItem>
       <MenuItem
         icon={<House size={16} />}
         disabled={!selectedHostId}
@@ -46,6 +45,35 @@ export function NewChatButton({ onStart, className }: { onStart(): void; classNa
       >
         New Chat in Home Folder
       </MenuItem>
+      {favoriteFolders.length > 0 && <hr />}
+      {favoriteFolders.map((folder) => (
+        <MenuItem
+          key={folder.id}
+          icon={<Folder size={16} />}
+          onSelect={() => {
+            run(() => workspace.selectFavoriteFolder(folder));
+            onStart();
+          }}
+        >
+          {folder.showsHostLabel ? `${folder.title} · ${folder.hostName}` : folder.title}
+        </MenuItem>
+      ))}
+      {hosts.length > 1 && (
+        <>
+          <hr />
+          {hosts.map((state) => (
+            <MenuItem
+              key={state.host.id}
+              onSelect={() => {
+                workspace.selectHost(state.host.id);
+                onStart();
+              }}
+            >
+              New Chat on {state.host.name}
+            </MenuItem>
+          ))}
+        </>
+      )}
     </Menu>
   );
 }

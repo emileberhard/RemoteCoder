@@ -444,6 +444,7 @@ button.primary:hover:not(:disabled) {
   gap: 12px;
   padding: 12px 20px;
   pointer-events: none;
+  container-type: inline-size;
 }
 .chat-header > * {
   pointer-events: auto;
@@ -562,6 +563,25 @@ button.primary:hover:not(:disabled) {
   width: 36px;
   height: 36px;
   color: var(--foreground);
+}
+.header-actions .icon-button[aria-pressed="true"] {
+  background: var(--glass-selected);
+  color: var(--accent);
+}
+.header-actions .changes-action span {
+  display: none;
+}
+@container (min-width: 600px) {
+  .header-actions .changes-action {
+    width: auto;
+    border-radius: 999px;
+    padding: 0 12px;
+    gap: 6px;
+  }
+  .header-actions .changes-action span {
+    display: inline;
+    font-weight: 550;
+  }
 }
 .menu-surface[popover] {
   position: fixed;

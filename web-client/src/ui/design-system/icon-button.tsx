@@ -5,12 +5,14 @@ export function IconButton({
   children,
   onClick,
   disabled,
+  pressed,
   className = "",
 }: {
   label: string;
   children: ReactNode;
   onClick?: () => void;
   disabled?: boolean;
+  pressed?: boolean;
   className?: string;
 }) {
   return (
@@ -19,6 +21,7 @@ export function IconButton({
       className={`icon-button ${className}`}
       title={label}
       aria-label={label}
+      aria-pressed={pressed}
       onClick={onClick}
       disabled={disabled}
     >

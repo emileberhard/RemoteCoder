@@ -47,6 +47,7 @@ export function HistorySidebar({
   presentation,
   canSignOut,
   onNavigate,
+  chooseFolder,
   openSettings,
   renameChat,
 }: {
@@ -54,6 +55,7 @@ export function HistorySidebar({
   presentation: "sidebar" | "drawer";
   canSignOut: boolean;
   onNavigate(): void;
+  chooseFolder(): void;
   openSettings(tab: SettingsTab): void;
   renameChat(rename: ChatRename): void;
 }) {
@@ -164,7 +166,7 @@ export function HistorySidebar({
             Done
           </button>
         ) : (
-          <NewChatButton className="glass-button" onStart={onNavigate} />
+          <NewChatButton className="glass-button" onStart={onNavigate} chooseFolder={chooseFolder} />
         )}
       </div>
       <label className="search">

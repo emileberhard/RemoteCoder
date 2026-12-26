@@ -13,7 +13,7 @@ enum HeldDictationOutcome {
 final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private enum OwnedTask: Hashable {
         case snapshots, resume, settingsUpdate, compaction, compactionStatus, draftLoad, sharedItems(UUID)
-        case searchAsk
+        case searchAsk, newChatHome
     }
 
     @ObservationIgnored let voiceRecordings = VoiceMessageRecording.Cache()
@@ -1945,6 +1945,18 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         updateWorkingDirectory(selectedPath)
         chooseNewChatSetup()
+    }
+
+    func selectNewChatHome() {
+        guard let draft = shownNewChatDraft else { return }
+        if let home = target.remoteHomePath { return selectWorkingDirectory(home) }
+        workingDirectory = nil
+        chooseNewChatSetup()
+        ownedTasks.start(.newChatHome) { [weak self] in
+            guard let self, let info = await self.target.directories.resolveInformation(),
+                  !Task.isCancelled, self.shownNewChatDraft == draft, self.workingDirectory == nil else { return }
+            self.selectWorkingDirectory(info.homeDirectory)
+        }
     }
 
     func prepareVoiceModeWorkingDirectory(startsFreshChat: Bool) async {
