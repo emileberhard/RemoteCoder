@@ -14,6 +14,7 @@ use super::rpc_methods::decode_params;
 use super::transport::ClientFrame;
 use crate::edits::{Ancestor, Edits, SharedPage, Source, Surroundings, TurnEdits, Work};
 use crate::notifications::history::NotificationOrigin;
+use crate::providers::claude::AgentWork;
 use crate::rpc::{HISTORY_PAGE_RESPONSE_BUDGET, RpcResult};
 use crate::turns::TurnKey;
 use crate::wire::cluster::{AgentAddress, EditsParams, PROTOCOL};
@@ -215,6 +216,16 @@ impl Gateway {
         self.turn_edits
             .edits
             .background(self.public_thread(thread), running, stopped);
+    }
+
+    pub(super) fn note_agent_work(&self, thread: &str, done: AgentWork) {
+        self.turn_edits.edits.agent_worked(
+            self.public_thread(thread),
+            done.item,
+            done.work,
+            done.background,
+            done.started_at_ms,
+        );
     }
 
     async fn local_ancestors(&self, thread: &str) -> Vec<Ancestor> {
@@ -457,6 +468,7 @@ mod tests {
     use super::*;
     use crate::gateway::ClientCommand;
     use crate::gateway::tests::test_client;
+    use crate::providers::claude::translate::TurnTranslator;
     use crate::test_support::TestGateway;
     use tokio::sync::mpsc;
 
@@ -534,5 +546,110 @@ mod tests {
         assert_eq!(review["files"][0]["patch"], "@@ -0,0 +1,2 @@\n+one\n+two\n");
         assert_eq!(review["files"], read(Value::Null).await.unwrap()["files"]);
         assert_eq!(read(json!("unknown")).await.unwrap()["files"], json!([]));
+    }
+
+    struct Shell<'a> {
+        gateway: &'a TestGateway,
+        translator: TurnTranslator,
+        folder: PathBuf,
+    }
+
+    impl<'a> Shell<'a> {
+        fn new(gateway: &'a TestGateway, session: &std::path::Path) -> Self {
+            let session = session.to_str().unwrap().to_owned();
+            let mut translator = TurnTranslator::new(
+                "claude_chat".into(),
+                "turn".into(),
+                session.clone(),
+                None,
+                crate::time::unix_millis(),
+                Arc::default(),
+            );
+            translator.set_folder(Some(session.clone()));
+            gateway.note_edit_event(&translator.turn_started());
+            Self {
+                gateway,
+                translator,
+                folder: session.into(),
+            }
+        }
+
+        fn take(&mut self, frame: &Value) {
+            for notification in self.translator.handle(frame).notifications {
+                self.gateway.note_edit_event(&notification);
+            }
+        }
+
+        fn run(&mut self, id: &str, command: &str) {
+            self.take(&json!({"type":"assistant", "message":{"content":[
+                {"type":"tool_use", "id":id, "name":"Bash", "input":{"command":command}}]}}));
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-ec", &format!("{command}\npwd -P")])
+                .current_dir(&self.folder)
+                .envs([
+                    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                    ("GIT_AUTHOR_NAME", "Tests"),
+                    ("GIT_AUTHOR_EMAIL", "tests@example.invalid"),
+                    ("GIT_COMMITTER_NAME", "Tests"),
+                    ("GIT_COMMITTER_EMAIL", "tests@example.invalid"),
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{command}: {output:?}");
+            let printed = String::from_utf8(output.stdout).unwrap();
+            self.folder = printed.lines().last().unwrap().into();
+            self.take(
+                &json!({"type":"control_request", "request":{"subtype":"hook_callback",
+                "input":{"tool_use_id":id, "cwd":self.folder}}}),
+            );
+            self.take(&json!({"type":"user", "message":{"content":[
+                {"type":"tool_result", "tool_use_id":id, "content":""}]}}));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claude_turn_counts_what_it_edited_after_changing_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(directory.path()).unwrap();
+        for name in ["session", "other"] {
+            let folder = top.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            git(&folder, &["init", "-q", "-b", "main"]);
+        }
+        let gateway = TestGateway::new();
+        gateway.start_turn_edits();
+        let mut shell = Shell::new(&gateway, &top.join("session"));
+        shell.run("enter", "cd ../other; git commit -q --allow-empty -m first");
+        shell.run("edit", "echo one > a.txt");
+        shell.run("tree", "git worktree add -q -b side ../tree; cd ../tree");
+        shell.run(
+            "commit",
+            "echo two > b.txt; git add b.txt; git commit -qm side",
+        );
+        shell.run(
+            "land",
+            "cd ../other; git merge -q --ff-only side; git worktree remove ../tree",
+        );
+        let mut resumed = Shell::new(&gateway, &top.join("session"));
+        resumed.run("again", "cd ../other");
+        resumed.run("last", "echo three > c.txt");
+        let ended = resumed.translator.turn_completed("completed", None, None);
+        gateway.note_edit_event(&ended);
+
+        let turn = json!({"threadId": "claude_chat", "turnId": "turn"});
+        let review = loop {
+            let settled = gateway.turn_edits.edits.settled(vec!["claude_chat".into()]);
+            settled.await.unwrap();
+            let review = gateway.edits_rpc(turn.clone()).await.unwrap();
+            if review["files"].as_array().unwrap().len() == 3 {
+                break review;
+            }
+        };
+        assert_eq!(review["complete"], true);
+        let paths = ["a.txt", "b.txt", "c.txt"];
+        for (file, path) in review["files"].as_array().unwrap().iter().zip(paths) {
+            assert_eq!(file["path"], path);
+            assert_eq!(file["lines"], json!({"additions": 1, "deletions": 0}));
+        }
     }
 }

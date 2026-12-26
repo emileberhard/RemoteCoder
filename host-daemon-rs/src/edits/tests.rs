@@ -223,7 +223,8 @@ impl World {
     }
 
     fn end_turn(&mut self) {
-        let due = self.book.end_turn(&TurnKey::new("A", "1"), now());
+        let ended = self.book.end_turn(&TurnKey::new("A", "1"), now());
+        let due = ended.unwrap().due;
         self.check(due);
         self.check([self.mine.clone()]);
     }
@@ -598,10 +599,12 @@ fn check_git_cases() {
                 let item = w.start("A", "1", &mine, "job", false);
                 w.end("A", "1", &item, Some("task"));
                 w.book
-                    .background("A", HashSet::from(["task".into()]), false, now());
+                    .background("A", HashSet::from(["task".into()]), false, now())
+                    .unwrap();
                 w.run("ls");
                 w.outside("ed f1.py 5 x");
-                let due = w.book.background("A", HashSet::new(), false, now());
+                let ended = w.book.background("A", HashSet::new(), false, now());
+                let due = ended.unwrap().due;
                 w.check(due);
             },
         ),
@@ -938,7 +941,7 @@ fn an_agents_edits_count_in_every_ancestor_that_is_running() {
     let due = world.book.begin_turn(&child, folder, now());
     world.check(due);
     world.ancestors = ["B", "A"].map(ancestor).into();
-    world.book.end_turn(&TurnKey::new("B", "1"), now());
+    world.book.end_turn(&TurnKey::new("B", "1"), now()).unwrap();
     world.act(
         "ed f1.py 5 x",
         Run {
@@ -952,6 +955,105 @@ fn an_agents_edits_count_in_every_ancestor_that_is_running() {
     assert_eq!(world.counts("A", Some("1")), edited);
     assert_eq!(world.counts("B", None), edited);
     assert_eq!(world.counts("B", Some("1")), Counts::new());
+}
+
+#[test]
+fn a_command_announced_again_counts_where_it_starts() {
+    let mut world = World::new();
+    let main = world.main.clone();
+    let item = world.start("A", "1", &main, "ed f1.py 5 x", false);
+    let again = work(&world.mine, "ed f1.py 5 x");
+    let turn = TurnKey::new("A", "1");
+    let begun = world.book.begin_work(&turn, &item, again, &[], now());
+    world.check(begun.unwrap().due);
+    shell(&world.mine, "ed f1.py 5 x");
+    world.end("A", "1", &item, None);
+    assert_eq!(
+        world.counts("A", Some("1")),
+        Counts::from([("f1.py".into(), (1, 1))])
+    );
+}
+
+#[test]
+fn a_subagents_command_counts_in_the_turn_it_ran_in() {
+    let mut world = World::new();
+    let turn = TurnKey::new("A", "1");
+    let work_as_agent = |world: &mut World, item: &str, command: &str| {
+        let begun = now();
+        world.pass(begun);
+        shell(&world.mine, command);
+        let done = ended(work(&world.mine, command), Some(begun));
+        let due = world.book.end_agent_work("A", item, done).unwrap().due;
+        world.check(due);
+        world.pass(now());
+    };
+    work_as_agent(&mut world, "during", "ed f1.py 5 x");
+    world.end_turn();
+    work_as_agent(&mut world, "between", "ed f2.py 5 x");
+    let edited = |paths: &[&str]| -> Counts {
+        paths
+            .iter()
+            .map(|path| ((*path).to_owned(), (1, 1)))
+            .collect()
+    };
+    assert_eq!(world.counts("A", Some("1")), edited(&["f1.py"]));
+    assert_eq!(world.counts("A", None), edited(&["f1.py", "f2.py"]));
+    assert!(world.book.store.publish(&turn).unwrap().unwrap().complete);
+}
+
+#[test]
+fn a_command_in_an_unknown_folder_leaves_its_turn_incomplete() {
+    for is_agent in [false, true] {
+        let mut world = World::new();
+        let turn = TurnKey::new("A", "1");
+        let unplaced = || Work {
+            command: "make".to_owned(),
+            ..Work::default()
+        };
+        let done = ended(unplaced(), Some(now()));
+        let outcome = if is_agent {
+            world.book.end_agent_work("A", "command", done)
+        } else {
+            let begun = world
+                .book
+                .begin_work(&turn, "command", unplaced(), &[], now());
+            begun.unwrap();
+            world.book.end_work(&turn, "command", done)
+        };
+        assert_eq!(outcome.unwrap().touched, HashSet::from([turn.clone()]));
+        assert!(!world.book.store.publish(&turn).unwrap().unwrap().complete);
+    }
+}
+
+#[test]
+fn an_agent_cut_off_during_its_work_leaves_its_turn_incomplete() {
+    for (background, is_cut_off, complete) in [
+        (None, false, true),
+        (None, true, false),
+        (Some("agent"), false, true),
+        (Some("agent"), true, false),
+    ] {
+        let mut world = World::new();
+        let turn = TurnKey::new("A", "1");
+        let begun = world
+            .book
+            .begin_work(&turn, "call", Work::default(), &[], now());
+        begun.unwrap();
+        let running = HashSet::from(["agent".to_owned()]);
+        world.book.background("A", running, false, now()).unwrap();
+        if background.is_some() || !is_cut_off {
+            world.end("A", "1", "call", background);
+        }
+        world.end_turn();
+        let stopped = is_cut_off && background.is_some();
+        let over = world
+            .book
+            .background("A", HashSet::new(), stopped, now())
+            .unwrap();
+        assert_eq!(!over.touched.is_empty(), stopped);
+        let edits = world.book.store.publish(&turn).unwrap();
+        assert_eq!(edits.is_none_or(|edits| edits.complete), complete);
+    }
 }
 
 fn ancestor(thread: &str) -> Ancestor {
@@ -1055,7 +1157,7 @@ fn a_repeated_start_never_moves_a_turn() {
     let folder = Some(world.main.clone());
     assert!(world.book.begin_turn(&turn, folder, now()).is_empty());
     assert_eq!(world.book.current("A"), began);
-    world.book.end_turn(&turn, now());
+    world.book.end_turn(&turn, now()).unwrap();
     world.book.begin_turn(&turn, None, now());
     assert_ne!(world.book.current("A").0, turn);
 }
@@ -1072,7 +1174,8 @@ fn agents_on_another_host_count_in_the_turn_that_ran_when_their_command_started(
     };
     world.act("ed f1.py 5 x", run);
     let first = TurnKey::new("parent", "1");
-    world.book.end_turn(&first, now() + ANNOUNCEMENT_DELAY);
+    let ended = now() + ANNOUNCEMENT_DELAY;
+    world.book.end_turn(&first, ended).unwrap();
     let second = TurnKey::new("parent", "2");
     let later = now() + 2 * ANNOUNCEMENT_DELAY;
     world.book.begin_turn(&second, None, later);

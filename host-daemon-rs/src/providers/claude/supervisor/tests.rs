@@ -558,6 +558,8 @@ fn placeholder_runtime(request: &ClaudeTurnRequest) -> ClaudeRuntime {
         session_uuid: request.session_uuid.clone(),
         settings: Some(ClaudeRuntimeSettings::requested(request)),
         cwd: request.cwd.clone(),
+        folder: None,
+        reports_work: false,
         initialized: true,
         active_turn: None,
         authorized_compaction_after: None,
@@ -2777,6 +2779,145 @@ async fn idle_rename_appends_the_sdk_title_record_and_announces_it() {
             "params": {"threadId": thread_id, "threadName": "Nightly memory"}})
     );
     assert!(rx.try_recv().is_err());
+}
+
+fn agent_report(id: &str) -> Value {
+    json!({"type":"control_request", "request_id":format!("report-{id}"),
+        "request":{"subtype":"hook_callback", "callback_id":"work-reports", "input":{
+            "hook_event_name":"PostToolUse", "agent_id":"agent", "cwd":"/agent", "tool_use_id":id,
+            "tool_name":"Bash", "tool_input":{"command":"make"}, "duration_ms":5}}})
+}
+
+async fn runtime_reading(
+    agent: &Arc<ClaudeSupervisor>,
+    frames: &[Value],
+) -> (
+    tokio::process::Child,
+    ChildStdout,
+    i32,
+    tokio::io::BufReader<tokio::io::DuplexStream>,
+) {
+    let (writer, answers) = tokio::io::duplex(4096);
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
+    let group = runtime.process_group_id;
+    runtime.input = InputWriter::spawn(writer);
+    runtime.active_turn = Some(silent_wake_turn("reported-turn"));
+    agent
+        .runtimes
+        .lock()
+        .await
+        .insert("claude_a".into(), runtime);
+    let lines: Vec<_> = frames.iter().map(Value::to_string).collect();
+    let mut feeder = Command::new("/bin/echo")
+        .arg(lines.join("\n"))
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let stdout = feeder.stdout.take().unwrap();
+    (feeder, stdout, group, tokio::io::BufReader::new(answers))
+}
+
+#[tokio::test]
+async fn work_is_placed_only_when_claude_confirms_that_it_reports_it() {
+    let reply = |response: Value| {
+        let mut response = response;
+        response["request_id"] = json!("work-reports");
+        Some(json!({"type":"control_response", "response":response}))
+    };
+    for (registration, command, agents) in [
+        (
+            reply(json!({"subtype":"success", "response":{"hooks_applied":true}})),
+            "/other",
+            vec![("reported", Some("/agent"))],
+        ),
+        (
+            reply(json!({"subtype":"success", "response":{}})),
+            "",
+            vec![("inner", None), ("reported", Some("/agent"))],
+        ),
+        (
+            reply(json!({"subtype":"error", "error":"unknown request"})),
+            "",
+            vec![("inner", None), ("reported", Some("/agent"))],
+        ),
+        (
+            None,
+            "",
+            vec![("inner", None), ("reported", Some("/agent"))],
+        ),
+    ] {
+        let (tx, mut rx) = mpsc::channel(16);
+        let (_home, agent) = isolated_agent(tx);
+        let call = |id: &str, parent: Value| {
+            json!({"type":"assistant", "parent_tool_use_id":parent, "message":{"content":[
+                {"type":"tool_use", "id":id, "name":"Bash", "input":{"command":"make"}}]}})
+        };
+        let frames: Vec<_> = registration
+            .into_iter()
+            .chain([
+                json!({"type":"system", "subtype":"init", "cwd":"/other", "session_id":"s",
+                    "apiKeySource":"none", "fast_mode_state":"off", "permissionMode":"bypassPermissions"}),
+                call("command", Value::Null),
+                call("inner", json!("agent-call")),
+                agent_report("reported"),
+            ])
+            .collect();
+        let (mut feeder, stdout, group, _answers) = runtime_reading(&agent, &frames).await;
+        Arc::clone(&agent)
+            .read_runtime_stream("claude_a".into(), group, stdout, CancellationToken::new())
+            .await;
+        let (mut commands, mut done) = (Vec::new(), Vec::new());
+        while let Ok(notification) = rx.try_recv() {
+            match notification {
+                crate::providers::claude::ClaudeNotification::AgentWork { work, .. } => {
+                    let folder = work.work.folder.map(|folder| folder.display().to_string());
+                    done.push((work.item, folder));
+                }
+                crate::providers::claude::ClaudeNotification::Event(event)
+                    if event["method"] == "item/started" =>
+                {
+                    commands.push(event["params"]["item"]["cwd"].clone());
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(commands, [command]);
+        let done: Vec<_> = done
+            .iter()
+            .map(|(item, folder)| (item.as_str(), folder.as_deref()))
+            .collect();
+        assert_eq!(done, agents);
+        let _ = feeder.wait().await;
+    }
+}
+
+#[tokio::test]
+async fn a_report_is_answered_while_nothing_takes_the_gateways_notifications() {
+    use tokio::io::AsyncBufReadExt;
+    let (tx, rx) = mpsc::channel(1);
+    let (acknowledged, _) = oneshot::channel();
+    tx.try_send(crate::providers::claude::ClaudeNotification::IngressBarrier(acknowledged))
+        .ok()
+        .unwrap();
+    let (_home, agent) = isolated_agent(tx);
+    let (_feeder, stdout, group, mut answers) =
+        runtime_reading(&agent, &[agent_report("first")]).await;
+    let reader = tokio::spawn(Arc::clone(&agent).read_runtime_stream(
+        "claude_a".into(),
+        group,
+        stdout,
+        CancellationToken::new(),
+    ));
+    let mut answer = String::new();
+    answers.read_line(&mut answer).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer).unwrap(),
+        json!({"type":"control_response", "response":{
+            "subtype":"success", "request_id":"report-first", "response":{}}})
+    );
+    assert_eq!(rx.len(), 1);
+    reader.abort();
 }
 
 #[tokio::test]

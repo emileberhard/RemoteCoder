@@ -177,6 +177,8 @@ def finish(text):
     emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': session, 'result': text})
 for line in sys.stdin:
     frame = json.loads(line)
+    if frame.get('request_id') == 'work-reports':
+        continue
     if MODE == 'follow':
         if frame.get('type') == 'control_request':
             request = frame['request']
@@ -710,9 +712,8 @@ pub(crate) fn claude_event(
     match notification {
         crate::providers::claude::ClaudeNotification::Event(value) => value,
         crate::providers::claude::ClaudeNotification::InputReleased { .. }
-        | crate::providers::claude::ClaudeNotification::BackgroundTasks { .. } => {
-            serde_json::Value::Null
-        }
+        | crate::providers::claude::ClaudeNotification::BackgroundTasks { .. }
+        | crate::providers::claude::ClaudeNotification::AgentWork { .. } => serde_json::Value::Null,
         crate::providers::claude::ClaudeNotification::IngressBarrier(_)
         | crate::providers::claude::ClaudeNotification::CutOff(..)
         | crate::providers::claude::ClaudeNotification::CompactionRequested(_) => {

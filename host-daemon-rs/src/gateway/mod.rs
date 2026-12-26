@@ -863,6 +863,9 @@ impl Gateway {
                     running,
                     stopped,
                 } => self.note_background_tasks(&thread, running, stopped),
+                crate::providers::claude::ClaudeNotification::AgentWork { thread, work } => {
+                    self.note_agent_work(&thread, work);
+                }
             }
         }
     }

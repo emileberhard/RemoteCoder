@@ -32,7 +32,8 @@ turns out to have run when an earlier check passed over a change as someone
 else's.
 
 1. The folders are the working folder, unless the command `cd`s elsewhere, and
-   the literal paths in the command, or the edit tool's paths.
+   the literal paths in the command, or the edit tool's paths. If the working
+   folder is unknown, the turn is incomplete.
 2. One `git status` lists candidates. A file counts when its change time lies
    inside a window. A deleted file uses its nearest existing folder's. Agents
    announce a command after starting it, so a window also holds the half second
@@ -54,6 +55,30 @@ else's.
 
 A background command keeps its window until its task ends. The end of a turn
 forces a check. A turn ends its own windows except background ones.
+
+### Where Claude's commands run
+
+Codex names the working folder of each command. Claude names it only at the
+start of a turn, and an earlier `cd` moves every later command. So when the
+gateway starts a Claude process it registers a callback for finished commands
+and edits (`PostToolUse` and `PostToolUseFailure` in an `initialize` control
+request). Each callback carries the folder the command left behind, which is
+where the next one starts. Commands announced together are announced again when
+the folder changes. A resumed process registers again, so there is one source.
+
+A subagent's commands and edits come from the same callback, with their own
+folder and duration, and count in the turn running when they started. One that
+starts between turns counts in Whole Chat only. An agent cut off during its work
+never reports its last command, so its turn is incomplete.
+
+The callback runs after the command, so it can't block, deny or change it. The
+pipe reader answers before it does anything else with the line. If the gateway
+is busy, Claude waits at most a tenth of a second. If it is gone, Claude keeps
+the result. Neither loses the folder or adds anything to the conversation.
+
+Nothing waits for the registration. If Claude doesn't confirm it
+(`hooks_applied`), or finishes a command without a callback, the folder is
+unknown and the turns are incomplete.
 
 ### Cost
 

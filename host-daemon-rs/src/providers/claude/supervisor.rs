@@ -28,6 +28,7 @@ use std::time::Duration;
 use tokio::process::{ChildStderr, ChildStdout};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::{debug, error, info, warn};
+pub(crate) use work_reports::AgentWork;
 
 mod controls;
 mod finishing;
@@ -44,6 +45,7 @@ mod side_question;
 mod stream;
 mod suspend;
 mod turns;
+mod work_reports;
 
 pub(crate) use jobs::ClaudeJobInspection;
 pub(crate) use messages::ParentMessage;
@@ -414,6 +416,8 @@ struct ClaudeRuntime {
     session_uuid: String,
     settings: Option<ClaudeRuntimeSettings>,
     cwd: String,
+    folder: Option<String>,
+    reports_work: bool,
     initialized: bool,
     active_turn: Option<RuntimeTurn>,
     authorized_compaction_after: Option<String>,
@@ -559,6 +563,10 @@ pub(crate) enum ClaudeNotification {
         thread: String,
         running: HashSet<String>,
         stopped: bool,
+    },
+    AgentWork {
+        thread: String,
+        work: AgentWork,
     },
 }
 

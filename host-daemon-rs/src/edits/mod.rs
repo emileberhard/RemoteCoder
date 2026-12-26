@@ -142,19 +142,31 @@ impl Edits {
         background: Option<String>,
         started_at_ms: Option<i64>,
     ) {
-        let at = moment();
-        let ended = Ended {
-            work,
-            ancestors: Vec::new(),
-            background,
-            started_at: started_at_ms.map(started),
-            at,
-        };
+        let ended = Ended::now(work, background, started_at_ms);
         self.send(
-            at,
+            ended.at,
             Event::WorkEnded {
                 turn,
                 folder,
+                item,
+                ended,
+            },
+        );
+    }
+
+    pub(crate) fn agent_worked(
+        &self,
+        thread: String,
+        item: String,
+        work: Work,
+        background: Option<String>,
+        started_at_ms: Option<i64>,
+    ) {
+        let ended = Ended::now(work, background, started_at_ms);
+        self.send(
+            ended.at,
+            Event::AgentWorked {
+                thread,
                 item,
                 ended,
             },

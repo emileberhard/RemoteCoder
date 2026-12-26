@@ -52,6 +52,18 @@ pub(super) struct Ended {
     pub(super) at: Moment,
 }
 
+impl Ended {
+    pub(super) fn now(work: Work, background: Option<String>, started_at_ms: Option<i64>) -> Self {
+        Self {
+            work,
+            ancestors: Vec::new(),
+            background,
+            started_at: started_at_ms.map(super::started),
+            at: super::moment(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Outcome {
     pub(super) due: BTreeSet<PathBuf>,
@@ -521,9 +533,24 @@ impl Book {
         due
     }
 
-    pub(super) fn end_turn(&mut self, turn: &TurnKey, at: Moment) -> BTreeSet<PathBuf> {
+    pub(super) fn end_turn(&mut self, turn: &TurnKey, at: Moment) -> Result<Outcome> {
         self.turns.end(turn, at);
-        self.close(at, |window| window.credits[0] == *turn)
+        let touched =
+            self.lose_unplaced(|window| window.credits[0] == *turn && window.background.is_none())?;
+        let due = self.close(at, |window| window.credits[0] == *turn);
+        Ok(Outcome { due, touched })
+    }
+
+    fn lose_unplaced(&mut self, is_cut_off: impl Fn(&Window) -> bool) -> Result<HashSet<TurnKey>> {
+        let turns = self
+            .windows
+            .iter()
+            .filter(|window| window.end.is_none() && window.scope.named.is_empty())
+            .filter(|window| is_cut_off(window))
+            .flat_map(|window| window.credits.iter().cloned())
+            .collect();
+        self.store.mark_incomplete(&turns)?;
+        Ok(turns)
     }
 
     fn close(&mut self, at: Moment, ended: impl Fn(&Window) -> bool) -> BTreeSet<PathBuf> {
@@ -548,13 +575,15 @@ impl Book {
         at: Moment,
     ) -> Result<Outcome> {
         let known = (turn.thread_id().to_owned(), item.to_owned());
-        if self.finished.contains(&known)
-            || self
-                .windows
-                .iter()
-                .any(|window| window.item == item && window.thread() == turn.thread_id())
-        {
+        if self.finished.contains(&known) {
             return Ok(Outcome::default());
+        }
+        let scope = self.scope(turn, &work);
+        let is_it = |window: &&mut Window| window.item == item && window.thread() == known.0;
+        if let Some(window) = self.windows.iter_mut().find(is_it) {
+            window.scope.extend(scope);
+            locate(window);
+            return Ok(Outcome::due(unseen(window, &self.checkouts)));
         }
         let mut due = self.adopt(ancestors, at);
         let credits = self.turns.credits(turn.clone(), ancestors, at);
@@ -578,13 +607,12 @@ impl Book {
             start: at,
             end: None,
             background: None,
-            scope: self.scope(turn, &work),
+            scope,
             checkouts: BTreeSet::new(),
             unchecked: BTreeSet::new(),
         };
         locate(&mut window);
-        let unknown = |root: &&PathBuf| !self.checkouts.contains_key(*root);
-        due.extend(window.unchecked.iter().filter(unknown).cloned());
+        due.extend(unseen(&window, &self.checkouts));
         self.windows.push(window);
         Ok(Outcome {
             due,
@@ -593,6 +621,9 @@ impl Book {
     }
 
     fn scope(&self, turn: &TurnKey, work: &Work) -> Scope {
+        if work.command.is_empty() && work.files.is_empty() {
+            return Scope::default();
+        }
         let active = self.turns.active.get(turn.thread_id());
         let folder = work
             .folder
@@ -619,7 +650,11 @@ impl Book {
             return Ok(Outcome::default());
         }
         let is_it = |window: &Window| window.item == item && window.thread() == turn.thread_id();
+        let is_unplaced = !ended.work.command.is_empty() && ended.work.folder.is_none();
         let mut outcome = Outcome::default();
+        if is_unplaced {
+            outcome.touched = self.miss(turn, &ended.ancestors)?;
+        }
         if !self.windows.iter().any(is_it) {
             let Some(started_at) = ended.started_at else {
                 remember(&mut self.finished, known);
@@ -627,7 +662,9 @@ impl Book {
                 let touched = self.miss(turn, &ended.ancestors)?;
                 return Ok(Outcome { due, touched });
             };
-            outcome = self.begin_work(turn, item, ended.work, &ended.ancestors, started_at)?;
+            let begun = self.begin_work(turn, item, ended.work, &ended.ancestors, started_at)?;
+            outcome.due = begun.due;
+            outcome.touched.extend(begun.touched);
         } else if !ended.work.command.is_empty() {
             let scope = self.scope(turn, &ended.work);
             if let Some(window) = self.windows.iter_mut().find(|window| is_it(window)) {
@@ -650,13 +687,26 @@ impl Book {
         Ok(outcome)
     }
 
+    pub(super) fn end_agent_work(
+        &mut self,
+        thread: &str,
+        item: &str,
+        ended: Ended,
+    ) -> Result<Outcome> {
+        let turn = self.turns.at(thread, ended.started_at.unwrap_or(ended.at));
+        self.end_work(&turn, item, ended)
+    }
+
     pub(super) fn background(
         &mut self,
         thread: &str,
         running: HashSet<String>,
         stopped: bool,
         at: Moment,
-    ) -> BTreeSet<PathBuf> {
+    ) -> Result<Outcome> {
+        let touched = self.lose_unplaced(|window| {
+            stopped && window.thread() == thread && window.background.is_some()
+        })?;
         for window in &mut self.windows {
             if window.thread() == thread
                 && let Some(background) = &mut window.background
@@ -676,7 +726,7 @@ impl Book {
         } else {
             self.running.insert(thread.to_owned(), running);
         }
-        due
+        Ok(Outcome { due, touched })
     }
 
     pub(super) fn awaits(&self, is_wanted: impl Fn(&TurnKey) -> bool) -> bool {
@@ -792,6 +842,11 @@ fn locate(window: &mut Window) {
             window.unchecked.insert(root);
         }
     }
+}
+
+fn unseen(window: &Window, known: &IndexMap<PathBuf, Checkout>) -> BTreeSet<PathBuf> {
+    let is_new = |root: &&PathBuf| !known.contains_key(*root);
+    window.unchecked.iter().filter(is_new).cloned().collect()
 }
 
 fn finish(

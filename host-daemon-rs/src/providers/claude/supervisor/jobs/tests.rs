@@ -200,6 +200,8 @@ emit({{'type':'system','subtype':'init','session_id':session,'apiKeySource':'non
 turns = 0
 for line in sys.stdin:
     frame = json.loads(line)
+    if frame.get('request_id') == 'work-reports':
+        continue
     if frame['type'] == 'control_request':
         request = frame['request']
         save('controls.jsonl', request)
@@ -240,6 +242,7 @@ args = sys.argv[1:]
 session_flag = '--session-id' if '--session-id' in args else '--resume'
 session = args[args.index(session_flag) + 1]
 emit({{'type':'system','subtype':'init','session_id':session,'apiKeySource':'none','fast_mode_state':'off','permissionMode':'bypassPermissions'}})
+sys.stdin.readline()
 frame = json.loads(sys.stdin.readline())
 emit(frame)
 emit({{'type':'system','subtype':'background_tasks_changed','tasks':[{{'task_id':'child-1','task_type':'local_agent','description':'child task','ambient':False}}]}})

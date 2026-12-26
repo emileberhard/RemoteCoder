@@ -49,6 +49,11 @@ pub(super) enum Event {
         item: String,
         ended: Ended,
     },
+    AgentWorked {
+        thread: String,
+        item: String,
+        ended: Ended,
+    },
     Background {
         thread: String,
         running: HashSet<String>,
@@ -194,14 +199,14 @@ impl<S: Surroundings> Owner<S> {
             Event::TurnEnded { turn } => {
                 self.ending.insert(turn.clone());
                 let ended = turn.clone();
-                let (current, due) = self
+                let (current, outcome) = self
                     .book(move |book| (book.current(turn.thread_id()), book.end_turn(&turn, at)))
                     .await;
                 if current.0 == ended {
                     self.gathering.insert(ended.clone());
                     self.surroundings.turn_ended(ended, current.1);
                 }
-                Ok(Outcome::due(due))
+                outcome
             }
             Event::WorkStarted {
                 turn,
@@ -230,15 +235,22 @@ impl<S: Surroundings> Owner<S> {
                 })
                 .await
             }
+            Event::AgentWorked {
+                thread,
+                item,
+                mut ended,
+            } => {
+                ended.ancestors = self.surroundings.ancestors(&thread).await;
+                self.book(move |book| book.end_agent_work(&thread, &item, ended))
+                    .await
+            }
             Event::Background {
                 thread,
                 running,
                 stopped,
             } => {
-                let due = self
-                    .book(move |book| book.background(&thread, running, stopped, at))
-                    .await;
-                Ok(Outcome::due(due))
+                self.book(move |book| book.background(&thread, running, stopped, at))
+                    .await
             }
             Event::Asked { thread, current } => {
                 let _ = current.send(self.book(move |book| book.current(&thread)).await);

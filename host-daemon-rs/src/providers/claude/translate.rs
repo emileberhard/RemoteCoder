@@ -98,6 +98,7 @@ pub(crate) struct TurnTranslator {
     published_item: bool,
     live_prefix_budget: Arc<LivePrefixBudget>,
     cwd: String,
+    folder: Option<String>,
     blocks: HashMap<u64, BlockKind>,
     pending_tools: IndexMap<String, PendingTool>,
     pending_tool_bytes: usize,
@@ -138,6 +139,7 @@ impl TurnTranslator {
             published_item: false,
             live_prefix_budget,
             cwd,
+            folder: None,
             blocks: HashMap::new(),
             pending_tools: IndexMap::new(),
             pending_tool_bytes: 0,
@@ -163,6 +165,14 @@ impl TurnTranslator {
 
     pub(super) fn set_turn_selection(&mut self, selection: &ClaudeSelection) {
         self.turn_selection = Some(selection.clone());
+    }
+
+    pub(crate) fn set_folder(&mut self, folder: Option<String>) {
+        self.folder = folder;
+    }
+
+    pub(super) fn folder(&self) -> Option<String> {
+        self.folder.clone()
     }
 
     pub(crate) fn turn_id(&self) -> &str {
@@ -226,6 +236,7 @@ impl TurnTranslator {
             "assistant" => self.handle_assistant(value, &mut out),
             "user" => self.handle_user(value, &mut out),
             "result" => self.handle_result(value, &mut out),
+            "control_request" => self.handle_work_report(value, &mut out),
             // rate_limit_event is cached by the caller; everything else is not ours.
             _ => {}
         }
@@ -1274,6 +1285,7 @@ mod tests {
             1_700_000_000_000,
             Arc::default(),
         );
+        t.set_folder(Some("/repo".to_string()));
         let mut emitted: Vec<Value> = Vec::new();
         let mut result: Option<TurnResult> = None;
 

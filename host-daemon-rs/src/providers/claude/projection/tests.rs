@@ -209,6 +209,7 @@ async fn a_descending_walk_returns_every_live_item_once_in_ordinal_order() {
     for line in fixture(include_str!(
         "../../../../tests/fixtures/claude-stream-narration.jsonl"
     )) {
+        translator.set_folder(Some(FIXTURE_CWD.to_string()));
         frames.extend(translator.handle(&line).notifications);
     }
     frames.push(translator.turn_completed("completed", None, None));

@@ -398,12 +398,14 @@ impl ClaudeSupervisor {
         let stdin = stdin.ok_or_else(|| std::io::Error::other("Claude stdin was not piped"))?;
         let stdout = stdout.ok_or_else(|| std::io::Error::other("Claude stdout was not piped"))?;
         let stderr_ring = Arc::new(Mutex::new(Vec::new()));
+        let input = InputWriter::spawn(stdin);
+        super::work_reports::register(&input.replies());
 
         Ok(SpawnedRuntime {
             admission,
             runtime: ClaudeRuntime {
                 claude_account: request.claude_account.clone(),
-                input: InputWriter::spawn(stdin),
+                input,
                 pending_controls: HashMap::new(),
                 process_group_id,
                 process_identity,
@@ -412,6 +414,8 @@ impl ClaudeSupervisor {
                 session_uuid: request.session_uuid.clone(),
                 settings: Some(ClaudeRuntimeSettings::requested(request)),
                 cwd: request.cwd.clone(),
+                folder: None,
+                reports_work: false,
                 initialized: false,
                 active_turn: None,
                 authorized_compaction_after: None,

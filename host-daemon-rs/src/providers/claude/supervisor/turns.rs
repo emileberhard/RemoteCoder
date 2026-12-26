@@ -651,7 +651,7 @@ impl ClaudeSupervisor {
             .await?;
         translator.set_turn_selection(&request.selection);
         let started = translator.turn_started();
-        let dispatched = RuntimeTurn::new(translator, false, request.input.client_id.clone());
+        let mut dispatched = RuntimeTurn::new(translator, false, request.input.client_id.clone());
 
         let (admitted, fold) = {
             let mut runtimes = self.runtimes.lock().await;
@@ -703,6 +703,9 @@ impl ClaudeSupervisor {
                                 running_settings = ?runtime.settings,
                                 "folded dispatch keeps the running Claude configuration"
                             );
+                        }
+                        if let Some(wake) = &runtime.active_turn {
+                            dispatched.translator.set_folder(wake.translator.folder());
                         }
                         runtime.active_turn = Some(dispatched);
                         true

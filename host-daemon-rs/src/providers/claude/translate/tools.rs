@@ -11,6 +11,8 @@ pub(super) struct PendingTool {
     pub(super) input: Value,
     pub(super) started_at_ms: i64,
     pub(super) bytes: usize,
+    pub(super) folder: Option<String>,
+    is_reported: bool,
 }
 
 impl TurnTranslator {
@@ -91,6 +93,8 @@ impl TurnTranslator {
                 input: input.clone(),
                 started_at_ms,
                 bytes,
+                folder: self.folder.clone(),
+                is_reported: false,
             },
         );
 
@@ -98,7 +102,7 @@ impl TurnTranslator {
             tool_use_id,
             &name,
             &input,
-            &self.cwd,
+            self.folder.as_deref().unwrap_or_default(),
             ToolOutcome::InProgress,
         );
         out.notifications.push(self.item_started(item));
@@ -122,10 +126,53 @@ impl TurnTranslator {
             tool_use_id,
             &pending.tool_name,
             &pending.input,
-            &self.cwd,
+            pending.folder.as_deref().unwrap_or_default(),
             ToolOutcome::finished(result, tool_use_result.cloned(), duration_ms),
         );
         out.notifications.push(self.item_completed(item));
+        let could_move = matches!(
+            pending.tool_name.as_str(),
+            "Bash" | "EnterWorktree" | "ExitWorktree"
+        );
+        if could_move && !pending.is_reported && result["is_error"] != true {
+            self.continue_in(None, out);
+        }
+    }
+
+    pub(super) fn handle_work_report(&mut self, value: &Value, out: &mut Translated) {
+        let report = &value["request"]["input"];
+        if let Some(pending) = report["tool_use_id"]
+            .as_str()
+            .and_then(|id| self.pending_tools.get_mut(id))
+        {
+            pending.is_reported = true;
+        }
+        self.continue_in(report["cwd"].as_str().map(str::to_owned), out);
+    }
+
+    fn continue_in(&mut self, folder: Option<String>, out: &mut Translated) {
+        if folder == self.folder {
+            return;
+        }
+        for pending in self.pending_tools.values_mut() {
+            if !pending.is_reported {
+                pending.folder.clone_from(&folder);
+            }
+        }
+        self.folder = folder;
+        for (id, pending) in &self.pending_tools {
+            if pending.tool_name == "Bash" && !pending.is_reported {
+                let mut started = self.item_started(tool_item(
+                    id,
+                    &pending.tool_name,
+                    &pending.input,
+                    pending.folder.as_deref().unwrap_or_default(),
+                    ToolOutcome::InProgress,
+                ));
+                started["params"]["startedAtMs"] = json!(pending.started_at_ms);
+                out.notifications.push(started);
+            }
+        }
     }
 }
 
@@ -230,8 +277,22 @@ pub(crate) fn tool_item(
         }
         "WebSearch" => web_search_item(tool_use_id, input),
         "Read" => read_item(tool_use_id, input, &outcome),
+        "Agent" | "Task" => agent_item(tool_use_id, tool_name, input, &outcome),
         _ => dynamic_tool_call_item(tool_use_id, tool_name, input, &outcome, outcome.images()),
     }
+}
+
+fn agent_item(tool_use_id: &str, tool_name: &str, input: &Value, outcome: &ToolOutcome) -> Value {
+    let mut item = dynamic_tool_call_item(tool_use_id, tool_name, input, outcome, outcome.images());
+    if let ToolOutcome::Finished {
+        tool_use_result: Some(result),
+        ..
+    } = outcome
+        && result["status"] == "async_launched"
+    {
+        item["rcBackgroundTaskId"] = result["agentId"].clone();
+    }
+    item
 }
 
 fn read_item(tool_use_id: &str, input: &Value, outcome: &ToolOutcome) -> Value {
@@ -597,6 +658,54 @@ mod tests {
         let item = &completed.notifications[0]["params"]["item"];
         assert_eq!(item["status"], json!("failed"));
         assert!(item["exitCode"].is_null());
+    }
+
+    #[test]
+    fn a_command_shows_the_folder_it_starts_in() {
+        let mut t = translator();
+        t.set_folder(Some("/repo".into()));
+        let call =
+            |id: &str| json!({"type":"tool_use", "id":id, "name":"Bash", "input":{"command":id}});
+        let calls = |ids: &[&str]| {
+            let content: Vec<_> = ids.iter().map(|id| call(id)).collect();
+            json!({"type":"assistant", "message":{"content":content}})
+        };
+        let report = |id: &str, folder: &str| {
+            json!({"type":"control_request", "request":{"subtype":"hook_callback",
+                "input":{"tool_use_id":id, "cwd":folder}}})
+        };
+        let result = |id: &str, is_error: bool| {
+            json!({"type":"user", "message":{"content":[
+                {"type":"tool_result", "tool_use_id":id, "content":"", "is_error":is_error}]}})
+        };
+        for (frame, expected) in [
+            (
+                calls(&["cd", "cancelled", "edit"]),
+                vec![("cd", "/repo"), ("cancelled", "/repo"), ("edit", "/repo")],
+            ),
+            (
+                report("cd", "/other"),
+                vec![("cancelled", "/other"), ("edit", "/other")],
+            ),
+            (result("cd", false), vec![("cd", "/repo")]),
+            (result("cancelled", true), vec![("cancelled", "/other")]),
+            (report("edit", "/other"), vec![]),
+            (result("edit", false), vec![("edit", "/other")]),
+            (calls(&["unreported"]), vec![("unreported", "/other")]),
+            (result("unreported", false), vec![("unreported", "/other")]),
+            (calls(&["unknown"]), vec![("unknown", "")]),
+            (report("unknown", "/repo"), vec![]),
+            (result("unknown", false), vec![("unknown", "")]),
+            (calls(&["known"]), vec![("known", "/repo")]),
+        ] {
+            let notifications = t.handle(&frame).notifications;
+            let shown: Vec<_> = notifications
+                .iter()
+                .map(|frame| &frame["params"]["item"])
+                .map(|item| (item["id"].as_str().unwrap(), item["cwd"].as_str().unwrap()))
+                .collect();
+            assert_eq!(shown, expected, "{frame}");
+        }
     }
 
     #[test]

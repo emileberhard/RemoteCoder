@@ -595,6 +595,10 @@ gateway-e2e-query-admission-isolated $candidate:
 gateway-e2e-change-review-isolated candidate package:
     bun dev-tools/probes/change-review.mjs "{{ candidate }}" "{{ package }}"
 
+# Run the installed Claude Code against a scripted model and prove where its commands' edits are counted.
+gateway-e2e-change-review-claude-isolated candidate:
+    bun dev-tools/probes/change-review-claude.mjs "{{ candidate }}"
+
 gateway-e2e-provider-fallback-isolated $candidate:
     bun dev-tools/probes/provider-fallback.mjs "$candidate"
 
