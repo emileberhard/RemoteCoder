@@ -113,12 +113,12 @@ export type Entry = Omit<ThreadItemEntry, "item"> & {
   rcTurnEdits?: TurnEdits;
 };
 
-const editCount = (value: unknown) => {
+export const editCount = (value: unknown) => {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
     throw new Error("Invalid edit count");
   return value;
 };
-const editFlag = (value: unknown) => {
+export const editFlag = (value: unknown) => {
   if (typeof value !== "boolean") throw new Error("Invalid edit record");
   return value;
 };
@@ -126,6 +126,20 @@ const editLines = (value: unknown): EditedLines => {
   const lines = object(value);
   return { additions: editCount(lines.additions), deletions: editCount(lines.deletions) };
 };
+export function editedFile(value: unknown, checkouts: readonly string[]): EditedFile {
+  const file = object(value);
+  const checkout = editCount(file.checkout);
+  if (checkout >= checkouts.length) throw new Error("Unknown edit checkout");
+  const { kind } = file;
+  if (kind !== "added" && kind !== "edited" && kind !== "deleted") throw new Error("Invalid edit kind");
+  return {
+    path: identifier(file.path),
+    checkout,
+    kind,
+    ...(file.lines != null ? { lines: editLines(file.lines) } : {}),
+    hasPatch: editFlag(file.hasPatch),
+  };
+}
 export function turnEdits(value: unknown): TurnEdits {
   const record = object(value);
   const checkouts = array(record.checkouts, 256).map((root) => identifier(root));
@@ -134,20 +148,7 @@ export function turnEdits(value: unknown): TurnEdits {
     revision: editCount(record.revision),
     complete: editFlag(record.complete),
     checkouts,
-    files: array(record.files, 256).map((value) => {
-      const file = object(value);
-      const checkout = editCount(file.checkout);
-      if (checkout >= checkouts.length) throw new Error("Unknown edit checkout");
-      const { kind } = file;
-      if (kind !== "added" && kind !== "edited" && kind !== "deleted") throw new Error("Invalid edit kind");
-      return {
-        path: identifier(file.path),
-        checkout,
-        kind,
-        ...(file.lines != null ? { lines: editLines(file.lines) } : {}),
-        hasPatch: editFlag(file.hasPatch),
-      };
-    }),
+    files: array(record.files, 256).map((file) => editedFile(file, checkouts)),
     unlistedFiles: editCount(record.unlistedFiles),
     ...(record.unlistedLines != null ? { unlistedLines: editLines(record.unlistedLines) } : {}),
   };

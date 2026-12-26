@@ -1,8 +1,9 @@
 import { MoreHorizontal, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
-  type ChangeFile,
   type DiffLine,
+  lineNumber,
+  type ReviewedFile,
   type ReviewNote,
   reviewAnchor,
   reviewAnchorKey,
@@ -10,15 +11,14 @@ import {
 import type { useContextMenu } from "../../design-system/context-menu";
 import type { PreparedFile, PreparedRow } from "./change-review-preparation";
 
-export const lineNumber = (line: DiffLine) => (line.kind === "deletion" ? line.oldNumber : line.newNumber);
-export const commentable = (file: ChangeFile, line: DiffLine) =>
-  Boolean(file.path) && line.kind !== "header" && lineNumber(line) !== undefined;
+export type LineSubject = { file: ReviewedFile; line: DiffLine };
+type LineTriggers = ReturnType<typeof useContextMenu<LineSubject>>["triggerProps"];
 
-export function usePreparedFiles(files: readonly ChangeFile[] | undefined) {
+export function usePreparedFiles(files: readonly ReviewedFile[] | undefined) {
   const worker = useRef<Worker>(undefined);
   const sequence = useRef(0);
   const [state, setState] = useState<{
-    source?: readonly ChangeFile[];
+    source?: readonly ReviewedFile[];
     files?: PreparedFile[];
     error?: string;
   }>({});
@@ -41,7 +41,7 @@ export function usePreparedFiles(files: readonly ChangeFile[] | undefined) {
     const fail = () => setState({ source: files, error: "The changes couldn’t be prepared for display." });
     current.addEventListener("message", receive);
     current.addEventListener("error", fail);
-    current.postMessage({ id, files: files.map((file) => ({ patch: file.patch, path: file.path })) });
+    current.postMessage({ id, files: files.map(({ patch, path }) => ({ patch, path })) });
     return () => {
       current.removeEventListener("message", receive);
       current.removeEventListener("error", fail);
@@ -54,40 +54,34 @@ export function ChangeRow({
   file,
   row,
   comment,
-  comparison,
   triggers,
   consumeHold,
   ...noteProps
 }: NoteProps & {
-  file: ChangeFile;
+  file: ReviewedFile;
   row: PreparedRow;
-  comment(file: ChangeFile, line: DiffLine): void;
-  comparison: string;
-  triggers: ReturnType<typeof useContextMenu<{ file: ChangeFile; line: DiffLine }>>["triggerProps"];
+  comment(file: ReviewedFile, line: DiffLine): void;
+  triggers: LineTriggers;
   consumeHold(): boolean;
 }) {
   if (row.kind === "gap")
     return (
       <div className="change-gap">
         <MoreHorizontal size={13} />
-        {row.hidden !== undefined && (
-          <span>
-            {row.hidden === 1 ? "1 unchanged line" : `${row.hidden.toLocaleString()} unchanged lines`}
-          </span>
-        )}
-        {row.section && <code>{row.section}</code>}
+        <span>
+          {row.hidden === 1 ? "1 unchanged line" : `${row.hidden.toLocaleString()} unchanged lines`}
+        </span>
       </div>
     );
   const { line } = row;
-  const anchor = reviewAnchor(file, line, comparison);
-  const key = anchor && reviewAnchorKey(anchor);
-  const note = key ? noteProps.notes.get(key) : undefined;
+  const key = reviewAnchorKey(reviewAnchor(file, line));
+  const note = noteProps.notes.get(key);
   return (
     <>
       <button
         type="button"
         className={`change-line ${line.kind}`}
-        title={commentable(file, line) ? "Comment on this line" : undefined}
+        title="Comment on this line"
         {...triggers({ file, line })}
         onClick={() => {
           if (!consumeHold()) comment(file, line);
@@ -102,10 +96,10 @@ export function ChangeRow({
           {row.hiddenCharacters > 0 && (
             <small> … {row.hiddenCharacters.toLocaleString()} more characters</small>
           )}
-          {row.lacksFinalNewline && <small className="change-eof">No newline at end of file</small>}
+          {line.lacksFinalNewline && <small className="change-eof">No newline at end of file</small>}
         </span>
       </button>
-      {key && note && <NoteEditor noteKey={key} note={note} {...noteProps} />}
+      {note && <NoteEditor noteKey={key} note={note} {...noteProps} />}
     </>
   );
 }
@@ -154,26 +148,15 @@ export function NoteEditor({
   );
 }
 
-export function fileNotice(file: ChangeFile, preparation: PreparedFile) {
-  if (file.omitted === "notRecorded") return "Diff unavailable";
-  if (file.omitted === "fileTooLarge") return "This diff is too large to show.";
-  if (file.omitted || preparation.overBudget)
-    return "Not shown: the other files already fill this comparison.";
-  if (preparation.binary) return "Binary file not shown.";
-  if (preparation.conflict) return "Unresolved conflict. Resolve it to see its changes.";
-  if (preparation.modeChange)
-    return `File mode changed from ${preparation.modeChange.old} to ${preparation.modeChange.new}.`;
-  const status = preparation.status;
-  switch (status.kind) {
-    case "renamed":
-      return `Renamed from ${status.from} without changes.`;
-    case "copied":
-      return `Copied from ${status.from} without changes.`;
-    case "added":
-      return "Empty file.";
-    case "deleted":
-      return "Empty file deleted.";
-    default:
-      return "No content changes.";
-  }
+const omissions = {
+  tooLarge: "This file is too large to show.",
+  reviewFull: "Not shown: the other files already fill this review.",
+  expired: "This diff is no longer stored.",
+};
+
+export function fileNotice(file: ReviewedFile, { overBudget }: PreparedFile) {
+  if (file.omitted) return omissions[file.omitted];
+  if (overBudget) return omissions.reviewFull;
+  if (!file.lines) return "Binary file not shown.";
+  return file.kind === "deleted" ? "Empty file deleted." : "Empty file.";
 }
