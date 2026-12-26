@@ -468,7 +468,7 @@ final class ComposerDraftStore {
         let message = OutgoingMessage(draft: draft, fragment: document(for: draft).fragment, attachments: draft.attachments)
         outgoing[draft.id, default: []].append(message)
         applyContent(.init(runs: []), in: draft)
-        draft.attachments = []
+        if !draft.attachments.isEmpty { draft.attachments = [] }
         draft.revision += 1
         pendingDocuments[draft.id] = draft
         return message

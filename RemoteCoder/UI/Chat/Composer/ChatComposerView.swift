@@ -154,8 +154,9 @@ struct ChatComposerView: View {
     }
 
     private var hidesEmptyRecordingEditor: Bool {
-        guard let document = screen.composerDocument, !document.hasEditableContent else { return false }
-        return screen.isPreparingComposerRecording || (!focus.wrappedValue && !document.recordings.isEmpty)
+        guard let document = screen.composerDocument,
+              screen.isPreparingComposerRecording || (!focus.wrappedValue && !document.recordings.isEmpty) else { return false }
+        return !document.hasEditableContent
     }
 
     private var inputLayout: ComposerInputLayout {
@@ -705,9 +706,7 @@ struct ChatComposerView: View {
         .onChange(of: screen.takeOverFailure) { _, failure in
             if failure != nil { focusAfterTakeOver = false }
         }
-        .onChange(of: ComposerSends(screen)) { previous, current in
-            if previous.screen == current.screen { dismissSoftwareKeyboard() }
-        }
+        .modifier(DismissAfterSend(screen: screen, dismiss: dismissSoftwareKeyboard))
     }
 
     private func dispatchBlockStatus(_ block: ConversationActivity.DispatchBlock) -> some View {
@@ -1220,6 +1219,17 @@ private struct GrowsFromTrailingInset: Transition {
 
 extension Color {
     static let composerRecording = Color(red: 0.85, green: 0.20, blue: 0.20)
+}
+
+private struct DismissAfterSend: ViewModifier {
+    let screen: ChatScreenModel
+    let dismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: ComposerSends(screen)) { previous, current in
+            if previous.screen == current.screen { dismiss() }
+        }
+    }
 }
 
 private struct ComposerSends: Equatable {

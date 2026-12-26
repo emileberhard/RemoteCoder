@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import SwiftData
+import Synchronization
 import Testing
 @testable import RemoteCoderCore
 
@@ -310,14 +312,18 @@ final class ComposerDraftStoreTests {
         #expect(await reopened.draft(for: .thread("created-thread"))?.composerText == "A follow-up while the thread starts")
     }
 
-    @Test(arguments: ["", "Next thought"])
-    func anOutgoingMessageStaysSavedInItsDraftUntilTheTranscriptHoldsIt(followup: String) async throws {
+    @Test(arguments: ["", "Next thought"], [false, true])
+    func anOutgoingMessageStaysSavedInItsDraftUntilTheTranscriptHoldsIt(followup: String, hasFile: Bool) async throws {
         let store = ComposerDraftStore(directory: directory)
         defer { await store.retire() }
         let draft = try #require(await store.draft(for: .thread("thread")))
         store.setText("Send me", in: draft)
-        store.setAttachments([file()], in: draft)
+        let files = hasFile ? [file()] : []
+        store.setAttachments(files, in: draft)
+        let attachmentsChanged = Mutex(false)
+        withObservationTracking { _ = draft.attachments } onChange: { attachmentsChanged.withLock { $0 = true } }
         let outgoing = try #require(store.beginSending(draft))
+        #expect(attachmentsChanged.withLock { $0 } == hasFile)
         #expect(draft.composerText == "")
         #expect(draft.attachments.isEmpty)
         #expect(store.hasContent(draft))
@@ -325,7 +331,7 @@ final class ComposerDraftStoreTests {
         #expect(await store.flush())
         let crashed = try #require(await ComposerDraftStore(directory: directory).draft(for: .thread("thread")))
         #expect(crashed.composerText == (followup.isEmpty ? "Send me" : "Send me\n\(followup)"))
-        #expect(crashed.attachments.count == 1)
+        #expect(crashed.attachments == files)
 
         store.submitted(outgoing, conversationID: UUID())
         #expect(store.hasContent(draft) == !followup.isEmpty)
