@@ -16,6 +16,7 @@ import { acceptsDirectInput } from "../workspace/conversation-header";
 import { chatNavigationTarget } from "../workspace/conversation-sidebar-navigation";
 import { isHostUnavailable } from "../workspace/host-presentation";
 import { SubagentControls } from "./agents/subagent-controls";
+import { useAgentRoster } from "./agents/use-agent-roster";
 import { ChangesReview, type TurnReview } from "./chat/changes/changes-review";
 import { isChatNavigationKey, useCommandShortcuts } from "./chat/chat-commands";
 import { ChatHeader } from "./chat/chat-header";
@@ -25,7 +26,7 @@ import { CompletionBanner } from "./chat/completion-banner";
 import { Composer, type ComposerHandle } from "./chat/composer/composer";
 import { EmptyConversation } from "./chat/empty-conversation";
 import { HostAvailabilityLines } from "./chat/host-availability-lines";
-import { Inspector } from "./chat/inspector";
+import { Inspector, type InspectorPanel } from "./chat/inspector";
 import { MediaProvider, VoiceCallBar, VoiceCallProvider, VoicePanel } from "./chat/media";
 import { ConversationStatusPills, type StatusPillsHandle } from "./chat/transcript/status-pills";
 import { Transcript, type TranscriptHandle } from "./chat/transcript/transcript";
@@ -56,7 +57,7 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
   const [compact, setCompact] = useState(() => matchMedia(compactQuery).matches);
   const [modal, setModal] = useState<Modal>();
   const close = useCallback(() => setModal(undefined), []);
-  const [inspector, setInspector] = useState(false);
+  const [inspector, setInspector] = useState<InspectorPanel>();
   const [focusKey, setFocusKey] = useState<string>();
   const [entry] = useState(
     () =>
@@ -76,7 +77,10 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
   const dark = useDarkAppearance();
   useEffect(() => {
     const query = matchMedia(compactQuery);
-    const update = () => setCompact(query.matches);
+    const update = () => {
+      setCompact(query.matches);
+      if (query.matches) setInspector(undefined);
+    };
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
   }, []);
@@ -92,6 +96,7 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
     return () => workspace.dispose();
   }, [workspace, entry, run]);
   const conversation = workspace.selectedConversation;
+  const agents = useAgentRoster(conversation?.status === "ready" ? conversation.address : undefined);
   const currentAddress = conversation && addressKey(conversation.address);
   const reviewTurn = useCallback(
     (footprint: ChangeFootprint, file?: FootprintFile) => {
@@ -156,11 +161,11 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
   const chatWindow = useMemo<ChatWindow>(
     () => ({
       sidebarOpen,
-      inspectorOpen: inspector,
+      inspectorOpen: Boolean(inspector),
       composer,
       transcript,
       toggleSidebar: () => (compact ? setDrawer((value) => !value) : setSidebarHidden((value) => !value)),
-      toggleInspector: () => setInspector((value) => !value),
+      toggleInspector: () => setInspector((value) => (value ? undefined : "details")),
       changesOpen: modal?.kind === "changes",
       statusPills,
       openChanges: () => setModal({ kind: "changes" }),
@@ -275,7 +280,17 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
             {conversation?.status === "ready" && (
               <ConversationStatusPills
                 ref={statusPills}
-                key={addressKey(conversation.address)}
+                agents={agents}
+                inspector={
+                  compact
+                    ? undefined
+                    : {
+                        expanded: inspector === "agents",
+                        toggle: () =>
+                          setInspector((current) => (current === "agents" ? undefined : "agents")),
+                      }
+                }
+                key={JSON.stringify([currentAddress, compact])}
                 conversation={conversation}
                 onReviewChanges={chatWindow.openChanges}
                 onOpenVisual={(title) => transcript.current?.openVisual(title)}
@@ -288,7 +303,16 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
               <Composer ref={composer} conversation={conversation} />
             )}
           </main>
-          {inspector && <Inspector conversation={conversation} close={() => setInspector(false)} />}
+          {inspector && (
+            <Inspector
+              panel={inspector}
+              select={compact ? undefined : setInspector}
+              agents={agents}
+              conversation={conversation}
+              close={() => setInspector(undefined)}
+              reviewChanges={chatWindow.openChanges}
+            />
+          )}
           {modal?.kind === "settings" && <SettingsDialog initialTab={modal.tab} close={close} />}
           {modal?.kind === "palette" && <CommandPalette actions={actions} close={close} />}
           {modal?.kind === "directory" && <DirectoryPicker close={close} />}

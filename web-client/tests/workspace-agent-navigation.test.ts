@@ -12,10 +12,12 @@ test("agent navigation returns to the exact parent and ordinary selection clears
   await workspace.selectConversation(parent);
   await workspace.openAgentConversation(child, parent);
   expect(workspace.getSnapshot().agentNavigation).toEqual({ parent, child });
+  expect(workspace.selectedAgentParent).toEqual(parent);
   expect(workspace.getSnapshot().selected).toEqual(child);
   await workspace.returnToAgentParent();
   expect(workspace.getSnapshot().selected).toEqual(parent);
   expect(workspace.getSnapshot().agentNavigation).toBeUndefined();
+  expect(workspace.selectedAgentParent).toBeUndefined();
   await workspace.openAgentConversation(child, parent);
   await workspace.selectConversation(child);
   expect(workspace.getSnapshot().agentNavigation).toBeUndefined();
@@ -164,4 +166,30 @@ test("a reopened subagent keeps Back and asks its nearest writable ancestor", as
   await workspace.askAgentParent();
   expect(workspace.getSnapshot().selected).toEqual(parent);
   expect(workspace.draft.text).toBe('Regarding your agent "Agent nested" (conversation nested): ');
+});
+
+test("an unresolved gateway or account cannot fall back to a same-named local parent", async () => {
+  const { workspace, harness } = await setup();
+  harness.handler = (method, params) => {
+    if (method === "thread/read")
+      return {
+        thread: {
+          ...header(String(params.threadId)),
+          agentRelation: {
+            agentId: "agent",
+            parentThreadId: parent.threadId,
+            ...(params.threadId === "child"
+              ? { parentHostID: "00000000-0000-0000-0000-000000000001" }
+              : { parentAccountId: "other" }),
+          },
+        },
+      };
+  };
+  for (const threadId of ["child", "other-account"]) {
+    const current = { ...child, threadId };
+    await workspace.selectConversation(current);
+    expect(workspace.selectedAgentParent).toBeUndefined();
+    await workspace.returnToAgentParent();
+    expect(workspace.getSnapshot().selected).toEqual(current);
+  }
 });
