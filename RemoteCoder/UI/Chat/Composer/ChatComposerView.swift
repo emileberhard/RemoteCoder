@@ -154,8 +154,9 @@ struct ChatComposerView: View {
     }
 
     private var hidesEmptyRecordingEditor: Bool {
-        guard let document = screen.composerDocument, !document.hasEditableContent else { return false }
-        return screen.isPreparingComposerRecording || (!focus.wrappedValue && !document.recordings.isEmpty)
+        guard let document = screen.composerDocument,
+              screen.isPreparingComposerRecording || (!focus.wrappedValue && !document.recordings.isEmpty) else { return false }
+        return !document.hasEditableContent
     }
 
     private var inputLayout: ComposerInputLayout {
