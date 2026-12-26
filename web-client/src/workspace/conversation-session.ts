@@ -21,7 +21,6 @@ import {
   type QueuedSubmission,
   questions,
   type Receipt,
-  shellEdits,
   string,
   type TurnEdits,
   turnEdits,
@@ -112,9 +111,7 @@ export type Renderer = {
 };
 const source = (item: Item) => (item.type === "agentMessage" || item.type === "plan" ? item.text : undefined);
 const renderKey = (address: Address, id: string) => `${JSON.stringify(address)}\u0000${id}`;
-const entrySize = (value: Entry) =>
-  (JSON.stringify(value.item).length + (value.rcShellEdits ? JSON.stringify(value.rcShellEdits).length : 0)) *
-  2;
+const entrySize = (value: Entry) => JSON.stringify(value.item).length * 2;
 
 export function userSendIds(item: Item): string[] {
   return item.type === "userMessage" && item.clientId ? [item.clientId, ...(item.mergedClientIds ?? [])] : [];
@@ -1322,17 +1319,6 @@ export class ConversationSession {
     } else if (notification.method === "thread/tokenUsage/updated") {
       conversation.usage = threadTokenUsage(params.tokenUsage);
       this.publish(true);
-    } else if (notification.method === "item/shellEdits") {
-      const turnId = identifier(params.turnId);
-      const index = conversation.rows.findLastIndex((row) => row.entry.turnId === turnId);
-      const row = conversation.rows[index];
-      if (!row) return;
-      const updated = { ...row.entry, rcShellEdits: shellEdits(params.edits) };
-      const bytes = entrySize(updated);
-      conversation.bytes += bytes - row.bytes;
-      conversation.rows[index] = { ...row, entry: updated, bytes };
-      this.trimRows();
-      this.publish();
     } else if (notification.method === "edits/updated") {
       if (this.mergeEdits([turnEdits(params.edits)])) this.publish();
     } else if (notification.method === "turn/diff/updated") {

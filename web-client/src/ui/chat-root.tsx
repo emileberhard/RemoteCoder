@@ -11,11 +11,12 @@ import {
 import { hasDroppedFiles } from "../platform/dropped-files";
 import { browserVisuals } from "../platform/visuals";
 import { addressKey } from "../protocol/boundary";
+import type { ChangeFootprint, FootprintFile } from "../workspace/change-footprint";
 import { acceptsDirectInput } from "../workspace/conversation-header";
 import { chatNavigationTarget } from "../workspace/conversation-sidebar-navigation";
 import { isHostUnavailable } from "../workspace/host-presentation";
 import { SubagentControls } from "./agents/subagent-controls";
-import { ChangesReview } from "./chat/changes/changes-review";
+import { ChangesReview, type TurnReview } from "./chat/changes/changes-review";
 import { isChatNavigationKey, useCommandShortcuts } from "./chat/chat-commands";
 import { ChatHeader } from "./chat/chat-header";
 import { type ChatWindow, useChatWindowActions } from "./chat/chat-window-actions";
@@ -40,12 +41,10 @@ import { useRun, useSnapshot, useWorkspace } from "./workspace-context";
 
 const compactQuery = "(max-width: 760px)";
 
-import type { ReplyReview } from "../workspace/reply-edits";
-
 type Modal =
   | { kind: "settings"; tab: SettingsTab }
   | { kind: "rename"; rename: ChatRename }
-  | { kind: "changes"; reply?: ReplyReview; address?: string }
+  | { kind: "changes"; turn?: TurnReview; address?: string }
   | { kind: "directory" | "palette" };
 
 export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
@@ -94,9 +93,9 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
   }, [workspace, entry, run]);
   const conversation = workspace.selectedConversation;
   const currentAddress = conversation && addressKey(conversation.address);
-  const reviewReply = useCallback(
-    (reply: ReplyReview) => {
-      if (currentAddress) setModal({ kind: "changes", reply, address: currentAddress });
+  const reviewTurn = useCallback(
+    (footprint: ChangeFootprint, file?: FootprintFile) => {
+      if (currentAddress) setModal({ kind: "changes", turn: { footprint, file }, address: currentAddress });
     },
     [currentAddress],
   );
@@ -263,7 +262,7 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
             )}
             {conversation ? (
               <DiagramThemeContext.Provider value={dark}>
-                <Transcript ref={transcript} conversation={conversation} reviewReply={reviewReply} />
+                <Transcript ref={transcript} conversation={conversation} reviewTurn={reviewTurn} />
               </DiagramThemeContext.Provider>
             ) : (
               <EmptyConversation
@@ -296,8 +295,9 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
             conversation &&
             (!modal.address || modal.address === addressKey(conversation.address)) && (
               <ChangesReview
-                reply={modal.reply}
-                key={JSON.stringify([addressKey(conversation.address), modal.reply?.turnId])}
+                turn={modal.turn}
+                show={(file) => modal.turn && reviewTurn(modal.turn.footprint, file)}
+                key={JSON.stringify([addressKey(conversation.address), modal.turn?.footprint.turnId])}
                 conversation={conversation}
                 close={close}
               />

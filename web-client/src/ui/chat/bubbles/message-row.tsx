@@ -75,9 +75,7 @@ export const MessageRow = memo(function MessageRow({
   edit,
   forkItem = false,
   questionDeliveries = [],
-  changeRow,
 }: {
-  changeRow?: React.ReactNode;
   row: Row;
   questionDeliveries?: readonly QuestionDelivery[];
   edit?: MessageEdit;
@@ -363,7 +361,6 @@ export const MessageRow = memo(function MessageRow({
             )}
             {row.markdown?.error && <p className="error">{row.markdown.error}</p>}
           </div>
-          {changeRow}
           {complete && ready && (text || placed.length > 0) && (
             <div className="message-actions" data-visual={placed.length > 0 || undefined}>
               {actions.forkFromHere && (

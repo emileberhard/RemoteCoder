@@ -1,6 +1,7 @@
 import { ChevronRight, Copy, FileText, Link, MessageSquareText, MoreHorizontal, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { addressKey, object } from "../../../protocol/boundary";
+import type { ChangeFootprint, FootprintFile } from "../../../workspace/change-footprint";
 import {
   type ChangeFile,
   changeDetail,
@@ -8,7 +9,6 @@ import {
   changesPillLabel,
   changesStartPoints,
   type DiffLine,
-  editOriginLabel,
   formatSinceTime,
   type ReviewNote,
   readChangeSummary,
@@ -29,22 +29,37 @@ import { Dialog } from "../../design-system/dialog";
 import { Menu, MenuItem } from "../../design-system/menu";
 import { ReadStatus, useRead } from "../../remote-operations";
 import { useRun, useWorkspace } from "../../workspace-context";
-import type { PreparedFile, PreparedRow } from "./change-review-preparation";
+import type { PreparedFile } from "./change-review-preparation";
+import {
+  ChangeRow,
+  commentable,
+  fileNotice,
+  lineNumber,
+  NoteEditor,
+  type NoteProps,
+  usePreparedFiles,
+} from "./change-rows";
+import { ChangedFile, ChangedFileHeading } from "./changed-file";
 
 const lineStep = 2_000;
+
+export type TurnReview = Readonly<{ footprint: ChangeFootprint; file?: FootprintFile }>;
 
 export const ChangesReview = memo(function ChangesReview({
   conversation,
   close,
-  reply,
+  turn,
+  show,
 }: {
-  reply?: import("../../../workspace/reply-edits").ReplyReview;
+  turn?: TurnReview;
+  show(file?: FootprintFile): void;
   conversation: Conversation;
   close(): void;
 }) {
   const workspace = useWorkspace();
   const run = useRun();
   const address = conversation.address;
+  const turnId = turn?.footprint.turnId;
   const schema = useSyncExternalStore(
     workspace.subscribe,
     () => workspace.conversationMarks(address)?.marks?.schemaVersion,
@@ -58,7 +73,7 @@ export const ChangesReview = memo(function ChangesReview({
   const identity = addressKey(address);
   const [transport] = useState(() => workspace.featureTransport(address));
   const cwd = conversation.header.cwd;
-  const needsCheckouts = !reply && (!view || view.kind === "git");
+  const needsCheckouts = !turnId && (!view || view.kind === "git");
   const inventory = useRead(`${identity}:${cwd}:changes:${needsCheckouts}`, (signal) =>
     !needsCheckouts
       ? Promise.resolve(undefined)
@@ -74,20 +89,20 @@ export const ChangesReview = memo(function ChangesReview({
       : view;
   const read = useRead(
     JSON.stringify(
-      reply
-        ? [identity, "reply", reply.turnId]
+      turnId
+        ? [identity, "turn", turnId]
         : [identity, directory, effectiveView, view?.kind === "lastTurn" ? conversation.activeTurnId : null],
     ),
     (signal) =>
-      reply
-        ? readReplyChanges(transport, address.threadId, reply, signal)
+      turnId
+        ? readReplyChanges(transport, address.threadId, turnId, signal)
         : readConversationChanges(transport, address.threadId, directory, effectiveView, signal),
   );
   useEffect(() => {
-    if (reply) return;
+    if (turnId) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = transport.subscribe((frame) => {
-      if (!["turn/completed", "item/completed", "item/shellEdits"].includes(frame.method ?? "")) return;
+      if (!["turn/completed", "item/completed", "edits/updated"].includes(frame.method ?? "")) return;
       const params = object(frame.params);
       if (
         params.threadId !== address.threadId ||
@@ -105,14 +120,14 @@ export const ChangesReview = memo(function ChangesReview({
       unsubscribe();
       clearTimeout(timer);
     };
-  }, [transport, address.threadId, inventory.refresh, read.refresh, reply]);
+  }, [transport, address.threadId, inventory.refresh, read.refresh, turnId]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [notes, setNotes] = useState<ReadonlyMap<string, ReviewNote>>(
     () =>
       new Map(
         workspace
           .keptReviewNotes(address)
-          .filter((note) => note.anchor.replyId === reply?.turnId)
+          .filter((note) => note.anchor.replyId === turnId)
           .map((note) => [reviewAnchorKey(note.anchor), note]),
       ),
   );
@@ -120,10 +135,10 @@ export const ChangesReview = memo(function ChangesReview({
   useEffect(
     () =>
       workspace.keepReviewNotes(address, [
-        ...workspace.keptReviewNotes(address).filter((note) => note.anchor.replyId !== reply?.turnId),
+        ...workspace.keptReviewNotes(address).filter((note) => note.anchor.replyId !== turnId),
         ...notes.values(),
       ]),
-    [workspace, address, notes, reply],
+    [workspace, address, notes, turnId],
   );
   const editNote = (key: string, text: string) =>
     setNotes((previous) => {
@@ -143,10 +158,7 @@ export const ChangesReview = memo(function ChangesReview({
 
   const container = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState<string>();
-  const target =
-    result?.files.findLastIndex((file) =>
-      focus ? file.editId === focus : reply?.path !== undefined && file.originalPath === reply.path,
-    ) ?? -1;
+  const target = result?.files.findLastIndex((file) => focus !== undefined && file.editId === focus) ?? -1;
   useEffect(() => {
     if (target >= 0 && prepared.files)
       container.current?.querySelectorAll(".change-file")[target]?.scrollIntoView({ block: "start" });
@@ -196,18 +208,55 @@ export const ChangesReview = memo(function ChangesReview({
         boundary: "end",
       });
     });
+  const addComments = () =>
+    run(() => {
+      if (turnId && result) {
+        const order = new Map(result.files.map((file, i) => [file.editId, i]));
+        written.sort(
+          (a, b) =>
+            (order.get(a.anchor.editId) ?? Infinity) - (order.get(b.anchor.editId) ?? Infinity) ||
+            a.anchor.line - b.anchor.line,
+        );
+      }
+      const prompt = reviewCommentsPrompt(written);
+      if (!prompt) return;
+      workspace.appendReviewComment(address, prompt);
+      workspace.keepReviewNotes(
+        address,
+        workspace.keptReviewNotes(address).filter((note) => note.anchor.replyId !== turnId),
+      );
+      close();
+    });
+  if (turn?.file) {
+    const { file, footprint } = turn;
+    const index =
+      result?.files.findIndex(({ root, path }) => root === file.root && path === file.source.path) ?? -1;
+    return (
+      <Dialog title={file.name} heading={<ChangedFileHeading file={file} />} close={close} wide>
+        <ChangedFile
+          key={file.key}
+          footprint={footprint}
+          file={file}
+          change={result?.files[index]}
+          preparation={prepared.files?.[index]}
+          comparison={result?.comparison ?? ""}
+          loading={!result && !read.error}
+          error={read.error ?? prepared.error}
+          retry={read.refresh}
+          show={show}
+          comment={comment}
+          written={written.length}
+          addComments={addComments}
+          {...noteProps}
+        />
+      </Dialog>
+    );
+  }
   return (
-    <Dialog title={reply?.title ?? "Changes"} close={close} wide>
+    <Dialog title={turnId ? "Turn Changes" : "Changes"} close={close} wide>
       <div ref={container} className="changes-review">
         <div className="panel-toolbar changes-toolbar">
-          {reply ? (
-            <span>
-              Reply
-              {reply.date !== undefined &&
-                " · " +
-                  new Date(reply.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
-            </span>
-          ) : (
+          {!turnId && (
             <>
               <label className="panel-fields">
                 Compare
@@ -265,7 +314,7 @@ export const ChangesReview = memo(function ChangesReview({
           <button
             type="button"
             onClick={() => {
-              if (!reply) inventory.refresh();
+              if (!turnId) inventory.refresh();
               read.refresh();
             }}
           >
@@ -275,7 +324,7 @@ export const ChangesReview = memo(function ChangesReview({
         <ReadStatus
           loading={read.loading}
           error={
-            reply && read.error && result?.capturedAtMs !== undefined
+            turnId && read.error && result?.capturedAtMs !== undefined
               ? "Couldn’t refresh · Last read " + formatSinceTime(result.capturedAtMs)
               : read.error
           }
@@ -308,45 +357,23 @@ export const ChangesReview = memo(function ChangesReview({
         )}
         {result && (
           <>
-            {reply && result.files.length === 0 && result.unlisted === 0 ? (
+            {turnId && result.files.length === 0 && result.unlisted === 0 ? (
               <div className="changes-message" role="status">
                 <h3>Reply Edits Unavailable</h3>
                 <p>This reply’s edit record couldn’t be found.</p>
               </div>
             ) : (
               <p className="subtle">
-                {reply ? (
-                  <>
-                    {result.files.length
-                      ? replySummary(result.files, result.complete)
-                      : "Reply edits unavailable"}
-                    {result.files.length > 0 &&
-                      reply.path &&
-                      !result.files.some((file) => file.originalPath === reply.path) && (
-                        <span> · Diff unavailable · {reply.path.split("/").at(-1)}</span>
-                      )}
-                    {result.scope?.kind === "conversation" &&
-                      result.scope.commands > 0 &&
-                      (!result.complete || !result.files.some((file) => file.origin)) && (
-                        <span>
-                          {" "}
-                          ·{" "}
-                          {result.scope.commands === 1
-                            ? "1 command ran. Some changes may be missing."
-                            : `${result.scope.commands} commands ran. Some changes may be missing.`}
-                        </span>
-                      )}
-                  </>
-                ) : result.files.length ? (
-                  `${mode === "lastTurn" ? turnTitle : result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`
-                ) : result.complete ? (
-                  "No changes"
-                ) : (
-                  "Change coverage is incomplete"
-                )}
+                {turnId
+                  ? replySummary(result.files, result.complete)
+                  : result.files.length
+                    ? `${mode === "lastTurn" ? turnTitle : result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`
+                    : result.complete
+                      ? "No changes"
+                      : "Change coverage is incomplete"}
               </p>
             )}
-            {reply && roots.length > 1 && (
+            {turnId && roots.length > 1 && (
               <label className="panel-fields">
                 Checkout
                 <select
@@ -419,7 +446,7 @@ export const ChangesReview = memo(function ChangesReview({
                         file={file}
                         preparation={preparation}
                         rootLabel={
-                          (reply || roots.length > 1) && result.files[index - 1]?.root !== file.root
+                          (turnId || roots.length > 1) && result.files[index - 1]?.root !== file.root
                             ? displayPath(file.root)
                             : undefined
                         }
@@ -528,30 +555,7 @@ export const ChangesReview = memo(function ChangesReview({
           >
             <Trash2 size={17} />
           </button>
-          <button
-            type="button"
-            className="primary"
-            onClick={() =>
-              run(() => {
-                if (reply && result) {
-                  const order = new Map(result.files.map((file, i) => [file.editId, i]));
-                  written.sort(
-                    (a, b) =>
-                      (order.get(a.anchor.editId) ?? Infinity) - (order.get(b.anchor.editId) ?? Infinity) ||
-                      a.anchor.line - b.anchor.line,
-                  );
-                }
-                const prompt = reviewCommentsPrompt(written);
-                if (!prompt) return;
-                workspace.appendReviewComment(address, prompt);
-                workspace.keepReviewNotes(
-                  address,
-                  workspace.keptReviewNotes(address).filter((note) => note.anchor.replyId !== reply?.turnId),
-                );
-                close();
-              })
-            }
-          >
+          <button type="button" className="primary" onClick={addComments}>
             <MessageSquareText size={16} />
             {written.length === 1 ? "Add Comment to Message" : `Add ${written.length} Comments to Message`}
           </button>
@@ -564,7 +568,7 @@ export const ChangesReview = memo(function ChangesReview({
 function replySummary(files: ChangeFile[], complete: boolean) {
   const distinct = new Set(files.map((file) => file.originalPath)).size;
   const text = distinct + (distinct === 1 ? " file" : " files");
-  if (!complete) return `${text} · Some edits unavailable`;
+  if (!complete) return `${distinct}+ files`;
   if (distinct !== files.length || !files.every((file) => file.hasLineCounts)) return text;
   return (
     text +
@@ -606,46 +610,6 @@ function unavailable(reason: string, folder: string) {
 }
 
 const fileKey = (file: ChangeFile, index: number) => JSON.stringify([file.root, file.path, index]);
-const lineNumber = (line: DiffLine) => (line.kind === "deletion" ? line.oldNumber : line.newNumber);
-const commentable = (file: ChangeFile, line: DiffLine) =>
-  Boolean(file.path) && line.kind !== "header" && lineNumber(line) !== undefined;
-
-function usePreparedFiles(files: readonly ChangeFile[] | undefined) {
-  const worker = useRef<Worker>(undefined);
-  const sequence = useRef(0);
-  const [state, setState] = useState<{
-    source?: readonly ChangeFile[];
-    files?: PreparedFile[];
-    error?: string;
-  }>({});
-  useEffect(() => {
-    const created = new Worker(new URL("/changes.worker.js", location.href), { type: "module" });
-    worker.current = created;
-    return () => {
-      created.terminate();
-      worker.current = undefined;
-    };
-  }, []);
-  useEffect(() => {
-    const current = worker.current;
-    if (!current || !files) return;
-    const id = ++sequence.current;
-    const receive = ({ data }: MessageEvent<{ id: number; files?: PreparedFile[]; error?: string }>) => {
-      if (data.id !== id) return;
-      setState(data.error ? { source: files, error: data.error } : { source: files, files: data.files });
-    };
-    const fail = () => setState({ source: files, error: "The changes couldn’t be prepared for display." });
-    current.addEventListener("message", receive);
-    current.addEventListener("error", fail);
-    current.postMessage({ id, files: files.map((file) => ({ patch: file.patch, path: file.path })) });
-    return () => {
-      current.removeEventListener("message", receive);
-      current.removeEventListener("error", fail);
-    };
-  }, [files]);
-  return state.source === files ? state : {};
-}
-
 const statusBadges = {
   added: ["A", "added"],
   deleted: ["D", "deleted"],
@@ -731,7 +695,6 @@ const ChangeFileSection = memo(function ChangeFileSection({
               )}
               <strong>{path.slice(slash + 1)}</strong>
             </span>
-            {editOriginLabel(file.origin) && <small>{editOriginLabel(file.origin)}</small>}
             {file.editPosition && <small>{file.editPosition}</small>}
           </span>
           {noteCount > 0 && (
@@ -776,9 +739,6 @@ const ChangeFileSection = memo(function ChangeFileSection({
           </MenuItem>
         </Menu>
       </header>
-      {!collapsed && file.laterAt !== undefined && (
-        <p className="change-notice">Edited again {formatSinceTime(file.laterAt)}</p>
-      )}
       {!collapsed &&
         (!preparation ? (
           <p className="change-notice">Preparing…</p>
@@ -814,110 +774,6 @@ const ChangeFileSection = memo(function ChangeFileSection({
   );
 });
 
-function ChangeRow({
-  file,
-  row,
-  comment,
-  comparison,
-  triggers,
-  consumeHold,
-  ...noteProps
-}: NoteProps & {
-  file: ChangeFile;
-  row: PreparedRow;
-  comment(file: ChangeFile, line: DiffLine): void;
-  comparison: string;
-  triggers: ReturnType<typeof useContextMenu<{ file: ChangeFile; line: DiffLine }>>["triggerProps"];
-  consumeHold(): boolean;
-}) {
-  if (row.kind === "gap")
-    return (
-      <div className="change-gap">
-        <MoreHorizontal size={13} />
-        {row.hidden !== undefined && (
-          <span>
-            {row.hidden === 1 ? "1 unchanged line" : `${row.hidden.toLocaleString()} unchanged lines`}
-          </span>
-        )}
-        {row.section && <code>{row.section}</code>}
-      </div>
-    );
-  const { line } = row;
-  const anchor = reviewAnchor(file, line, comparison);
-  const key = anchor && reviewAnchorKey(anchor);
-  const note = key ? noteProps.notes.get(key) : undefined;
-  return (
-    <>
-      <button
-        type="button"
-        className={`change-line ${line.kind}`}
-        title={commentable(file, line) ? "Comment on this line" : undefined}
-        {...triggers({ file, line })}
-        onClick={() => {
-          if (!consumeHold()) comment(file, line);
-        }}
-      >
-        <span className="change-number">{lineNumber(line)}</span>
-        <span className="change-marker">
-          {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
-        </span>
-        <span className="change-text">
-          <code dangerouslySetInnerHTML={{ __html: row.html }} />
-          {row.hiddenCharacters > 0 && (
-            <small> … {row.hiddenCharacters.toLocaleString()} more characters</small>
-          )}
-          {row.lacksFinalNewline && <small className="change-eof">No newline at end of file</small>}
-        </span>
-      </button>
-      {key && note && <NoteEditor noteKey={key} note={note} {...noteProps} />}
-    </>
-  );
-}
-
-type NoteProps = {
-  notes: ReadonlyMap<string, ReviewNote>;
-  focusedNote: string | undefined;
-  setFocusedNote(key: string | undefined): void;
-  editNote(key: string, text: string): void;
-  deleteNote(key: string): void;
-};
-
-function NoteEditor({
-  noteKey,
-  note,
-  focusedNote,
-  setFocusedNote,
-  editNote,
-  deleteNote,
-}: NoteProps & { noteKey: string; note: ReviewNote }) {
-  const field = useRef<HTMLTextAreaElement>(null);
-  const focused = focusedNote === noteKey;
-  useEffect(() => {
-    if (focused && document.activeElement !== field.current) field.current?.focus();
-  }, [focused]);
-  return (
-    <div className="review-note">
-      <textarea
-        ref={field}
-        aria-label="Comment"
-        placeholder="Comment"
-        rows={2}
-        maxLength={8192}
-        value={note.text}
-        onChange={(event) => editNote(noteKey, event.target.value)}
-        onFocus={() => setFocusedNote(noteKey)}
-        onBlur={() => {
-          if (focused) setFocusedNote(undefined);
-        }}
-      />
-      <button type="button" className="text-button" onClick={() => deleteNote(noteKey)}>
-        <Trash2 size={14} />
-        Delete
-      </button>
-    </div>
-  );
-}
-
 function NotesOutside({ entries, ...noteProps }: NoteProps & { entries: readonly ReviewNote[] }) {
   return (
     <section className="review-notes-outside">
@@ -939,28 +795,4 @@ function NotesOutside({ entries, ...noteProps }: NoteProps & { entries: readonly
       })}
     </section>
   );
-}
-
-function fileNotice(file: ChangeFile, preparation: PreparedFile) {
-  if (file.omitted === "notRecorded") return "Diff unavailable";
-  if (file.omitted === "fileTooLarge") return "This diff is too large to show.";
-  if (file.omitted || preparation.overBudget)
-    return "Not shown: the other files already fill this comparison.";
-  if (preparation.binary) return "Binary file not shown.";
-  if (preparation.conflict) return "Unresolved conflict. Resolve it to see its changes.";
-  if (preparation.modeChange)
-    return `File mode changed from ${preparation.modeChange.old} to ${preparation.modeChange.new}.`;
-  const status = preparation.status;
-  switch (status.kind) {
-    case "renamed":
-      return `Renamed from ${status.from} without changes.`;
-    case "copied":
-      return `Copied from ${status.from} without changes.`;
-    case "added":
-      return "Empty file.";
-    case "deleted":
-      return "Empty file deleted.";
-    default:
-      return "No content changes.";
-  }
 }

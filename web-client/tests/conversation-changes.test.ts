@@ -259,7 +259,6 @@ test("unsent review comments stay with their conversation until another review w
 
 test("reply review refuses other turns and separates identical lines from two edits", async () => {
   const signal = new AbortController().signal;
-  const selection = { turnId: "original", title: "Retry", later: new Map() };
   const read = (id: string) =>
     readReplyChanges(
       {
@@ -276,7 +275,7 @@ test("reply review refuses other turns and separates identical lines from two ed
         },
       },
       "thread",
-      selection,
+      "original",
       signal,
     );
   await expect(read("later")).rejects.toThrow("this reply");
@@ -295,7 +294,6 @@ test("reply review refuses other turns and separates identical lines from two ed
   if (!anchor) throw new Error("Missing anchor");
   expect(reviewAnchorKey({ ...anchor, root: "/deleted", path: "other" })).toEqual(reviewAnchorKey(anchor));
   const prompt = reviewCommentsPrompt([{ anchor, text: "Why?" }]);
-  expect(prompt).toContain("Retry");
   expect(prompt).toContain("edit 1 of 2");
   expect(prompt).not.toContain("original");
   expect(prompt).not.toContain("(edit a)");

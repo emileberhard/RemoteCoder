@@ -176,6 +176,93 @@ const initialItems = [
     rcMedia: [{ path: "/fixture/vision.svg", mimeType: "image/svg+xml", name: "Tool image" }],
   },
 ];
+type FixtureEdit = [path: string, kind: "added" | "edited" | "deleted", additions: number, deletions: number];
+const composerPatch = `diff --git a/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift b/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift
+--- a/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift
++++ b/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift
+@@ -318,3 +318,5 @@ struct ChatComposerView: View {
+ .onChange(of: screen.input) { _, text in
+-    screen.draftCache.store(text)
+-    screen.draftCache.flushIfIdle()
++    Task { await screen.drafts.save(text) }
++}
++.overlay(alignment: .topTrailing) {
++    DraftSyncBadge(state: screen.draftSyncState)
+`;
+const fixtureTurns: Record<string, { prompt: string; reply: string; files: FixtureEdit[] }> = {
+  "fixture-turn-large": {
+    prompt:
+      "Drafts get lost when the phone goes offline mid-send. Make them survive offline and sync when the connection comes back, on iPhone, Mac and web.",
+    reply:
+      "Drafts now save locally on every keystroke and sync through the gateway when the connection returns. If two devices edited the same draft, the newer edit wins and the older one stays recoverable.\n\n- `DraftStore` owns local persistence; `DraftSyncQueue` sends pending drafts on reconnect.\n- The gateway gains `drafts/sync` with revision checks, and the web client uses the same rule.\n- The old defaults-based draft cache is gone. Tests cover relaunch, ordering and conflicts on all three sides.",
+    files: [
+      ["Core/Sources/RemoteCoderCore/Drafts/DraftStore.swift", "added", 28, 0],
+      ["Core/Sources/RemoteCoderCore/Drafts/DraftSyncQueue.swift", "added", 25, 0],
+      ["Core/Sources/RemoteCoderCore/Drafts/DraftConflict.swift", "added", 7, 0],
+      ["Core/Sources/RemoteCoderCore/Gateway/GatewayClient.swift", "edited", 9, 0],
+      ["Core/Sources/RemoteCoderCore/Gateway/GatewayMethods.swift", "edited", 3, 1],
+      ["Core/Tests/RemoteCoderCoreTests/Drafts/DraftStoreTests.swift", "added", 17, 0],
+      ["Core/Tests/RemoteCoderCoreTests/Drafts/DraftConflictTests.swift", "added", 8, 0],
+      ["RemoteCoder/UI/Chat/Composer/ChatComposerView.swift", "edited", 4, 2],
+      ["RemoteCoder/UI/Chat/Composer/ComposerDocument.swift", "edited", 4, 0],
+      ["RemoteCoder/UI/Chat/Composer/DraftSyncBadge.swift", "added", 14, 0],
+      ["RemoteCoder/UI/Chat/Composer/LegacyDraftCache.swift", "deleted", 0, 14],
+      ["RemoteCoder/Chat/ChatScreenModel.swift", "edited", 4, 1],
+      ["host-daemon-rs/src/drafts/mod.rs", "added", 11, 0],
+      ["host-daemon-rs/src/drafts/sync.rs", "added", 13, 0],
+      ["host-daemon-rs/src/rpc/methods.rs", "edited", 2, 0],
+      ["host-daemon-rs/tests/drafts_sync.rs", "added", 8, 0],
+      ["web-client/src/drafts/draftStore.ts", "added", 13, 0],
+      ["web-client/src/composer/Composer.tsx", "edited", 3, 1],
+      ["web-client/src/drafts/draftStore.test.ts", "added", 7, 0],
+      ["docs/system-architecture.md", "edited", 4, 1],
+    ],
+  },
+  "fixture-turn-small": {
+    prompt: "The composer looks a bit tall when it’s folded. Tighten it.",
+    reply: "The folded composer is now 36 points tall, and its corner radius follows.",
+    files: [
+      ["RemoteCoder/UI/Chat/Composer/ChatComposerView.swift", "edited", 1, 1],
+      ["RemoteCoder/UI/Chat/Composer/ComposerMetrics.swift", "edited", 2, 1],
+    ],
+  },
+};
+function editPatch(turnId: string, [path, kind, additions, deletions]: FixtureEdit) {
+  if (turnId === "fixture-turn-large" && path.endsWith("/ChatComposerView.swift")) return composerPatch;
+  const mode = { added: "new file mode 100644\n", deleted: "deleted file mode 100644\n", edited: "" }[kind];
+  const lines = (marker: string, count: number) =>
+    Array.from({ length: count }, (_, index) => `${marker}line ${index + 1}\n`).join("");
+  return `diff --git a/${path} b/${path}\n${mode}--- ${kind === "added" ? "/dev/null" : `a/${path}`}\n+++ ${kind === "deleted" ? "/dev/null" : `b/${path}`}\n@@ -${kind === "added" ? "0,0" : `1,${deletions}`} +${kind === "deleted" ? "0,0" : `1,${additions}`} @@\n${lines("-", deletions)}${lines("+", additions)}`;
+}
+const editEntries = (root: string | undefined) =>
+  Object.entries(fixtureTurns).flatMap(([turnId, { prompt, reply, files }], turn) =>
+    [user(`${turnId}-prompt`, prompt), agent(`${turnId}-reply`, reply)].map((item, index) => ({
+      turnId,
+      item,
+      isComplete: true,
+      startedAtOrdinal: turn * 2 + index,
+      startedAtMs: 1791890000000 + turn * 600_000 + index * 1000,
+      completedAtMs: 1791890000100 + turn * 600_000 + index * 1000,
+      ...(index
+        ? {
+            rcTurnEdits: {
+              turnId,
+              revision: 1,
+              complete: true,
+              checkouts: [root],
+              files: files.map(([path, kind, additions, deletions]) => ({
+                path,
+                checkout: 0,
+                kind,
+                lines: { additions, deletions },
+                hasPatch: true,
+              })),
+              unlistedFiles: 0,
+            },
+          }
+        : {}),
+    })),
+  );
 function database(hostId: string) {
   const existing = databases.get(hostId);
   if (existing) return existing;
@@ -229,16 +316,18 @@ function database(hostId: string) {
                 startedAtMs: 1791890000000 + ordinal * 1000,
                 completedAtMs: 1791890000100 + ordinal * 1000,
               }))
-            : [
-                {
-                  turnId: "fixture-turn-1",
-                  item: agent(
-                    "intro-1",
-                    `This is a synthetic conversation on **${hostId === "fixture-mini" ? "Mac mini" : "MacBook Pro"}**. Try sending a message, queuing a follow-up, switching hosts, or opening Command.`,
-                  ),
-                  isComplete: true,
-                },
-              ],
+            : index === 2
+              ? editEntries(fixtureHosts.find((host) => host.id === hostId)?.cwd)
+              : [
+                  {
+                    turnId: "fixture-turn-1",
+                    item: agent(
+                      "intro-1",
+                      `This is a synthetic conversation on **${hostId === "fixture-mini" ? "Mac mini" : "MacBook Pro"}**. Try sending a message, queuing a follow-up, switching hosts, or opening Command.`,
+                    ),
+                    isComplete: true,
+                  },
+                ],
       queue: [],
       activeTurnId: index === 4 ? "fixture-long-turn" : null,
       questionPending: index === 0,
@@ -507,47 +596,36 @@ export class FixtureConnection {
           inFolder: [],
           complete: true,
         };
+      const turnFiles = (turnId: string) =>
+        fixtureTurns[turnId]?.files.map((edit, index) => ({
+          root,
+          originalPath: edit[0],
+          editId: String(index),
+          patch: editPatch(turnId, edit),
+          additions: edit[2],
+          deletions: edit[3],
+          replacedInvalidUtf8: false,
+        })) ?? [{ ...file, root }];
       if (method === "changes/turn" && params.turnId) {
-        const path = "web-client/src/workspace.ts";
+        const turnId = string(params.turnId);
         return {
           status: "ready",
-          replyId: params.turnId,
-          commands: 1,
+          replyId: turnId,
+          commands: 0,
           complete: true,
           unlistedFiles: 0,
           capturedAtMs: Date.now(),
-          files:
-            params.turnId === "fixture-turn-1"
-              ? [
-                  {
-                    root,
-                    originalPath: path,
-                    editId: "0:files-1",
-                    patch:
-                      "diff --git a/" +
-                      path +
-                      " b/" +
-                      path +
-                      "\n--- a/" +
-                      path +
-                      "\n+++ b/" +
-                      path +
-                      "\n@@ -1 +1,2 @@\n-const key = threadId;\n+const key = addressKey({ hostId, threadId });\n+const publicationInterval = 80;\n",
-                    additions: 2,
-                    deletions: 1,
-                    replacedInvalidUtf8: false,
-                  },
-                ]
-              : [],
+          files: turnFiles(turnId),
         };
       }
+      const latestTurn = string(object((thread?.entries as unknown[]).at(-1)).turnId);
       if (method === "changes/turn")
         return params.since
           ? { status: "noRecentEdits", complete: true }
           : {
               status: "ready",
-              turn: { id: "fixture-turn-1", startedAtMs: 1791890000000, running: false, latest: true },
-              files: [{ ...file, root }],
+              turn: { id: latestTurn, startedAtMs: 1791890000000, running: false, latest: true },
+              files: turnFiles(latestTurn),
               complete: true,
               unlistedFiles: 0,
             };

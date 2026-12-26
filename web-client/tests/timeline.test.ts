@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { entry, type Item, item } from "../src/protocol/boundary";
+import { type Item, item } from "../src/protocol/boundary";
 import { editHeading, unresolvedEdits } from "../src/ui/chat/transcript/timeline";
 import {
   photoGroupAnchor,
@@ -7,7 +7,6 @@ import {
   timelineSegments,
 } from "../src/ui/chat/transcript/timeline-segments";
 import type { Row } from "../src/workspace/conversation-session";
-import { createReplyProjection } from "../src/workspace/reply-edits";
 
 const row = (turnId: string, type: string, id: string, steer = false): Row => ({
   steer,
@@ -228,75 +227,6 @@ test("search reveals any group member through its group anchor", () => {
   expect(segmentAnchor(segments, "b")).toBe(photoGroupAnchor(last.group));
   expect(segmentAnchor(segments, "cmd")).toBe("cmd");
   expect(segmentAnchor(segments, "prompt")).toBe("prompt");
-});
-
-test("shell summaries apply once per turn across page edges and keep the original command", () => {
-  const command = row("r", "commandExecution", "one");
-  const answer = row("r", "agentMessage", "answer");
-  const rcShellEdits = {
-    changes: [{ path: "/b", kind: { type: "add" }, diff: "two\n", rcOrigin: "observed" }],
-    incomplete: true,
-  };
-  command.entry = entry({
-    turnId: "r",
-    rcShellEdits,
-    item: {
-      id: "one",
-      type: "commandExecution",
-      command: "run",
-      cwd: "/repo",
-      status: "completed",
-      rcBashEdits: {
-        changes: [{ path: "/a", kind: { type: "add" }, diff: "one\n", rcOrigin: "bash" }],
-        incomplete: false,
-      },
-    },
-  });
-  answer.entry = entry({ ...answer.entry, rcShellEdits });
-  const projected = createReplyProjection()({
-    rows: [command, answer],
-    turns: new Map([["r", { status: "completed", observedLive: true }]]),
-    older: null,
-    newer: null,
-    historyReloadRequired: false,
-    activeTurnId: null,
-  }).get("r");
-  expect(projected?.paths).toEqual(["/a", "/b"]);
-  expect(projected?.commands).toBe(1);
-  expect(projected?.observedCount).toBe(1);
-  expect(projected?.files[1]?.count).toBe(1);
-  expect(projected?.totals.lines).toBeUndefined();
-});
-
-test("only terminal edits appear, retaining the latest repeated change and omitting false totals", () => {
-  const rows = ["first", "second", "failed"].map((id, i) => {
-    const r = row("reply", "fileChange", id);
-    r.entry.item = item({
-      type: "fileChange",
-      id,
-      status: i === 2 ? "failed" : "completed",
-      changes: [
-        { path: "/a", kind: { type: "update" }, diff: i ? "@@ -1 +1 @@\n-3\n+5\n" : "@@ -1 +1 @@\n-1\n+3\n" },
-      ],
-    });
-    return r;
-  });
-  const conversation = {
-    rows,
-    turns: new Map([["reply", { status: "completed" as const, observedLive: true }]]),
-    older: null,
-    newer: null,
-    historyReloadRequired: false,
-  };
-  const replyEdits = createReplyProjection();
-  expect(replyEdits({ ...conversation, activeTurnId: "reply" }).size).toBe(0);
-  const summary = replyEdits({ ...conversation, activeTurnId: null }).get("reply");
-  expect(replyEdits({ ...conversation, activeTurnId: null }).get("reply")).toBe(summary);
-  rows.pop();
-  expect(replyEdits({ ...conversation, activeTurnId: null }).get("reply")).not.toBe(summary);
-  expect(summary?.totals).toEqual({ files: 1, lines: undefined });
-  expect(summary?.files[0]?.count).toBe(2);
-  expect(summary?.files[0]?.lines.map((line) => line.text)).toEqual(["3", "5"]);
 });
 
 test("failed activity resolves only for a later successful write to the same path and turn", () => {

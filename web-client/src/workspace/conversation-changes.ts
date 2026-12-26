@@ -335,40 +335,33 @@ export async function readConversationChanges(
 export async function readReplyChanges(
   reader: Reader,
   threadId: string,
-  reply: import("./reply-edits").ReplyReview,
+  turnId: string,
   signal: AbortSignal,
 ) {
   const raw = object(
-    await reader.request("changes/turn", { threadId, turnId: reply.turnId }, { signal }).catch((error) => {
+    await reader.request("changes/turn", { threadId, turnId }, { signal }).catch((error) => {
       if (error instanceof RpcError && (error.code === -32602 || error.code === -32601))
         throw new Error("Update RemoteCoder on this host to review older replies.");
       if (signal.aborted) throw error;
       throw new Error("Couldn’t load this reply’s edits.");
     }),
   );
-  if (raw.replyId !== reply.turnId || raw.status !== "ready" || raw.snapshot || raw.turn || raw.since)
+  if (raw.replyId !== turnId || raw.status !== "ready" || raw.snapshot || raw.turn || raw.since)
     throw new Error("Couldn’t load this reply’s edits.");
   const read = decodeChangeRead(raw, "Reply edits");
   if (read.status !== "ready") throw new Error("Reply edits unavailable");
   const source = array(raw.files, 2000);
   const seen = new Set<string>();
   const paths = new Map<string, ChangeFile[]>();
-  const time =
-    reply.date === undefined
-      ? ""
-      : " (" +
-        new Date(reply.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) +
-        ")";
-  read.comparison = "the reply to “" + reply.title + "”" + time;
+  read.comparison = "the reply’s edits";
   for (const [index, file] of read.files.entries()) {
     const entry = object(source[index]);
     const id = string(entry.editId);
     if (!id || seen.has(id)) throw new Error("Invalid edit identity");
     seen.add(id);
-    file.replyId = reply.turnId;
+    file.replyId = turnId;
     file.editId = id;
     file.originalPath = string(entry.originalPath);
-    file.laterAt = reply.later.get(file.originalPath);
     if (file.omitted === "notRecorded") file.hasLineCounts = false;
     const group = paths.get(file.originalPath) ?? [];
     group.push(file);

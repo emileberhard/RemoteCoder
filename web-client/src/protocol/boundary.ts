@@ -86,19 +86,11 @@ type UserMessage = Omit<Extract<ThreadItem, { type: "userMessage" }>, "content">
 };
 export type Item =
   | (Exclude<ThreadItem, { type: "userMessage" }> & {
-      rcBashEdits?: ShellEdits;
       rcVisual?: VisualPublication;
       rcMedia?: ToolMedia[];
     })
   | (UserMessage & { rcVisual?: VisualPublication; rcMedia?: ToolMedia[] })
   | UnknownItem;
-type FileEdit = Extract<ThreadItem, { type: "fileChange" }>["changes"][number];
-export type ShellChange = Omit<FileEdit, "diff"> & {
-  diff: string | null;
-  rcOrigin?: string;
-  rcPreviewOmitted?: boolean;
-};
-type ShellEdits = { changes: ShellChange[]; incomplete: boolean };
 type EditedLines = Readonly<{ additions: number; deletions: number }>;
 export type EditedFile = Readonly<{
   path: string;
@@ -118,7 +110,6 @@ export type TurnEdits = Readonly<{
 }>;
 export type Entry = Omit<ThreadItemEntry, "item"> & {
   item: Item;
-  rcShellEdits?: ShellEdits;
   rcTurnEdits?: TurnEdits;
 };
 
@@ -162,17 +153,6 @@ export function turnEdits(value: unknown): TurnEdits {
   };
 }
 
-export function shellEdits(value: unknown): ShellEdits {
-  const record = object(value);
-  for (const entry of array(record.changes, 128)) {
-    const change = object(entry);
-    identifier(change.path);
-    if (change.diff != null) string(change.diff);
-    identifier(object(change.kind).type);
-    if (change.rcOrigin != null) string(change.rcOrigin);
-  }
-  return { changes: record.changes as ShellChange[], incomplete: record.incomplete === true };
-}
 export type QuestionSlot = {
   index: number;
   title: string;
@@ -300,7 +280,6 @@ export function item(value: unknown): Item {
   }
   if (type === "commandExecution") {
     string(record.command);
-    if (record.rcBashEdits != null) record.rcBashEdits = shellEdits(record.rcBashEdits);
     string(record.cwd);
     identifier(record.status);
     if (record.aggregatedOutput != null) string(record.aggregatedOutput);
@@ -340,7 +319,6 @@ export function entry(value: unknown): Entry {
   return {
     turnId: identifier(record.turnId),
     item: item(record.item),
-    ...(record.rcShellEdits != null ? { rcShellEdits: shellEdits(record.rcShellEdits) } : {}),
     ...(record.rcTurnEdits != null ? { rcTurnEdits: turnEdits(record.rcTurnEdits) } : {}),
     startedAtMs: typeof record.startedAtMs === "number" ? record.startedAtMs : null,
     completedAtMs: typeof record.completedAtMs === "number" ? record.completedAtMs : null,

@@ -5,12 +5,14 @@ import { IconButton } from "./icon-button";
 
 export function Dialog({
   title,
+  heading,
   close,
   children,
   wide = false,
   footerActions,
 }: {
   title: string;
+  heading?: ReactNode;
   close(): void;
   children: ReactNode;
   wide?: boolean;
@@ -31,7 +33,7 @@ export function Dialog({
     <dialog ref={ref} aria-label={title} className={`dialog ${wide ? "wide" : ""}`} onCancel={close}>
       {!footerActions && (
         <div className="dialog-header">
-          <h2>{title}</h2>
+          {heading ?? <h2>{title}</h2>}
           {dismiss}
         </div>
       )}
