@@ -88,9 +88,12 @@ acknowledgement. The conversation drawer plays one system selection tick on a
 horizontal drag release only when the chosen destination differs from its initial
 side and the drawer is strictly between its endpoints. Cancelled drags, returns to the initial side, endpoint releases,
 touch-down, movement, settle, drawer-button and dismissal taps, and programmatic
-open/close are silent. In the overlay drawer, a direct press on a conversation
-row highlights it immediately, even during the opening spring. Once open,
+open/close are silent. In the overlay drawer, a finger resting on a conversation
+row highlights it after 50 ms, even during the opening spring. Once open,
 the panel also moves slightly within the row margin unless Reduce Motion is on.
+A scroll that starts first, or a finger already moving by then, shows neither;
+an immediate highlight flashed a row at the start of every scroll. A tap that
+lifts sooner highlights its row at the lift, so opening a chat never waits.
 An accepted tap plays one button impact on release, including a tap on the
 current chat. Scrolling, cancelling or holding for the menu produces no row
 impact. VoiceOver, menu actions, persistent sidebars
