@@ -152,6 +152,7 @@ pub(super) fn import(location: &Location) -> Result<Option<Document>> {
                     },
                 )
             })
+            .filter(|(_, marks): &(String, ThreadMarks)| !marks.is_empty())
             .collect();
         let document = Document {
             schema_version: SCHEMA_VERSION,
@@ -333,12 +334,13 @@ mod tests {
         let (marks, renames, _) = import(
             "conversation-marks.v4.json",
             json!({"schemaVersion":4,"revision":3,"readBaseline":10,"threads":{
-                "a":{"revision":3,"pinName":"My name","changesView":{"kind":"lastTurn"}}}}),
+                "a":{"revision":3,"pinName":"My name","changesView":{"kind":"lastTurn"}},
+                "b":{"revision":2,"changesView":{"kind":"lastTurn"}}}}),
             "conversation-marks.v3.json",
         )
         .await
         .unwrap();
-        assert!(marks.threads["a"].pinned);
+        assert!(marks.threads["a"].pinned && !marks.threads.contains_key("b"));
         assert_eq!(renames["a"].name, "My name");
 
         let (marks, _, _) = import(
@@ -383,10 +385,10 @@ mod tests {
 
         assert!(
             import(
-                "conversation-marks.v3.json",
-                json!({"schemaVersion":3,"revision":1,"readBaseline":0,"threads":{
-                    "a":{"revision":1,"changesView":{"kind":"lastTurn"}}}}),
                 "conversation-marks.v2.json",
+                json!({"schemaVersion":2,"revision":1,"readBaseline":0,"threads":{
+                    "a":{"revision":1,"doneThrough":90}}}),
+                LEGACY_FILE_NAME,
             )
             .await
             .is_err()
