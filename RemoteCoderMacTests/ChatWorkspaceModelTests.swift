@@ -175,6 +175,20 @@ struct ChatWorkspaceModelTests {
         #expect(model.input == "dictated for new chat")
     }
 
+    @Test(arguments: [nil, "/home/fixture"] as [String?])
+    func homeNeverLeavesThePreviousFolderReadyForSend(cached: String?) async throws {
+        let fixture = await WorkspaceFixture()
+        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
+        try fixture.selectColdHost(lastKnownHomePath: cached)
+        let screen = try #require(fixture.workspace.selectedScreen)
+        screen.selectWorkingDirectory("/previous")
+        screen.selectNewChatHome()
+        #expect(screen.workingDirectory == cached)
+        screen.selectWorkingDirectory("/chosen")
+        #expect(await screen.prepareDraft())
+        #expect(screen.workingDirectory == "/chosen")
+    }
+
     @Test func eachUnsentDraftReopensWithItsOwnFolderAndSettings() async throws {
         let fixture = await WorkspaceFixture()
         defer { fixture.workspace.teardown(); await fixture.cleanUp() }

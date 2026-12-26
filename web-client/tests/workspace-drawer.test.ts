@@ -335,13 +335,15 @@ test("directory selection is fenced by picker lifetime and favorites preserve ph
   expect(workspace.getSnapshot().directoryPicker).toBeUndefined();
   const folder = favorites[1];
   if (!folder) throw new Error("Missing test favorite");
-  workspace.newConversationInFavorite(folder);
+  await workspace.selectFavoriteFolder(folder);
   expect(workspace.selectedHost?.host.id).toBe("mini");
   expect(workspace.draft.cwd).toBe("/one/repo");
   workspace.updateDraft({ text: "Keep me" });
-  workspace.newConversationInFavorite(folder);
-  expect(workspace.draft.text).toBe("");
-  expect(workspace.conversationDrawer.drafts.some((draft) => draft.text === "Keep me")).toBe(true);
+  const other = favorites[2];
+  if (!other) throw new Error("Missing second test favorite");
+  await workspace.selectFavoriteFolder(other);
+  expect(workspace.draft.cwd).toBe("/two/repo");
+  expect(workspace.draft.text).toBe("Keep me");
   expect(favoriteFolders([{ id: "x", name: "X", homePath: undefined, paths: ["/"] }])[0]?.title).toBe("/");
 });
 
@@ -670,6 +672,10 @@ test("New Chat in Home Folder starts a blank chat in the selected host's home an
   await workspace.newConversationInHome();
   expect(workspace.getSnapshot().selected).toBeUndefined();
   expect(workspace.draft.cwd).toBe("/home/fixture");
+  const loadingHome = workspace.newConversationInHome();
+  workspace.selectWorkingDirectory("/later");
+  await loadingHome;
+  expect(workspace.draft.cwd).toBe("/later");
   const superseded = workspace.newConversationInHome();
   workspace.newConversation();
   await superseded;

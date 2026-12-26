@@ -715,11 +715,13 @@ export class Workspace {
     this.newConversation();
     const { selectedHostId, newDraftId } = this.state;
     if (!selectedHostId) return;
+    const previousDirectory = this.draft.cwd;
     const home = await this.hostDirectories(selectedHostId).resolveHomePath();
     if (
       this.disposed ||
       this.state.selectedHostId !== selectedHostId ||
       this.state.newDraftId !== newDraftId ||
+      this.draft.cwd !== previousDirectory ||
       this.state.selected
     )
       return;
@@ -1362,11 +1364,6 @@ export class Workspace {
         homePath: this.homePath(host.host.id),
       })),
     );
-  }
-  newConversationInFavorite(folder: FavoriteFolder) {
-    if (this.state.selectedHostId === folder.hostId) this.newConversation();
-    else this.selectHost(folder.hostId);
-    this.selectWorkingDirectory(folder.path);
   }
   async selectFavoriteFolder(folder: FavoriteFolder) {
     if (this.state.selectedHostId !== folder.hostId) this.selectHost(folder.hostId);

@@ -71,7 +71,7 @@ struct ChatScreenChrome: ViewModifier {
         Button("Choose Folder…", systemImage: "folder", action: onChooseFolder)
             .help("Choose a working folder")
             .accessibilityValue(folderTitle)
-            .accessibilityIdentifier("active-host")
+            .accessibilityIdentifier("choose-folder")
     }
 
     private var stopButton: some View {
@@ -113,13 +113,17 @@ struct ChatScreenChrome: ViewModifier {
         } primaryAction: {
             newChat(.host(screen.hostID))
         }
-        .help("Start a new chat in this folder, or choose another folder or host")
+        .help("Start a new chat, or choose a folder or host")
         .accessibilityIdentifier("new-chat")
     }
 
     private var changesButton: some View {
         let showing = isInspectorOpen && isReviewingChanges
-        return Button("Changes", action: reviewChanges)
+        return Toggle("Changes", isOn: Binding(
+            get: { showing },
+            set: { if $0 != showing { reviewChanges() } }
+        ))
+            .toggleStyle(.button)
             .disabled(!screen.canReviewChanges)
             .help(showing ? "Hide the changes" : "Review changes made in this conversation")
             .accessibilityLabel(showing ? "Hide Changes" : "Review Changes")

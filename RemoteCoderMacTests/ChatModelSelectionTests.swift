@@ -251,7 +251,7 @@ struct ChatModelSelectionTests {
         let fresh = try #require(fixture.workspace.selectedScreen)
         #expect(fresh.selectedModel?.id == Fixtures.solID)
         #expect(fresh.currentAgentProvider == .codex)
-        #expect(fresh.workingDirectory == (changeFolder ? "/Users/developer/RemoteCoder" : "/Users/developer/ExampleLibrary"))
+        #expect(fresh.workingDirectory == (changeFolder ? "/Users/developer/RemoteCoder" : thread.cwd))
         #expect(NewChatDefaults.preferredModelID(defaults: fixture.defaults) == Fixtures.solID)
     }
 }

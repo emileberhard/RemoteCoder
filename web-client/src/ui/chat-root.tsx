@@ -239,7 +239,7 @@ export function ChatRoot({ canSignOut }: { canSignOut: boolean }) {
               composer.current?.drop(event.dataTransfer);
             }}
           >
-            <ChatHeader host={host} compact={compact} actions={actions} />
+            <ChatHeader host={host} compact={compact} actions={actions} panels={chatWindow} />
             <DeploymentUpdate />
             {snapshot.alert && (
               <CompletionBanner

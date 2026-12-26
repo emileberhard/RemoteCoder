@@ -1716,14 +1716,14 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     @discardableResult
     func startNewConversation(onHostID hostID: UUID, in window: ChatWindowModel? = nil) -> ChatScreenModel? {
         let targetWindow = window ?? keyWindow
-        let source = targetWindow.selectedScreen
+        let directory = targetWindow.selectedScreen.flatMap { source in
+            source.hostID == hostID ? source.conversationDirectory ?? source.workingDirectory : nil
+        }
         let preferredID = NewChatDefaults.preferredModelID(defaults: defaults)
         let provider = preferredID.map { newConversationTarget(preferredHostID: hostID)?.modelCatalog.provider(forModelID: $0)
             ?? AgentProvider.provider(forModelID: $0) } ?? .codex
         guard let destination = startNewConversation(provider: provider, preferredHostID: hostID, in: targetWindow) else { return nil }
-        if source?.hostID == destination.hostID, let directory = source?.workingDirectory {
-            destination.suggestWorkingDirectory(directory)
-        }
+        if let directory { destination.suggestWorkingDirectory(directory) }
         return destination
     }
 

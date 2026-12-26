@@ -1113,7 +1113,9 @@ entrypoint linked above.
   - Back appears for an agent child. New Chat starts in the current folder.
     Its menu groups Choose Folder, Home, favorites and named hosts. Direct
     destinations use the window's deferred switch and focus the new draft.
-    Choose Folder retains the picker’s existing unsent-draft semantics.
+    A favorite on the same host changes an unsent draft’s folder in place.
+    Home clears the previous path until the host resolves it. A later folder
+    choice takes precedence. Choose Folder retains the picker’s semantics.
   - Give New Chat and the inspector priority in overflow. Label Changes and
     reflect inspector visibility in its toggle. Choose Folder and Stop remain
     available through toolbar customization. Changes

@@ -51,7 +51,7 @@ export function NewChatButton({
           key={folder.id}
           icon={<Folder size={16} />}
           onSelect={() => {
-            workspace.newConversationInFavorite(folder);
+            run(() => workspace.selectFavoriteFolder(folder));
             onStart();
           }}
         >
