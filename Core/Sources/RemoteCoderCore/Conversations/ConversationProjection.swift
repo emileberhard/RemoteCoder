@@ -45,9 +45,23 @@ enum ConversationProjection {
             let threadID: String?
             let expandedTimelineAnchors: Set<String>
             let windowStamp: UInt64
-            let order: [String]
-            let membershipStamp: UInt64
+            let order: TurnOrder
             let deliveries: [UUID: DeliveryInput]
+        }
+
+        fileprivate enum TurnOrder: Equatable, Sendable {
+            case history
+            case mixed([String], membershipStamp: UInt64, history: [String]?, hasOlder: Bool)
+
+            init(_ state: ConversationState) {
+                if let window = state.window, window.isLoaded, window.turns.count == state.order.count,
+                   window.turns.elementsEqual(state.order, by: { $0.id == $1 }) {
+                    self = .history
+                } else {
+                    self = .mixed(state.order, membershipStamp: state.turns.membershipStamp,
+                                  history: state.window?.turns.map(\.id), hasOlder: state.window?.older != nil)
+                }
+            }
         }
 
         fileprivate struct DeliveryInput: Equatable, Sendable {
@@ -56,8 +70,13 @@ enum ConversationProjection {
             let error: String?
         }
 
-        fileprivate struct Entry: Sendable {
+        fileprivate struct TurnKey: Equatable, Sendable {
             let stamp: UInt64
+            let historyBase: MessageEditBase?
+        }
+
+        fileprivate struct Entry: Sendable {
+            let key: TurnKey
             let rows: [Row]
             let messages: [ChatMessage]
             let timelines: [JobTimeline]
@@ -166,8 +185,7 @@ enum ConversationProjection {
         }
         let inputs = Memo.Inputs(conversationID: state.conversationID, threadID: state.threadID,
             expandedTimelineAnchors: state.expandedTimelineAnchors,
-            windowStamp: state.windowStamp, order: state.order, membershipStamp: state.turns.membershipStamp,
-            deliveries: deliveries)
+            windowStamp: state.windowStamp, order: Memo.TurnOrder(state), deliveries: deliveries)
         let reusable = memo.inputs == inputs ? memo.entries : [:]
         var userContents = memo.inputs?.conversationID == inputs.conversationID && memo.inputs?.threadID == inputs.threadID
             ? memo.userContents : [:]
@@ -186,13 +204,16 @@ enum ConversationProjection {
         var publications: [PublishedVisual] = []
         var visualIndices: [Int] = []
         if let edge = state.window?.olderEdge { rows.append(Memo.Row(item: .historyEdge(edge))) }
+        var historyBase: MessageEditBase? = inputs.order == .history && state.window?.older == nil ? .threadStart : nil
         for turnID in state.order {
             guard let turn = state.turns[turnID], let stamp = state.turns.stamp(of: turnID) else { continue }
+            let key = Memo.TurnKey(stamp: stamp, historyBase: historyBase)
+            if inputs.order == .history { historyBase = .afterTurn(turnID) }
             let entry: Memo.Entry
-            if let reused = reusable[turnID], reused.stamp == stamp {
+            if let reused = reusable[turnID], reused.key == key {
                 entry = reused
             } else {
-                entry = projectTurn(turn, stamp: stamp, state: state, threadID: threadID, deliveries: deliveries, userContents: &userContents)
+                entry = projectTurn(turn, key: key, state: state, threadID: threadID, deliveries: deliveries, userContents: &userContents)
                 projectedTurnCount += 1
             }
             entries[turnID] = entry
@@ -287,7 +308,7 @@ enum ConversationProjection {
                                     presentationRows: presentationRows)
     }
 
-    private static func projectTurn(_ turn: ConversationState.Turn, stamp: UInt64, state: ConversationState, threadID: String,
+    private static func projectTurn(_ turn: ConversationState.Turn, key: Memo.TurnKey, state: ConversationState, threadID: String,
                                     deliveries: [UUID: Memo.DeliveryInput], userContents: inout [String: Memo.UserContent]) -> Memo.Entry {
         var rows: [Memo.Row] = []
         var messages: [ChatMessage] = []
@@ -424,7 +445,7 @@ enum ConversationProjection {
                     let wasSent = !record.isLocal
                         || deliveries[message.id].map { $0.status == .accepted || $0.status == .confirmed } ?? true
                     if !message.wasSteered, wasSent, message.canonicalTurnID != nil,
-                       message.restorableComposerContent != nil, let base = state.editBase(ofTurn: turnID) {
+                       message.restorableComposerContent != nil, let base = key.historyBase ?? state.editBase(ofTurn: turnID) {
                         editCandidate = Memo.EditCandidate(messageID: message.id, base: base)
                     }
                     if message.wasSteered { message.delivery = .steered }
@@ -571,7 +592,7 @@ enum ConversationProjection {
         })
         let isFinished = !ConversationState.isLocalTurnID(turnID) && turn.terminal && !turn.isActive
             && turn.terminalStatus.map { $0 != .inProgress } == true
-        return Memo.Entry(stamp: stamp, rows: rows, messages: messages, timelines: timelines,
+        return Memo.Entry(key: key, rows: rows, messages: messages, timelines: timelines,
                           forkBoundaries: forkBoundaries, editCandidate: editCandidate, isFinished: isFinished,
                           hasQuestions: hasQuestions,
                           userContentIDs: Set(ids.filter { id in

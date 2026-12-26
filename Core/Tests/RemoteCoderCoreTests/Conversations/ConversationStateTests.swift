@@ -1407,6 +1407,51 @@ extension ConversationStateTests {
         #expect(memo.projectedTurnCount == 1)
     }
 
+    @Test func historyProjectionFollowsTheOldestEdgeAndReorderedPredecessors() throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        var memo = ConversationProjection.Memo()
+        func page(_ ids: [String], older: String? = nil, placement: HistoryWindow.Placement = .reset) -> GatewayHistoryService.ConversationSnapshot {
+            let wire = ids.reversed().flatMap { id in
+                entries([.userMessage(id: "u-\(id)", content: [.text(text: id, textElements: [])]),
+                         .agentMessage(id: "a-\(id)", text: "Reply")], turnID: id)
+            }
+            return .fixture(wire: wire, turns: ids.reversed().map { summary($0, status: .completed, startedAt: $0 == "b" ? 0 : 1) },
+                            older: older, placement: placement, base: state.window)
+        }
+
+        state.merge(page(["b", "c", "d"], older: "before-b"))
+        try expectMemoMatchesFreshProjection(state, memo: &memo, "partial oldest")
+        state.merge(page(["a"], older: "before-a", placement: .older("before-b")))
+        try expectMemoMatchesFreshProjection(state, memo: &memo, "prepend")
+        #expect(memo.projectedTurnCount == 2)
+
+        state.merge(page([], placement: .older("before-a")))
+        try expectMemoMatchesFreshProjection(state, memo: &memo, "cursor exhausted")
+        #expect(memo.projectedTurnCount == 1)
+
+        state.merge(page(["b", "a", "c", "d"]))
+        try expectMemoMatchesFreshProjection(state, memo: &memo, "reordered predecessors")
+        #expect(memo.projectedTurnCount == 3)
+
+        state.merge(page(["a", "c", "d"], older: "before-a"))
+        #expect(state.turns["b"] == nil)
+        try expectMemoMatchesFreshProjection(state, memo: &memo, "trim")
+        #expect(memo.projectedTurnCount == 1)
+    }
+
+    @Test func historyMemoFencesResolvedAndMergedTurnLabelsInBothDirections() throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        var memo = ConversationProjection.Memo()
+        for label in ["first", "turn-first", "first", "replacement", "first"] {
+            let wire = entries([.userMessage(id: "question", content: [.text(text: "Next", textElements: [])])], turnID: "second")
+                + entries([.agentMessage(id: "answer", text: "Done")], turnID: label)
+            state.merge(.fixture(wire: wire, turns: [summary("second", status: .completed), summary(label, status: .completed)],
+                                 placement: .reset))
+            #expect(Set(state.order) == ["first", "second"])
+            try expectMemoMatchesFreshProjection(state, memo: &memo, "label \(label)")
+        }
+    }
+
     private func expectMemoMatchesFreshProjection(_ state: ConversationState, memo: inout ConversationProjection.Memo,
                                                   _ step: Comment, sourceLocation: SourceLocation = #_sourceLocation) throws {
         let cached = ConversationProjection.project(state, memo: &memo)
