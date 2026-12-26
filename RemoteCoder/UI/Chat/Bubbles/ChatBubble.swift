@@ -289,7 +289,7 @@ private struct PreparedAssistantContent: View, Equatable {
         #endif
         .transcriptPerfFeature("geometryGroup") { $0.geometryGroup() }
         .background {
-            if let end = reveal.end {
+            if let end = reveal.end, rendered?.isStreaming != true || renderedMessages.hasPendingWordHaptics(for: messageID) {
                 StreamingRevealSettlement(end: end) { settledReveal = end }
             }
         }
