@@ -1595,8 +1595,11 @@ prepared history/live row membership. Projection prepares that membership off
 the main actor, including collapsed activity rows; unchanged membership reuses
 its identity, so publication prunes flags only when rows enter or leave the source.
 The session's projection publication retains membership independently of its
-revision-fenced per-turn memo. It seeds future preparations from published
-membership and normalizes overlapping completions off the main actor. Its
+revision-fenced per-turn memo. A preparation can skip rebuilding the ID sets
+only when the published rows match the memo revision, projection inputs and turn
+membership are unchanged, and each rebuilt turn keeps both its user content
+and presentation IDs. Otherwise it recomputes membership and compares it
+with the published rows. It normalizes overlapping completions off the main actor. Its
 monotonic publication revision rejects older results without republishing
 membership. A cached switch binds these flags before measuring or restoring
 the anchor, so retained expansions contribute their real height. Session eviction

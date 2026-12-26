@@ -122,6 +122,7 @@ enum ConversationProjection {
         fileprivate var entries: [String: Entry] = [:]
         fileprivate(set) var projectedTurnCount = 0
         fileprivate var presentationRows = TranscriptPresentationRows(rowIDs: [])
+        fileprivate var rowsMatchEntries = true
         fileprivate var stream = TranscriptStream.empty
 
         mutating func replace(with prepared: Memo, currentRevision: UInt64) {
@@ -139,6 +140,7 @@ enum ConversationProjection {
         var preparationMemo: Memo {
             var prepared = memo
             prepared.presentationRows = publishedRows
+            prepared.rowsMatchEntries = publishedRevision == memo.revision
             prepared.stream = publishedStream
             return prepared
         }
@@ -188,10 +190,11 @@ enum ConversationProjection {
         let inputs = Memo.Inputs(conversationID: state.conversationID, threadID: state.threadID,
             expandedTimelineAnchors: state.expandedTimelineAnchors,
             windowStamp: state.windowStamp, order: Memo.TurnOrder(state), deliveries: deliveries)
-        let reusable = memo.inputs == inputs ? memo.entries : [:]
+        let sameInputs = memo.inputs == inputs
+        let reusable = sameInputs ? memo.entries : [:]
+        var sameMembership = sameInputs && memo.rowsMatchEntries && reusable.count == state.order.count
         var userContents = memo.inputs?.conversationID == inputs.conversationID && memo.inputs?.threadID == inputs.threadID
             ? memo.userContents : [:]
-        var retainedUserIDs = Set<String>()
         var entries: [String: Memo.Entry] = [:]
         var projectedTurnCount = 0
         var rows: [Memo.Row] = []
@@ -199,7 +202,6 @@ enum ConversationProjection {
         var timelines: [JobTimeline] = []
         var forkBoundaries: [UUID: ForkBoundary] = [:]
         var editCandidates: [Memo.EditCandidate] = []
-        var presentationRowIDs = Set<String>()
         var prompts = state.questionPrompts
         let pendingQuestion = prompts.values.filter(\.isPending).min { ($0.record?.ordinal ?? 0) < ($1.record?.ordinal ?? 0) }
         let threadID = state.threadID ?? state.conversationID.uuidString
@@ -212,15 +214,16 @@ enum ConversationProjection {
             let key = Memo.TurnKey(stamp: stamp, historyBase: historyBase)
             if inputs.order == .history { historyBase = .afterTurn(turnID) }
             let entry: Memo.Entry
-            if let reused = reusable[turnID], reused.key == key {
-                entry = reused
+            let previous = reusable[turnID]
+            if let previous, previous.key == key {
+                entry = previous
             } else {
                 entry = projectTurn(turn, key: key, state: state, threadID: threadID, deliveries: deliveries, userContents: &userContents)
                 projectedTurnCount += 1
+                sameMembership = sameMembership && previous?.userContentIDs == entry.userContentIDs
+                    && previous?.presentationRowIDs == entry.presentationRowIDs
             }
             entries[turnID] = entry
-            retainedUserIDs.formUnion(entry.userContentIDs)
-            presentationRowIDs.formUnion(entry.presentationRowIDs)
             visualIndices.append(contentsOf: entry.visualIndices.map { rows.count + $0 })
             if entry.hasQuestions || state.compaction?.turnID == turnID {
                 for var row in entry.rows {
@@ -260,8 +263,19 @@ enum ConversationProjection {
             if case .afterTurn(let previous) = candidate.base, entries[previous]?.isFinished != true { continue }
             editBases[candidate.messageID] = candidate.base
         }
-        let presentationRows = memo.presentationRows.rowIDs == presentationRowIDs
-            ? memo.presentationRows : TranscriptPresentationRows(rowIDs: presentationRowIDs)
+        var presentationRows = memo.presentationRows
+        if !sameMembership || entries.count != reusable.count {
+            var retainedUserIDs = Set<String>(minimumCapacity: userContents.count)
+            var presentationRowIDs = Set<String>(minimumCapacity: rows.count)
+            for entry in entries.values {
+                retainedUserIDs.formUnion(entry.userContentIDs)
+                presentationRowIDs.formUnion(entry.presentationRowIDs)
+            }
+            userContents = userContents.filter { retainedUserIDs.contains($0.key) }
+            if presentationRows.rowIDs != presentationRowIDs {
+                presentationRows = TranscriptPresentationRows(rowIDs: presentationRowIDs)
+            }
+        }
         let coversNewest = state.hasVerifiedNewestHistory
         let coversOldest = state.window.map { $0.isLoaded && $0.older == nil } ?? false
         let catalog: VisualCatalog
@@ -280,7 +294,7 @@ enum ConversationProjection {
             rows[index].item = .visual(row)
         }
         let previousStream = memo.stream
-        memo = Memo(revision: state.revision, userContents: userContents.filter { retainedUserIDs.contains($0.key) },
+        memo = Memo(revision: state.revision, userContents: userContents,
                     visualPublications: publications, visualCatalog: catalog, inputs: inputs, entries: entries,
                     projectedTurnCount: projectedTurnCount, presentationRows: presentationRows)
         // Admission can precede the first canonical item. Replace this provisional
