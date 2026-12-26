@@ -41,8 +41,15 @@ final class AppKeyMonitor {
                   text.string.isEmpty, !editor.isComposing else { return false }
             return ChatNavigationKeys.handle(event, in: window)
         }
-        if let view = responder as? NSView,
-           sequence(first: view, next: \.superview).contains(where: { $0 is WKWebView }) { return false }
+        if let view = responder as? NSView {
+            for ancestor in sequence(first: view, next: \.superview) {
+                if ancestor is WKWebView { return false }
+                guard let split = (ancestor as? NSSplitView)?.delegate as? NSSplitViewController else { continue }
+                if let inspector = split.splitViewItems.first(where: { $0.behavior == .inspector }), inspector.viewController.isViewLoaded {
+                    if view.isDescendant(of: inspector.viewController.view) { return false }
+                }
+            }
+        }
         if modifiers.isEmpty, ChatNavigationKeys.handle(event, in: window) { return true }
         if Self.belongsInComposer(event, modifiers: modifiers, responder: responder) {
             ComposerTextInput.takeFocus(in: window)

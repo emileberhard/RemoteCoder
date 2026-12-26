@@ -43,7 +43,7 @@ struct ConversationDetailsPresentation: ViewModifier {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .inspectorColumnWidth(min: 280, ideal: 380, max: 1_000)
+            .inspectorColumnWidth(min: ChatColumnFit.inspectorMinimum, ideal: 380, max: 1_000)
         }
         .onDisappear { reviews.model?.stop() }
     }
